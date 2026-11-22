@@ -9,8 +9,8 @@ mod tree;
 
 use std::{cell::RefCell, time::Duration};
 use stratalith_core::{
-    Affinity, BlockPosition, Command, Document, EditorEngine, InlineKind, NodeId, NodeKind,
-    Selection, builder,
+    Affinity, BlockPosition, Command, Document, EditorEngine, HistoryCommand, InlineKind,
+    InputCommand, NodeId, NodeKind, Selection, builder,
 };
 
 struct View {
@@ -175,16 +175,16 @@ pub extern "C" fn execute(op: u32, anchor: usize, focus: usize, millis: u32) -> 
                 let Ok(text) = std::str::from_utf8(&s.input) else {
                     return false;
                 };
-                Command::InsertText(text.to_owned())
+                Command::Input(InputCommand::InsertText(text.to_owned()))
             }
-            1 => Command::Backspace,
-            2 => Command::Delete,
-            3 => Command::Enter,
-            4 => Command::Undo,
-            5 => Command::Redo,
-            6 => Command::InsertHardBreak,
-            7 => Command::IndentListItem,
-            8 => Command::OutdentListItem,
+            1 => Command::Input(InputCommand::Backspace),
+            2 => Command::Input(InputCommand::Delete),
+            3 => Command::Input(InputCommand::Enter),
+            4 => Command::History(HistoryCommand::Undo),
+            5 => Command::History(HistoryCommand::Redo),
+            6 => Command::Input(InputCommand::InsertHardBreak),
+            7 => Command::Input(InputCommand::IndentListItem),
+            8 => Command::Input(InputCommand::OutdentListItem),
             _ => return false,
         };
         let Ok(changed) = s.engine.execute(

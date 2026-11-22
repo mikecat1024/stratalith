@@ -6,8 +6,8 @@ use crate::builder::{
     BlockBuilder, block, document, emphasis, inline, paragraph, strong, text, text_block,
 };
 use crate::{
-    Affinity, BlockKind, BlockPosition, Command, Document, EditorEngine, HeadingLevel, InlineKind,
-    ListKind, NodeId, NodeKind, Selection,
+    Affinity, BlockKind, BlockPosition, Command, Document, EditorEngine, HeadingLevel,
+    HistoryCommand, InlineKind, InputCommand, ListKind, NodeId, NodeKind, Selection,
 };
 
 struct Scenario<D = Document> {
@@ -210,7 +210,7 @@ fn web_link<'a>(
     ),
     [
         (
-            Command::Backspace,
+            Command::Input(InputCommand::Backspace),
             // ```markdown
             // 1. Hello
             //
@@ -243,7 +243,7 @@ fn web_link<'a>(
     Scenario::new([paragraph([])]),
     [
         (
-            Command::InsertText("#".into()),
+            Command::Input(InputCommand::InsertText("#".into())),
             // ```markdown
             // #$$
             // ```
@@ -252,7 +252,7 @@ fn web_link<'a>(
                 .with_caret_affinity(Affinity::Upstream),
         ),
         (
-            Command::InsertText(" ".into()),
+            Command::Input(InputCommand::InsertText(" ".into())),
             // ```markdown
             // # $$
             // ```
@@ -273,7 +273,7 @@ fn web_link<'a>(
     Scenario::new([paragraph([])]),
     [
         (
-            Command::InsertText("#".into()),
+            Command::Input(InputCommand::InsertText("#".into())),
             // ```markdown
             // #$$
             // ```
@@ -282,7 +282,7 @@ fn web_link<'a>(
                 .with_caret_affinity(Affinity::Upstream),
         ),
         (
-            Command::InsertText("#".into()),
+            Command::Input(InputCommand::InsertText("#".into())),
             // ```markdown
             // ##$$
             // ```
@@ -291,7 +291,7 @@ fn web_link<'a>(
                 .with_caret_affinity(Affinity::Upstream),
         ),
         (
-            Command::InsertText(" ".into()),
+            Command::Input(InputCommand::InsertText(" ".into())),
             // ```markdown
             // ## $$
             // ```
@@ -312,7 +312,7 @@ fn web_link<'a>(
     Scenario::new([paragraph([])]),
     [
         (
-            Command::InsertText("#".into()),
+            Command::Input(InputCommand::InsertText("#".into())),
             // ```markdown
             // #$$
             // ```
@@ -321,7 +321,7 @@ fn web_link<'a>(
                 .with_caret_affinity(Affinity::Upstream),
         ),
         (
-            Command::InsertText("#".into()),
+            Command::Input(InputCommand::InsertText("#".into())),
             // ```markdown
             // ##$$
             // ```
@@ -330,7 +330,7 @@ fn web_link<'a>(
                 .with_caret_affinity(Affinity::Upstream),
         ),
         (
-            Command::InsertText("#".into()),
+            Command::Input(InputCommand::InsertText("#".into())),
             // ```markdown
             // ###$$
             // ```
@@ -339,7 +339,7 @@ fn web_link<'a>(
                 .with_caret_affinity(Affinity::Upstream),
         ),
         (
-            Command::InsertText(" ".into()),
+            Command::Input(InputCommand::InsertText(" ".into())),
             // ```markdown
             // ### $$
             // ```
@@ -363,14 +363,14 @@ fn web_link<'a>(
         .scan(String::new(), |prefix, key| {
             prefix.push(key);
             Some((
-                Command::InsertText(key.into()),
+                Command::Input(InputCommand::InsertText(key.into())),
                 Scenario::new([paragraph([text(prefix.as_str())])])
                     .at(&[0], prefix.chars().count())
                     .with_caret_affinity(Affinity::Upstream),
             ))
         })
         .chain([(
-            Command::InsertText(" ".into()),
+            Command::Input(InputCommand::InsertText(" ".into())),
             // ```markdown
             // #### $$
             // ```
@@ -395,7 +395,7 @@ fn web_link<'a>(
     "##### ".chars().scan(String::new(), |prefix, key| {
         prefix.push(key);
         Some((
-            Command::InsertText(key.into()),
+            Command::Input(InputCommand::InsertText(key.into())),
             Scenario::new([paragraph([text(prefix.as_str())])])
                 .at(&[0], prefix.chars().count())
                 .with_caret_affinity(Affinity::Upstream),
@@ -414,7 +414,7 @@ fn web_link<'a>(
     "###### ".chars().scan(String::new(), |prefix, key| {
         prefix.push(key);
         Some((
-            Command::InsertText(key.into()),
+            Command::Input(InputCommand::InsertText(key.into())),
             Scenario::new([paragraph([text(prefix.as_str())])])
                 .at(&[0], prefix.chars().count())
                 .with_caret_affinity(Affinity::Upstream),
@@ -433,7 +433,7 @@ fn web_link<'a>(
     "####### ".chars().scan(String::new(), |prefix, key| {
         prefix.push(key);
         Some((
-            Command::InsertText(key.into()),
+            Command::Input(InputCommand::InsertText(key.into())),
             Scenario::new([paragraph([text(prefix.as_str())])])
                 .at(&[0], prefix.chars().count())
                 .with_caret_affinity(Affinity::Upstream),
@@ -447,7 +447,7 @@ fn web_link<'a>(
     Scenario::new([paragraph([])]),
     [
         (
-            Command::InsertText(" ".into()),
+            Command::Input(InputCommand::InsertText(" ".into())),
             // ```markdown
             //  $$
             // ```
@@ -456,7 +456,7 @@ fn web_link<'a>(
                 .with_caret_affinity(Affinity::Upstream),
         ),
         (
-            Command::InsertText("#".into()),
+            Command::Input(InputCommand::InsertText("#".into())),
             // ```markdown
             //  #$$
             // ```
@@ -465,7 +465,7 @@ fn web_link<'a>(
                 .with_caret_affinity(Affinity::Upstream),
         ),
         (
-            Command::InsertText(" ".into()),
+            Command::Input(InputCommand::InsertText(" ".into())),
             // ```markdown
             // # $$
             // ```
@@ -491,7 +491,7 @@ fn web_link<'a>(
     "prefix # ".chars().scan(String::new(), |prefix, key| {
         prefix.push(key);
         Some((
-            Command::InsertText(key.into()),
+            Command::Input(InputCommand::InsertText(key.into())),
             Scenario::new([paragraph([text(prefix.as_str())])])
                 .at(&[0], prefix.chars().count())
                 .with_caret_affinity(Affinity::Upstream),
@@ -505,7 +505,7 @@ fn web_link<'a>(
     Scenario::new([paragraph([])]),
     [
         (
-            Command::InsertText("-".into()),
+            Command::Input(InputCommand::InsertText("-".into())),
             // ```markdown
             // -$$
             // ```
@@ -514,7 +514,7 @@ fn web_link<'a>(
                 .with_caret_affinity(Affinity::Upstream),
         ),
         (
-            Command::InsertText(" ".into()),
+            Command::Input(InputCommand::InsertText(" ".into())),
             // ```markdown
             // - $$
             // ```
@@ -536,7 +536,7 @@ fn web_link<'a>(
     Scenario::new([paragraph([])]),
     [
         (
-            Command::InsertText("*".into()),
+            Command::Input(InputCommand::InsertText("*".into())),
             // ```markdown
             // *$$
             // ```
@@ -545,7 +545,7 @@ fn web_link<'a>(
                 .with_caret_affinity(Affinity::Upstream),
         ),
         (
-            Command::InsertText(" ".into()),
+            Command::Input(InputCommand::InsertText(" ".into())),
             // ```markdown
             // - $$
             // ```
@@ -567,7 +567,7 @@ fn web_link<'a>(
     Scenario::new([paragraph([])]),
     [
         (
-            Command::InsertText("+".into()),
+            Command::Input(InputCommand::InsertText("+".into())),
             // ```markdown
             // +$$
             // ```
@@ -576,7 +576,7 @@ fn web_link<'a>(
                 .with_caret_affinity(Affinity::Upstream),
         ),
         (
-            Command::InsertText(" ".into()),
+            Command::Input(InputCommand::InsertText(" ".into())),
             // ```markdown
             // - $$
             // ```
@@ -598,7 +598,7 @@ fn web_link<'a>(
     Scenario::new([paragraph([])]),
     [
         (
-            Command::InsertText("1".into()),
+            Command::Input(InputCommand::InsertText("1".into())),
             // ```markdown
             // 1$$
             // ```
@@ -607,7 +607,7 @@ fn web_link<'a>(
                 .with_caret_affinity(Affinity::Upstream),
         ),
         (
-            Command::InsertText(".".into()),
+            Command::Input(InputCommand::InsertText(".".into())),
             // ```markdown
             // 1.$$
             // ```
@@ -616,7 +616,7 @@ fn web_link<'a>(
                 .with_caret_affinity(Affinity::Upstream),
         ),
         (
-            Command::InsertText(" ".into()),
+            Command::Input(InputCommand::InsertText(" ".into())),
             // ```markdown
             // 1. $$
             // ```
@@ -638,7 +638,7 @@ fn web_link<'a>(
     Scenario::new([paragraph([])]),
     [
         (
-            Command::InsertText("3".into()),
+            Command::Input(InputCommand::InsertText("3".into())),
             // ```markdown
             // 3$$
             // ```
@@ -647,7 +647,7 @@ fn web_link<'a>(
                 .with_caret_affinity(Affinity::Upstream),
         ),
         (
-            Command::InsertText(".".into()),
+            Command::Input(InputCommand::InsertText(".".into())),
             // ```markdown
             // 3.$$
             // ```
@@ -656,7 +656,7 @@ fn web_link<'a>(
                 .with_caret_affinity(Affinity::Upstream),
         ),
         (
-            Command::InsertText(" ".into()),
+            Command::Input(InputCommand::InsertText(" ".into())),
             // ```markdown
             // 3. $$
             // ```
@@ -678,7 +678,7 @@ fn web_link<'a>(
     Scenario::new([paragraph([])]),
     [
         (
-            Command::InsertText("0".into()),
+            Command::Input(InputCommand::InsertText("0".into())),
             // ```markdown
             // 0$$
             // ```
@@ -687,7 +687,7 @@ fn web_link<'a>(
                 .with_caret_affinity(Affinity::Upstream),
         ),
         (
-            Command::InsertText(".".into()),
+            Command::Input(InputCommand::InsertText(".".into())),
             // ```markdown
             // 0.$$
             // ```
@@ -696,7 +696,7 @@ fn web_link<'a>(
                 .with_caret_affinity(Affinity::Upstream),
         ),
         (
-            Command::InsertText(" ".into()),
+            Command::Input(InputCommand::InsertText(" ".into())),
             // ```markdown
             // 0. $$
             // ```
@@ -718,7 +718,7 @@ fn web_link<'a>(
     Scenario::new([paragraph([])]),
     [
         (
-            Command::InsertText("1".into()),
+            Command::Input(InputCommand::InsertText("1".into())),
             // ```markdown
             // 1$$
             // ```
@@ -727,7 +727,7 @@ fn web_link<'a>(
                 .with_caret_affinity(Affinity::Upstream),
         ),
         (
-            Command::InsertText(")".into()),
+            Command::Input(InputCommand::InsertText(")".into())),
             // ```markdown
             // 1)$$
             // ```
@@ -736,7 +736,7 @@ fn web_link<'a>(
                 .with_caret_affinity(Affinity::Upstream),
         ),
         (
-            Command::InsertText(" ".into()),
+            Command::Input(InputCommand::InsertText(" ".into())),
             // ```markdown
             // 1. $$
             // ```
@@ -761,14 +761,14 @@ fn web_link<'a>(
         .scan(String::new(), |prefix, key| {
             prefix.push(key);
             Some((
-                Command::InsertText(key.into()),
+                Command::Input(InputCommand::InsertText(key.into())),
                 Scenario::new([paragraph([text(prefix.as_str())])])
                     .at(&[0], prefix.chars().count())
                     .with_caret_affinity(Affinity::Upstream),
             ))
         })
         .chain([(
-            Command::InsertText(" ".into()),
+            Command::Input(InputCommand::InsertText(" ".into())),
             // ```markdown
             // 123456789. $$
             // ```
@@ -789,7 +789,7 @@ fn web_link<'a>(
     Scenario::new([paragraph([])]),
     [
         (
-            Command::InsertText("`".into()),
+            Command::Input(InputCommand::InsertText("`".into())),
             // ```markdown
             // `$$
             // ```
@@ -798,7 +798,7 @@ fn web_link<'a>(
                 .with_caret_affinity(Affinity::Upstream),
         ),
         (
-            Command::InsertText("`".into()),
+            Command::Input(InputCommand::InsertText("`".into())),
             // ```markdown
             // ``$$
             // ```
@@ -807,7 +807,7 @@ fn web_link<'a>(
                 .with_caret_affinity(Affinity::Upstream),
         ),
         (
-            Command::InsertText("`".into()),
+            Command::Input(InputCommand::InsertText("`".into())),
             // ````markdown
             // ```
             // $$
@@ -836,7 +836,7 @@ fn web_link<'a>(
     "prefix ```".chars().scan(String::new(), |prefix, key| {
         prefix.push(key);
         Some((
-            Command::InsertText(key.into()),
+            Command::Input(InputCommand::InsertText(key.into())),
             Scenario::new([paragraph([text(prefix.as_str())])])
                 .at(&[0], prefix.chars().count())
                 .with_caret_affinity(Affinity::Upstream),
@@ -850,7 +850,7 @@ fn web_link<'a>(
     Scenario::new([paragraph([])]),
     [
         (
-            Command::InsertText("~".into()),
+            Command::Input(InputCommand::InsertText("~".into())),
             // ```markdown
             // ~$$
             // ```
@@ -859,7 +859,7 @@ fn web_link<'a>(
                 .with_caret_affinity(Affinity::Upstream),
         ),
         (
-            Command::InsertText("~".into()),
+            Command::Input(InputCommand::InsertText("~".into())),
             // ```markdown
             // ~~$$
             // ```
@@ -868,7 +868,7 @@ fn web_link<'a>(
                 .with_caret_affinity(Affinity::Upstream),
         ),
         (
-            Command::InsertText("~".into()),
+            Command::Input(InputCommand::InsertText("~".into())),
             // Literal text in the paragraph.
             // ```markdown
             // ~~~$$
@@ -886,7 +886,7 @@ fn web_link<'a>(
     Scenario::new([paragraph([])]),
     [
         (
-            Command::InsertText("*".into()),
+            Command::Input(InputCommand::InsertText("*".into())),
             // ```markdown
             // *$$
             // ```
@@ -895,7 +895,7 @@ fn web_link<'a>(
                 .with_caret_affinity(Affinity::Upstream),
         ),
         (
-            Command::InsertText("*".into()),
+            Command::Input(InputCommand::InsertText("*".into())),
             // ```markdown
             // **$$
             // ```
@@ -904,7 +904,7 @@ fn web_link<'a>(
                 .with_caret_affinity(Affinity::Upstream),
         ),
         (
-            Command::InsertText("*".into()),
+            Command::Input(InputCommand::InsertText("*".into())),
             // Literal text in the paragraph.
             // ```markdown
             // ***$$
@@ -925,7 +925,7 @@ fn web_link<'a>(
         .at(&[0], 1)
         .with_caret_affinity(Affinity::Upstream),
     [(
-        Command::InsertText(" ".into()),
+        Command::Input(InputCommand::InsertText(" ".into())),
         // ```markdown
         // > $$
         // ```
@@ -940,7 +940,7 @@ fn web_link<'a>(
         .at(&[0], 1)
         .with_caret_affinity(Affinity::Upstream),
     [(
-        Command::InsertText(" ".into()),
+        Command::Input(InputCommand::InsertText(" ".into())),
         // ```markdown
         // > $$
         // ```
@@ -955,7 +955,7 @@ fn web_link<'a>(
         .at(&[0], 1)
         .with_caret_affinity(Affinity::Upstream),
     [(
-        Command::InsertText("-".into()),
+        Command::Input(InputCommand::InsertText("-".into())),
         // ```markdown
         // ---
         //
@@ -972,7 +972,7 @@ fn web_link<'a>(
         .at(&[0], 2)
         .with_caret_affinity(Affinity::Upstream),
     [(
-        Command::InsertText("-".into()),
+        Command::Input(InputCommand::InsertText("-".into())),
         // ```markdown
         // ---
         //
@@ -989,7 +989,7 @@ fn web_link<'a>(
         .at(&[0], 1)
         .with_caret_affinity(Affinity::Upstream),
     [(
-        Command::Enter,
+        Command::Input(InputCommand::Enter),
         // The first paragraph remains literal.
         // ```markdown
         // #
@@ -1008,7 +1008,7 @@ fn web_link<'a>(
         .at(&[0], 3)
         .with_caret_affinity(Affinity::Upstream),
     [(
-        Command::Enter,
+        Command::Input(InputCommand::Enter),
         // The first paragraph remains literal.
         // ```markdown
         // ~~~
@@ -1027,7 +1027,7 @@ fn web_link<'a>(
         .at(&[0], 3)
         .with_caret_affinity(Affinity::Upstream),
     [(
-        Command::Enter,
+        Command::Input(InputCommand::Enter),
         // The first paragraph remains literal.
         // ```markdown
         // ***
@@ -1045,7 +1045,7 @@ fn web_link<'a>(
     // ```
     Scenario::new([paragraph([text("above")]), paragraph([text("===")])]).at(&[1], 3),
     [(
-        Command::Enter,
+        Command::Input(InputCommand::Enter),
         // ```markdown
         // above
         //
@@ -1070,7 +1070,7 @@ fn web_link<'a>(
         .with_caret_affinity(Affinity::Upstream),
     [
         (
-            Command::InsertText("-".into()),
+            Command::Input(InputCommand::InsertText("-".into())),
             // ```markdown
             // ---
             //
@@ -1079,7 +1079,7 @@ fn web_link<'a>(
             Scenario::new([block(BlockKind::ThematicBreak, []), paragraph([])]).at(&[1], 0),
         ),
         (
-            Command::InsertText("-".into()),
+            Command::Input(InputCommand::InsertText("-".into())),
             // ```markdown
             // ---
             //
@@ -1099,7 +1099,7 @@ fn web_link<'a>(
     // ```
     Scenario::new([paragraph([text("above")]), paragraph([text("—")])]).at(&[1], 1),
     [(
-        Command::InsertText("-".into()),
+        Command::Input(InputCommand::InsertText("-".into())),
         // ```markdown
         // above
         //
@@ -1121,7 +1121,7 @@ fn web_link<'a>(
     // ```
     Scenario::new([paragraph([])]),
     [(
-        Command::InsertText("# ".into()),
+        Command::Input(InputCommand::InsertText("# ".into())),
         // ```markdown
         // # $$
         // ```
@@ -1143,7 +1143,7 @@ fn web_link<'a>(
         .with_caret_affinity(Affinity::Upstream),
     [
         (
-            Command::InsertText(" ".into()),
+            Command::Input(InputCommand::InsertText(" ".into())),
             // ```markdown
             // # $$
             // ```
@@ -1156,7 +1156,7 @@ fn web_link<'a>(
             .at(&[0], 0),
         ),
         (
-            Command::Undo,
+            Command::History(HistoryCommand::Undo),
             // Undo restores the literal marker and space.
             // ```markdown
             // # $$
@@ -1166,7 +1166,7 @@ fn web_link<'a>(
                 .with_caret_affinity(Affinity::Upstream),
         ),
         (
-            Command::Undo,
+            Command::History(HistoryCommand::Undo),
             // ```markdown
             // #$$
             // ```
@@ -1175,7 +1175,7 @@ fn web_link<'a>(
                 .with_caret_affinity(Affinity::Upstream),
         ),
         (
-            Command::Redo,
+            Command::History(HistoryCommand::Redo),
             // ```markdown
             // # $$
             // ```
@@ -1184,7 +1184,7 @@ fn web_link<'a>(
                 .with_caret_affinity(Affinity::Upstream),
         ),
         (
-            Command::Redo,
+            Command::History(HistoryCommand::Redo),
             // ```markdown
             // # $$
             // ```
@@ -1204,7 +1204,7 @@ fn web_link<'a>(
     // ```
     Scenario::new([paragraph([text("#body")])]).at(&[0], 1),
     [(
-        Command::InsertText(" ".into()),
+        Command::Input(InputCommand::InsertText(" ".into())),
         // ```markdown
         // # $$body
         // ```
@@ -1223,7 +1223,7 @@ fn web_link<'a>(
     // ```
     Scenario::new([paragraph([text("-body")])]).at(&[0], 1),
     [(
-        Command::InsertText(" ".into()),
+        Command::Input(InputCommand::InsertText(" ".into())),
         // ```markdown
         // - $$body
         // ```
@@ -1243,7 +1243,7 @@ fn web_link<'a>(
     // ```
     Scenario::new([paragraph([text("#removebody")])]).select(&[0], 1..7),
     [(
-        Command::InsertText(" ".into()),
+        Command::Input(InputCommand::InsertText(" ".into())),
         // ```markdown
         // # $$body
         // ```
@@ -1268,7 +1268,7 @@ fn web_link<'a>(
     ])])
     .at(&[0], 8),
     [(
-        Command::InsertText(" ".into()),
+        Command::Input(InputCommand::InsertText(" ".into())),
         // The hash and space stay in the original paragraph.
         // ```markdown
         // prefix\
@@ -1301,7 +1301,7 @@ fn web_link<'a>(
     ])
     .at(&[1], 2),
     [(
-        Command::InsertText(" ".into()),
+        Command::Input(InputCommand::InsertText(" ".into())),
         // The second block stays a literal paragraph.
         // ```markdown
         // 1. first
@@ -1340,7 +1340,7 @@ fn web_link<'a>(
     ])
     .at(&[1], 2),
     [(
-        Command::InsertText(" ".into()),
+        Command::Input(InputCommand::InsertText(" ".into())),
         // ```markdown
         // 1. first
         // 2. $$
@@ -1376,7 +1376,7 @@ fn web_link<'a>(
     ])
     .at(&[1], 1),
     [(
-        Command::InsertText(" ".into()),
+        Command::Input(InputCommand::InsertText(" ".into())),
         // ```markdown
         // - first
         // - $$
@@ -1413,7 +1413,7 @@ fn web_link<'a>(
     )])
     .at(&[0, 2, 0], 2),
     [(
-        Command::InsertText("`".into()),
+        Command::Input(InputCommand::InsertText("`".into())),
         // ````markdown
         // 1. first
         // 2. second
@@ -1461,7 +1461,7 @@ fn web_link<'a>(
             .map(move |(index, (start, character))| {
                 let prefix = &"**bold*"[..start + character.len_utf8()];
                 (
-                    Command::InsertText(character.to_string()),
+                    Command::Input(InputCommand::InsertText(character.to_string())),
                     Scenario::new([paragraph([text(prefix)])]).at(&[0], index + 1)
                         .with_caret_affinity(Affinity::Upstream),
                 )
@@ -1475,14 +1475,14 @@ fn web_link<'a>(
             .map(move |(index, (start, character))| {
                 let prefix = &"tail"[..start + character.len_utf8()];
                 (
-                    Command::InsertText(character.to_string()),
+                    Command::Input(InputCommand::InsertText(character.to_string())),
                     Scenario::new([paragraph([strong([text("bold")]), text(prefix)])]).at(&[0], 4 + index + 1)
                         .with_caret_affinity(Affinity::Upstream),
                 )
             });
         typing
             .chain([(
-                Command::InsertText("*".into()),
+                Command::Input(InputCommand::InsertText("*".into())),
                 // ```markdown
                 // **bold**$$
                 // ```
@@ -1506,7 +1506,7 @@ fn web_link<'a>(
             .map(move |(index, (start, character))| {
                 let prefix = &"*italic"[..start + character.len_utf8()];
                 (
-                    Command::InsertText(character.to_string()),
+                    Command::Input(InputCommand::InsertText(character.to_string())),
                     Scenario::new([paragraph([text(prefix)])]).at(&[0], index + 1)
                         .with_caret_affinity(Affinity::Upstream),
                 )
@@ -1520,14 +1520,14 @@ fn web_link<'a>(
             .map(move |(index, (start, character))| {
                 let prefix = &"tail"[..start + character.len_utf8()];
                 (
-                    Command::InsertText(character.to_string()),
+                    Command::Input(InputCommand::InsertText(character.to_string())),
                     Scenario::new([paragraph([emphasis([text("italic")]), text(prefix)])]).at(&[0], 6 + index + 1)
                         .with_caret_affinity(Affinity::Upstream),
                 )
             });
         typing
             .chain([(
-                Command::InsertText("*".into()),
+                Command::Input(InputCommand::InsertText("*".into())),
                 // ```markdown
                 // *italic*$$
                 // ```
@@ -1551,7 +1551,7 @@ fn web_link<'a>(
             .map(move |(index, (start, character))| {
                 let prefix = &"`code"[..start + character.len_utf8()];
                 (
-                    Command::InsertText(character.to_string()),
+                    Command::Input(InputCommand::InsertText(character.to_string())),
                     Scenario::new([paragraph([text(prefix)])]).at(&[0], index + 1)
                         .with_caret_affinity(Affinity::Upstream),
                 )
@@ -1565,7 +1565,7 @@ fn web_link<'a>(
             .map(move |(index, (start, character))| {
                 let prefix = &"tail"[..start + character.len_utf8()];
                 (
-                    Command::InsertText(character.to_string()),
+                    Command::Input(InputCommand::InsertText(character.to_string())),
                     Scenario::new([paragraph([
                         inline(InlineKind::Code("code".into()), []),
                         text(prefix),
@@ -1574,7 +1574,7 @@ fn web_link<'a>(
             });
         typing
             .chain([(
-                Command::InsertText("`".into()),
+                Command::Input(InputCommand::InsertText("`".into())),
                 // ```markdown
                 // `code`$$
                 // ```
@@ -1598,21 +1598,21 @@ fn web_link<'a>(
             .map(move |(index, (start, character))| {
                 let prefix = &"pre (*x"[..start + character.len_utf8()];
                 (
-                    Command::InsertText(character.to_string()),
+                    Command::Input(InputCommand::InsertText(character.to_string())),
                     Scenario::new([paragraph([text(prefix)])]).at(&[0], index + 1)
                         .with_caret_affinity(Affinity::Upstream),
                 )
             });
         typing.chain([
             (
-                Command::InsertText("*".into()),
+                Command::Input(InputCommand::InsertText("*".into())),
                 // ```markdown
                 // pre (*x*$$
                 // ```
                 Scenario::new([paragraph([text("pre ("), emphasis([text("x")])])]).at(&[0], 6),
             ),
             (
-                Command::InsertText(")".into()),
+                Command::Input(InputCommand::InsertText(")".into())),
                 // ```markdown
                 // pre (*x*)$$
                 // ```
@@ -1637,7 +1637,7 @@ fn web_link<'a>(
             .map(move |(index, (start, character))| {
                 let prefix = &"pre `x"[..start + character.len_utf8()];
                 (
-                    Command::InsertText(character.to_string()),
+                    Command::Input(InputCommand::InsertText(character.to_string())),
                     Scenario::new([paragraph([text(prefix)])]).at(&[0], index + 1)
                         .with_caret_affinity(Affinity::Upstream),
                 )
@@ -1651,7 +1651,7 @@ fn web_link<'a>(
             .map(move |(index, (start, character))| {
                 let prefix = &" again"[..start + character.len_utf8()];
                 (
-                    Command::InsertText(character.to_string()),
+                    Command::Input(InputCommand::InsertText(character.to_string())),
                     Scenario::new([paragraph([
                         text("pre "),
                         inline(InlineKind::Code("x".into()), []),
@@ -1661,7 +1661,7 @@ fn web_link<'a>(
             });
         typing
             .chain([(
-                Command::InsertText("`".into()),
+                Command::Input(InputCommand::InsertText("`".into())),
                 // ```markdown
                 // pre `x`$$
                 // ```
@@ -1677,7 +1677,7 @@ fn web_link<'a>(
     Scenario::new([paragraph([])]),
     [
         (
-            Command::InsertText("**paste**".into()),
+            Command::Input(InputCommand::InsertText("**paste**".into())),
             // ```markdown
             // **paste**$$
             // ```
@@ -1692,7 +1692,7 @@ fn web_link<'a>(
     Scenario::new([paragraph([])]),
     [
         (
-            Command::InsertText("_italic_ __bold__".into()),
+            Command::Input(InputCommand::InsertText("_italic_ __bold__".into())),
             // ```markdown
             // _italic_ __bold__$$
             // ```
@@ -1714,7 +1714,7 @@ fn web_link<'a>(
     .with_caret_affinity(Affinity::Upstream),
     [
         (
-            Command::InsertText("*".into()),
+            Command::Input(InputCommand::InsertText("*".into())),
             // ```markdown
             // # **head**$$
             // ```
@@ -1722,7 +1722,7 @@ fn web_link<'a>(
             .at(&[0], 4),
         ),
         (
-            Command::InsertText("tail".into()),
+            Command::Input(InputCommand::InsertText("tail".into())),
             // ```markdown
             // # **head**tail$$
             // ```
@@ -1741,7 +1741,7 @@ fn web_link<'a>(
     .with_caret_affinity(Affinity::Upstream),
     [
         (
-            Command::InsertText("*".into()),
+            Command::Input(InputCommand::InsertText("*".into())),
             // ```markdown
             // > *quote*$$
             // ```
@@ -1749,7 +1749,7 @@ fn web_link<'a>(
             .at(&[0, 0], 5),
         ),
         (
-            Command::InsertText("tail".into()),
+            Command::Input(InputCommand::InsertText("tail".into())),
             // ```markdown
             // > *quote*tail$$
             // ```
@@ -1774,7 +1774,7 @@ fn web_link<'a>(
     .with_caret_affinity(Affinity::Upstream),
     [
         (
-            Command::InsertText("`".into()),
+            Command::Input(InputCommand::InsertText("`".into())),
             // ```markdown
             // - `list`$$
             // ```
@@ -1788,7 +1788,7 @@ fn web_link<'a>(
             .at(&[0, 0, 0], 4),
         ),
         (
-            Command::InsertText("tail".into()),
+            Command::Input(InputCommand::InsertText("tail".into())),
             // ```markdown
             // - `list`tail$$
             // ```
@@ -1819,7 +1819,7 @@ fn web_link<'a>(
     .with_caret_affinity(Affinity::Upstream),
     [
         (
-            Command::InsertText("_".into()),
+            Command::Input(InputCommand::InsertText("_".into())),
             // ```markdown
             // - *one*$$
             // ```
@@ -1833,7 +1833,7 @@ fn web_link<'a>(
             .at(&[0, 0, 0], 3),
         ),
         (
-            Command::InsertText("tail".into()),
+            Command::Input(InputCommand::InsertText("tail".into())),
             // ```markdown
             // - *one*tail$$
             // ```
@@ -1864,7 +1864,7 @@ fn web_link<'a>(
     .with_caret_affinity(Affinity::Upstream),
     [
         (
-            Command::InsertText("_".into()),
+            Command::Input(InputCommand::InsertText("_".into())),
             // ```markdown
             // - **two**$$
             // ```
@@ -1878,7 +1878,7 @@ fn web_link<'a>(
             .at(&[0, 0, 0], 3),
         ),
         (
-            Command::InsertText("tail".into()),
+            Command::Input(InputCommand::InsertText("tail".into())),
             // ```markdown
             // - **two**tail$$
             // ```
@@ -1908,7 +1908,7 @@ fn web_link<'a>(
         .map(move |(index, (start, character))| {
             let prefix = &"pre**bold**tail"[..start + character.len_utf8()];
             (
-                Command::InsertText(character.to_string()),
+                Command::Input(InputCommand::InsertText(character.to_string())),
                 Scenario::new([paragraph([text(prefix)])]).at(&[0], index + 1)
                     .with_caret_affinity(Affinity::Upstream),
             )
@@ -1928,7 +1928,7 @@ fn web_link<'a>(
         .map(move |(index, (start, character))| {
             let prefix = &"x*y*z"[..start + character.len_utf8()];
             (
-                Command::InsertText(character.to_string()),
+                Command::Input(InputCommand::InsertText(character.to_string())),
                 Scenario::new([paragraph([text(prefix)])]).at(&[0], index + 1)
                     .with_caret_affinity(Affinity::Upstream),
             )
@@ -1948,7 +1948,7 @@ fn web_link<'a>(
         .map(move |(index, (start, character))| {
             let prefix = &"pre * x*"[..start + character.len_utf8()];
             (
-                Command::InsertText(character.to_string()),
+                Command::Input(InputCommand::InsertText(character.to_string())),
                 Scenario::new([paragraph([text(prefix)])]).at(&[0], index + 1)
                     .with_caret_affinity(Affinity::Upstream),
             )
@@ -1968,7 +1968,7 @@ fn web_link<'a>(
         .map(move |(index, (start, character))| {
             let prefix = &"pre *x *"[..start + character.len_utf8()];
             (
-                Command::InsertText(character.to_string()),
+                Command::Input(InputCommand::InsertText(character.to_string())),
                 Scenario::new([paragraph([text(prefix)])]).at(&[0], index + 1)
                     .with_caret_affinity(Affinity::Upstream),
             )
@@ -1988,7 +1988,7 @@ fn web_link<'a>(
         .map(move |(index, (start, character))| {
             let prefix = &"\\*word*"[..start + character.len_utf8()];
             (
-                Command::InsertText(character.to_string()),
+                Command::Input(InputCommand::InsertText(character.to_string())),
                 Scenario::new([paragraph([text(prefix)])]).at(&[0], index + 1)
                     .with_caret_affinity(Affinity::Upstream),
             )
@@ -2008,7 +2008,7 @@ fn web_link<'a>(
         .map(move |(index, (start, character))| {
             let prefix = &"pre ****"[..start + character.len_utf8()];
             (
-                Command::InsertText(character.to_string()),
+                Command::Input(InputCommand::InsertText(character.to_string())),
                 Scenario::new([paragraph([text(prefix)])]).at(&[0], index + 1)
                     .with_caret_affinity(Affinity::Upstream),
             )
@@ -2028,7 +2028,7 @@ fn web_link<'a>(
         .map(move |(index, (start, character))| {
             let prefix = &"``code``tail"[..start + character.len_utf8()];
             (
-                Command::InsertText(character.to_string()),
+                Command::Input(InputCommand::InsertText(character.to_string())),
                 Scenario::new([paragraph([text(prefix)])]).at(&[0], index + 1)
                     .with_caret_affinity(Affinity::Upstream),
             )
@@ -2048,7 +2048,7 @@ fn web_link<'a>(
         .map(move |(index, (start, character))| {
             let prefix = &"pre ` x `"[..start + character.len_utf8()];
             (
-                Command::InsertText(character.to_string()),
+                Command::Input(InputCommand::InsertText(character.to_string())),
                 Scenario::new([paragraph([text(prefix)])]).at(&[0], index + 1)
                     .with_caret_affinity(Affinity::Upstream),
             )
@@ -2068,7 +2068,7 @@ fn web_link<'a>(
         .map(move |(index, (start, character))| {
             let prefix = &"~~strike~~tail"[..start + character.len_utf8()];
             (
-                Command::InsertText(character.to_string()),
+                Command::Input(InputCommand::InsertText(character.to_string())),
                 Scenario::new([paragraph([text(prefix)])]).at(&[0], index + 1)
                     .with_caret_affinity(Affinity::Upstream),
             )
@@ -2088,7 +2088,7 @@ fn web_link<'a>(
         .map(move |(index, (start, character))| {
             let prefix = &"[label](https://example.com)"[..start + character.len_utf8()];
             (
-                Command::InsertText(character.to_string()),
+                Command::Input(InputCommand::InsertText(character.to_string())),
                 Scenario::new([paragraph([text(prefix)])]).at(&[0], index + 1)
                     .with_caret_affinity(Affinity::Upstream),
             )
@@ -2109,7 +2109,7 @@ fn web_link<'a>(
             .map(move |(index, (start, character))| {
                 let prefix = &"***both*"[..start + character.len_utf8()];
                 (
-                    Command::InsertText(character.to_string()),
+                    Command::Input(InputCommand::InsertText(character.to_string())),
                     Scenario::new([paragraph([text(prefix)])]).at(&[0], index + 1)
                         .with_caret_affinity(Affinity::Upstream),
                 )
@@ -2123,7 +2123,7 @@ fn web_link<'a>(
             .map(move |(index, (start, character))| {
                 let prefix = &"tail"[..start + character.len_utf8()];
                 (
-                    Command::InsertText(character.to_string()),
+                    Command::Input(InputCommand::InsertText(character.to_string())),
                     Scenario::new([paragraph([emphasis([strong([text("both")])]), text(prefix)])]).at(&[0], 5 + index)
                         .with_caret_affinity(Affinity::Upstream),
                 )
@@ -2131,14 +2131,14 @@ fn web_link<'a>(
         typing
             .chain([
                 (
-                    Command::InsertText("*".into()),
+                    Command::Input(InputCommand::InsertText("*".into())),
                     // ```markdown
                     // **\*both**$$
                     // ```
                     Scenario::new([paragraph([strong([text("*both")])])]).at(&[0], 5),
                 ),
                 (
-                    Command::InsertText("*".into()),
+                    Command::Input(InputCommand::InsertText("*".into())),
                     // ```markdown
                     // ***both***$$
                     // ```
@@ -2155,7 +2155,7 @@ fn web_link<'a>(
     Scenario::new([paragraph([text("pre **bold*end")])]).at(&[0], 11),
     [
         (
-            Command::InsertText("*".into()),
+            Command::Input(InputCommand::InsertText("*".into())),
             // ```markdown
             // pre **bold**$$end
             // ```
@@ -2178,7 +2178,7 @@ fn web_link<'a>(
             .map(move |(index, (start, character))| {
                 let prefix = &"pre **x*"[..start + character.len_utf8()];
                 (
-                    Command::InsertText(character.to_string()),
+                    Command::Input(InputCommand::InsertText(character.to_string())),
                     Scenario::new([paragraph([text(prefix)])]).at(&[0], index + 1)
                         .with_caret_affinity(Affinity::Upstream),
                 )
@@ -2192,14 +2192,14 @@ fn web_link<'a>(
             .map(move |(index, (start, character))| {
                 let prefix = &" and *y"[..start + character.len_utf8()];
                 (
-                    Command::InsertText(character.to_string()),
+                    Command::Input(InputCommand::InsertText(character.to_string())),
                     Scenario::new([paragraph([text("pre "), strong([text("x")]), text(prefix)])]).at(&[0], 6 + index)
                         .with_caret_affinity(Affinity::Upstream),
                 )
             });
         opening
             .chain([(
-                Command::InsertText("*".into()),
+                Command::Input(InputCommand::InsertText("*".into())),
                 // ```markdown
                 // pre **x**$$
                 // ```
@@ -2207,7 +2207,7 @@ fn web_link<'a>(
             )])
             .chain(next_mark)
             .chain([(
-                Command::InsertText("*".into()),
+                Command::Input(InputCommand::InsertText("*".into())),
                 // ```markdown
                 // pre **x** and *y*$$
                 // ```
@@ -2232,14 +2232,14 @@ fn web_link<'a>(
             .map(move |(index, (start, character))| {
                 let prefix = &"tail"[..start + character.len_utf8()];
                 (
-                    Command::InsertText(character.to_string()),
+                    Command::Input(InputCommand::InsertText(character.to_string())),
                     Scenario::new([paragraph([strong([text("€😀")]), text(prefix)])]).at(&[0], 3 + index)
                         .with_caret_affinity(Affinity::Upstream),
                 )
             });
         [
             (
-                Command::InsertText("*".into()),
+                Command::Input(InputCommand::InsertText("*".into())),
                 // ```markdown
                 // \*$$
                 // ```
@@ -2247,7 +2247,7 @@ fn web_link<'a>(
                     .with_caret_affinity(Affinity::Upstream),
             ),
             (
-                Command::InsertText("*".into()),
+                Command::Input(InputCommand::InsertText("*".into())),
                 // ```markdown
                 // \*\*$$
                 // ```
@@ -2255,7 +2255,7 @@ fn web_link<'a>(
                     .with_caret_affinity(Affinity::Upstream),
             ),
             (
-                Command::InsertText("€😀".into()),
+                Command::Input(InputCommand::InsertText("€😀".into())),
                 // ```markdown
                 // \*\*€😀$$
                 // ```
@@ -2263,7 +2263,7 @@ fn web_link<'a>(
                     .with_caret_affinity(Affinity::Upstream),
             ),
             (
-                Command::InsertText("*".into()),
+                Command::Input(InputCommand::InsertText("*".into())),
                 // ```markdown
                 // \*\*€😀\*$$
                 // ```
@@ -2271,7 +2271,7 @@ fn web_link<'a>(
                     .with_caret_affinity(Affinity::Upstream),
             ),
             (
-                Command::InsertText("*".into()),
+                Command::Input(InputCommand::InsertText("*".into())),
                 // ```markdown
                 // **€😀**$$
                 // ```
@@ -2297,7 +2297,7 @@ fn web_link<'a>(
             .map(move |(index, (start, character))| {
                 let prefix = &"**between two"[..start + character.len_utf8()];
                 (
-                    Command::InsertText(character.to_string()),
+                    Command::Input(InputCommand::InsertText(character.to_string())),
                     Scenario::new([paragraph([text(prefix)])]).at(&[0], index + 1)
                         .with_caret_affinity(Affinity::Upstream),
                 )
@@ -2312,7 +2312,7 @@ fn web_link<'a>(
             .map(move |(index, (start, character))| {
                 let prefix = &"lines*"[..start + character.len_utf8()];
                 (
-                    Command::InsertText(character.to_string()),
+                    Command::Input(InputCommand::InsertText(character.to_string())),
                     Scenario::new([paragraph([
                         text("**between two"),
                         inline(InlineKind::HardBreak, []),
@@ -2322,7 +2322,7 @@ fn web_link<'a>(
             });
         before_break
             .chain([(
-                Command::InsertHardBreak,
+                Command::Input(InputCommand::InsertHardBreak),
                 // ```markdown
                 // \*\*between two\
                 // $$
@@ -2331,7 +2331,7 @@ fn web_link<'a>(
             )])
             .chain(after_break)
             .chain([(
-                Command::InsertText("*".into()),
+                Command::Input(InputCommand::InsertText("*".into())),
                 // ```markdown
                 // **between two\
                 // lines**$$
@@ -2359,21 +2359,21 @@ fn web_link<'a>(
             .map(move |(index, (start, character))| {
                 let prefix = &"**undo*"[..start + character.len_utf8()];
                 (
-                    Command::InsertText(character.to_string()),
+                    Command::Input(InputCommand::InsertText(character.to_string())),
                     Scenario::new([paragraph([text(prefix)])]).at(&[0], index + 1)
                         .with_caret_affinity(Affinity::Upstream),
                 )
             });
         typing.chain([
             (
-                Command::InsertText("*".into()),
+                Command::Input(InputCommand::InsertText("*".into())),
                 // ```markdown
                 // **undo**$$
                 // ```
                 Scenario::new([paragraph([strong([text("undo")])])]).at(&[0], 4),
             ),
             (
-                Command::Undo,
+                Command::History(HistoryCommand::Undo),
                 // ```markdown
                 // \*\*undo\*\*$$
                 // ```
@@ -2381,7 +2381,7 @@ fn web_link<'a>(
                     .with_caret_affinity(Affinity::Upstream),
             ),
             (
-                Command::Redo,
+                Command::History(HistoryCommand::Redo),
                 // ```markdown
                 // **undo**$$
                 // ```
@@ -2398,14 +2398,14 @@ fn web_link<'a>(
         .with_caret_affinity(Affinity::Upstream),
     [
         (
-            Command::InsertText("*".into()),
+            Command::Input(InputCommand::InsertText("*".into())),
             // ```markdown
             // **erase**$$
             // ```
             Scenario::new([paragraph([strong([text("erase")])])]).at(&[0], 5),
         ),
         (
-            Command::Backspace,
+            Command::Input(InputCommand::Backspace),
             // ```markdown
             // **eras$$**
             // ```
@@ -2413,7 +2413,7 @@ fn web_link<'a>(
                 .with_caret_affinity(Affinity::Upstream),
         ),
         (
-            Command::InsertText("z".into()),
+            Command::Input(InputCommand::InsertText("z".into())),
             // ```markdown
             // **erasz$$**
             // ```
@@ -2435,7 +2435,7 @@ fn web_link<'a>(
     )])
     .at(&[0, 0, 0], 2),
     [(
-        Command::InsertHardBreak,
+        Command::Input(InputCommand::InsertHardBreak),
         // ```markdown
         // - ab\
         //   $$CD
@@ -2463,7 +2463,7 @@ fn web_link<'a>(
     // ```
     Scenario::new([block(BlockKind::BlockQuote, [paragraph([text("abCD")])])]).at(&[0, 0], 2),
     [(
-        Command::InsertHardBreak,
+        Command::Input(InputCommand::InsertHardBreak),
         // ```markdown
         // > ab\
         // > $$CD
@@ -2496,7 +2496,7 @@ fn web_link<'a>(
     )])
     .at(&[0, 1, 0], 2),
     [(
-        Command::IndentListItem,
+        Command::Input(InputCommand::IndentListItem),
         // ```markdown
         // - parent
         //   - ch$$ild
@@ -2555,7 +2555,7 @@ fn web_link<'a>(
     )])
     .at(&[0, 1, 0], 2),
     [(
-        Command::IndentListItem,
+        Command::Input(InputCommand::IndentListItem),
         // ```markdown
         // - before
         //   - ta$$rget
@@ -2609,7 +2609,7 @@ fn web_link<'a>(
     )])
     .at(&[0, 1, 0], 2),
     [(
-        Command::IndentListItem,
+        Command::Input(InputCommand::IndentListItem),
         // ```markdown
         // - before
         //   - ta$$rget
@@ -2670,7 +2670,7 @@ fn web_link<'a>(
     )])
     .at(&[0, 0, 1, 0, 0], 2),
     [(
-        Command::IndentListItem,
+        Command::Input(InputCommand::IndentListItem),
         // ```markdown
         // - before
         //   - ta$$rget
@@ -2731,7 +2731,7 @@ fn web_link<'a>(
     )])
     .at(&[0, 0, 1, 0, 0], 2),
     [(
-        Command::OutdentListItem,
+        Command::Input(InputCommand::OutdentListItem),
         // ```markdown
         // - before
         // - ta$$rget
@@ -2788,7 +2788,7 @@ fn web_link<'a>(
     )])
     .at(&[0, 0, 1, 0, 0], 2),
     [(
-        Command::OutdentListItem,
+        Command::Input(InputCommand::OutdentListItem),
         // ```markdown
         // 1. parent
         // 2. ch$$ild
@@ -2818,7 +2818,7 @@ fn web_link<'a>(
     )])
     .at(&[0], 7),
     [(
-        Command::Enter,
+        Command::Input(InputCommand::Enter),
         // ```markdown
         // # Heading
         //
@@ -2848,7 +2848,7 @@ fn web_link<'a>(
     )])
     .at(&[0], 2),
     [(
-        Command::Enter,
+        Command::Input(InputCommand::Enter),
         // ```markdown
         // # ab
         //
@@ -2878,7 +2878,7 @@ fn web_link<'a>(
     )])
     .at(&[0], 0),
     [(
-        Command::Enter,
+        Command::Input(InputCommand::Enter),
         // The first block is an empty paragraph.
         // ```markdown
         //
@@ -2908,7 +2908,7 @@ fn web_link<'a>(
     ])
     .at(&[0], 0),
     [(
-        Command::Enter,
+        Command::Input(InputCommand::Enter),
         Scenario::new([paragraph([]), paragraph([text("after")])]).at(&[0], 0),
     )],
 )]
@@ -2921,7 +2921,7 @@ fn web_link<'a>(
     )])
     .at(&[0], 0),
     [(
-        Command::Backspace,
+        Command::Input(InputCommand::Backspace),
         Scenario::new([paragraph([])]).at(&[0], 0),
     )],
 )]
@@ -2942,7 +2942,7 @@ fn web_link<'a>(
     ])
     .at(&[1], 0),
     [(
-        Command::Backspace,
+        Command::Input(InputCommand::Backspace),
         // ```markdown
         // before$$abcd
         // ```
@@ -2955,7 +2955,7 @@ fn web_link<'a>(
     // ```
     Scenario::new([block(BlockKind::BlockQuote, [paragraph([text("abcd")])])]).at(&[0, 0], 4),
     [(
-        Command::Enter,
+        Command::Input(InputCommand::Enter),
         // ```markdown
         // > abcd
         //
@@ -2974,7 +2974,7 @@ fn web_link<'a>(
     // ```
     Scenario::new([block(BlockKind::BlockQuote, [paragraph([text("abcd")])])]).at(&[0, 0], 2),
     [(
-        Command::Enter,
+        Command::Input(InputCommand::Enter),
         // ```markdown
         // > ab
         //
@@ -2999,7 +2999,7 @@ fn web_link<'a>(
     ])
     .at(&[1, 0], 0),
     [(
-        Command::Backspace,
+        Command::Input(InputCommand::Backspace),
         // ```markdown
         // before$$abcd
         // ```
@@ -3019,7 +3019,7 @@ fn web_link<'a>(
     )])
     .at(&[0, 0, 0], 5),
     [(
-        Command::Enter,
+        Command::Input(InputCommand::Enter),
         // ```markdown
         // - alpha
         // - $$
@@ -3050,7 +3050,7 @@ fn web_link<'a>(
     )])
     .at(&[0, 0, 0], 2),
     [(
-        Command::Enter,
+        Command::Input(InputCommand::Enter),
         // ```markdown
         // - ab
         // - $$CD
@@ -3084,7 +3084,7 @@ fn web_link<'a>(
         ],
     )]),
     [(
-        Command::Enter,
+        Command::Input(InputCommand::Enter),
         // ```markdown
         // - alpha
         //
@@ -3116,7 +3116,7 @@ fn web_link<'a>(
     )])
     .at(&[0, 0, 0], 0),
     [(
-        Command::Enter,
+        Command::Input(InputCommand::Enter),
         // ```markdown
         // -
         // - $$abcd
@@ -3152,7 +3152,7 @@ fn web_link<'a>(
     ])
     .at(&[1, 0, 0], 0),
     [(
-        Command::Backspace,
+        Command::Input(InputCommand::Backspace),
         // ```markdown
         // before
         //
@@ -3178,7 +3178,7 @@ fn web_link<'a>(
     )])
     .at(&[0, 1, 0], 0),
     [(
-        Command::Backspace,
+        Command::Input(InputCommand::Backspace),
         // ```markdown
         // - before
         //
@@ -3212,7 +3212,7 @@ fn web_link<'a>(
     )])
     .at(&[0], 2),
     [(
-        Command::Enter,
+        Command::Input(InputCommand::Enter),
         // ````markdown
         // ```
         // ab
@@ -3255,7 +3255,7 @@ fn web_link<'a>(
     )])
     .at(&[0, 0, 1, 0, 0], 5),
     [(
-        Command::Enter,
+        Command::Input(InputCommand::Enter),
         // ```markdown
         // 1. parent
         //    1. child
@@ -3316,7 +3316,7 @@ fn web_link<'a>(
     )])
     .at(&[0, 0, 1, 1, 0], 0),
     [(
-        Command::Enter,
+        Command::Input(InputCommand::Enter),
         // ```markdown
         // 1. parent
         //    1. child
@@ -3379,7 +3379,7 @@ fn web_link<'a>(
     )])
     .at(&[0, 0, 1, 1, 0], 0),
     [(
-        Command::Backspace,
+        Command::Input(InputCommand::Backspace),
         // ```markdown
         // 1. parent
         //    1. child
@@ -3435,7 +3435,7 @@ fn web_link<'a>(
     )])
     .at(&[0, 1, 0], 5),
     [(
-        Command::Enter,
+        Command::Input(InputCommand::Enter),
         // ```markdown
         // 1. first
         // 2. third
@@ -3474,7 +3474,7 @@ fn web_link<'a>(
     )])
     .at(&[0, 2, 0], 0),
     [(
-        Command::Enter,
+        Command::Input(InputCommand::Enter),
         // ```markdown
         // 1. first
         // 2. third
@@ -3514,7 +3514,7 @@ fn web_link<'a>(
     ])
     .at(&[0], 6),
     [(
-        Command::Delete,
+        Command::Input(InputCommand::Delete),
         // ```markdown
         // before$$abcd
         // ```
@@ -3533,7 +3533,7 @@ fn web_link<'a>(
     ])
     .at(&[0], 6),
     [(
-        Command::Delete,
+        Command::Input(InputCommand::Delete),
         // ```markdown
         // before$$abcd
         // ```
@@ -3562,7 +3562,7 @@ fn web_link<'a>(
     ])
     .at(&[0], 6),
     [(
-        Command::Delete,
+        Command::Input(InputCommand::Delete),
         // ```markdown
         // before$$abcd
         //
@@ -3593,7 +3593,7 @@ fn web_link<'a>(
     )])
     .select(&[0], 2..6),
     [(
-        Command::Enter,
+        Command::Input(InputCommand::Enter),
         // ```markdown
         // # ab
         //
@@ -3624,7 +3624,7 @@ fn web_link<'a>(
     )])
     .select(&[0, 0, 0], 2..6),
     [(
-        Command::Enter,
+        Command::Input(InputCommand::Enter),
         // ```markdown
         // - cd
         // - $$uv
@@ -3648,7 +3648,7 @@ fn web_link<'a>(
     // ```
     Scenario::new([block(BlockKind::BlockQuote, [paragraph([text("anchor")])])]).at(&[0, 0], 0),
     [(
-        Command::Enter,
+        Command::Input(InputCommand::Enter),
         // The first block is an empty paragraph.
         // ```markdown
         //
@@ -3667,7 +3667,7 @@ fn web_link<'a>(
     // ```
     Scenario::new([block(BlockKind::BlockQuote, [paragraph([])])]).at(&[0, 0], 0),
     [(
-        Command::Enter,
+        Command::Input(InputCommand::Enter),
         // ```markdown
         // $$
         // ```
@@ -3694,7 +3694,7 @@ fn web_link<'a>(
     ])
     .at(&[1], 0),
     [(
-        Command::Backspace,
+        Command::Input(InputCommand::Backspace),
         // ````markdown
         // before
         //
@@ -3730,7 +3730,7 @@ fn web_link<'a>(
     )])
     .at(&[0], 7),
     [(
-        Command::InsertText("*".into()),
+        Command::Input(InputCommand::InsertText("*".into())),
         // ````markdown
         // ```
         // **bold**$$
@@ -3760,7 +3760,7 @@ fn web_link<'a>(
     )])
     .at(&[0], 5),
     [(
-        Command::InsertHardBreak,
+        Command::Input(InputCommand::InsertHardBreak),
         // ```markdown
         // alpha\
         // $$beta
@@ -3792,7 +3792,7 @@ fn web_link<'a>(
     )])
     .at(&[0], 5),
     [(
-        Command::InsertHardBreak,
+        Command::Input(InputCommand::InsertHardBreak),
         // ```markdown
         // alpha\
         // $$beta
@@ -3814,14 +3814,14 @@ fn web_link<'a>(
 #[case::hard_break_exits_code_at_start(
     Scenario::new([rust_code("abc")]).at(&[0], 0),
     [(
-        Command::InsertHardBreak,
+        Command::Input(InputCommand::InsertHardBreak),
         Scenario::new([rust_code(""), paragraph([text("abc")])]).at(&[1], 0),
     )],
 )]
 #[case::hard_break_exits_code_at_end(
     Scenario::new([rust_code("abc")]).at(&[0], 3),
     [(
-        Command::InsertHardBreak,
+        Command::Input(InputCommand::InsertHardBreak),
         Scenario::new([rust_code("abc"), paragraph([])]).at(&[1], 0),
     )],
 )]
@@ -3829,11 +3829,11 @@ fn web_link<'a>(
     Scenario::new([rust_code("€😀b")]).at(&[0], 1),
     [
         (
-            Command::InsertHardBreak,
+            Command::Input(InputCommand::InsertHardBreak),
             Scenario::new([rust_code("€"), paragraph([text("😀b")])]).at(&[1], 0),
         ),
         (
-            Command::InsertText("X".into()),
+            Command::Input(InputCommand::InsertText("X".into())),
             Scenario::new([rust_code("€"), paragraph([text("X😀b")])])
                 .at(&[1], 1)
                 .with_caret_affinity(Affinity::Upstream),
@@ -3844,7 +3844,7 @@ fn web_link<'a>(
     Scenario::new([block(BlockKind::BlockQuote, [rust_code("abcde")])]).select(&[0, 0], 1..3),
     [
         (
-            Command::InsertHardBreak,
+            Command::Input(InputCommand::InsertHardBreak),
             Scenario::new([block(
                 BlockKind::BlockQuote,
                 [rust_code("a"), paragraph([text("de")])],
@@ -3852,12 +3852,12 @@ fn web_link<'a>(
             .at(&[0, 1], 0),
         ),
         (
-            Command::Undo,
+            Command::History(HistoryCommand::Undo),
             Scenario::new([block(BlockKind::BlockQuote, [rust_code("abcde")])])
                 .select(&[0, 0], 1..3),
         ),
         (
-            Command::Redo,
+            Command::History(HistoryCommand::Redo),
             Scenario::new([block(
                 BlockKind::BlockQuote,
                 [rust_code("a"), paragraph([text("de")])],
@@ -3869,7 +3869,7 @@ fn web_link<'a>(
 #[case::hard_break_exits_code_preserves_line_breaks_in_suffix(
     Scenario::new([rust_code("ab\ncd")]).at(&[0], 1),
     [(
-        Command::InsertHardBreak,
+        Command::Input(InputCommand::InsertHardBreak),
         Scenario::new([
             rust_code("a"),
             paragraph([text("b"), inline(InlineKind::HardBreak, []), text("cd")]),
@@ -3881,11 +3881,11 @@ fn web_link<'a>(
     Scenario::new([paragraph([text("labelme")])]).select(&[0], 0..7),
     [
         (
-            Command::InsertText(WEB_URL.into()),
+            Command::Input(InputCommand::InsertText(WEB_URL.into())),
             Scenario::new([paragraph([web_link([text("labelme")])])]).at(&[0], 7),
         ),
         (
-            Command::InsertText("!".into()),
+            Command::Input(InputCommand::InsertText("!".into())),
             Scenario::new([paragraph([web_link([text("labelme")]), text("!")])])
                 .at(&[0], 8)
                 .with_caret_affinity(Affinity::Upstream),
@@ -3900,7 +3900,7 @@ fn web_link<'a>(
     .select(&[0], 1..3),
     [
         (
-            Command::InsertText(WEB_URL.into()),
+            Command::Input(InputCommand::InsertText(WEB_URL.into())),
             Scenario::new([
                 paragraph([
                     text("A"),
@@ -3913,7 +3913,7 @@ fn web_link<'a>(
             .at(&[0], 3),
         ),
         (
-            Command::Undo,
+            Command::History(HistoryCommand::Undo),
             Scenario::new([
                 paragraph([text("A😀"), strong([text("BC")]), text("D")]),
                 paragraph([text("end")]),
@@ -3921,7 +3921,7 @@ fn web_link<'a>(
             .select(&[0], 1..3),
         ),
         (
-            Command::Redo,
+            Command::History(HistoryCommand::Redo),
             Scenario::new([
                 paragraph([
                     text("A"),
@@ -3938,7 +3938,7 @@ fn web_link<'a>(
 #[case::url_at_caret_is_text(
     Scenario::new([paragraph([])]).at(&[0], 0),
     [(
-        Command::InsertText(WEB_URL.into()),
+        Command::Input(InputCommand::InsertText(WEB_URL.into())),
         Scenario::new([paragraph([text(WEB_URL)])])
             .at(&[0], WEB_URL.len())
             .with_caret_affinity(Affinity::Upstream),
@@ -3947,7 +3947,7 @@ fn web_link<'a>(
 #[case::url_in_a_sentence_replaces_label_as_text(
     Scenario::new([paragraph([text("labelme")])]).select(&[0], 0..7),
     [(
-        Command::InsertText("https://example.com/ path".into()),
+        Command::Input(InputCommand::InsertText("https://example.com/ path".into())),
         Scenario::new([paragraph([text("https://example.com/ path")])])
             .at(&[0], 25)
             .with_caret_affinity(Affinity::Upstream),
@@ -3956,7 +3956,7 @@ fn web_link<'a>(
 #[case::url_replaces_selected_code_as_text(
     Scenario::new([rust_code("labelme")]).select(&[0], 0..7),
     [(
-        Command::InsertText(WEB_URL.into()),
+        Command::Input(InputCommand::InsertText(WEB_URL.into())),
         Scenario::new([rust_code(WEB_URL)])
             .at(&[0], WEB_URL.len())
             .with_caret_affinity(Affinity::Upstream),

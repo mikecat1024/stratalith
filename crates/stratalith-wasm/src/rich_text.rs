@@ -1,7 +1,8 @@
 use crate::{markdown::convert, tree};
 use std::{cell::RefCell, time::Duration};
 use stratalith_core::{
-    Affinity, BlockPosition, Command, Document, EditorEngine, NodeId, NodeKind, Selection, builder,
+    Affinity, BlockPosition, Command, Document, EditorEngine, HistoryCommand, InputCommand, NodeId,
+    NodeKind, Selection, builder,
 };
 
 thread_local! { static EDITOR: RefCell<EditorEngine> = RefCell::new(empty_editor()); }
@@ -108,19 +109,19 @@ pub extern "C" fn edit_rich_text(
     convert(|input| {
         EDITOR.with_borrow_mut(|editor| {
             let command = match op {
-                0 => Command::InsertText(
+                0 => Command::Input(InputCommand::InsertText(
                     std::str::from_utf8(input)
                         .map_err(|e| e.to_string())?
                         .into(),
-                ),
-                1 => Command::Backspace,
-                2 => Command::Delete,
-                3 => Command::Enter,
-                4 => Command::Undo,
-                5 => Command::Redo,
-                6 => Command::InsertHardBreak,
-                7 => Command::IndentListItem,
-                8 => Command::OutdentListItem,
+                )),
+                1 => Command::Input(InputCommand::Backspace),
+                2 => Command::Input(InputCommand::Delete),
+                3 => Command::Input(InputCommand::Enter),
+                4 => Command::History(HistoryCommand::Undo),
+                5 => Command::History(HistoryCommand::Redo),
+                6 => Command::Input(InputCommand::InsertHardBreak),
+                7 => Command::Input(InputCommand::IndentListItem),
+                8 => Command::Input(InputCommand::OutdentListItem),
                 9 | 10 => {
                     let target = selection(
                         editor.document(),
@@ -142,15 +143,15 @@ pub extern "C" fn edit_rich_text(
                         };
                         command
                     } else {
-                        Command::ReplaceRange {
+                        Command::Input(InputCommand::ReplaceRange {
                             target,
                             text: text.into(),
-                        }
+                        })
                     }
                 }
                 _ => return Err("Unknown rich-text command".into()),
             };
-            let selection = if matches!(command, Command::Undo | Command::Redo) {
+            let selection = if matches!(command, Command::History(_)) {
                 editor.selection()
             } else {
                 selection(editor.document(), [anchor, start, focus, end, affinity])?

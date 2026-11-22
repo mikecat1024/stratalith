@@ -82,7 +82,7 @@ impl Editor {
                 focus: self.position_at_byte(range.end),
             }
         };
-        self.edit(Command::ReplaceRange { target, text });
+        self.edit(Command::Input(InputCommand::ReplaceRange { target, text }));
     }
 
     pub(super) fn finish_composition(&mut self) {

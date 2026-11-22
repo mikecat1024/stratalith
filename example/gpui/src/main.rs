@@ -8,8 +8,8 @@ use std::ops::Range;
 use std::time::Instant;
 use stratalith_core::builder::{document, paragraph};
 use stratalith_core::{
-    Affinity, BlockKind, BlockPosition, Command, EditorEngine, ListKind, NodeId, NodeKind,
-    Selection,
+    Affinity, BlockKind, BlockPosition, Command, EditorEngine, HistoryCommand, InputCommand,
+    ListKind, NodeId, NodeKind, Selection,
 };
 use stratalith_markdown::{paste_command, serialize_fragment};
 use text::BlockText;
@@ -197,8 +197,8 @@ impl Editor {
         };
         let sel = self.engine.selection();
         match (key, shortcut) {
-            ("z", true) if !mods.shift => self.edit(Command::Undo),
-            ("z" | "y", true) => self.edit(Command::Redo),
+            ("z", true) if !mods.shift => self.edit(Command::History(HistoryCommand::Undo)),
+            ("z" | "y", true) => self.edit(Command::History(HistoryCommand::Redo)),
             ("a", true) => {
                 self.select(self.rows[0].position(0), false);
                 self.select(self.rows.last().unwrap().position(usize::MAX), true);
@@ -214,10 +214,10 @@ impl Editor {
                     Ok(text) => {
                         cx.write_to_clipboard(ClipboardItem::new_string(text));
                         if key == "x" {
-                            self.edit(Command::ReplaceRange {
+                            self.edit(Command::Input(InputCommand::ReplaceRange {
                                 target: sel,
                                 text: String::new(),
-                            });
+                            }));
                         }
                     }
                     Err(e) => self.message = Some(e),
@@ -244,26 +244,30 @@ impl Editor {
                 };
                 if focus.offset == sel.focus.offset {
                     self.edit(if backward {
-                        Command::Backspace
+                        Command::Input(InputCommand::Backspace)
                     } else {
-                        Command::Delete
+                        Command::Input(InputCommand::Delete)
                     });
                 } else {
-                    self.edit(Command::ReplaceRange {
+                    self.edit(Command::Input(InputCommand::ReplaceRange {
                         target: Selection {
                             anchor: sel.focus,
                             focus,
                         },
                         text: String::new(),
-                    });
+                    }));
                 }
             }
-            ("backspace", false) => self.edit(Command::Backspace),
-            ("delete", false) => self.edit(Command::Delete),
-            ("enter", false) if mods.shift => self.edit(Command::InsertHardBreak),
-            ("enter", false) => self.edit(Command::Enter),
-            ("tab", false) if mods.shift => self.edit(Command::OutdentListItem),
-            ("tab", false) => self.edit(Command::IndentListItem),
+            ("backspace", false) => self.edit(Command::Input(InputCommand::Backspace)),
+            ("delete", false) => self.edit(Command::Input(InputCommand::Delete)),
+            ("enter", false) if mods.shift => {
+                self.edit(Command::Input(InputCommand::InsertHardBreak))
+            }
+            ("enter", false) => self.edit(Command::Input(InputCommand::Enter)),
+            ("tab", false) if mods.shift => {
+                self.edit(Command::Input(InputCommand::OutdentListItem))
+            }
+            ("tab", false) => self.edit(Command::Input(InputCommand::IndentListItem)),
             _ => return,
         }
         window.prevent_default();

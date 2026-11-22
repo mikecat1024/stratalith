@@ -1,5 +1,7 @@
 use crate::{MarkdownError, parse};
-use stratalith_core::{BlockKind, Command, Document, InlineKind, NodeKind, Selection};
+use stratalith_core::{
+    BlockKind, Command, Document, InlineKind, InputCommand, NodeKind, Selection,
+};
 
 /// Prepares an edit for clipboard text at the target selection. Empty text returns
 /// `None` so pasting an empty clipboard preserves the selection. Code blocks
@@ -40,11 +42,14 @@ pub fn paste_command(
             && matches!(nodes.next(), Some(NodeKind::Inline(InlineKind::Text(value))) if value == text.trim() || value == text)
             && nodes.next().is_none();
         if !plain && !fragment.blocks().is_empty() {
-            return Ok(Some(Command::Paste { target, fragment }));
+            return Ok(Some(Command::Input(InputCommand::Paste {
+                target,
+                fragment,
+            })));
         }
     }
-    Ok(Some(Command::ReplaceRange {
+    Ok(Some(Command::Input(InputCommand::ReplaceRange {
         target,
         text: text.into(),
-    }))
+    })))
 }

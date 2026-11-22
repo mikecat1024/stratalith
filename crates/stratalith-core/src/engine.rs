@@ -1,49 +1,19 @@
-mod command;
 mod history;
-use command::{Direction, Replacement};
+mod input_command;
+pub use history::HistoryCommand;
+pub use input_command::InputCommand;
 
 use crate::{
-    Affinity, BeforeEditPosition, BlockPosition, Document, Edit, EditError, PositionError,
-    Selection, Transaction,
+    Affinity, BeforeEditPosition, BlockPosition, Document, EditError, PositionError, Selection,
+    Transaction,
 };
 use history::History;
 
 use std::time::Duration;
 
 pub enum Command {
-    /// Replaces the selection. A web URL links a nonempty inline selection
-    /// when the label can be wrapped in a link. An empty string leaves it intact.
-    InsertText(String),
-    /// Replaces a host-resolved range, recording the dispatch selection for Undo.
-    /// Empty content deletes the range. A collapsed empty replacement is a no-op.
-    ReplaceRange {
-        target: Selection,
-        text: String,
-    },
-    /// Inserts parsed blocks at the target range as one undoable edit.
-    Paste {
-        target: Selection,
-        fragment: Document,
-    },
-    /// Deletes the selection or the preceding unit of [`BlockPosition`].
-    /// At a block boundary, unwraps a list item or joins adjacent inline content.
-    /// If the document contains only an empty heading, replaces it with an empty paragraph.
-    Backspace,
-    /// Deletes the selection or the following unit of [`BlockPosition`].
-    /// At a block boundary, joins adjacent inline content in document order.
-    Delete,
-    /// Replaces the selection with a paragraph split or a newline in a code block.
-    /// Continues list items and moves heading or quoted suffixes into a paragraph.
-    Enter,
-    /// Insert a hard break. Within one code block, move the surviving suffix
-    /// to a sibling paragraph and place the caret at its start.
-    InsertHardBreak,
-    /// Nest the item containing the selection focus under its previous sibling.
-    IndentListItem,
-    /// Promote the focused item one list level. A top-level item stays in place.
-    OutdentListItem,
-    Undo,
-    Redo,
+    Input(InputCommand),
+    History(HistoryCommand),
 }
 
 /// Owns the document, selection, and local undo history for one editing session.
@@ -56,16 +26,16 @@ pub enum Command {
 ///
 /// ```
 /// use stratalith_core::builder::{document, paragraph};
-/// use stratalith_core::{Affinity, BlockPosition, Command, EditorEngine, Selection};
+/// use stratalith_core::{Affinity, BlockPosition, Command, EditorEngine, HistoryCommand, InputCommand, Selection};
 ///
 /// let doc = document([paragraph([])])?;
 /// let start = BlockPosition { block: doc.blocks()[0], offset: 0, affinity: Affinity::Downstream };
 /// let mut editor = EditorEngine::new(doc, Selection::caret(start))?;
 ///
-/// editor.execute(Command::InsertText("OK".into()), editor.selection(), None)?;
-/// editor.execute(Command::Undo, editor.selection(), None)?;
+/// editor.execute(Command::Input(InputCommand::InsertText("OK".into())), editor.selection(), None)?;
+/// editor.execute(Command::History(HistoryCommand::Undo), editor.selection(), None)?;
 /// let selection_after_undo = editor.selection();
-/// editor.execute(Command::Redo, editor.selection(), None)?;
+/// editor.execute(Command::History(HistoryCommand::Redo), editor.selection(), None)?;
 ///
 /// assert_eq!(selection_after_undo, Selection::caret(start));
 /// assert_eq!(editor.selection().focus.offset, 2);
@@ -199,36 +169,13 @@ impl EditorEngine {
             selection.range(&self.document)?;
         }
         let steps = match command {
-            Command::Undo => return Ok(self.history.undo(&mut self.document, &mut self.selection)),
-            Command::Redo => return Ok(self.history.redo(&mut self.document, &mut self.selection)),
-            Command::InsertText(text) if text.is_empty() => Ok(Vec::new()),
-            Command::InsertText(text) => {
-                command::replace_text(&self.document, selection, selection, text, now)
+            Command::Input(input) => input.prepare_edit(&self.document, selection, now)?,
+            Command::History(command) => {
+                return Ok(self
+                    .history
+                    .execute(command, &mut self.document, &mut self.selection));
             }
-            Command::ReplaceRange { target, text } => {
-                target.range(&self.document)?;
-                command::replace_text(&self.document, selection, target, text, now)
-            }
-            Command::Paste { target, fragment } => {
-                command::paste(&self.document, target, &fragment)
-            }
-            Command::InsertHardBreak => command::insert_hard_break(&self.document, selection, now),
-            Command::IndentListItem => {
-                command::move_list_item(&self.document, selection, Edit::IndentListItem)
-            }
-            Command::OutdentListItem => {
-                command::move_list_item(&self.document, selection, Edit::OutdentListItem)
-            }
-            Command::Enter => command::replace_selection(
-                &self.document,
-                selection,
-                selection,
-                Replacement::LineBreak,
-                now,
-            ),
-            Command::Backspace => command::delete(&self.document, selection, Direction::Backward),
-            Command::Delete => command::delete(&self.document, selection, Direction::Forward),
-        }?;
+        };
         let changed = !steps.is_empty();
         let mut before = selection;
         for step in steps {
@@ -250,7 +197,7 @@ impl EditorEngine {
 mod tests {
     use super::*;
     use crate::builder::{block, document, paragraph, strong, text, text_block};
-    use crate::{BlockKind, HeadingLevel, InlineKind, NodeId, NodeKind};
+    use crate::{BlockKind, Edit, HeadingLevel, InlineKind, NodeId, NodeKind};
 
     mod scenarios;
 
@@ -289,9 +236,13 @@ mod tests {
             .replace_document(before, &replacement, after, None)
             .unwrap();
         let imported = editor.selection();
-        editor.execute(Command::Undo, imported, None).unwrap();
+        editor
+            .execute(Command::History(HistoryCommand::Undo), imported, None)
+            .unwrap();
 
-        let redone = editor.execute(Command::Redo, before, None).unwrap();
+        let redone = editor
+            .execute(Command::History(HistoryCommand::Redo), before, None)
+            .unwrap();
 
         assert!(redone);
         assert_eq!(editor.selection(), imported);
@@ -311,22 +262,34 @@ mod tests {
         for (text, millis) in [("a", 0), ("b", 500), ("c", 1000), ("d", 1501)] {
             editor
                 .execute(
-                    Command::InsertText(text.into()),
+                    Command::Input(InputCommand::InsertText(text.into())),
                     editor.selection(),
                     Some(Duration::from_millis(millis)),
                 )
                 .unwrap();
         }
         editor
-            .execute(Command::Undo, editor.selection(), None)
+            .execute(
+                Command::History(HistoryCommand::Undo),
+                editor.selection(),
+                None,
+            )
             .unwrap();
 
         let after_first_undo = editor.document().edit_snapshot();
         let grouped = editor
-            .execute(Command::Undo, editor.selection(), None)
+            .execute(
+                Command::History(HistoryCommand::Undo),
+                editor.selection(),
+                None,
+            )
             .unwrap();
         let more = editor
-            .execute(Command::Undo, editor.selection(), None)
+            .execute(
+                Command::History(HistoryCommand::Undo),
+                editor.selection(),
+                None,
+            )
             .unwrap();
 
         assert_eq!(
@@ -352,15 +315,27 @@ mod tests {
             ("c", Some(Duration::ZERO)),
         ] {
             editor
-                .execute(Command::InsertText(text.into()), editor.selection(), time)
+                .execute(
+                    Command::Input(InputCommand::InsertText(text.into())),
+                    editor.selection(),
+                    time,
+                )
                 .unwrap();
         }
         editor
-            .execute(Command::Undo, editor.selection(), None)
+            .execute(
+                Command::History(HistoryCommand::Undo),
+                editor.selection(),
+                None,
+            )
             .unwrap();
         let after_first_undo = editor.selection();
         editor
-            .execute(Command::Undo, editor.selection(), None)
+            .execute(
+                Command::History(HistoryCommand::Undo),
+                editor.selection(),
+                None,
+            )
             .unwrap();
 
         assert_eq!(after_first_undo.focus.offset, 3);
@@ -382,23 +357,43 @@ mod tests {
         let mut editor = editor_at(doc, at);
         let now = Some(Duration::ZERO);
         editor
-            .execute(Command::InsertText("€".into()), editor.selection(), now)
+            .execute(
+                Command::Input(InputCommand::InsertText("€".into())),
+                editor.selection(),
+                now,
+            )
             .unwrap();
         editor.set_selection(editor.selection()).unwrap();
         editor
-            .execute(Command::InsertText("😀".into()), editor.selection(), now)
+            .execute(
+                Command::Input(InputCommand::InsertText("😀".into())),
+                editor.selection(),
+                now,
+            )
             .unwrap();
         let typed = editor.selection();
 
         editor
-            .execute(Command::Undo, editor.selection(), None)
+            .execute(
+                Command::History(HistoryCommand::Undo),
+                editor.selection(),
+                None,
+            )
             .unwrap();
         let before = editor.selection();
         let more = editor
-            .execute(Command::Undo, editor.selection(), None)
+            .execute(
+                Command::History(HistoryCommand::Undo),
+                editor.selection(),
+                None,
+            )
             .unwrap();
         editor
-            .execute(Command::Redo, editor.selection(), None)
+            .execute(
+                Command::History(HistoryCommand::Redo),
+                editor.selection(),
+                None,
+            )
             .unwrap();
 
         assert!(!more);
@@ -415,26 +410,42 @@ mod tests {
         let mut editor = editor_at(doc, at);
         let now = Some(Duration::ZERO);
         editor
-            .execute(Command::InsertText("a".into()), editor.selection(), now)
+            .execute(
+                Command::Input(InputCommand::InsertText("a".into())),
+                editor.selection(),
+                now,
+            )
             .unwrap();
         let id = editor.document.node(at.block).unwrap().children()[0];
         let after_a = editor.selection();
         editor.set_selection(Selection::caret(at)).unwrap();
         editor.set_selection(after_a).unwrap();
         editor
-            .execute(Command::InsertText("b".into()), editor.selection(), now)
+            .execute(
+                Command::Input(InputCommand::InsertText("b".into())),
+                editor.selection(),
+                now,
+            )
             .unwrap();
         let typed = editor.selection();
         editor.set_selection(Selection::caret(at)).unwrap();
 
         editor
-            .execute(Command::Undo, editor.selection(), None)
+            .execute(
+                Command::History(HistoryCommand::Undo),
+                editor.selection(),
+                None,
+            )
             .unwrap();
         assert_text(&editor, id, "a");
         assert_eq!(editor.selection(), after_a);
 
         editor
-            .execute(Command::Redo, editor.selection(), None)
+            .execute(
+                Command::History(HistoryCommand::Redo),
+                editor.selection(),
+                None,
+            )
             .unwrap();
         assert_text(&editor, id, "ab");
         assert_eq!(editor.selection(), typed);
@@ -457,14 +468,22 @@ mod tests {
         let mut editor = editor_at(doc, block_position(left, 0));
 
         editor
-            .execute(Command::InsertText("😀".into()), selection, None)
+            .execute(
+                Command::Input(InputCommand::InsertText("😀".into())),
+                selection,
+                None,
+            )
             .unwrap();
         assert_eq!(editor.document.blocks(), &[left]);
         assert_text(&editor, a, "a😀f");
         assert_eq!(editor.selection().focus.offset, 2);
 
         editor
-            .execute(Command::Undo, editor.selection(), None)
+            .execute(
+                Command::History(HistoryCommand::Undo),
+                editor.selection(),
+                None,
+            )
             .unwrap();
         assert_eq!(editor.document.blocks(), &[left, right]);
         assert_text(&editor, a, "abc");
@@ -473,8 +492,8 @@ mod tests {
     }
 
     #[stratalith_macros::stratest]
-    #[case::backspace(Command::Backspace, "ao", 1)]
-    #[case::delete(Command::Delete, "a😀", 2)]
+    #[case::backspace(Command::Input(InputCommand::Backspace), "ao", 1)]
+    #[case::delete(Command::Input(InputCommand::Delete), "a😀", 2)]
     fn directional_deletion_at_a_caret_removes_one_scalar(
         #[case] command: Command,
         #[case] expected: &str,
@@ -495,8 +514,8 @@ mod tests {
     }
 
     #[stratalith_macros::stratest]
-    #[case::backspace(Command::Backspace)]
-    #[case::delete(Command::Delete)]
+    #[case::backspace(Command::Input(InputCommand::Backspace))]
+    #[case::delete(Command::Input(InputCommand::Delete))]
     fn directional_deletion_removes_the_entire_selection(#[case] command: Command) {
         let mut id = None;
         let doc = document([paragraph([text("a😀ob").capture(&mut id)])]).unwrap();
@@ -520,8 +539,8 @@ mod tests {
     }
 
     #[stratalith_macros::stratest]
-    #[case::backspace(Command::Backspace, 1, 0)]
-    #[case::delete(Command::Delete, 0, 1)]
+    #[case::backspace(Command::Input(InputCommand::Backspace), 1, 0)]
+    #[case::delete(Command::Input(InputCommand::Delete), 0, 1)]
     fn directional_deletion_joins_sibling_paragraphs_at_the_boundary(
         #[case] command: Command,
         #[case] paragraph_index: usize,
@@ -563,19 +582,31 @@ mod tests {
         };
         let mut editor = EditorEngine::new(doc, selection).unwrap();
         editor
-            .execute(Command::Enter, editor.selection(), None)
+            .execute(
+                Command::Input(InputCommand::Enter),
+                editor.selection(),
+                None,
+            )
             .unwrap();
         let right = editor.document.blocks()[1];
         let suffix = editor.document.node(right).unwrap().children()[0];
 
         editor
-            .execute(Command::Undo, editor.selection(), None)
+            .execute(
+                Command::History(HistoryCommand::Undo),
+                editor.selection(),
+                None,
+            )
             .unwrap();
         assert_text(&editor, id.unwrap(), "abcd");
         assert_eq!(editor.selection(), selection);
 
         editor
-            .execute(Command::Redo, editor.selection(), None)
+            .execute(
+                Command::History(HistoryCommand::Redo),
+                editor.selection(),
+                None,
+            )
             .unwrap();
         assert_eq!(editor.document.blocks(), &[left, right]);
         assert_text(&editor, id.unwrap(), "a");
@@ -592,19 +623,35 @@ mod tests {
         let at = block_position(doc.blocks()[0], 0);
         let mut editor = editor_at(doc, at);
         editor
-            .execute(Command::Enter, editor.selection(), None)
+            .execute(
+                Command::Input(InputCommand::Enter),
+                editor.selection(),
+                None,
+            )
             .unwrap();
         let abandoned = editor.selection().focus;
         editor
-            .execute(Command::Undo, editor.selection(), None)
+            .execute(
+                Command::History(HistoryCommand::Undo),
+                editor.selection(),
+                None,
+            )
             .unwrap();
 
         editor
-            .execute(Command::Enter, editor.selection(), None)
+            .execute(
+                Command::Input(InputCommand::Enter),
+                editor.selection(),
+                None,
+            )
             .unwrap();
         let stale = editor.set_selection(Selection::caret(abandoned));
         let redone = editor
-            .execute(Command::Redo, editor.selection(), None)
+            .execute(
+                Command::History(HistoryCommand::Redo),
+                editor.selection(),
+                None,
+            )
             .unwrap();
 
         assert!(matches!(stale, Err(PositionError::NodeNotFound(id)) if id == abandoned.block));
@@ -613,18 +660,26 @@ mod tests {
     }
 
     #[stratalith_macros::stratest]
-    #[case::backspace_at_document_start(Command::Backspace)]
-    #[case::delete_at_document_end(Command::Delete)]
-    #[case::empty_insertion(Command::InsertText(String::new()))]
+    #[case::backspace_at_document_start(Command::Input(InputCommand::Backspace))]
+    #[case::delete_at_document_end(Command::Input(InputCommand::Delete))]
+    #[case::empty_insertion(Command::Input(InputCommand::InsertText(String::new())))]
     fn no_op_preserves_redo(#[case] command: Command) {
         let doc = document([paragraph([])]).unwrap();
         let at = block_position(doc.blocks()[0], 0);
         let mut editor = editor_at(doc, at);
         editor
-            .execute(Command::InsertText("x".into()), editor.selection(), None)
+            .execute(
+                Command::Input(InputCommand::InsertText("x".into())),
+                editor.selection(),
+                None,
+            )
             .unwrap();
         editor
-            .execute(Command::Undo, editor.selection(), None)
+            .execute(
+                Command::History(HistoryCommand::Undo),
+                editor.selection(),
+                None,
+            )
             .unwrap();
 
         let changed = editor.execute(command, editor.selection(), None).unwrap();
@@ -634,7 +689,11 @@ mod tests {
         assert_eq!(editor.selection(), Selection::caret(at));
 
         let redone = editor
-            .execute(Command::Redo, editor.selection(), None)
+            .execute(
+                Command::History(HistoryCommand::Redo),
+                editor.selection(),
+                None,
+            )
             .unwrap();
 
         assert!(redone);
@@ -669,10 +728,18 @@ mod tests {
         };
         let mut editor = EditorEngine::new(doc, selection).unwrap();
         editor
-            .execute(Command::Delete, editor.selection(), None)
+            .execute(
+                Command::Input(InputCommand::Delete),
+                editor.selection(),
+                None,
+            )
             .unwrap();
         editor
-            .execute(Command::Undo, editor.selection(), None)
+            .execute(
+                Command::History(HistoryCommand::Undo),
+                editor.selection(),
+                None,
+            )
             .unwrap();
 
         let other_range = Selection {
@@ -697,7 +764,11 @@ mod tests {
         assert_eq!(editor.selection(), selection);
         assert!(
             editor
-                .execute(Command::Redo, editor.selection(), None)
+                .execute(
+                    Command::History(HistoryCommand::Redo),
+                    editor.selection(),
+                    None
+                )
                 .unwrap()
         );
         assert_text(&editor, id.unwrap(), "c");
@@ -723,21 +794,33 @@ mod tests {
         };
         let mut editor = editor_at(doc, at);
         editor
-            .execute(Command::InsertText("x".into()), editor.selection(), None)
+            .execute(
+                Command::Input(InputCommand::InsertText("x".into())),
+                editor.selection(),
+                None,
+            )
             .unwrap();
         editor
-            .execute(Command::Undo, editor.selection(), None)
+            .execute(
+                Command::History(HistoryCommand::Undo),
+                editor.selection(),
+                None,
+            )
             .unwrap();
         let before = editor.document().edit_snapshot();
 
-        let result = editor.execute(Command::Enter, range, None);
+        let result = editor.execute(Command::Input(InputCommand::Enter), range, None);
 
         assert!(matches!(result, Err(EditError::IncompatibleBlockContents)));
         assert_eq!(editor.document(), &before);
         assert_eq!(editor.selection(), Selection::caret(at));
         assert!(
             editor
-                .execute(Command::Redo, editor.selection(), None)
+                .execute(
+                    Command::History(HistoryCommand::Redo),
+                    editor.selection(),
+                    None
+                )
                 .unwrap()
         );
         assert_eq!(editor.selection().focus.offset, 2);
@@ -754,7 +837,11 @@ mod tests {
         let mut editor = editor_at(doc, at);
 
         editor
-            .execute(Command::Enter, editor.selection(), None)
+            .execute(
+                Command::Input(InputCommand::Enter),
+                editor.selection(),
+                None,
+            )
             .unwrap();
 
         assert_eq!(editor.document.blocks(), &[at.block]);

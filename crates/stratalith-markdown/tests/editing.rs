@@ -4,7 +4,7 @@ mod dedent;
 mod marked_markdown;
 
 use dedent::dedent;
-use stratalith_core::{Command, Document, EditorEngine, Selection};
+use stratalith_core::{Command, Document, EditorEngine, HistoryCommand, InputCommand, Selection};
 use stratalith_macros::stratest;
 use stratalith_markdown::{parse, serialize};
 
@@ -40,7 +40,7 @@ fn restore(#[case] input: &str, #[case] expected: &str) {
 #[case::insert_in_quoted_heading(
     "> # €😀$$t",
     vec![(
-        Command::InsertText("s".into()),
+        Command::Input(InputCommand::InsertText("s".into())),
         "
             > # €😀st
         "
@@ -53,7 +53,7 @@ fn restore(#[case] input: &str, #[case] expected: &str) {
         de[|f
     ",
     vec![(
-        Command::Delete,
+        Command::Input(InputCommand::Delete),
         "
             af
         "
@@ -66,7 +66,7 @@ fn restore(#[case] input: &str, #[case] expected: &str) {
         de|]f
     ",
     vec![(
-        Command::Delete,
+        Command::Input(InputCommand::Delete),
         "
             af
         "
@@ -75,7 +75,7 @@ fn restore(#[case] input: &str, #[case] expected: &str) {
 #[case::insert_at_end_of_bold(
     "**one$$** two",
     vec![(
-        Command::InsertText("s".into()),
+        Command::Input(InputCommand::InsertText("s".into())),
         "
             **ones** two
         "
@@ -84,7 +84,7 @@ fn restore(#[case] input: &str, #[case] expected: &str) {
 #[case::insert_at_next_of_bold(
     "**one**$$ two",
     vec![(
-        Command::InsertText("s".into()),
+        Command::Input(InputCommand::InsertText("s".into())),
         "
             **one**s two
         "
@@ -93,7 +93,7 @@ fn restore(#[case] input: &str, #[case] expected: &str) {
 #[case::insert_between_literal_stars(
     "`one*$$*`",
     vec![(
-        Command::InsertText("s".into()),
+        Command::Input(InputCommand::InsertText("s".into())),
         "
             `one*s*`
         "
@@ -102,7 +102,7 @@ fn restore(#[case] input: &str, #[case] expected: &str) {
 #[case::hard_break_replaces_backward_range(
     "€|]t[|s",
     vec![(
-        Command::InsertHardBreak,
+        Command::Input(InputCommand::InsertHardBreak),
         r"
             €\
             s
@@ -112,7 +112,7 @@ fn restore(#[case] input: &str, #[case] expected: &str) {
 #[case::hard_break_inside_emphasis(
     "*€$$s*",
     vec![(
-        Command::InsertHardBreak,
+        Command::Input(InputCommand::InsertHardBreak),
         r"
             *€\
             s*
@@ -125,7 +125,7 @@ fn restore(#[case] input: &str, #[case] expected: &str) {
         €$$s
         ```",
     vec![(
-        Command::Enter,
+        Command::Input(InputCommand::Enter),
         "
             ```
             €
@@ -137,16 +137,16 @@ fn restore(#[case] input: &str, #[case] expected: &str) {
 #[case::url_links_selected_label(
     "before [|labelme|] after",
     vec![(
-        Command::InsertText("https://example.com/".into()),
+        Command::Input(InputCommand::InsertText("https://example.com/".into())),
         "before [labelme](<https://example.com/>) after\n",
     )]
 )]
 #[case::indent_second_item(
     "- A\n- B|]😀[|",
     vec![
-        (Command::IndentListItem, "- A\n  - B|]😀[|\n"),
-        (Command::Undo, "- A\n- B|]😀[|\n"),
-        (Command::Redo, "- A\n  - B|]😀[|\n"),
+        (Command::Input(InputCommand::IndentListItem), "- A\n  - B|]😀[|\n"),
+        (Command::History(HistoryCommand::Undo), "- A\n- B|]😀[|\n"),
+        (Command::History(HistoryCommand::Redo), "- A\n  - B|]😀[|\n"),
     ]
 )]
 #[case::indent_extends_nested_list(
@@ -155,7 +155,7 @@ fn restore(#[case] input: &str, #[case] expected: &str) {
           - B
         - C$$",
     vec![(
-        Command::IndentListItem,
+        Command::Input(InputCommand::IndentListItem),
         "
             - A
               - B
@@ -168,7 +168,7 @@ fn restore(#[case] input: &str, #[case] expected: &str) {
         - A
           - B$$",
     vec![(
-        Command::OutdentListItem,
+        Command::Input(InputCommand::OutdentListItem),
         "
             - A
             - B
@@ -183,7 +183,7 @@ fn restore(#[case] input: &str, #[case] expected: &str) {
           - D
         - E",
     vec![(
-        Command::OutdentListItem,
+        Command::Input(InputCommand::OutdentListItem),
         "
             - A
               - B
@@ -200,7 +200,7 @@ fn restore(#[case] input: &str, #[case] expected: &str) {
           - Next
     ",
     vec![(
-        Command::Backspace,
+        Command::Input(InputCommand::Backspace),
         "
             - Hello$$
               - Next
@@ -209,11 +209,11 @@ fn restore(#[case] input: &str, #[case] expected: &str) {
 )]
 #[case::indent_first_item(
     "- $$A",
-    vec![(Command::IndentListItem, "- A\n")]
+    vec![(Command::Input(InputCommand::IndentListItem), "- A\n")]
 )]
 #[case::outdent_top_level(
     "- $$A",
-    vec![(Command::OutdentListItem, "- A\n")]
+    vec![(Command::Input(InputCommand::OutdentListItem), "- A\n")]
 )]
 fn editing(#[case] input: &str, #[case] steps: Vec<(Command, &str)>) {
     let (source, markers) = marked_markdown::extract_markers(&dedent(input));

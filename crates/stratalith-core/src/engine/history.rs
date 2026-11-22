@@ -1,6 +1,11 @@
 use crate::{Document, Selection};
 use std::time::Duration;
 
+pub enum HistoryCommand {
+    Undo,
+    Redo,
+}
+
 const TYPING_GROUP_DELAY: Duration = Duration::from_millis(500);
 
 #[derive(Default)]
@@ -50,7 +55,19 @@ impl History {
         self.last_typing_at = typing_at;
     }
 
-    pub(super) fn undo(&mut self, document: &mut Document, selection: &mut Selection) -> bool {
+    pub(super) fn execute(
+        &mut self,
+        command: HistoryCommand,
+        document: &mut Document,
+        selection: &mut Selection,
+    ) -> bool {
+        match command {
+            HistoryCommand::Undo => self.undo(document, selection),
+            HistoryCommand::Redo => self.redo(document, selection),
+        }
+    }
+
+    fn undo(&mut self, document: &mut Document, selection: &mut Selection) -> bool {
         let Some(mut entry) = self.undo.pop() else {
             return false;
         };
@@ -61,7 +78,7 @@ impl History {
         true
     }
 
-    pub(super) fn redo(&mut self, document: &mut Document, selection: &mut Selection) -> bool {
+    fn redo(&mut self, document: &mut Document, selection: &mut Selection) -> bool {
         let Some(mut entry) = self.redo.pop() else {
             return false;
         };

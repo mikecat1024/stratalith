@@ -5,6 +5,64 @@ use crate::{
 };
 use std::time::Duration;
 
+pub enum InputCommand {
+    /// Replaces the selection. A web URL links a nonempty inline selection
+    /// when the label can be wrapped in a link. An empty string leaves it intact.
+    InsertText(String),
+    /// Replaces a host-resolved range, recording the dispatch selection for Undo.
+    /// Empty content deletes the range. A collapsed empty replacement is a no-op.
+    ReplaceRange { target: Selection, text: String },
+    /// Inserts parsed blocks at the target range as one undoable edit.
+    Paste {
+        target: Selection,
+        fragment: Document,
+    },
+    /// Deletes the selection or the preceding unit of [`BlockPosition`].
+    /// At a block boundary, unwraps a list item or joins adjacent inline content.
+    /// If the document contains only an empty heading, replaces it with an empty paragraph.
+    Backspace,
+    /// Deletes the selection or the following unit of [`BlockPosition`].
+    /// At a block boundary, joins adjacent inline content in document order.
+    Delete,
+    /// Replaces the selection with a paragraph split or a newline in a code block.
+    /// Continues list items and moves heading or quoted suffixes into a paragraph.
+    Enter,
+    /// Insert a hard break. Within one code block, move the surviving suffix
+    /// to a sibling paragraph and place the caret at its start.
+    InsertHardBreak,
+    /// Nest the item containing the selection focus under its previous sibling.
+    IndentListItem,
+    /// Promote the focused item one list level. A top-level item stays in place.
+    OutdentListItem,
+}
+
+impl InputCommand {
+    pub(super) fn prepare_edit(
+        self,
+        document: &Document,
+        selection: Selection,
+        now: Option<Duration>,
+    ) -> Result<Vec<EditStep>, EditError> {
+        match self {
+            Self::InsertText(text) if text.is_empty() => Ok(Vec::new()),
+            Self::InsertText(text) => replace_text(document, selection, selection, text, now),
+            Self::ReplaceRange { target, text } => {
+                target.range(document)?;
+                replace_text(document, selection, target, text, now)
+            }
+            Self::Paste { target, fragment } => paste(document, target, &fragment),
+            Self::InsertHardBreak => insert_hard_break(document, selection, now),
+            Self::IndentListItem => move_list_item(document, selection, Edit::IndentListItem),
+            Self::OutdentListItem => move_list_item(document, selection, Edit::OutdentListItem),
+            Self::Enter => {
+                replace_selection(document, selection, selection, Replacement::LineBreak, now)
+            }
+            Self::Backspace => delete(document, selection, Direction::Backward),
+            Self::Delete => delete(document, selection, Direction::Forward),
+        }
+    }
+}
+
 impl EditStep {
     fn standalone(document: Document, after: Selection) -> Self {
         Self {
@@ -15,12 +73,12 @@ impl EditStep {
     }
 }
 
-pub(super) enum Direction {
+enum Direction {
     Backward,
     Forward,
 }
 
-pub(super) enum Replacement {
+enum Replacement {
     Text(String),
     LineBreak,
     HardBreak,
@@ -111,7 +169,7 @@ impl Replacement {
     }
 }
 
-pub(super) fn paste(
+fn paste(
     document: &Document,
     target: Selection,
     fragment: &Document,
@@ -127,7 +185,7 @@ pub(super) fn paste(
     )])
 }
 
-pub(super) fn insert_hard_break(
+fn insert_hard_break(
     document: &Document,
     selection: Selection,
     now: Option<Duration>,
@@ -151,7 +209,7 @@ pub(super) fn insert_hard_break(
     }
 }
 
-pub(super) fn move_list_item(
+fn move_list_item(
     document: &Document,
     selection: Selection,
     edit: fn(crate::NodeId) -> Edit,
@@ -187,7 +245,7 @@ fn selected_start(
     }
 }
 
-pub(super) fn replace_text(
+fn replace_text(
     document: &Document,
     before: Selection,
     target: Selection,
@@ -225,7 +283,7 @@ pub(super) fn replace_text(
     replace_selection(document, before, target, Replacement::Text(text), now)
 }
 
-pub(super) fn replace_selection(
+fn replace_selection(
     document: &Document,
     before: Selection,
     selection: Selection,
@@ -291,7 +349,7 @@ pub(super) fn replace_selection(
     Ok(vec![input])
 }
 
-pub(super) fn delete(
+fn delete(
     document: &Document,
     selection: Selection,
     direction: Direction,
