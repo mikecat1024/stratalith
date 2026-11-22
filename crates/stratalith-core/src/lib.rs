@@ -1,4 +1,5 @@
 pub mod builder;
+pub mod collaboration;
 mod document;
 mod engine;
 mod kind;

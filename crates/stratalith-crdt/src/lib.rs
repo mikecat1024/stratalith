@@ -1,19 +1,11 @@
-mod operation_state;
-mod shared_text;
+//! Conflict-free replicated data types. [`Rga`] integrates sequence operations
+//! by stable element ID. [`LwwRegister`] merges values by a totally ordered
+//! timestamp. A replica can use a [`LamportClock`] to timestamp its local edits.
 
-pub use operation_state::ConflictingOperationState;
-pub use shared_text::{InsertError, ReplaceError, ResolvedTextRange, SharedText};
+mod lamport_clock;
+mod lww_register;
+mod rga;
 
-/// Identifies an operation within a writer's update.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub struct OperationId {
-    pub writer: [u8; 16],
-    pub sequence: u64,
-    pub operation: u32,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub struct ElementId {
-    pub insertion: OperationId,
-    pub character: u32,
-}
+pub use lamport_clock::LamportClock;
+pub use lww_register::{ConflictingTimestamp, LwwRegister};
+pub use rga::{Rga, RgaError};
