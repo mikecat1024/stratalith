@@ -29,10 +29,27 @@ pub enum InsertError {
     ConflictingId(ElementId),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeletionState {
+    Active,
+    Undone,
+}
+
+#[derive(Debug)]
+pub struct ConflictingDeletionState;
+
+struct DeletionSwitch {
+    version: (u64, OperationId),
+    state: DeletionState,
+}
+
 #[derive(Default)]
 pub struct SharedText {
     elements: BTreeMap<ElementId, Element>,
     deletion_marks: BTreeMap<ElementId, BTreeSet<OperationId>>,
+    // Only deletions with an Undo or Redo have an entry. Keep the version even
+    // after Redo so an older Undo cannot hide the deletion mark again.
+    deletion_states: BTreeMap<OperationId, DeletionSwitch>,
 }
 
 impl SharedText {
@@ -112,6 +129,46 @@ impl SharedText {
         Ok(())
     }
 
+    /// The latest switch for a deletion wins, ordered by clock and operation ID.
+    /// A switch received before the deletion also applies when its marks arrive.
+    /// Conflicting states for the same current version leave the state intact.
+    ///
+    /// ```
+    /// use stratalith_crdt::{DeletionState, ElementId, OperationId, SharedText};
+    ///
+    /// let insertion = OperationId { writer: [1; 16], sequence: 1, operation: 0 };
+    /// let id = ElementId { insertion, character: 0 };
+    /// let deletion = OperationId { sequence: 2, ..insertion };
+    /// let undo = OperationId { sequence: 3, ..insertion };
+    /// let mut paragraph = SharedText::default();
+    /// paragraph.insert(id, None, 1, '猫').unwrap();
+    /// paragraph.delete(deletion, &[id]).unwrap();
+    ///
+    /// paragraph.set_deletion_state(deletion, 3, undo, DeletionState::Undone).unwrap();
+    ///
+    /// assert_eq!(paragraph.text(), "猫");
+    /// ```
+    pub fn set_deletion_state(
+        &mut self,
+        deletion: OperationId,
+        clock: u64,
+        switch: OperationId,
+        state: DeletionState,
+    ) -> Result<(), ConflictingDeletionState> {
+        let version = (clock, switch);
+        if let Some(current) = self.deletion_states.get(&deletion) {
+            if version == current.version && state != current.state {
+                return Err(ConflictingDeletionState);
+            }
+            if version <= current.version {
+                return Ok(());
+            }
+        }
+        self.deletion_states
+            .insert(deletion, DeletionSwitch { version, state });
+        Ok(())
+    }
+
     /// ```
     /// use stratalith_crdt::SharedText;
     ///
@@ -141,7 +198,14 @@ impl SharedText {
         let mut pending = children.remove(&None).unwrap_or_default();
         let mut text = String::new();
         while let Some(id) = pending.pop() {
-            if !self.deletion_marks.contains_key(&id) {
+            let deleted = self.deletion_marks.get(&id).is_some_and(|marks| {
+                marks.iter().any(|mark| {
+                    self.deletion_states
+                        .get(mark)
+                        .is_none_or(|switch| switch.state == DeletionState::Active)
+                })
+            });
+            if !deleted {
                 text.push(self.elements[&id].value);
             }
             if let Some(descendants) = children.remove(&Some(id)) {
@@ -169,6 +233,78 @@ mod tests {
             sequence: 1,
             operation: 0,
         }
+    }
+
+    #[test]
+    fn undoing_one_deletion_preserves_the_other_writers_mark() {
+        let mut paragraph = SharedText::default();
+        let a = id(1, 0);
+        let b = id(1, 1);
+        paragraph.insert(a, None, 1, 'a').unwrap();
+        paragraph.insert(b, Some(a), 1, 'b').unwrap();
+        paragraph.delete(operation(2), &[a, b]).unwrap();
+        paragraph.delete(operation(3), &[b]).unwrap();
+        let undo = OperationId {
+            sequence: 2,
+            ..operation(2)
+        };
+
+        paragraph
+            .set_deletion_state(operation(2), 3, undo, DeletionState::Undone)
+            .unwrap();
+        paragraph.delete(operation(2), &[a, b]).unwrap();
+
+        assert_eq!(paragraph.text(), "a");
+    }
+
+    #[test]
+    fn newer_redo_wins_even_when_undo_arrives_last() {
+        let deletion = operation(2);
+        let undo = OperationId {
+            sequence: 2,
+            ..deletion
+        };
+        let redo = OperationId {
+            sequence: 3,
+            ..deletion
+        };
+        for (undo_clock, redo_clock) in [(3, 4), (4, 4)] {
+            let earlier = (undo_clock, undo, DeletionState::Undone);
+            let later = (redo_clock, redo, DeletionState::Active);
+            for delivery in [[earlier, later, later], [later, earlier, earlier]] {
+                let mut paragraph = SharedText::default();
+                let a = id(1, 0);
+                paragraph.insert(a, None, 1, 'a').unwrap();
+                paragraph.delete(deletion, &[a]).unwrap();
+
+                for (clock, switch, state) in delivery {
+                    paragraph
+                        .set_deletion_state(deletion, clock, switch, state)
+                        .unwrap();
+                }
+
+                assert_eq!(paragraph.text(), "");
+            }
+        }
+    }
+
+    #[test]
+    fn a_deletion_arriving_after_its_undo_is_inactive() {
+        let mut paragraph = SharedText::default();
+        let a = id(1, 0);
+        let deletion = operation(2);
+        let undo = OperationId {
+            sequence: 2,
+            ..deletion
+        };
+        paragraph.insert(a, None, 1, 'a').unwrap();
+        paragraph
+            .set_deletion_state(deletion, 3, undo, DeletionState::Undone)
+            .unwrap();
+
+        paragraph.delete(deletion, &[a]).unwrap();
+
+        assert_eq!(paragraph.text(), "a");
     }
 
     #[test]
