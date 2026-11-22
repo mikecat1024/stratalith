@@ -21,6 +21,13 @@ pub enum InsertError {
     TooManyCharacters,
 }
 
+#[derive(Debug)]
+#[cfg_attr(test, derive(PartialEq))]
+pub enum ReplaceError {
+    MissingTarget(ElementId),
+    Insertion(InsertError),
+}
+
 #[derive(Default)]
 pub struct SharedText {
     elements: BTreeMap<ElementId, Element>,
@@ -158,17 +165,61 @@ impl SharedText {
         deletion: OperationId,
         targets: &[ElementId],
     ) -> Result<(), ElementId> {
+        self.check_targets(targets)?;
+        self.mark_deleted(deletion, targets);
+        Ok(())
+    }
+
+    fn check_targets(&self, targets: &[ElementId]) -> Result<(), ElementId> {
         for target in targets {
             if !self.elements.contains_key(target) {
                 return Err(*target);
             }
         }
+        Ok(())
+    }
+
+    fn mark_deleted(&mut self, deletion: OperationId, targets: &[ElementId]) {
         for target in targets {
             self.deletion_marks
                 .entry(*target)
                 .or_default()
                 .insert(deletion);
         }
+    }
+
+    /// Applies a replacement to the IDs selected in the originating document version.
+    /// Both the deletion marks and the inserted run belong to `operation`, so
+    /// undoing it restores the range in one step. Errors leave both parts intact.
+    /// Use a fresh operation ID for each distinct edit.
+    ///
+    /// ```
+    /// use stratalith_crdt::{OperationId, SharedText};
+    ///
+    /// let initial = OperationId { writer: [1; 16], sequence: 1, operation: 0 };
+    /// let edit = OperationId { sequence: 2, ..initial };
+    /// let mut paragraph = SharedText::default();
+    /// paragraph.insert_text(initial, None, 1, "abc").unwrap();
+    /// let range = paragraph.resolve_range(1..2).unwrap();
+    ///
+    /// paragraph.replace_text(edit, &range, 2, "猫🌱").unwrap();
+    ///
+    /// assert_eq!(paragraph.text(), "a猫🌱c");
+    /// ```
+    pub fn replace_text(
+        &mut self,
+        operation: OperationId,
+        range: &ResolvedTextRange,
+        clock: u64,
+        text: &str,
+    ) -> Result<(), ReplaceError> {
+        self.check_targets(&range.targets)
+            .map_err(ReplaceError::MissingTarget)?;
+        if !text.is_empty() {
+            self.insert_text(operation, range.predecessor, clock, text)
+                .map_err(ReplaceError::Insertion)?;
+        }
+        self.mark_deleted(operation, &range.targets);
         Ok(())
     }
 
@@ -328,6 +379,61 @@ mod tests {
             sequence: 1,
             operation: 0,
         }
+    }
+
+    #[test]
+    fn undoing_a_replacement_preserves_a_concurrent_insertion_inside_its_range() {
+        let mut paragraph = SharedText::default();
+        paragraph.insert_text(operation(1), None, 1, "abc").unwrap();
+        let range = paragraph.resolve_range(1..3).unwrap();
+        paragraph
+            .insert_text(operation(3), Some(id(1, 1)), 2, "x")
+            .unwrap();
+        paragraph
+            .replace_text(operation(2), &range, 2, "猫")
+            .unwrap();
+        let replaced = paragraph.text();
+        let undo = OperationId {
+            sequence: 2,
+            ..operation(2)
+        };
+
+        paragraph.undo(operation(2), 3, undo).unwrap();
+
+        assert_eq!(replaced, "a猫x");
+        assert_eq!(paragraph.text(), "abxc");
+    }
+
+    #[test]
+    fn replacement_with_missing_target_leaves_no_inserted_run() {
+        let mut paragraph = SharedText::default();
+        paragraph.insert_text(operation(1), None, 1, "ab").unwrap();
+        let range = ResolvedTextRange {
+            predecessor: None,
+            targets: vec![id(1, 0), id(9, 0)],
+        };
+
+        let result = paragraph.replace_text(operation(2), &range, 2, "猫");
+
+        assert_eq!(result, Err(ReplaceError::MissingTarget(id(9, 0))));
+        assert_eq!(paragraph.text(), "ab");
+    }
+
+    #[test]
+    fn replacement_with_conflicting_insertion_leaves_targets_visible() {
+        let mut paragraph = SharedText::default();
+        paragraph.insert_text(operation(1), None, 1, "ab").unwrap();
+        let range = paragraph.resolve_range(0..1).unwrap();
+
+        let result = paragraph.replace_text(operation(1), &range, 2, "猫");
+
+        assert_eq!(
+            result,
+            Err(ReplaceError::Insertion(InsertError::ConflictingId(id(
+                1, 0
+            ))))
+        );
+        assert_eq!(paragraph.text(), "ab");
     }
 
     #[test]
