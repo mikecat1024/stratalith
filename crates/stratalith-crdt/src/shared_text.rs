@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
 
 use crate::operation_state::{ConflictingOperationState, OperationState, OperationStates};
 use crate::{ElementId, OperationId};
@@ -23,6 +24,12 @@ pub struct SharedText {
     elements: BTreeMap<ElementId, Element>,
     deletion_marks: BTreeMap<ElementId, BTreeSet<OperationId>>,
     operation_states: OperationStates,
+}
+
+pub struct ResolvedTextRange {
+    /// The visible character immediately before the range, or None at the start.
+    pub predecessor: Option<ElementId>,
+    pub targets: Vec<ElementId>,
 }
 
 impl SharedText {
@@ -166,6 +173,45 @@ impl SharedText {
     /// assert_eq!(visible, "");
     /// ```
     pub fn text(&self) -> String {
+        self.visible_ids()
+            .map(|id| self.elements[&id].value)
+            .collect()
+    }
+
+    /// Resolves an ordered, half-open range in visible Unicode scalar offsets.
+    /// An empty range resolves an insertion gap. Reversed or out-of-bounds
+    /// endpoints return None.
+    ///
+    /// ```
+    /// use stratalith_crdt::{ElementId, OperationId, SharedText};
+    ///
+    /// let insertion = OperationId { writer: [1; 16], sequence: 1, operation: 0 };
+    /// let cat = ElementId { insertion, character: 0 };
+    /// let leaf = ElementId { insertion, character: 1 };
+    /// let mut text = SharedText::default();
+    /// text.insert(cat, None, 1, '猫').unwrap();
+    /// text.insert(leaf, Some(cat), 1, '🌱').unwrap();
+    ///
+    /// let range = text.resolve_range(1..2).unwrap();
+    ///
+    /// assert_eq!(range.predecessor, Some(cat));
+    /// assert_eq!(range.targets, [leaf]);
+    /// ```
+    pub fn resolve_range(&self, range: Range<usize>) -> Option<ResolvedTextRange> {
+        let len = range.end.checked_sub(range.start)?;
+        let mut visible = self.visible_ids();
+        let predecessor = match range.start {
+            0 => None,
+            start => Some(visible.nth(start - 1)?),
+        };
+        let targets: Vec<_> = visible.take(len).collect();
+        (targets.len() == len).then_some(ResolvedTextRange {
+            predecessor,
+            targets,
+        })
+    }
+
+    fn visible_ids(&self) -> impl Iterator<Item = ElementId> + '_ {
         let mut children = BTreeMap::<_, Vec<_>>::new();
         for (&id, element) in &self.elements {
             children.entry(element.after).or_default().push(id);
@@ -183,21 +229,22 @@ impl SharedText {
             });
         }
         let mut pending = children.remove(&None).unwrap_or_default();
-        let mut text = String::new();
-        while let Some(id) = pending.pop() {
-            let deleted = self.deletion_marks.get(&id).is_some_and(|marks| {
-                marks
-                    .iter()
-                    .any(|mark| self.operation_states.is_active(*mark))
-            });
-            if self.operation_states.is_active(id.insertion) && !deleted {
-                text.push(self.elements[&id].value);
+        std::iter::from_fn(move || {
+            loop {
+                let id = pending.pop()?;
+                if let Some(descendants) = children.remove(&Some(id)) {
+                    pending.extend(descendants);
+                }
+                let deleted = self.deletion_marks.get(&id).is_some_and(|marks| {
+                    marks
+                        .iter()
+                        .any(|mark| self.operation_states.is_active(*mark))
+                });
+                if self.operation_states.is_active(id.insertion) && !deleted {
+                    return Some(id);
+                }
             }
-            if let Some(descendants) = children.remove(&Some(id)) {
-                pending.extend(descendants);
-            }
-        }
-        text
+        })
     }
 }
 
@@ -217,6 +264,43 @@ mod tests {
             writer: [writer; 16],
             sequence: 1,
             operation: 0,
+        }
+    }
+
+    #[test]
+    fn ranges_use_visible_order_through_hidden_predecessors() {
+        let mut text = SharedText::default();
+        let a = id(1, 0);
+        let b = id(1, 1);
+        let cat = id(2, 0);
+        text.insert(a, None, 1, 'a').unwrap();
+        text.insert(b, Some(a), 1, 'b').unwrap();
+        text.insert(cat, Some(a), 2, '猫').unwrap();
+        text.delete(operation(3), &[a]).unwrap();
+
+        for (offsets, predecessor, targets) in [
+            (0..0, None, vec![]),
+            (0..2, None, vec![cat, b]),
+            (1..2, Some(cat), vec![b]),
+            (2..2, Some(b), vec![]),
+        ] {
+            let resolved = text.resolve_range(offsets).unwrap();
+
+            assert_eq!(resolved.predecessor, predecessor);
+            assert_eq!(resolved.targets, targets);
+        }
+    }
+
+    #[test]
+    fn invalid_ranges_do_not_resolve_partial_targets() {
+        let mut text = SharedText::default();
+        text.insert(id(1, 0), None, 1, '🌱').unwrap();
+        for (start, end) in [(1, 0), (0, 2), (2, 2)] {
+            let range = start..end;
+
+            let resolved = text.resolve_range(range);
+
+            assert!(resolved.is_none());
         }
     }
 
