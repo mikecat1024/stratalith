@@ -1,11 +1,12 @@
+mod history;
+
 use crate::{
     Affinity, BeforeEditPosition, BlockKind, BlockPosition, Document, Edit, EditError, NodeKind,
     PositionError, Selection, Transaction,
 };
+use history::History;
 
 use std::time::Duration;
-
-const TYPING_GROUP_DELAY: Duration = Duration::from_millis(500);
 
 pub enum Command {
     /// Replaces the selection. A web URL links a nonempty inline selection
@@ -71,16 +72,7 @@ pub enum Command {
 pub struct EditorEngine {
     document: Document,
     selection: Selection,
-    undo: Vec<HistoryEntry>,
-    redo: Vec<HistoryEntry>,
-    last_typing_at: Option<Duration>,
-}
-
-// Only the inactive document is stored. Undo and redo exchange it with the live one.
-struct HistoryEntry {
-    document: Document,
-    before: Selection,
-    after: Selection,
+    history: History,
 }
 
 enum Direction {
@@ -186,9 +178,7 @@ impl EditorEngine {
         Ok(Self {
             document,
             selection,
-            undo: Vec::new(),
-            redo: Vec::new(),
-            last_typing_at: None,
+            history: History::default(),
         })
     }
 
@@ -209,7 +199,7 @@ impl EditorEngine {
             selection.range(&self.document)?;
 
             self.selection = selection;
-            self.last_typing_at = None;
+            self.history.break_typing_group();
         }
         Ok(())
     }
@@ -266,26 +256,8 @@ impl EditorEngine {
             selection.range(&self.document)?;
         }
         match command {
-            Command::Undo => {
-                let Some(mut entry) = self.undo.pop() else {
-                    return Ok(false);
-                };
-                entry.document = self.document.restore_snapshot_document(entry.document);
-                self.selection = entry.before;
-                self.redo.push(entry);
-                self.last_typing_at = None;
-                Ok(true)
-            }
-            Command::Redo => {
-                let Some(mut entry) = self.redo.pop() else {
-                    return Ok(false);
-                };
-                entry.document = self.document.restore_snapshot_document(entry.document);
-                self.selection = entry.after;
-                self.undo.push(entry);
-                self.last_typing_at = None;
-                Ok(true)
-            }
+            Command::Undo => Ok(self.history.undo(&mut self.document, &mut self.selection)),
+            Command::Redo => Ok(self.history.redo(&mut self.document, &mut self.selection)),
             Command::InsertText(text) if text.is_empty() => Ok(false),
             Command::InsertText(text) => self.replace_text(selection, selection, text, now),
             Command::ReplaceRange { target, text } => {
@@ -540,33 +512,9 @@ impl EditorEngine {
         typing_at: Option<Duration>,
     ) {
         let before_document = std::mem::replace(&mut self.document, document);
-        self.record_edit_history(
-            HistoryEntry {
-                document: before_document,
-                before,
-                after,
-            },
-            typing_at,
-        );
+        self.history
+            .record(before_document, before, after, typing_at);
         self.selection = after;
-    }
-
-    fn record_edit_history(&mut self, entry: HistoryEntry, typing_at: Option<Duration>) {
-        let continues_typing = typing_at
-            .zip(self.last_typing_at)
-            .and_then(|(now, last)| now.checked_sub(last))
-            .is_some_and(|gap| gap <= TYPING_GROUP_DELAY);
-        if let Some(previous) = self
-            .undo
-            .last_mut()
-            .filter(|previous| continues_typing && previous.after == entry.before)
-        {
-            previous.after = entry.after;
-        } else {
-            self.undo.push(entry);
-        }
-        self.redo.clear();
-        self.last_typing_at = typing_at;
     }
 }
 
@@ -645,9 +593,21 @@ mod tests {
             .execute(Command::Undo, editor.selection(), None)
             .unwrap();
 
-        let id = editor.document.node(at.block).unwrap().children()[0];
-        assert_text(&editor, id, "abc");
-        assert_eq!(editor.undo.len(), 1);
+        let after_first_undo = editor.document().edit_snapshot();
+        let grouped = editor
+            .execute(Command::Undo, editor.selection(), None)
+            .unwrap();
+        let more = editor
+            .execute(Command::Undo, editor.selection(), None)
+            .unwrap();
+
+        assert_eq!(
+            after_first_undo,
+            document([paragraph([text("abc")])]).unwrap()
+        );
+        assert!(grouped);
+        assert_eq!(editor.document(), &document([paragraph([])]).unwrap());
+        assert!(!more);
     }
 
     #[test]
