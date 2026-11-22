@@ -17,6 +17,8 @@ struct Element {
 pub enum InsertError {
     MissingPredecessor(ElementId),
     ConflictingId(ElementId),
+    EmptyText,
+    TooManyCharacters,
 }
 
 #[derive(Default)]
@@ -72,6 +74,67 @@ impl SharedText {
             return Err(InsertError::MissingPredecessor(parent));
         }
         self.elements.insert(id, element);
+        Ok(())
+    }
+
+    /// Inserts a nonempty run as one operation. Character indices start at zero
+    /// and count Unicode scalars. Replaying the operation requires the same
+    /// predecessor, clock and text. An error leaves the sequence intact.
+    ///
+    /// ```
+    /// use stratalith_crdt::{OperationId, SharedText};
+    ///
+    /// let insertion = OperationId { writer: [1; 16], sequence: 1, operation: 0 };
+    /// let mut paragraph = SharedText::default();
+    ///
+    /// paragraph.insert_text(insertion, None, 1, "猫🌱").unwrap();
+    ///
+    /// assert_eq!(paragraph.text(), "猫🌱");
+    /// ```
+    pub fn insert_text(
+        &mut self,
+        insertion: OperationId,
+        after: Option<ElementId>,
+        clock: u64,
+        text: &str,
+    ) -> Result<(), InsertError> {
+        if text.is_empty() {
+            return Err(InsertError::EmptyText);
+        }
+        let id_at = |character| ElementId {
+            insertion,
+            character,
+        };
+        let mut existing = self.elements.range(id_at(0)..=id_at(u32::MAX)).peekable();
+        let replay = existing.peek().is_some();
+        let mut additions = Vec::new();
+        let mut predecessor = after;
+        for (index, value) in text.chars().enumerate() {
+            let character = u32::try_from(index).map_err(|_| InsertError::TooManyCharacters)?;
+            let id = id_at(character);
+            let element = Element {
+                after: predecessor,
+                clock,
+                value,
+            };
+            if replay {
+                if existing.next() != Some((&id, &element)) {
+                    return Err(InsertError::ConflictingId(id));
+                }
+            } else {
+                additions.push((id, element));
+            }
+            predecessor = Some(id);
+        }
+        if let Some((&id, _)) = existing.next() {
+            return Err(InsertError::ConflictingId(id));
+        }
+        if let Some(parent) = after
+            && !self.elements.contains_key(&parent)
+        {
+            return Err(InsertError::MissingPredecessor(parent));
+        }
+        self.elements.extend(additions);
         Ok(())
     }
 
@@ -265,6 +328,52 @@ mod tests {
             sequence: 1,
             operation: 0,
         }
+    }
+
+    #[test]
+    fn inserting_and_replaying_a_run_assigns_one_id_per_scalar() {
+        let mut text = SharedText::default();
+        text.insert_text(operation(1), None, 1, "ab").unwrap();
+
+        for _ in 0..2 {
+            text.insert_text(operation(2), Some(id(1, 0)), 2, "猫🌱")
+                .unwrap();
+        }
+
+        assert_eq!(text.text(), "a猫🌱b");
+        assert_eq!(
+            text.resolve_range(1..3).unwrap().targets,
+            [id(2, 0), id(2, 1)]
+        );
+    }
+
+    #[test]
+    fn conflicting_run_replays_preserve_the_original_text() {
+        for (replay, conflict) in [("猫", 1), ("猫b", 1), ("猫🌱x", 2)] {
+            let mut text = SharedText::default();
+            text.insert_text(operation(1), None, 1, "猫🌱").unwrap();
+
+            let result = text.insert_text(operation(1), None, 1, replay);
+
+            assert_eq!(result, Err(InsertError::ConflictingId(id(1, conflict))));
+            assert_eq!(text.text(), "猫🌱");
+        }
+    }
+
+    #[test]
+    fn missing_run_predecessor_allows_retry_after_it_arrives() {
+        let mut text = SharedText::default();
+        let predecessor = id(1, 0);
+
+        let pending = text.insert_text(operation(2), Some(predecessor), 2, "猫🌱");
+        let before_retry = text.text();
+        text.insert_text(operation(1), None, 1, "a").unwrap();
+        text.insert_text(operation(2), Some(predecessor), 2, "猫🌱")
+            .unwrap();
+
+        assert_eq!(pending, Err(InsertError::MissingPredecessor(predecessor)));
+        assert_eq!(before_retry, "");
+        assert_eq!(text.text(), "a猫🌱");
     }
 
     #[test]
