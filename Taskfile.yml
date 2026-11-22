@@ -23,11 +23,23 @@ tasks:
     cmds:
       - ./example/web/build.sh
 
+  web:test:
+    desc: Run the browser editing contracts in headless Google Chrome
+    cmds:
+      - ./example/web/build.sh --test
+      - uv run example/web/test/run.py
+
   web:run:
     desc: Build and serve the web editor at http://localhost:8080
     deps: [web:build]
     cmds:
       - python3 -m http.server 8080 --bind 127.0.0.1 --directory target/example
+
+  gpui:test:
+    desc: Run the native GPUI editor tests
+    cmds:
+      - cargo test --locked --manifest-path example/gpui/Cargo.toml
+
 
   gpui:run:
     desc: Run the native GPUI Markdown editor

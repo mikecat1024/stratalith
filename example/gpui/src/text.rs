@@ -172,22 +172,22 @@ pub(super) fn byte_for_utf16(text: &str, index: usize) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use stratalith_markdown::parse;
-
     #[test]
     fn utf16_offsets_inside_a_surrogate_pair_resolve_to_its_start() {
         let text = "あ😀b";
 
-        let offsets = (0..=4).map(|i| byte_for_utf16(text, i)).collect::<Vec<_>>();
+        let offsets = (0..=4)
+            .map(|i| super::byte_for_utf16(text, i))
+            .collect::<Vec<_>>();
 
         assert_eq!(offsets, [0, 3, 3, 7, 8]);
     }
 
     #[test]
     fn an_image_description_occupies_one_engine_offset() {
-        let doc = parse("😀![**猫**です](https://example.org/cat.png)末").unwrap();
-        let row = BlockText::new(&doc, doc.blocks()[0]).unwrap();
+        let doc =
+            stratalith_markdown::parse("😀![**猫**です](https://example.org/cat.png)末").unwrap();
+        let row = super::BlockText::new(&doc, doc.blocks()[0]).unwrap();
 
         let after_image = row.position("😀猫です".len());
 

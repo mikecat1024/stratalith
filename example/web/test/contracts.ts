@@ -343,7 +343,28 @@ async function remountAcceptsInput() {
   second.destroy();
 }
 
+async function headingShortcutHistory() {
+  const { editor } = await fixture((markdown) => insert(markdown, "#"));
+
+  input(editor, "insertText", " ");
+  const heading = editor.innerHTML;
+  input(editor, "historyUndo");
+  const literal = editor.innerHTML;
+  input(editor, "historyUndo");
+  const beforeSpace = editor.innerHTML;
+  input(editor, "historyRedo");
+  const restoredLiteral = editor.innerHTML;
+  input(editor, "historyRedo");
+
+  equal(heading, "<h1><br></h1>");
+  equal(literal, "<p># </p>");
+  equal(beforeSpace, "<p>#</p>");
+  equal(restoredLiteral, literal);
+  equal(editor.innerHTML, heading);
+}
+
 async function run() {
+  await headingShortcutHistory();
   await destroyDetachesInput();
   await remountAcceptsInput();
   await emojiDeletion("deleteContentBackward", 5);

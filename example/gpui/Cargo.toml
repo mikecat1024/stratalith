@@ -10,3 +10,8 @@ publish = false
 gpui = { version = "0.2.2", features = ["runtime_shaders"] }
 stratalith-core = { path = "../../crates/stratalith-core" }
 stratalith-markdown = { path = "../../crates/stratalith-markdown" }
+
+# GPUI runs the native event loop on the process's main thread.
+[[test]]
+name = "editing"
+harness = false

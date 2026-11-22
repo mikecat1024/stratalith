@@ -175,6 +175,14 @@ impl Editor {
         self.reveal = true;
     }
 
+    fn paste(&mut self, text: &str) {
+        match paste_command(self.engine.document(), self.engine.selection(), text) {
+            Ok(Some(command)) => self.edit(command),
+            Ok(None) => (),
+            Err(error) => self.message = Some(error.to_string()),
+        }
+    }
+
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if self.composition.is_some() {
             return;
@@ -217,11 +225,7 @@ impl Editor {
             }
             ("v", true) => {
                 if let Some(text) = cx.read_from_clipboard().and_then(|i| i.text()) {
-                    match paste_command(self.engine.document(), sel, &text) {
-                        Ok(Some(command)) => self.edit(command),
-                        Ok(None) => (),
-                        Err(e) => self.message = Some(e.to_string()),
-                    }
+                    self.paste(&text);
                 }
             }
             ("left" | "right" | "up" | "down" | "home" | "end", _) => {
