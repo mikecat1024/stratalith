@@ -33,14 +33,13 @@ pub enum Edit {
 
 /// Ordered block-coordinate changes.
 ///
-/// Offsets use the units defined by [`BlockPosition`]. An insertion's `len` is
-/// the cursor-position-based length of the inserted text.
+/// Positions and ranges refer to the document after all preceding changes.
 pub enum Change {
-    Insert {
-        block: NodeId,
-        offset: usize,
-        len: usize,
+    InsertText {
+        at: BlockPosition,
+        text: String,
     },
+    InsertHardBreak(BlockPosition),
     Delete {
         block: NodeId,
         start: usize,
@@ -107,8 +106,13 @@ impl ChangeSet {
                     || (pos.offset == offset && matches!(pos.affinity, Affinity::Downstream))
             };
             match *change {
-                Change::Insert { block, offset, len } if pos.block == block && follows(offset) => {
-                    pos.offset += len
+                Change::InsertText { at, ref text }
+                    if pos.block == at.block && follows(at.offset) =>
+                {
+                    pos.offset += text.chars().count()
+                }
+                Change::InsertHardBreak(at) if pos.block == at.block && follows(at.offset) => {
+                    pos.offset += 1
                 }
                 Change::Delete { block, start, end }
                     if pos.block == block && pos.offset > start =>
@@ -290,6 +294,32 @@ mod tests {
             doc.node(id).unwrap().kind(),
             &NodeKind::Inline(InlineKind::Text(expected.into()))
         );
+    }
+
+    #[test]
+    fn replacement_records_the_deleted_range_then_the_inserted_text() {
+        // a😀b → a猫🌱b
+        let mut doc = document([paragraph([text("a😀b")])]).unwrap();
+        let block = doc.blocks()[0];
+        let at = pos(block, 1);
+        let selection = Selection {
+            anchor: pos(block, 2),
+            focus: at,
+        };
+        let tx = Transaction::new([
+            Edit::Delete(selection),
+            Edit::InsertText {
+                at,
+                text: "猫🌱".into(),
+            },
+        ]);
+
+        let (changes, _) = tx.apply(&mut doc, selection).unwrap();
+
+        assert!(matches!(changes.changes(), [
+            Change::Delete { block: deleted, start: 1, end: 2 },
+            Change::InsertText { at: inserted, text },
+        ] if *deleted == block && *inserted == at && text == "猫🌱"));
     }
 
     #[test]
