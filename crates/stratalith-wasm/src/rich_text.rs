@@ -39,25 +39,25 @@ fn selection(document: &Document, coordinates: [usize; 5]) -> Result<Selection, 
         })
     };
     let [anchor, start, focus, end, affinity] = coordinates;
-    Ok(Selection {
-        anchor: endpoint(anchor, start, affinity & 1 != 0)?,
-        focus: endpoint(focus, end, affinity & 2 != 0)?,
-    })
+    Ok(Selection::new(
+        endpoint(anchor, start, affinity & 1 != 0)?,
+        endpoint(focus, end, affinity & 2 != 0)?,
+    ))
 }
 
 fn state(editor: &EditorEngine) -> Vec<u8> {
     let selection = editor.selection();
     let document = editor.document();
     let mut output = Vec::new();
-    for endpoint in [selection.anchor, selection.focus] {
+    for endpoint in [selection.anchor(), selection.focus()] {
         let index = blocks(document)
             .position(|id| id == endpoint.block)
             .unwrap();
         output.extend((index as u32).to_le_bytes());
         output.extend((endpoint.offset as u32).to_le_bytes());
     }
-    let affinity = u32::from(selection.anchor.affinity == Affinity::Upstream)
-        | (u32::from(selection.focus.affinity == Affinity::Upstream) << 1);
+    let affinity = u32::from(selection.anchor().affinity == Affinity::Upstream)
+        | (u32::from(selection.focus().affinity == Affinity::Upstream) << 1);
     output.extend(affinity.to_le_bytes());
     output.extend(tree::encode(document));
     output

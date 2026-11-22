@@ -189,7 +189,7 @@ impl std::error::Error for EditError {}
 /// let before = BeforeEditPosition::new(at);
 /// let tx = Transaction::new([Edit::InsertText { at, text: "c😀".into() }]);
 ///
-/// let (changes, selection) = tx.apply(&mut doc, Selection { anchor: at, focus: at })?;
+/// let (changes, selection) = tx.apply(&mut doc, Selection::caret(at))?;
 ///
 /// let children = doc.node(at.block).unwrap().children();
 /// assert_eq!(children.len(), 1);
@@ -197,7 +197,7 @@ impl std::error::Error for EditError {}
 ///     doc.node(children[0]).unwrap().kind(),
 ///     &NodeKind::Inline(InlineKind::Text("c😀".into())),
 /// );
-/// assert_eq!(selection.focus.offset, 2);
+/// assert_eq!(selection.focus().offset, 2);
 /// assert_eq!(changes.get_position_after_edits(before).into_position().offset, 2);
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
@@ -219,14 +219,14 @@ impl Transaction {
     ) -> Result<(ChangeSet, Selection), EditError> {
         selection.range(document)?;
         let (staged, changes) = self.stage(document)?;
-        let selection = Selection {
-            anchor: changes
-                .get_position_after_edits(BeforeEditPosition::new(selection.anchor))
+        let selection = Selection::new(
+            changes
+                .get_position_after_edits(BeforeEditPosition::new(selection.anchor()))
                 .into_position(),
-            focus: changes
-                .get_position_after_edits(BeforeEditPosition::new(selection.focus))
+            changes
+                .get_position_after_edits(BeforeEditPosition::new(selection.focus()))
                 .into_position(),
-        };
+        );
         *document = staged;
         Ok((changes, selection))
     }
@@ -262,10 +262,7 @@ mod tests {
     }
 
     fn caret(at: BlockPosition) -> Selection {
-        Selection {
-            anchor: at,
-            focus: at,
-        }
+        Selection::caret(at)
     }
 
     fn greeting<'a>(
@@ -312,24 +309,24 @@ mod tests {
 
             assert_text(&doc, hello, hello_after);
             assert_text(&doc, world, world_after);
-            assert_eq!(selection.focus, pos(block, 7));
+            assert_eq!(selection.focus(), pos(block, 7));
         }
     }
 
     #[test]
     fn reversed_deletion_retains_both_partial_text_nodes() {
         let (mut doc, block, hello, world) = nested();
-        let selection = || Selection {
-            anchor: pos(block, 8),
-            focus: pos(block, 4),
-        };
+        let selection = || Selection::new(pos(block, 8), pos(block, 4));
         let tx = Transaction::new([Edit::Delete(selection())]);
 
         let (_, after) = tx.apply(&mut doc, selection()).unwrap();
 
         assert_text(&doc, hello, "Hell");
         assert_text(&doc, world, "😀");
-        assert_eq!((after.anchor, after.focus), (pos(block, 4), pos(block, 4)));
+        assert_eq!(
+            (after.anchor(), after.focus()),
+            (pos(block, 4), pos(block, 4))
+        );
     }
 
     #[test]
@@ -343,15 +340,7 @@ mod tests {
         let tx = Transaction::new([Edit::SplitParagraph(at)]);
         let before = BeforeEditPosition::new(pos(block, 9));
 
-        let (changes, after) = tx
-            .apply(
-                &mut doc,
-                Selection {
-                    anchor: upstream,
-                    focus: at,
-                },
-            )
-            .unwrap();
+        let (changes, after) = tx.apply(&mut doc, Selection::new(upstream, at)).unwrap();
         let mapped = changes.get_position_after_edits(before);
 
         let right = doc.blocks()[1];
@@ -370,7 +359,7 @@ mod tests {
         assert_text(&doc, hello, "Hello ");
         assert_text(&doc, world, "g");
         assert_text(&doc, suffix, "o😀");
-        assert_eq!((after.anchor, after.focus), (upstream, pos(right, 0)));
+        assert_eq!((after.anchor(), after.focus()), (upstream, pos(right, 0)));
         assert_eq!(mapped.into_position(), pos(right, 2));
     }
 
@@ -400,7 +389,7 @@ mod tests {
         assert_text(&doc, first.unwrap(), "cat");
         assert!(doc.node(second.unwrap()).is_none());
         assert_eq!(doc.node(quote).unwrap().children(), &[left]);
-        assert_eq!(after.focus, pos(left, 3));
+        assert_eq!(after.focus(), pos(left, 3));
     }
 
     #[test]
@@ -424,25 +413,16 @@ mod tests {
         .unwrap();
         let (first, quote) = (doc.blocks()[0], doc.blocks()[1]);
         let (middle, last) = (middle.unwrap(), last.unwrap());
-        let tx = Transaction::new([Edit::Delete(Selection {
-            anchor: pos(last, 1),
-            focus: pos(first, 5),
-        })]);
+        let tx = Transaction::new([Edit::Delete(Selection::new(pos(last, 1), pos(first, 5)))]);
         let before = BeforeEditPosition::new(pos(last, 0));
 
         let (changes, after) = tx
-            .apply(
-                &mut doc,
-                Selection {
-                    anchor: pos(last, 2),
-                    focus: pos(middle, 0),
-                },
-            )
+            .apply(&mut doc, Selection::new(pos(last, 2), pos(middle, 0)))
             .unwrap();
         let mapped = changes.get_position_after_edits(before);
 
-        assert_eq!(after.anchor, pos(first, 6));
-        assert_eq!(after.focus, pos(first, 5));
+        assert_eq!(after.anchor(), pos(first, 6));
+        assert_eq!(after.focus(), pos(first, 5));
         assert_eq!(mapped.into_position(), pos(first, 5));
         assert_text(&doc, hello.unwrap(), "Hello");
         assert_eq!(doc.node(suffix.unwrap()).unwrap().parent(), Some(first));
@@ -491,15 +471,12 @@ mod tests {
         ])])
         .unwrap();
         let block = doc.blocks()[0];
-        let tx = Transaction::new([Edit::Delete(Selection {
-            anchor: pos(block, 1),
-            focus: pos(block, 2),
-        })]);
+        let tx = Transaction::new([Edit::Delete(Selection::new(pos(block, 1), pos(block, 2)))]);
 
         let (_, after) = tx.apply(&mut doc, caret(pos(block, 3))).unwrap();
 
         assert_text(&doc, left.unwrap(), "ab");
-        assert_eq!(after.focus, pos(block, 2));
+        assert_eq!(after.focus(), pos(block, 2));
         for removed in [image.unwrap(), description.unwrap(), right.unwrap()] {
             assert!(doc.node(removed).is_none());
         }
@@ -514,8 +491,8 @@ mod tests {
         let (_, after) = tx.apply(&mut doc, caret(pos(block, 0))).unwrap();
 
         assert!(doc.node(block).unwrap().children().is_empty());
-        assert_eq!(doc.node(after.focus.block).unwrap().children(), &[bold]);
-        assert_eq!(doc.node(bold).unwrap().parent(), Some(after.focus.block));
+        assert_eq!(doc.node(after.focus().block).unwrap().children(), &[bold]);
+        assert_eq!(doc.node(bold).unwrap().parent(), Some(after.focus().block));
         assert_text(&doc, world, "go😀");
     }
 }

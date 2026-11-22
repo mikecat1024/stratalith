@@ -43,8 +43,8 @@ impl Editor {
 
     pub(super) fn selected_bytes(&self) -> Range<usize> {
         let selection = self.engine.selection();
-        let a = self.global_byte(selection.anchor);
-        let b = self.global_byte(selection.focus);
+        let a = self.global_byte(selection.anchor());
+        let b = self.global_byte(selection.focus());
         a.min(b)..a.max(b)
     }
 
@@ -77,10 +77,10 @@ impl Editor {
         let target = if range == self.selected_bytes() {
             self.engine.selection()
         } else {
-            Selection {
-                anchor: self.position_at_byte(range.start),
-                focus: self.position_at_byte(range.end),
-            }
+            Selection::new(
+                self.position_at_byte(range.start),
+                self.position_at_byte(range.end),
+            )
         };
         self.edit(Command::Input(InputCommand::ReplaceRange { target, text }));
     }
@@ -124,7 +124,7 @@ impl EntityInputHandler for Editor {
             let sel = self.engine.selection();
             (
                 self.selected_bytes(),
-                self.global_byte(sel.anchor) > self.global_byte(sel.focus),
+                self.global_byte(sel.anchor()) > self.global_byte(sel.focus()),
             )
         };
         Some(UTF16Selection {

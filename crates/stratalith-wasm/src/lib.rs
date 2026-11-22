@@ -129,10 +129,10 @@ impl Session {
                 self.view.position(offset)
             }
         };
-        Some(Selection {
-            anchor: endpoint(anchor, current.anchor)?,
-            focus: endpoint(focus, current.focus)?,
-        })
+        Some(Selection::new(
+            endpoint(anchor, current.anchor())?,
+            endpoint(focus, current.focus())?,
+        ))
     }
 }
 
@@ -208,8 +208,8 @@ pub extern "C" fn execute(op: u32, anchor: usize, focus: usize, millis: u32) -> 
                 end,
                 insert.as_ptr(),
                 insert.len(),
-                next.offset(selection.anchor),
-                next.offset(selection.focus),
+                next.offset(selection.anchor()),
+                next.offset(selection.focus()),
             )
         };
         s.view = next;

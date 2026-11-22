@@ -95,10 +95,9 @@ impl SourceSelection {
         };
         match self {
             Self::Caret(at) => Selection::caret(position(at, "$$")),
-            Self::Range { anchor, focus } => Selection {
-                anchor: position(anchor, "[|"),
-                focus: position(focus, "|]"),
-            },
+            Self::Range { anchor, focus } => {
+                Selection::new(position(anchor, "[|"), position(focus, "|]"))
+            }
         }
     }
 }

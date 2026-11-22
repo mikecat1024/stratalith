@@ -48,7 +48,7 @@ impl Scenario {
     fn with_caret_affinity(self, affinity: Affinity) -> Self {
         let position = BlockPosition {
             affinity,
-            ..self.selection.focus
+            ..self.selection.focus()
         };
         self.with_selection(Selection::caret(position))
     }
@@ -56,14 +56,14 @@ impl Scenario {
     fn select(self, path: &[usize], range: std::ops::Range<usize>) -> Self {
         let anchor = self.position(path, range.start);
         let focus = self.position(path, range.end);
-        self.with_selection(Selection { anchor, focus })
+        self.with_selection(Selection::new(anchor, focus))
     }
 }
 
 impl<D: Borrow<Document>> Scenario<D> {
     fn selection_positions(&self) -> [(usize, usize, Affinity); 2] {
         let document = self.document.borrow();
-        [self.selection.anchor, self.selection.focus].map(|position| {
+        [self.selection.anchor(), self.selection.focus()].map(|position| {
             let index = document
                 .nodes()
                 .position(|node| node.id() == position.block)
@@ -107,7 +107,7 @@ impl<D: Borrow<Document>> Scenario<D> {
         }
 
         let document = self.document.borrow();
-        let Selection { anchor, focus } = self.selection;
+        let (anchor, focus) = (self.selection.anchor(), self.selection.focus());
         let positions: &[(&str, BlockPosition)] = match anchor == focus {
             true => &[("caret", anchor)],
             false => &[("anchor", anchor), ("focus", focus)],

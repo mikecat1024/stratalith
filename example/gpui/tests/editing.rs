@@ -42,9 +42,9 @@ mod editor {
         let undone = (view.rows[0].text.clone(), view.engine.selection());
         press(view, "ctrl-shift-z", window, cx);
 
-        assert_eq!((before.anchor.offset, before.focus.offset), (2, 1));
+        assert_eq!((before.anchor().offset, before.focus().offset), (2, 1));
         assert_eq!(pasted, "LboldR");
-        assert_eq!(caret.focus.offset, 5);
+        assert_eq!(caret.focus().offset, 5);
         assert_eq!(undone, ("L😀R".into(), before));
         assert_eq!(view.rows[0].text, pasted);
         assert_eq!(view.engine.selection(), caret);

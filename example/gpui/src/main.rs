@@ -83,11 +83,11 @@ impl Editor {
 
     fn select(&mut self, pos: BlockPosition, extend: bool) {
         let anchor = if extend {
-            self.engine.selection().anchor
+            self.engine.selection().anchor()
         } else {
             pos
         };
-        if let Err(e) = self.engine.set_selection(Selection { anchor, focus: pos }) {
+        if let Err(e) = self.engine.set_selection(Selection::new(anchor, pos)) {
             self.message = Some(e.to_string());
         }
     }
@@ -114,12 +114,12 @@ impl Editor {
 
     fn navigate(&mut self, key: &str, shift: bool, edge: bool, word: bool) {
         let selection = self.engine.selection();
-        let pos = selection.focus;
+        let pos = selection.focus();
         let index = self.row_index(pos);
         let row = &self.rows[index];
         let byte = row.boundaries[pos.offset];
         let next = match key {
-            "left" | "right" if !shift && selection.anchor != pos => {
+            "left" | "right" if !shift && selection.anchor() != pos => {
                 let range = selection.range(self.engine.document()).unwrap();
                 if key == "left" {
                     range.start()
@@ -203,7 +203,7 @@ impl Editor {
                 self.select(self.rows[0].position(0), false);
                 self.select(self.rows.last().unwrap().position(usize::MAX), true);
             }
-            ("c" | "x", true) if sel.anchor != sel.focus => {
+            ("c" | "x", true) if sel.anchor() != sel.focus() => {
                 match self
                     .engine
                     .document()
@@ -234,15 +234,15 @@ impl Editor {
             ("backspace" | "delete", _)
                 if (word || mods.platform) && self.selected_bytes().is_empty() =>
             {
-                let row = &self.rows[self.row_index(sel.focus)];
+                let row = &self.rows[self.row_index(sel.focus())];
                 let backward = key == "backspace";
-                let byte = row.boundaries[sel.focus.offset];
+                let byte = row.boundaries[sel.focus().offset];
                 let focus = if mods.platform {
                     row.position(if backward { 0 } else { row.text.len() })
                 } else {
                     row.word_edge(byte, backward)
                 };
-                if focus.offset == sel.focus.offset {
+                if focus.offset == sel.focus().offset {
                     self.edit(if backward {
                         Command::Input(InputCommand::Backspace)
                     } else {
@@ -250,10 +250,7 @@ impl Editor {
                     });
                 } else {
                     self.edit(Command::Input(InputCommand::ReplaceRange {
-                        target: Selection {
-                            anchor: sel.focus,
-                            focus,
-                        },
+                        target: Selection::new(sel.focus(), focus),
                         text: String::new(),
                     }));
                 }
@@ -286,7 +283,7 @@ impl Editor {
         window: &Window,
     ) -> Div {
         let start = self.rows[index].start;
-        let focus = self.engine.selection().focus;
+        let focus = self.engine.selection().focus();
         let row = &mut self.rows[index];
         let len = row.text.len();
         let local = |byte: usize| byte.saturating_sub(start).min(len);

@@ -21,7 +21,7 @@ impl Document {
     /// };
     /// let focus = BlockPosition { offset: 1, ..anchor };
     ///
-    /// let selected = doc.extract(Selection { anchor, focus }).unwrap();
+    /// let selected = doc.extract(Selection::new(anchor, focus)).unwrap();
     ///
     /// let expected = document([paragraph([text("😀"), strong([text("O")])])]).unwrap();
     /// assert!(selected.nodes().map(Node::kind).eq(expected.nodes().map(Node::kind)));
@@ -200,18 +200,18 @@ mod tests {
     #[test]
     fn extracting_through_the_next_paragraph_start_keeps_the_selected_break() {
         let doc = document([paragraph([text("left")]), paragraph([text("right")])]).unwrap();
-        let selection = Selection {
-            anchor: BlockPosition {
+        let selection = Selection::new(
+            BlockPosition {
                 block: doc.blocks()[0],
                 offset: 2,
                 affinity: Affinity::Downstream,
             },
-            focus: BlockPosition {
+            BlockPosition {
                 block: doc.blocks()[1],
                 offset: 0,
                 affinity: Affinity::Downstream,
             },
-        };
+        );
         let expected = document([paragraph([text("ft")]), paragraph([])]).unwrap();
 
         let fragment = doc.extract(selection).unwrap();

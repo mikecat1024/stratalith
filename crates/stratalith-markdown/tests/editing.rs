@@ -243,7 +243,7 @@ fn assert_editor_state(editor: &EditorEngine, expected: &str, step: usize) {
         let expected_selection = markers.resolve(&expected, &expected_doc);
         // Node IDs are local to each document. Compare endpoints in document order.
         let endpoints = |doc: &Document, selection: Selection| {
-            [selection.anchor, selection.focus].map(|pos| {
+            [selection.anchor(), selection.focus()].map(|pos| {
                 (
                     doc.nodes().position(|node| node.id() == pos.block).unwrap(),
                     pos.offset,

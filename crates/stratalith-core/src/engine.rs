@@ -38,7 +38,7 @@ pub enum Command {
 /// editor.execute(Command::History(HistoryCommand::Redo), editor.selection(), None)?;
 ///
 /// assert_eq!(selection_after_undo, Selection::caret(start));
-/// assert_eq!(editor.selection().focus.offset, 2);
+/// assert_eq!(editor.selection().focus().offset, 2);
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 pub struct EditorEngine {
@@ -128,7 +128,7 @@ impl EditorEngine {
     ///
     /// editor.replace_document(before, &replacement, after, None)?;
     ///
-    /// assert_eq!(editor.selection().focus.offset, 1);
+    /// assert_eq!(editor.selection().focus().offset, 1);
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     pub fn replace_document(
@@ -227,10 +227,7 @@ mod tests {
         let old_block = original.blocks()[0];
         let before = Selection::caret(block_position(old_block, 2));
         let new_block = replacement.blocks()[0];
-        let after = Selection {
-            anchor: block_position(new_block, 2),
-            focus: block_position(new_block, 1),
-        };
+        let after = Selection::new(block_position(new_block, 2), block_position(new_block, 1));
         let mut editor = EditorEngine::new(original, before).unwrap();
         editor
             .replace_document(before, &replacement, after, None)
@@ -246,10 +243,10 @@ mod tests {
 
         assert!(redone);
         assert_eq!(editor.selection(), imported);
-        assert_eq!((imported.anchor.offset, imported.focus.offset), (2, 1));
-        assert_ne!(imported.anchor.block, old_block);
+        assert_eq!((imported.anchor().offset, imported.focus().offset), (2, 1));
+        assert_ne!(imported.anchor().block, old_block);
         assert!(editor.document().node(old_block).is_none());
-        let paragraph = editor.document().node(imported.anchor.block).unwrap();
+        let paragraph = editor.document().node(imported.anchor().block).unwrap();
         assert_text(&editor, paragraph.children()[0], "€😀");
     }
 
@@ -338,7 +335,7 @@ mod tests {
             )
             .unwrap();
 
-        assert_eq!(after_first_undo.focus.offset, 3);
+        assert_eq!(after_first_undo.focus().offset, 3);
         assert_text(&editor, id, "xa");
     }
 
@@ -461,10 +458,7 @@ mod tests {
         .unwrap();
         let (a, b) = (a.unwrap(), b.unwrap());
         let (left, right) = (doc.blocks()[0], doc.blocks()[1]);
-        let selection = Selection {
-            anchor: block_position(right, 2),
-            focus: block_position(left, 1),
-        };
+        let selection = Selection::new(block_position(right, 2), block_position(left, 1));
         let mut editor = editor_at(doc, block_position(left, 0));
 
         editor
@@ -476,7 +470,7 @@ mod tests {
             .unwrap();
         assert_eq!(editor.document.blocks(), &[left]);
         assert_text(&editor, a, "a😀f");
-        assert_eq!(editor.selection().focus.offset, 2);
+        assert_eq!(editor.selection().focus().offset, 2);
 
         editor
             .execute(
@@ -522,10 +516,7 @@ mod tests {
         let block = doc.blocks()[0];
         let mut editor = EditorEngine::new(
             doc,
-            Selection {
-                anchor: block_position(block, 3),
-                focus: block_position(block, 1),
-            },
+            Selection::new(block_position(block, 3), block_position(block, 1)),
         )
         .unwrap();
 
@@ -576,10 +567,7 @@ mod tests {
         let mut id = None;
         let doc = document([paragraph([text("abcd").capture(&mut id)])]).unwrap();
         let left = doc.blocks()[0];
-        let selection = Selection {
-            anchor: block_position(left, 1),
-            focus: block_position(left, 3),
-        };
+        let selection = Selection::new(block_position(left, 1), block_position(left, 3));
         let mut editor = EditorEngine::new(doc, selection).unwrap();
         editor
             .execute(
@@ -629,7 +617,7 @@ mod tests {
                 None,
             )
             .unwrap();
-        let abandoned = editor.selection().focus;
+        let abandoned = editor.selection().focus();
         editor
             .execute(
                 Command::History(HistoryCommand::Undo),
@@ -656,7 +644,7 @@ mod tests {
 
         assert!(matches!(stale, Err(PositionError::NodeNotFound(id)) if id == abandoned.block));
         assert!(!redone);
-        assert_ne!(editor.selection().focus.block, abandoned.block);
+        assert_ne!(editor.selection().focus().block, abandoned.block);
     }
 
     #[stratalith_macros::stratest]
@@ -722,10 +710,7 @@ mod tests {
         )])
         .unwrap();
         let block = doc.blocks()[0];
-        let selection = Selection {
-            anchor: block_position(block, 0),
-            focus: block_position(block, 2),
-        };
+        let selection = Selection::new(block_position(block, 0), block_position(block, 2));
         let mut editor = EditorEngine::new(doc, selection).unwrap();
         editor
             .execute(
@@ -742,19 +727,16 @@ mod tests {
             )
             .unwrap();
 
-        let other_range = Selection {
-            focus: block_position(block, 1),
-            ..selection
-        };
+        let other_range = Selection::new(selection.anchor(), block_position(block, 1));
         let transaction = Transaction::new([
             Edit::Delete(other_range),
-            Edit::SplitParagraph(other_range.anchor),
+            Edit::SplitParagraph(other_range.anchor()),
         ]);
 
         let split = EditStep::stage_transaction(
             editor.document(),
             transaction,
-            other_range.anchor,
+            other_range.anchor(),
             Affinity::Downstream,
             None,
         );
@@ -788,10 +770,7 @@ mod tests {
         ])
         .unwrap();
         let at = block_position(doc.blocks()[0], 1);
-        let range = Selection {
-            anchor: at,
-            focus: block_position(doc.blocks()[1], 1),
-        };
+        let range = Selection::new(at, block_position(doc.blocks()[1], 1));
         let mut editor = editor_at(doc, at);
         editor
             .execute(
@@ -823,7 +802,7 @@ mod tests {
                 )
                 .unwrap()
         );
-        assert_eq!(editor.selection().focus.offset, 2);
+        assert_eq!(editor.selection().focus().offset, 2);
     }
 
     #[test]

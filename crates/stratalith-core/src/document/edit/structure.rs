@@ -155,10 +155,7 @@ impl Document {
             offset: if backward { self.block_len(target) } else { 0 },
             ..at
         };
-        Some(Selection {
-            anchor: at,
-            focus: other,
-        })
+        Some(Selection::new(at, other))
     }
 
     pub(crate) fn exit_block_on_backspace(

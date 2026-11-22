@@ -26,10 +26,7 @@ impl Document {
         };
         (
             document,
-            Selection {
-                anchor: remap(selection.anchor),
-                focus: remap(selection.focus),
-            },
+            Selection::new(remap(selection.anchor()), remap(selection.focus())),
         )
     }
 

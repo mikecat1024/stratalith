@@ -2,16 +2,39 @@ use crate::{BlockPosition, Document, PositionError};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Selection {
-    pub anchor: BlockPosition,
-    pub focus: BlockPosition,
+    anchor: BlockPosition,
+    focus: BlockPosition,
 }
 
 impl Selection {
+    /// Creates a directional selection from its origin to its active end.
+    ///
+    /// ```
+    /// use stratalith_core::{builder, Affinity, BlockPosition, Selection};
+    /// let doc = builder::document([builder::paragraph([builder::text("AB")])])?;
+    /// let end = BlockPosition { block: doc.blocks()[0], offset: 2, affinity: Affinity::Upstream };
+    /// let start = BlockPosition { offset: 0, ..end };
+    ///
+    /// let backward = Selection::new(end, start);
+    ///
+    /// assert_eq!(backward.anchor(), end);
+    /// assert_eq!(backward.focus(), start);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn new(anchor: BlockPosition, focus: BlockPosition) -> Self {
+        Self { anchor, focus }
+    }
+
     pub fn caret(at: BlockPosition) -> Self {
-        Self {
-            anchor: at,
-            focus: at,
-        }
+        Self::new(at, at)
+    }
+
+    pub fn anchor(&self) -> BlockPosition {
+        self.anchor
+    }
+
+    pub fn focus(&self) -> BlockPosition {
+        self.focus
     }
 
     /// Validates both endpoints and returns them in document order.
@@ -29,7 +52,7 @@ impl Selection {
     /// let anchor = BlockPosition { block: second, offset: 2, affinity: Affinity::Downstream };
     /// let focus = BlockPosition { block: first, offset: 1, ..anchor };
     ///
-    /// let selection = Selection { anchor, focus };
+    /// let selection = Selection::new(anchor, focus);
     /// let range = selection.range(&doc).unwrap();
     ///
     /// assert_eq!((range.start().block, range.start().offset), (first, 1));
@@ -46,7 +69,7 @@ impl Selection {
         document: &Document,
         validate: impl Fn(BlockPosition) -> Result<(), PositionError>,
     ) -> Result<Range, PositionError> {
-        let Selection { anchor, focus } = self;
+        let (anchor, focus) = (self.anchor(), self.focus());
         validate(anchor)?;
         validate(focus)?;
 
@@ -125,7 +148,7 @@ mod tests {
             ..anchor
         };
 
-        let range = Selection { anchor, focus }.range(&doc).unwrap();
+        let range = Selection::new(anchor, focus).range(&doc).unwrap();
 
         let start = range.start().to_node_position(&doc).unwrap();
         let end = range.end().to_node_position(&doc).unwrap();
@@ -152,7 +175,7 @@ mod tests {
             ..anchor
         };
 
-        let range = Selection { anchor, focus }.range(&doc).unwrap();
+        let range = Selection::new(anchor, focus).range(&doc).unwrap();
 
         assert_eq!((range.start().block, range.end().block), (earlier, later));
     }
@@ -170,7 +193,7 @@ mod tests {
             ..anchor
         };
 
-        let range = Selection { anchor, focus }.range(&doc).unwrap();
+        let range = Selection::new(anchor, focus).range(&doc).unwrap();
 
         assert_eq!((range.start(), range.end()), (anchor, focus));
     }
@@ -186,7 +209,7 @@ mod tests {
         let invalid = BlockPosition { offset: 6, ..valid };
 
         for (anchor, focus) in [(invalid, valid), (valid, invalid)] {
-            let result = Selection { anchor, focus }.range(&doc);
+            let result = Selection::new(anchor, focus).range(&doc);
 
             assert_eq!(
                 result.err(),

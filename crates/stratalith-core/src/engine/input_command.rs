@@ -104,10 +104,7 @@ impl TextReplacement {
     fn into_transaction(self) -> Transaction {
         let mut edits = Vec::new();
         if self.removes_text() {
-            edits.push(Edit::Delete(Selection {
-                anchor: self.start,
-                focus: self.end,
-            }));
+            edits.push(Edit::Delete(Selection::new(self.start, self.end)));
         }
         if !self.text.is_empty() {
             edits.push(Edit::InsertText {
@@ -237,7 +234,7 @@ fn move_list_item(
     selection: Selection,
     edit: fn(crate::NodeId) -> Edit,
 ) -> Result<Vec<EditStep>, EditError> {
-    let item = std::iter::successors(document.node(selection.focus.block), |node| {
+    let item = std::iter::successors(document.node(selection.focus().block), |node| {
         node.parent().and_then(|id| document.node(id))
     })
     .find(|node| matches!(node.kind(), NodeKind::Block(BlockKind::ListItem)));
@@ -260,7 +257,7 @@ fn selected_endpoints(
     document: &Document,
     selection: Selection,
 ) -> Result<(BlockPosition, BlockPosition), PositionError> {
-    let Selection { anchor, focus } = selection;
+    let (anchor, focus) = (selection.anchor(), selection.focus());
     if anchor.block == focus.block && anchor.offset == focus.offset {
         Ok((focus, focus))
     } else {
@@ -313,7 +310,9 @@ fn replace_text(
         now.filter(|_| inserts_text && collapsed && before == target),
     )?;
     if check_shortcut
-        && let Some((document, caret)) = input.document.input_shortcut(at.offset, input.after.focus)
+        && let Some((document, caret)) = input
+            .document
+            .input_shortcut(at.offset, input.after.focus())
     {
         return Ok(vec![
             input,
@@ -424,10 +423,7 @@ fn delete_target_at_caret(
         Direction::Forward => (at.offset < document.block_len(at.block)).then(|| at.offset + 1),
     };
     if let Some(offset) = offset {
-        return Some(Selection {
-            anchor: at,
-            focus: BlockPosition { offset, ..at },
-        });
+        return Some(Selection::new(at, BlockPosition { offset, ..at }));
     }
 
     document.boundary_join(at, matches!(direction, Direction::Backward))
