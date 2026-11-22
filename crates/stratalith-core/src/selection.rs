@@ -1,9 +1,28 @@
+use crate::collaboration::ElementId;
 use crate::{BlockPosition, Document, PositionError};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Selection {
-    anchor: BlockPosition,
-    focus: BlockPosition,
+    pub(crate) anchor: SelectionEndpoint,
+    pub(crate) focus: SelectionEndpoint,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum SelectionEndpoint {
+    At(BlockPosition),
+    StartOfText,
+    Before(ElementId),
+    After(ElementId),
+    EndOfText,
+}
+
+impl SelectionEndpoint {
+    fn position(self) -> BlockPosition {
+        match self {
+            Self::At(position) => position,
+            _ => unreachable!("the editor resolves tracked endpoints before exposing a selection"),
+        }
+    }
 }
 
 impl Selection {
@@ -22,7 +41,10 @@ impl Selection {
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     pub fn new(anchor: BlockPosition, focus: BlockPosition) -> Self {
-        Self { anchor, focus }
+        Self {
+            anchor: SelectionEndpoint::At(anchor),
+            focus: SelectionEndpoint::At(focus),
+        }
     }
 
     pub fn caret(at: BlockPosition) -> Self {
@@ -30,11 +52,11 @@ impl Selection {
     }
 
     pub fn anchor(&self) -> BlockPosition {
-        self.anchor
+        self.anchor.position()
     }
 
     pub fn focus(&self) -> BlockPosition {
-        self.focus
+        self.focus.position()
     }
 
     /// Validates both endpoints and returns them in document order.
