@@ -1,8 +1,10 @@
+mod command;
 mod history;
+use command::{Direction, Replacement};
 
 use crate::{
-    Affinity, BeforeEditPosition, BlockKind, BlockPosition, Document, Edit, EditError, NodeKind,
-    PositionError, Selection, Transaction,
+    Affinity, BeforeEditPosition, BlockPosition, Document, Edit, EditError, PositionError,
+    Selection, Transaction,
 };
 use history::History;
 
@@ -82,108 +84,26 @@ struct EditStep {
 }
 
 impl EditStep {
-    fn standalone(document: Document, after: Selection) -> Self {
-        Self {
+    fn stage_transaction(
+        document: &Document,
+        transaction: Transaction,
+        cursor: BlockPosition,
+        resulting_caret_affinity: Affinity,
+        typing_at: Option<Duration>,
+    ) -> Result<EditStep, EditError> {
+        let (document, changes) = transaction.stage(document)?;
+        let mapped = changes
+            .get_position_after_edits(BeforeEditPosition::new(cursor))
+            .into_position();
+        let after = Selection::caret(BlockPosition {
+            affinity: resulting_caret_affinity,
+            ..mapped
+        });
+        Ok(EditStep {
             document,
             after,
-            typing_at: None,
-        }
-    }
-}
-
-enum Direction {
-    Backward,
-    Forward,
-}
-
-enum Replacement {
-    Text(String),
-    LineBreak,
-    HardBreak,
-}
-
-enum TextInput {
-    Plain(String),
-    Url(String),
-}
-
-enum LineBreakAction {
-    HardBreak,
-    ExitCodeBlock(crate::Range),
-}
-
-impl LineBreakAction {
-    fn for_selection(document: &Document, range: crate::Range) -> Option<Self> {
-        let in_code = |at: BlockPosition| {
-            matches!(
-                document.node(at.block).unwrap().kind(),
-                NodeKind::Block(BlockKind::CodeBlock { .. })
-            )
-        };
-        match (in_code(range.start()), in_code(range.end())) {
-            (true, true) if range.start().block == range.end().block => {
-                Some(Self::ExitCodeBlock(range))
-            }
-            (false, false) => Some(Self::HardBreak),
-            _ => None,
-        }
-    }
-}
-
-impl TextInput {
-    fn classify(text: String) -> Self {
-        if is_web_url(&text) {
-            Self::Url(text)
-        } else {
-            Self::Plain(text)
-        }
-    }
-}
-
-fn is_web_url(text: &str) -> bool {
-    let Some((scheme, rest)) = text.split_once("://") else {
-        return false;
-    };
-    if !(scheme.eq_ignore_ascii_case("https") || scheme.eq_ignore_ascii_case("http"))
-        || text
-            .chars()
-            .any(|c| c.is_whitespace() || c.is_control() || matches!(c, '<' | '>' | '"' | '\\'))
-    {
-        return false;
-    }
-    let authority = rest.split(['/', '?', '#']).next().unwrap();
-    let host_port = authority.rsplit('@').next().unwrap();
-    let (host, port) = if let Some(ipv6) = host_port.strip_prefix('[') {
-        let Some((address, tail)) = ipv6.split_once(']') else {
-            return false;
-        };
-        if address.parse::<std::net::Ipv6Addr>().is_err() {
-            return false;
-        }
-        (address, tail)
-    } else {
-        let end = host_port.find(':').unwrap_or(host_port.len());
-        let (host, port) = host_port.split_at(end);
-        if host.contains(['[', ']', '|', '^', '%']) {
-            return false;
-        }
-        (host, port)
-    };
-    !host.is_empty()
-        && (port.is_empty()
-            || port
-                .strip_prefix(':')
-                .is_some_and(|p| p.parse::<u16>().is_ok()))
-}
-
-impl Replacement {
-    fn resulting_caret_affinity(&self) -> Affinity {
-        match self {
-            // Keep subsequent typing in the inline context of the inserted text.
-            Self::Text(_) => Affinity::Upstream,
-            // Continue typing at the start of the new line.
-            Self::LineBreak | Self::HardBreak => Affinity::Downstream,
-        }
+            typing_at,
+        })
     }
 }
 
@@ -282,48 +202,32 @@ impl EditorEngine {
             Command::Undo => return Ok(self.history.undo(&mut self.document, &mut self.selection)),
             Command::Redo => return Ok(self.history.redo(&mut self.document, &mut self.selection)),
             Command::InsertText(text) if text.is_empty() => Ok(Vec::new()),
-            Command::InsertText(text) => self.replace_text(selection, selection, text, now),
+            Command::InsertText(text) => {
+                command::replace_text(&self.document, selection, selection, text, now)
+            }
             Command::ReplaceRange { target, text } => {
                 target.range(&self.document)?;
-                self.replace_text(selection, target, text, now)
+                command::replace_text(&self.document, selection, target, text, now)
             }
             Command::Paste { target, fragment } => {
-                if fragment.blocks().is_empty() {
-                    return Ok(false);
-                }
-                let mut document = self.document.edit_snapshot();
-                let after = document.insert_fragment(target, &fragment)?;
-                Ok(vec![EditStep::standalone(
-                    document,
-                    Selection::caret(after),
-                )])
+                command::paste(&self.document, target, &fragment)
             }
-            Command::InsertHardBreak => {
-                let range = selection.range(&self.document)?;
-                match LineBreakAction::for_selection(&self.document, range) {
-                    Some(LineBreakAction::ExitCodeBlock(range)) => {
-                        let mut document = self.document.edit_snapshot();
-                        let block = document.exit_code_block(&range);
-                        let after = Selection::caret(BlockPosition {
-                            block,
-                            offset: 0,
-                            affinity: Affinity::Downstream,
-                        });
-                        Ok(vec![EditStep::standalone(document, after)])
-                    }
-                    Some(LineBreakAction::HardBreak) => {
-                        self.replace_selection(selection, selection, Replacement::HardBreak, now)
-                    }
-                    None => Ok(Vec::new()),
-                }
+            Command::InsertHardBreak => command::insert_hard_break(&self.document, selection, now),
+            Command::IndentListItem => {
+                command::move_list_item(&self.document, selection, Edit::IndentListItem)
             }
-            Command::IndentListItem => self.move_list_item(selection, Edit::IndentListItem),
-            Command::OutdentListItem => self.move_list_item(selection, Edit::OutdentListItem),
-            Command::Enter => {
-                self.replace_selection(selection, selection, Replacement::LineBreak, now)
+            Command::OutdentListItem => {
+                command::move_list_item(&self.document, selection, Edit::OutdentListItem)
             }
-            Command::Backspace => self.delete(selection, Direction::Backward),
-            Command::Delete => self.delete(selection, Direction::Forward),
+            Command::Enter => command::replace_selection(
+                &self.document,
+                selection,
+                selection,
+                Replacement::LineBreak,
+                now,
+            ),
+            Command::Backspace => command::delete(&self.document, selection, Direction::Backward),
+            Command::Delete => command::delete(&self.document, selection, Direction::Forward),
         }?;
         let changed = !steps.is_empty();
         let mut before = selection;
@@ -332,219 +236,6 @@ impl EditorEngine {
             before = self.selection;
         }
         Ok(changed)
-    }
-
-    fn move_list_item(
-        &self,
-        selection: Selection,
-        edit: fn(crate::NodeId) -> Edit,
-    ) -> Result<Vec<EditStep>, EditError> {
-        let item = std::iter::successors(self.document.node(selection.focus.block), |node| {
-            node.parent().and_then(|id| self.document.node(id))
-        })
-        .find(|node| matches!(node.kind(), NodeKind::Block(BlockKind::ListItem)));
-        let Some(item) = item else {
-            return Ok(Vec::new());
-        };
-        match Transaction::new([edit(item.id())]).stage(&self.document) {
-            Ok((document, _)) => {
-                // Moving the subtree preserves block IDs and offsets at both endpoints.
-                Ok(vec![EditStep::standalone(document, selection)])
-            }
-            Err(EditError::CannotMoveListItem(_)) => Ok(Vec::new()),
-            Err(error) => Err(error),
-        }
-    }
-
-    // A caret may have two affinities at the same offset. The focus determines
-    // where typing goes. A nonempty selection is replaced at its ordered start.
-    fn selected_start(&self, selection: Selection) -> Result<(BlockPosition, bool), PositionError> {
-        let Selection { anchor, focus } = selection;
-        if anchor.block == focus.block && anchor.offset == focus.offset {
-            Ok((focus, true))
-        } else {
-            Ok((selection.range(&self.document)?.start(), false))
-        }
-    }
-
-    fn replace_text(
-        &self,
-        before: Selection,
-        target: Selection,
-        text: String,
-        now: Option<Duration>,
-    ) -> Result<Vec<EditStep>, EditError> {
-        if text.is_empty() {
-            let (at, collapsed) = self.selected_start(target)?;
-            if collapsed {
-                return Ok(Vec::new());
-            }
-            let step = self.stage_transaction(
-                Transaction::new([Edit::Delete(target)]),
-                at,
-                at.affinity,
-                None,
-            )?;
-            return Ok(vec![step]);
-        }
-        let text = match TextInput::classify(text) {
-            TextInput::Url(url) => {
-                let range = target.range(&self.document)?;
-                if let Some(document) = self.document.linked_selection(&range, &url) {
-                    let after = Selection::caret(BlockPosition {
-                        affinity: Affinity::Downstream,
-                        ..range.end()
-                    });
-                    return Ok(vec![EditStep::standalone(document, after)]);
-                }
-                url
-            }
-            TextInput::Plain(text) => text,
-        };
-        self.replace_selection(before, target, Replacement::Text(text), now)
-    }
-
-    fn replace_selection(
-        &self,
-        before: Selection,
-        selection: Selection,
-        replacement: Replacement,
-        now: Option<Duration>,
-    ) -> Result<Vec<EditStep>, EditError> {
-        let (at, collapsed) = self.selected_start(selection)?;
-        let resulting_caret_affinity = replacement.resulting_caret_affinity();
-        let is_typing = matches!(replacement, Replacement::Text(_));
-        let check_shortcut = matches!(&replacement, Replacement::Text(text)
-            if Document::may_trigger_input_shortcut(text));
-        let edit = match replacement {
-            Replacement::Text(text) => Edit::InsertText { at, text },
-            Replacement::HardBreak => Edit::InsertHardBreak(at),
-            Replacement::LineBreak
-                if matches!(
-                    self.document.node(at.block).unwrap().kind(),
-                    NodeKind::Block(BlockKind::CodeBlock { .. })
-                ) =>
-            {
-                Edit::InsertText {
-                    at,
-                    text: "\n".into(),
-                }
-            }
-            Replacement::LineBreak => {
-                let mut document = self.document.edit_snapshot();
-                if !collapsed {
-                    document.apply_edit(Edit::Delete(selection), &mut Vec::new())?;
-                }
-                let after = document.enter_at(at)?;
-                return Ok(vec![EditStep::standalone(
-                    document,
-                    Selection::caret(after),
-                )]);
-            }
-        };
-        let mut edits = Vec::new();
-        if !collapsed {
-            edits.push(Edit::Delete(selection));
-        }
-        edits.push(edit);
-        // Follow the insertion or split even when the input targeted upstream text.
-        let cursor = BlockPosition {
-            affinity: Affinity::Downstream,
-            ..at
-        };
-        let input = self.stage_transaction(
-            Transaction::new(edits),
-            cursor,
-            resulting_caret_affinity,
-            now.filter(|_| is_typing && collapsed && before == selection),
-        )?;
-        if check_shortcut
-            && let Some((document, caret)) =
-                input.document.input_shortcut(at.offset, input.after.focus)
-        {
-            return Ok(vec![
-                input,
-                EditStep::standalone(document, Selection::caret(caret)),
-            ]);
-        }
-        Ok(vec![input])
-    }
-
-    fn delete(
-        &self,
-        selection: Selection,
-        direction: Direction,
-    ) -> Result<Vec<EditStep>, EditError> {
-        let (at, collapsed) = self.selected_start(selection)?;
-        if collapsed
-            && matches!(direction, Direction::Backward)
-            && let Some((document, caret)) = self.document.exit_block_on_backspace(at)
-        {
-            return Ok(vec![EditStep::standalone(
-                document,
-                Selection::caret(caret),
-            )]);
-        }
-        let edit = if collapsed {
-            let Some(edit) = self.build_delete_edit_at_caret(at, &direction) else {
-                return Ok(Vec::new());
-            };
-            edit
-        } else {
-            Edit::Delete(selection)
-        };
-        let affinity = if collapsed
-            && matches!(direction, Direction::Backward)
-            && at.offset > 0
-            && self.document.in_mark_before(at)
-        {
-            Affinity::Upstream
-        } else {
-            at.affinity
-        };
-        let step = self.stage_transaction(Transaction::new([edit]), at, affinity, None)?;
-        Ok(vec![step])
-    }
-
-    fn build_delete_edit_at_caret(&self, at: BlockPosition, direction: &Direction) -> Option<Edit> {
-        let offset = match direction {
-            Direction::Backward => at.offset.checked_sub(1),
-            Direction::Forward => {
-                (at.offset < self.document.block_len(at.block)).then(|| at.offset + 1)
-            }
-        };
-        if let Some(offset) = offset {
-            return Some(Edit::Delete(Selection {
-                anchor: at,
-                focus: BlockPosition { offset, ..at },
-            }));
-        }
-
-        self.document
-            .boundary_join(at, matches!(direction, Direction::Backward))
-            .map(Edit::Delete)
-    }
-
-    fn stage_transaction(
-        &self,
-        transaction: Transaction,
-        cursor: BlockPosition,
-        resulting_caret_affinity: Affinity,
-        typing_at: Option<Duration>,
-    ) -> Result<EditStep, EditError> {
-        let (document, changes) = transaction.stage(&self.document)?;
-        let mapped = changes
-            .get_position_after_edits(BeforeEditPosition::new(cursor))
-            .into_position();
-        let after = Selection::caret(BlockPosition {
-            affinity: resulting_caret_affinity,
-            ..mapped
-        });
-        Ok(EditStep {
-            document,
-            after,
-            typing_at,
-        })
     }
 
     fn commit(&mut self, before: Selection, step: EditStep) {
@@ -559,7 +250,7 @@ impl EditorEngine {
 mod tests {
     use super::*;
     use crate::builder::{block, document, paragraph, strong, text, text_block};
-    use crate::{HeadingLevel, InlineKind, NodeId};
+    use crate::{BlockKind, HeadingLevel, InlineKind, NodeId, NodeKind};
 
     mod scenarios;
 
@@ -993,8 +684,13 @@ mod tests {
             Edit::SplitParagraph(other_range.anchor),
         ]);
 
-        let split =
-            editor.stage_transaction(transaction, other_range.anchor, Affinity::Downstream, None);
+        let split = EditStep::stage_transaction(
+            editor.document(),
+            transaction,
+            other_range.anchor,
+            Affinity::Downstream,
+            None,
+        );
 
         assert!(matches!(split, Err(EditError::ExpectedParagraph(id)) if id == block));
         assert_text(&editor, id.unwrap(), "abc");
