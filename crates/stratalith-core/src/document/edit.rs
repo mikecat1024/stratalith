@@ -96,15 +96,12 @@ impl Document {
                 if text.is_empty() {
                     return Ok(());
                 }
+                let len = text.chars().count();
                 let id = point.node();
                 if let Some(mark) = self.trailing_mark(at, &point) {
                     let parent = self.live(mark).parent.unwrap();
-                    self.insert_inline(
-                        parent,
-                        self.index_of(mark) + 1,
-                        InlineKind::Text(text.clone()),
-                    )
-                    .unwrap();
+                    self.insert_inline(parent, self.index_of(mark) + 1, InlineKind::Text(text))
+                        .unwrap();
                 } else if let Some(target) = self.text_mut(id) {
                     target.insert_str(byte_offset(target, point.node_offset()), &text);
                 } else {
@@ -115,11 +112,15 @@ impl Document {
                             self.index_of(id) + point.node_offset(),
                         ),
                     };
-                    self.insert_inline(parent, index, InlineKind::Text(text.clone()))
+                    self.insert_inline(parent, index, InlineKind::Text(text))
                         .expect("resolved inline insertion site");
                 }
                 self.normalize(at.block);
-                cursor_position_changes.push(Change::InsertText { at, text });
+                cursor_position_changes.push(Change::Insert {
+                    block: at.block,
+                    offset: at.offset,
+                    len,
+                });
             }
             Edit::InsertHardBreak(at) => {
                 let point = at.to_node_position(self)?;
@@ -134,7 +135,11 @@ impl Document {
                     self.insert_inline(parent, index, InlineKind::HardBreak)
                         .expect("resolved inline insertion site");
                 }
-                cursor_position_changes.push(Change::InsertHardBreak(at));
+                cursor_position_changes.push(Change::Insert {
+                    block: at.block,
+                    offset: at.offset,
+                    len: 1,
+                });
             }
             Edit::IndentListItem(item) => self.indent_item(item)?,
             Edit::OutdentListItem(item) => self.outdent_item(item)?,
