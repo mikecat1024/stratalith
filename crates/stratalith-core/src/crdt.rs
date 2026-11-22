@@ -1,12 +1,18 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-/// Identifies one Unicode scalar within an insertion in a writer's update.
+/// Identifies an operation within a writer's update.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 #[cfg_attr(test, derive(Debug))]
-pub(crate) struct ElementId {
+pub(crate) struct OperationId {
     pub(crate) writer: [u8; 16],
     pub(crate) sequence: u64,
     pub(crate) operation: u32,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[cfg_attr(test, derive(Debug))]
+pub(crate) struct ElementId {
+    pub(crate) insertion: OperationId,
     pub(crate) character: u32,
 }
 
@@ -27,6 +33,7 @@ pub(crate) enum InsertError {
 #[derive(Default)]
 pub(crate) struct SharedText {
     elements: BTreeMap<ElementId, Element>,
+    deletion_marks: BTreeMap<ElementId, BTreeSet<OperationId>>,
 }
 
 impl SharedText {
@@ -58,6 +65,26 @@ impl SharedText {
         Ok(())
     }
 
+    /// An unknown target leaves the whole deletion pending for the caller to retry.
+    pub(crate) fn delete(
+        &mut self,
+        deletion: OperationId,
+        targets: &[ElementId],
+    ) -> Result<(), ElementId> {
+        for target in targets {
+            if !self.elements.contains_key(target) {
+                return Err(*target);
+            }
+        }
+        for target in targets {
+            self.deletion_marks
+                .entry(*target)
+                .or_default()
+                .insert(deletion);
+        }
+        Ok(())
+    }
+
     pub(crate) fn text(&self) -> String {
         let mut children = BTreeMap::<_, Vec<_>>::new();
         for (&id, element) in &self.elements {
@@ -68,17 +95,19 @@ impl SharedText {
             siblings.sort_unstable_by_key(|id| {
                 (
                     self.elements[id].clock,
-                    id.writer,
+                    id.insertion.writer,
                     id.character,
-                    id.operation,
-                    id.sequence,
+                    id.insertion.operation,
+                    id.insertion.sequence,
                 )
             });
         }
         let mut pending = children.remove(&None).unwrap_or_default();
         let mut text = String::new();
         while let Some(id) = pending.pop() {
-            text.push(self.elements[&id].value);
+            if !self.deletion_marks.contains_key(&id) {
+                text.push(self.elements[&id].value);
+            }
             if let Some(descendants) = children.remove(&Some(id)) {
                 pending.extend(descendants);
             }
@@ -93,11 +122,60 @@ mod tests {
 
     fn id(writer: u8, character: u32) -> ElementId {
         ElementId {
+            insertion: operation(writer),
+            character,
+        }
+    }
+
+    fn operation(writer: u8) -> OperationId {
+        OperationId {
             writer: [writer; 16],
             sequence: 1,
             operation: 0,
-            character,
         }
+    }
+
+    #[test]
+    fn overlapping_deletions_keep_each_operations_mark_once() {
+        let mut paragraph = SharedText::default();
+        let target = id(1, 0);
+        paragraph.insert(target, None, 1, '猫').unwrap();
+
+        for deletion in [operation(2), operation(3), operation(2)] {
+            paragraph.delete(deletion, &[target]).unwrap();
+        }
+
+        assert_eq!(paragraph.text(), "");
+        assert_eq!(
+            paragraph.deletion_marks[&target],
+            BTreeSet::from([operation(2), operation(3)])
+        );
+    }
+
+    #[test]
+    fn insertion_after_a_deleted_character_keeps_its_place() {
+        let mut paragraph = SharedText::default();
+        let a = id(1, 0);
+        paragraph.insert(a, None, 1, 'a').unwrap();
+        paragraph.insert(id(1, 1), Some(a), 1, 'b').unwrap();
+        paragraph.delete(operation(2), &[a]).unwrap();
+
+        paragraph.insert(id(3, 0), Some(a), 2, '猫').unwrap();
+
+        assert_eq!(paragraph.text(), "猫b");
+    }
+
+    #[test]
+    fn missing_deletion_target_preserves_the_whole_range() {
+        let mut paragraph = SharedText::default();
+        let a = id(1, 0);
+        let missing = id(1, 1);
+        paragraph.insert(a, None, 1, 'a').unwrap();
+
+        let result = paragraph.delete(operation(2), &[a, missing]);
+
+        assert_eq!(result, Err(missing));
+        assert_eq!(paragraph.text(), "a");
     }
 
     #[test]
