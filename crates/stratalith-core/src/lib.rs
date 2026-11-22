@@ -1,5 +1,4 @@
 pub mod builder;
-mod crdt;
 mod document;
 mod engine;
 mod kind;

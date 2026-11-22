@@ -1,19 +1,17 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Identifies an operation within a writer's update.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-#[cfg_attr(test, derive(Debug))]
-pub(crate) struct OperationId {
-    pub(crate) writer: [u8; 16],
-    pub(crate) sequence: u64,
-    pub(crate) operation: u32,
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct OperationId {
+    pub writer: [u8; 16],
+    pub sequence: u64,
+    pub operation: u32,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-#[cfg_attr(test, derive(Debug))]
-pub(crate) struct ElementId {
-    pub(crate) insertion: OperationId,
-    pub(crate) character: u32,
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct ElementId {
+    pub insertion: OperationId,
+    pub character: u32,
 }
 
 #[derive(PartialEq)]
@@ -24,20 +22,35 @@ struct Element {
     value: char,
 }
 
-#[cfg_attr(test, derive(Debug, PartialEq))]
-pub(crate) enum InsertError {
+#[derive(Debug)]
+#[cfg_attr(test, derive(PartialEq))]
+pub enum InsertError {
     MissingPredecessor(ElementId),
     ConflictingId(ElementId),
 }
 
 #[derive(Default)]
-pub(crate) struct SharedText {
+pub struct SharedText {
     elements: BTreeMap<ElementId, Element>,
     deletion_marks: BTreeMap<ElementId, BTreeSet<OperationId>>,
 }
 
 impl SharedText {
-    pub(crate) fn insert(
+    /// Replaying an identical insertion leaves the sequence unchanged.
+    ///
+    /// ```
+    /// use stratalith_crdt::{ElementId, OperationId, SharedText};
+    ///
+    /// let operation = OperationId { writer: [1; 16], sequence: 1, operation: 0 };
+    /// let id = ElementId { insertion: operation, character: 0 };
+    /// let mut text = SharedText::default();
+    ///
+    /// text.insert(id, None, 1, '猫').unwrap();
+    /// text.insert(id, None, 1, '猫').unwrap();
+    ///
+    /// assert_eq!(text.text(), "猫");
+    /// ```
+    pub fn insert(
         &mut self,
         id: ElementId,
         after: Option<ElementId>,
@@ -66,7 +79,21 @@ impl SharedText {
     }
 
     /// An unknown target leaves the whole deletion pending for the caller to retry.
-    pub(crate) fn delete(
+    ///
+    /// ```
+    /// use stratalith_crdt::{ElementId, OperationId, SharedText};
+    ///
+    /// let operation = OperationId { writer: [1; 16], sequence: 1, operation: 0 };
+    /// let id = ElementId { insertion: operation, character: 0 };
+    /// let mut text = SharedText::default();
+    /// text.insert(id, None, 1, '猫').unwrap();
+    /// let deletion = OperationId { sequence: 2, ..operation };
+    ///
+    /// text.delete(deletion, &[id]).unwrap();
+    ///
+    /// assert!(text.text().is_empty());
+    /// ```
+    pub fn delete(
         &mut self,
         deletion: OperationId,
         targets: &[ElementId],
@@ -85,7 +112,16 @@ impl SharedText {
         Ok(())
     }
 
-    pub(crate) fn text(&self) -> String {
+    /// ```
+    /// use stratalith_crdt::SharedText;
+    ///
+    /// let sequence = SharedText::default();
+    ///
+    /// let visible = sequence.text();
+    ///
+    /// assert_eq!(visible, "");
+    /// ```
+    pub fn text(&self) -> String {
         let mut children = BTreeMap::<_, Vec<_>>::new();
         for (&id, element) in &self.elements {
             children.entry(element.after).or_default().push(id);

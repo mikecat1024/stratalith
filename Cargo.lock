@@ -10,6 +10,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "stratalith-crdt"
+version = "0.1.0"
+
+[[package]]
 name = "stratalith-macros"
 version = "0.1.0"
 
