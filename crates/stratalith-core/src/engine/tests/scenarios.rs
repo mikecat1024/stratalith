@@ -983,7 +983,7 @@ fn web_link<'a>(
 )]
 #[case::hash_without_space_stays_text(
     // ```markdown
-    // 10710
+    // #$$
     // ```
     Scenario::new([paragraph([text("#")])])
         .at(&[0], 1)
@@ -1136,7 +1136,7 @@ fn web_link<'a>(
 )]
 #[case::undo_and_redo_heading_shortcut_keep_the_trigger_space(
     // ```markdown
-    // 10710
+    // #$$
     // ```
     Scenario::new([paragraph([text("#")])])
         .at(&[0], 1)
@@ -1158,6 +1158,24 @@ fn web_link<'a>(
         (
             Command::Undo,
             // Undo restores the literal marker and space.
+            // ```markdown
+            // # $$
+            // ```
+            Scenario::new([paragraph([text("# ")])])
+                .at(&[0], 2)
+                .with_caret_affinity(Affinity::Upstream),
+        ),
+        (
+            Command::Undo,
+            // ```markdown
+            // #$$
+            // ```
+            Scenario::new([paragraph([text("#")])])
+                .at(&[0], 1)
+                .with_caret_affinity(Affinity::Upstream),
+        ),
+        (
+            Command::Redo,
             // ```markdown
             // # $$
             // ```
@@ -1241,7 +1259,7 @@ fn web_link<'a>(
 #[case::hash_space_after_hard_break_stays_literal(
     // ```markdown
     // prefix\
-    // 10710
+    // #$$
     // ```
     Scenario::new([paragraph([
         text("prefix"),

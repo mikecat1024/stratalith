@@ -75,6 +75,22 @@ pub struct EditorEngine {
     history: History,
 }
 
+struct EditStep {
+    document: Document,
+    after: Selection,
+    typing_at: Option<Duration>,
+}
+
+impl EditStep {
+    fn standalone(document: Document, after: Selection) -> Self {
+        Self {
+            document,
+            after,
+            typing_at: None,
+        }
+    }
+}
+
 enum Direction {
     Backward,
     Forward,
@@ -235,7 +251,14 @@ impl EditorEngine {
         before.range(&self.document)?;
         after.range(replacement)?;
         let (document, after) = self.document.import_document(replacement, after);
-        self.commit(document, before, after, typing_at);
+        self.commit(
+            before,
+            EditStep {
+                document,
+                after,
+                typing_at,
+            },
+        );
         Ok(())
     }
 
@@ -255,10 +278,10 @@ impl EditorEngine {
         if selection != self.selection {
             selection.range(&self.document)?;
         }
-        match command {
-            Command::Undo => Ok(self.history.undo(&mut self.document, &mut self.selection)),
-            Command::Redo => Ok(self.history.redo(&mut self.document, &mut self.selection)),
-            Command::InsertText(text) if text.is_empty() => Ok(false),
+        let steps = match command {
+            Command::Undo => return Ok(self.history.undo(&mut self.document, &mut self.selection)),
+            Command::Redo => return Ok(self.history.redo(&mut self.document, &mut self.selection)),
+            Command::InsertText(text) if text.is_empty() => Ok(Vec::new()),
             Command::InsertText(text) => self.replace_text(selection, selection, text, now),
             Command::ReplaceRange { target, text } => {
                 target.range(&self.document)?;
@@ -270,8 +293,10 @@ impl EditorEngine {
                 }
                 let mut document = self.document.edit_snapshot();
                 let after = document.insert_fragment(target, &fragment)?;
-                self.commit(document, selection, Selection::caret(after), None);
-                Ok(true)
+                Ok(vec![EditStep::standalone(
+                    document,
+                    Selection::caret(after),
+                )])
             }
             Command::InsertHardBreak => {
                 let range = selection.range(&self.document)?;
@@ -284,13 +309,12 @@ impl EditorEngine {
                             offset: 0,
                             affinity: Affinity::Downstream,
                         });
-                        self.commit(document, selection, after, None);
-                        Ok(true)
+                        Ok(vec![EditStep::standalone(document, after)])
                     }
                     Some(LineBreakAction::HardBreak) => {
                         self.replace_selection(selection, selection, Replacement::HardBreak, now)
                     }
-                    None => Ok(false),
+                    None => Ok(Vec::new()),
                 }
             }
             Command::IndentListItem => self.move_list_item(selection, Edit::IndentListItem),
@@ -300,26 +324,34 @@ impl EditorEngine {
             }
             Command::Backspace => self.delete(selection, Direction::Backward),
             Command::Delete => self.delete(selection, Direction::Forward),
+        }?;
+        let changed = !steps.is_empty();
+        let mut before = selection;
+        for step in steps {
+            self.commit(before, step);
+            before = self.selection;
         }
+        Ok(changed)
     }
 
     fn move_list_item(
-        &mut self,
+        &self,
         selection: Selection,
         edit: fn(crate::NodeId) -> Edit,
-    ) -> Result<bool, EditError> {
+    ) -> Result<Vec<EditStep>, EditError> {
         let item = std::iter::successors(self.document.node(selection.focus.block), |node| {
             node.parent().and_then(|id| self.document.node(id))
         })
         .find(|node| matches!(node.kind(), NodeKind::Block(BlockKind::ListItem)));
-        let Some(item) = item else { return Ok(false) };
+        let Some(item) = item else {
+            return Ok(Vec::new());
+        };
         match Transaction::new([edit(item.id())]).stage(&self.document) {
             Ok((document, _)) => {
                 // Moving the subtree preserves block IDs and offsets at both endpoints.
-                self.commit(document, selection, selection, None);
-                Ok(true)
+                Ok(vec![EditStep::standalone(document, selection)])
             }
-            Err(EditError::CannotMoveListItem(_)) => Ok(false),
+            Err(EditError::CannotMoveListItem(_)) => Ok(Vec::new()),
             Err(error) => Err(error),
         }
     }
@@ -336,24 +368,24 @@ impl EditorEngine {
     }
 
     fn replace_text(
-        &mut self,
+        &self,
         before: Selection,
         target: Selection,
         text: String,
         now: Option<Duration>,
-    ) -> Result<bool, EditError> {
+    ) -> Result<Vec<EditStep>, EditError> {
         if text.is_empty() {
             let (at, collapsed) = self.selected_start(target)?;
             if collapsed {
-                return Ok(false);
+                return Ok(Vec::new());
             }
-            return self.apply(
+            let step = self.stage_transaction(
                 Transaction::new([Edit::Delete(target)]),
-                before,
                 at,
                 at.affinity,
                 None,
-            );
+            )?;
+            return Ok(vec![step]);
         }
         let text = match TextInput::classify(text) {
             TextInput::Url(url) => {
@@ -363,8 +395,7 @@ impl EditorEngine {
                         affinity: Affinity::Downstream,
                         ..range.end()
                     });
-                    self.commit(document, before, after, None);
-                    return Ok(true);
+                    return Ok(vec![EditStep::standalone(document, after)]);
                 }
                 url
             }
@@ -374,12 +405,12 @@ impl EditorEngine {
     }
 
     fn replace_selection(
-        &mut self,
+        &self,
         before: Selection,
         selection: Selection,
         replacement: Replacement,
         now: Option<Duration>,
-    ) -> Result<bool, EditError> {
+    ) -> Result<Vec<EditStep>, EditError> {
         let (at, collapsed) = self.selected_start(selection)?;
         let resulting_caret_affinity = replacement.resulting_caret_affinity();
         let is_typing = matches!(replacement, Replacement::Text(_));
@@ -405,8 +436,10 @@ impl EditorEngine {
                     document.apply_edit(Edit::Delete(selection), &mut Vec::new())?;
                 }
                 let after = document.enter_at(at)?;
-                self.commit(document, before, Selection::caret(after), None);
-                return Ok(true);
+                return Ok(vec![EditStep::standalone(
+                    document,
+                    Selection::caret(after),
+                )]);
             }
         };
         let mut edits = Vec::new();
@@ -419,35 +452,42 @@ impl EditorEngine {
             affinity: Affinity::Downstream,
             ..at
         };
-        self.apply(
+        let input = self.stage_transaction(
             Transaction::new(edits),
-            before,
             cursor,
             resulting_caret_affinity,
             now.filter(|_| is_typing && collapsed && before == selection),
         )?;
         if check_shortcut
-            && let Some((document, caret)) = self
-                .document
-                .input_shortcut(at.offset, self.selection.focus)
+            && let Some((document, caret)) =
+                input.document.input_shortcut(at.offset, input.after.focus)
         {
-            self.commit(document, self.selection, Selection::caret(caret), None);
+            return Ok(vec![
+                input,
+                EditStep::standalone(document, Selection::caret(caret)),
+            ]);
         }
-        Ok(true)
+        Ok(vec![input])
     }
 
-    fn delete(&mut self, selection: Selection, direction: Direction) -> Result<bool, EditError> {
+    fn delete(
+        &self,
+        selection: Selection,
+        direction: Direction,
+    ) -> Result<Vec<EditStep>, EditError> {
         let (at, collapsed) = self.selected_start(selection)?;
         if collapsed
             && matches!(direction, Direction::Backward)
             && let Some((document, caret)) = self.document.exit_block_on_backspace(at)
         {
-            self.commit(document, selection, Selection::caret(caret), None);
-            return Ok(true);
+            return Ok(vec![EditStep::standalone(
+                document,
+                Selection::caret(caret),
+            )]);
         }
         let edit = if collapsed {
             let Some(edit) = self.build_delete_edit_at_caret(at, &direction) else {
-                return Ok(false);
+                return Ok(Vec::new());
             };
             edit
         } else {
@@ -462,7 +502,8 @@ impl EditorEngine {
         } else {
             at.affinity
         };
-        self.apply(Transaction::new([edit]), selection, at, affinity, None)
+        let step = self.stage_transaction(Transaction::new([edit]), at, affinity, None)?;
+        Ok(vec![step])
     }
 
     fn build_delete_edit_at_caret(&self, at: BlockPosition, direction: &Direction) -> Option<Edit> {
@@ -484,14 +525,13 @@ impl EditorEngine {
             .map(Edit::Delete)
     }
 
-    fn apply(
-        &mut self,
+    fn stage_transaction(
+        &self,
         transaction: Transaction,
-        before: Selection,
         cursor: BlockPosition,
         resulting_caret_affinity: Affinity,
         typing_at: Option<Duration>,
-    ) -> Result<bool, EditError> {
+    ) -> Result<EditStep, EditError> {
         let (document, changes) = transaction.stage(&self.document)?;
         let mapped = changes
             .get_position_after_edits(BeforeEditPosition::new(cursor))
@@ -500,21 +540,18 @@ impl EditorEngine {
             affinity: resulting_caret_affinity,
             ..mapped
         });
-        self.commit(document, before, after, typing_at);
-        Ok(true)
+        Ok(EditStep {
+            document,
+            after,
+            typing_at,
+        })
     }
 
-    fn commit(
-        &mut self,
-        document: Document,
-        before: Selection,
-        after: Selection,
-        typing_at: Option<Duration>,
-    ) {
-        let before_document = std::mem::replace(&mut self.document, document);
+    fn commit(&mut self, before: Selection, step: EditStep) {
+        let before_document = std::mem::replace(&mut self.document, step.document);
         self.history
-            .record(before_document, before, after, typing_at);
-        self.selection = after;
+            .record(before_document, before, step.after, step.typing_at);
+        self.selection = step.after;
     }
 }
 
@@ -956,13 +993,8 @@ mod tests {
             Edit::SplitParagraph(other_range.anchor),
         ]);
 
-        let split = editor.apply(
-            transaction,
-            other_range,
-            other_range.anchor,
-            Affinity::Downstream,
-            None,
-        );
+        let split =
+            editor.stage_transaction(transaction, other_range.anchor, Affinity::Downstream, None);
 
         assert!(matches!(split, Err(EditError::ExpectedParagraph(id)) if id == block));
         assert_text(&editor, id.unwrap(), "abc");
