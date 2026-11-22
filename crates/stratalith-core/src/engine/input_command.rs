@@ -51,12 +51,10 @@ impl InputCommand {
                 replace_text(document, selection, target, text, now)
             }
             Self::Paste { target, fragment } => paste(document, target, &fragment),
-            Self::InsertHardBreak => insert_hard_break(document, selection, now),
+            Self::InsertHardBreak => insert_hard_break(document, selection),
             Self::IndentListItem => move_list_item(document, selection, Edit::IndentListItem),
             Self::OutdentListItem => move_list_item(document, selection, Edit::OutdentListItem),
-            Self::Enter => {
-                replace_selection(document, selection, selection, Replacement::LineBreak, now)
-            }
+            Self::Enter => replace_with_break(document, selection, LineBreak::Paragraph),
             Self::Backspace => delete(document, selection, Direction::Backward),
             Self::Delete => delete(document, selection, Direction::Forward),
         }
@@ -78,10 +76,47 @@ enum Direction {
     Forward,
 }
 
-enum Replacement {
-    Text(String),
-    LineBreak,
-    HardBreak,
+enum LineBreak {
+    Paragraph,
+    Hard,
+}
+
+struct TextReplacement {
+    start: BlockPosition,
+    end: BlockPosition,
+    text: String,
+}
+
+impl TextReplacement {
+    fn resolve(
+        document: &Document,
+        target: Selection,
+        text: String,
+    ) -> Result<Self, PositionError> {
+        let (start, end) = selected_endpoints(document, target)?;
+        Ok(Self { start, end, text })
+    }
+
+    fn removes_text(&self) -> bool {
+        self.start != self.end
+    }
+
+    fn into_transaction(self) -> Transaction {
+        let mut edits = Vec::new();
+        if self.removes_text() {
+            edits.push(Edit::Delete(Selection {
+                anchor: self.start,
+                focus: self.end,
+            }));
+        }
+        if !self.text.is_empty() {
+            edits.push(Edit::InsertText {
+                at: self.start,
+                text: self.text,
+            });
+        }
+        Transaction::new(edits)
+    }
 }
 
 enum TextInput {
@@ -158,17 +193,6 @@ fn is_web_url(text: &str) -> bool {
                 .is_some_and(|p| p.parse::<u16>().is_ok()))
 }
 
-impl Replacement {
-    fn resulting_caret_affinity(&self) -> Affinity {
-        match self {
-            // Keep subsequent typing in the inline context of the inserted text.
-            Self::Text(_) => Affinity::Upstream,
-            // Continue typing at the start of the new line.
-            Self::LineBreak | Self::HardBreak => Affinity::Downstream,
-        }
-    }
-}
-
 fn paste(
     document: &Document,
     target: Selection,
@@ -188,7 +212,6 @@ fn paste(
 fn insert_hard_break(
     document: &Document,
     selection: Selection,
-    now: Option<Duration>,
 ) -> Result<Vec<EditStep>, EditError> {
     let range = selection.range(document)?;
     match LineBreakAction::for_selection(document, range) {
@@ -203,7 +226,7 @@ fn insert_hard_break(
             Ok(vec![EditStep::standalone(document, after)])
         }
         Some(LineBreakAction::HardBreak) => {
-            replace_selection(document, selection, selection, Replacement::HardBreak, now)
+            replace_with_break(document, selection, LineBreak::Hard)
         }
         None => Ok(Vec::new()),
     }
@@ -233,15 +256,16 @@ fn move_list_item(
 
 // A caret may have two affinities at the same offset. The focus determines
 // where typing goes. A nonempty selection is replaced at its ordered start.
-fn selected_start(
+fn selected_endpoints(
     document: &Document,
     selection: Selection,
-) -> Result<(BlockPosition, bool), PositionError> {
+) -> Result<(BlockPosition, BlockPosition), PositionError> {
     let Selection { anchor, focus } = selection;
     if anchor.block == focus.block && anchor.offset == focus.offset {
-        Ok((focus, true))
+        Ok((focus, focus))
     } else {
-        Ok((selection.range(document)?.start(), false))
+        let range = selection.range(document)?;
+        Ok((range.start(), range.end()))
     }
 }
 
@@ -252,20 +276,6 @@ fn replace_text(
     text: String,
     now: Option<Duration>,
 ) -> Result<Vec<EditStep>, EditError> {
-    if text.is_empty() {
-        let (at, collapsed) = selected_start(document, target)?;
-        if collapsed {
-            return Ok(Vec::new());
-        }
-        let step = EditStep::stage_transaction(
-            document,
-            Transaction::new([Edit::Delete(target)]),
-            at,
-            at.affinity,
-            None,
-        )?;
-        return Ok(vec![step]);
-    }
     let text = match TextInput::classify(text) {
         TextInput::Url(url) => {
             let range = target.range(document)?;
@@ -280,25 +290,49 @@ fn replace_text(
         }
         TextInput::Plain(text) => text,
     };
-    replace_selection(document, before, target, Replacement::Text(text), now)
+    let replacement = TextReplacement::resolve(document, target, text)?;
+    let at = replacement.start;
+    let collapsed = !replacement.removes_text();
+    let inserts_text = !replacement.text.is_empty();
+    if collapsed && !inserts_text {
+        return Ok(Vec::new());
+    }
+    let check_shortcut = Document::may_trigger_input_shortcut(&replacement.text);
+    let input = EditStep::stage_transaction(
+        document,
+        replacement.into_transaction(),
+        BlockPosition {
+            affinity: Affinity::Downstream,
+            ..at
+        },
+        if inserts_text {
+            Affinity::Upstream
+        } else {
+            at.affinity
+        },
+        now.filter(|_| inserts_text && collapsed && before == target),
+    )?;
+    if check_shortcut
+        && let Some((document, caret)) = input.document.input_shortcut(at.offset, input.after.focus)
+    {
+        return Ok(vec![
+            input,
+            EditStep::standalone(document, Selection::caret(caret)),
+        ]);
+    }
+    Ok(vec![input])
 }
 
-fn replace_selection(
+fn replace_with_break(
     document: &Document,
-    before: Selection,
     selection: Selection,
-    replacement: Replacement,
-    now: Option<Duration>,
+    replacement: LineBreak,
 ) -> Result<Vec<EditStep>, EditError> {
-    let (at, collapsed) = selected_start(document, selection)?;
-    let resulting_caret_affinity = replacement.resulting_caret_affinity();
-    let is_typing = matches!(replacement, Replacement::Text(_));
-    let check_shortcut = matches!(&replacement, Replacement::Text(text)
-            if Document::may_trigger_input_shortcut(text));
+    let (at, end) = selected_endpoints(document, selection)?;
+    let collapsed = at == end;
     let edit = match replacement {
-        Replacement::Text(text) => Edit::InsertText { at, text },
-        Replacement::HardBreak => Edit::InsertHardBreak(at),
-        Replacement::LineBreak
+        LineBreak::Hard => Edit::InsertHardBreak(at),
+        LineBreak::Paragraph
             if matches!(
                 document.node(at.block).unwrap().kind(),
                 NodeKind::Block(BlockKind::CodeBlock { .. })
@@ -309,7 +343,7 @@ fn replace_selection(
                 text: "\n".into(),
             }
         }
-        Replacement::LineBreak => {
+        LineBreak::Paragraph => {
             let mut document = document.edit_snapshot();
             if !collapsed {
                 document.apply_edit(Edit::Delete(selection), &mut Vec::new())?;
@@ -335,17 +369,9 @@ fn replace_selection(
         document,
         Transaction::new(edits),
         cursor,
-        resulting_caret_affinity,
-        now.filter(|_| is_typing && collapsed && before == selection),
+        Affinity::Downstream,
+        None,
     )?;
-    if check_shortcut
-        && let Some((document, caret)) = input.document.input_shortcut(at.offset, input.after.focus)
-    {
-        return Ok(vec![
-            input,
-            EditStep::standalone(document, Selection::caret(caret)),
-        ]);
-    }
     Ok(vec![input])
 }
 
@@ -354,7 +380,8 @@ fn delete(
     selection: Selection,
     direction: Direction,
 ) -> Result<Vec<EditStep>, EditError> {
-    let (at, collapsed) = selected_start(document, selection)?;
+    let (at, end) = selected_endpoints(document, selection)?;
+    let collapsed = at == end;
     if collapsed
         && matches!(direction, Direction::Backward)
         && let Some((document, caret)) = document.exit_block_on_backspace(at)
@@ -364,13 +391,13 @@ fn delete(
             Selection::caret(caret),
         )]);
     }
-    let edit = if collapsed {
-        let Some(edit) = build_delete_edit_at_caret(document, at, &direction) else {
+    let target = if collapsed {
+        let Some(target) = delete_target_at_caret(document, at, &direction) else {
             return Ok(Vec::new());
         };
-        edit
+        target
     } else {
-        Edit::Delete(selection)
+        selection
     };
     let affinity = if collapsed
         && matches!(direction, Direction::Backward)
@@ -381,27 +408,27 @@ fn delete(
     } else {
         at.affinity
     };
-    let step = EditStep::stage_transaction(document, Transaction::new([edit]), at, affinity, None)?;
+    let replacement = TextReplacement::resolve(document, target, String::new())?;
+    let step =
+        EditStep::stage_transaction(document, replacement.into_transaction(), at, affinity, None)?;
     Ok(vec![step])
 }
 
-fn build_delete_edit_at_caret(
+fn delete_target_at_caret(
     document: &Document,
     at: BlockPosition,
     direction: &Direction,
-) -> Option<Edit> {
+) -> Option<Selection> {
     let offset = match direction {
         Direction::Backward => at.offset.checked_sub(1),
         Direction::Forward => (at.offset < document.block_len(at.block)).then(|| at.offset + 1),
     };
     if let Some(offset) = offset {
-        return Some(Edit::Delete(Selection {
+        return Some(Selection {
             anchor: at,
             focus: BlockPosition { offset, ..at },
-        }));
+        });
     }
 
-    document
-        .boundary_join(at, matches!(direction, Direction::Backward))
-        .map(Edit::Delete)
+    document.boundary_join(at, matches!(direction, Direction::Backward))
 }
