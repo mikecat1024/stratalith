@@ -5,7 +5,9 @@
 mod lamport_clock;
 mod lww_register;
 mod rga;
+mod undo_groups;
 
 pub use lamport_clock::LamportClock;
 pub use lww_register::{ConflictingTimestamp, LwwRegister};
 pub use rga::{Rga, RgaError};
+pub use undo_groups::UndoneGroups;
