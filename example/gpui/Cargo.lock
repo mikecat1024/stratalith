@@ -4997,6 +4997,7 @@ name = "stratalith-core"
 version = "0.1.0"
 dependencies = [
  "stratalith-crdt",
+ "stratalith-history",
 ]
 
 [[package]]
@@ -5011,6 +5012,10 @@ dependencies = [
  "stratalith-core",
  "stratalith-markdown",
 ]
+
+[[package]]
+name = "stratalith-history"
+version = "0.1.0"
 
 [[package]]
 name = "stratalith-markdown"

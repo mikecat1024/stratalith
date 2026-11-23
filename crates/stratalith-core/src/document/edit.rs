@@ -37,11 +37,11 @@ impl Document {
         }
     }
 
-    /// Returns the document before restoration. Restored nodes keep their IDs,
+    /// Exchanges the live document with a snapshot. Restored nodes keep their IDs,
     /// and subsequent edits allocate fresh IDs.
-    pub(crate) fn restore_snapshot_document(&mut self, mut snapshot_document: Self) -> Self {
+    pub(crate) fn restore_snapshot_document(&mut self, snapshot_document: &mut Self) {
         snapshot_document.arena.resume(&self.arena);
-        std::mem::replace(self, snapshot_document)
+        std::mem::swap(self, snapshot_document)
     }
 
     fn live(&self, id: NodeId) -> &Node {

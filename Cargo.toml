@@ -9,6 +9,7 @@ license = "MIT"
 [workspace.dependencies]
 stratalith-core = { path = "crates/stratalith-core" }
 stratalith-crdt = { path = "crates/stratalith-crdt" }
+stratalith-history = { path = "crates/stratalith-history" }
 stratalith-macros = { path = "crates/stratalith-macros" }
 stratalith-markdown = { path = "crates/stratalith-markdown" }
 

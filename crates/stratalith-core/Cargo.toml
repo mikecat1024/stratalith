@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 stratalith-crdt.workspace = true
+stratalith-history.workspace = true
 
 [dev-dependencies]
 stratalith-macros.workspace = true

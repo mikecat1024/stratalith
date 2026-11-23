@@ -1,13 +1,12 @@
-mod history;
 mod input_command;
-pub use history::HistoryCommand;
 pub use input_command::InputCommand;
+pub use stratalith_history::HistoryCommand;
 
 use crate::{
     Affinity, BeforeEditPosition, BlockPosition, Document, EditError, PositionError, Selection,
     Transaction,
 };
-use history::History;
+use stratalith_history::SnapshotHistory;
 
 use std::time::Duration;
 
@@ -44,7 +43,7 @@ pub enum Command {
 pub struct EditorEngine {
     document: Document,
     selection: Selection,
-    history: History,
+    history: SnapshotHistory<Document, Selection>,
 }
 
 struct EditStep {
@@ -84,7 +83,7 @@ impl EditorEngine {
         Ok(Self {
             document,
             selection,
-            history: History::default(),
+            history: SnapshotHistory::new(Duration::from_millis(500)),
         })
     }
 
@@ -105,7 +104,7 @@ impl EditorEngine {
             selection.range(&self.document)?;
 
             self.selection = selection;
-            self.history.break_typing_group();
+            self.history.break_group();
         }
         Ok(())
     }
@@ -171,9 +170,11 @@ impl EditorEngine {
         let steps = match command {
             Command::Input(input) => input.prepare_edit(&self.document, selection, now)?,
             Command::History(command) => {
-                return Ok(self
-                    .history
-                    .execute(command, &mut self.document, &mut self.selection));
+                return Ok(self.history.execute(
+                    command,
+                    |snapshot| self.document.restore_snapshot_document(snapshot),
+                    &mut self.selection,
+                ));
             }
         };
         let changed = !steps.is_empty();
