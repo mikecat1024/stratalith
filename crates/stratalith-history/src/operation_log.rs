@@ -27,8 +27,8 @@ pub struct OperationLog<Id, Record> {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub enum RecordOutcome {
-    Recorded,
+pub enum ApplyOutcome {
+    Applied,
     Duplicate,
 }
 
@@ -155,13 +155,13 @@ impl<Id: Ord, Record> OperationLog<Id, Record> {
         id: Id,
         record: &Record,
         apply: impl FnOnce(&Self) -> Result<(), E>,
-    ) -> Result<RecordOutcome, RecordError<E>>
+    ) -> Result<ApplyOutcome, RecordError<E>>
     where
         Record: Clone + Eq,
     {
         if let Some(existing) = self.get(&id) {
             return if existing == record {
-                Ok(RecordOutcome::Duplicate)
+                Ok(ApplyOutcome::Duplicate)
             } else {
                 Err(RecordError::ConflictingId)
             };
@@ -170,7 +170,7 @@ impl<Id: Ord, Record> OperationLog<Id, Record> {
         let index = self.records.len();
         self.records.push(record.clone());
         self.by_id.insert(id, index);
-        Ok(RecordOutcome::Recorded)
+        Ok(ApplyOutcome::Applied)
     }
 }
 
@@ -190,7 +190,7 @@ mod tests {
         let conflict = history.try_record(7, &"archived", |_| Err("unexpected call"));
         let failed = history.try_record(8, &"closed", |_| Err("rejected"));
 
-        assert_eq!(replay, Ok(RecordOutcome::Duplicate));
+        assert_eq!(replay, Ok(ApplyOutcome::Duplicate));
         assert_eq!(conflict, Err(RecordError::ConflictingId));
         assert_eq!(failed, Err(RecordError::Apply("rejected")));
         assert_eq!(base, history.head_revision());
