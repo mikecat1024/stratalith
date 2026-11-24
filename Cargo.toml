@@ -7,6 +7,7 @@ edition = "2024"
 license = "MIT"
 
 [workspace.dependencies]
+stratalith-codec = { path = "crates/stratalith-codec" }
 stratalith-core = { path = "crates/stratalith-core" }
 stratalith-crdt = { path = "crates/stratalith-crdt" }
 stratalith-history = { path = "crates/stratalith-history" }

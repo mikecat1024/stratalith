@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+stratalith-codec.workspace = true
 stratalith-crdt.workspace = true
 stratalith-history.workspace = true
 

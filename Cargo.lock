@@ -3,9 +3,14 @@
 version = 4
 
 [[package]]
+name = "stratalith-codec"
+version = "0.1.0"
+
+[[package]]
 name = "stratalith-core"
 version = "0.1.0"
 dependencies = [
+ "stratalith-codec",
  "stratalith-crdt",
  "stratalith-history",
  "stratalith-macros",
