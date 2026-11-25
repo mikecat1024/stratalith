@@ -4,6 +4,29 @@
 pub struct Writer(Vec<u8>);
 
 impl Writer {
+    /// Write a length-prefixed UTF-8 string, reserving the maximum u32 for absence.
+    ///
+    /// ```
+    /// use stratalith_codec::Writer;
+    /// let mut out = Writer::default();
+    /// out.write_optional_str(Some("A"));
+    /// out.write_optional_str(None);
+    /// assert_eq!(out.into_bytes(), [1, 0, 0, 0, 65, 255, 255, 255, 255]);
+    /// ```
+    pub fn write_optional_str(&mut self, value: Option<&str>) {
+        match value {
+            Some(s) => {
+                let len = u32::try_from(s.len())
+                    .ok()
+                    .filter(|&len| len < u32::MAX)
+                    .expect("string length must fit below the reserved length");
+                self.write_u32_le(len);
+                self.write_bytes(s.as_bytes());
+            }
+            None => self.write_u32_le(u32::MAX),
+        }
+    }
+
     /// ```
     /// use stratalith_codec::Writer;
     /// let mut writer = Writer::default();
@@ -57,6 +80,29 @@ impl Writer {
 pub struct Reader<'a>(&'a [u8]);
 
 impl<'a> Reader<'a> {
+    /// Read a length-prefixed UTF-8 string. A malformed field leaves the cursor in place.
+    ///
+    /// ```
+    /// use stratalith_codec::Reader;
+    /// let mut input = Reader::new(&[1, 0, 0, 0, 65, 1, 0, 0, 0, 255]);
+    /// assert_eq!(input.read_optional_str()?, Some("A"));
+    /// assert!(input.read_optional_str().is_err());
+    /// assert_eq!(input.remaining(), 5);
+    /// # Ok::<(), &'static str>(())
+    /// ```
+    pub fn read_optional_str(&mut self) -> Result<Option<&'a str>, &'static str> {
+        let mut field = Self(self.0);
+        let len = field.read_u32_le().ok_or("missing string length")?;
+        let value = if len == u32::MAX {
+            None
+        } else {
+            let bytes = field.read_bytes(len as usize).ok_or("incomplete string")?;
+            Some(std::str::from_utf8(bytes).map_err(|_| "invalid UTF-8 string")?)
+        };
+        *self = field;
+        Ok(value)
+    }
+
     /// ```
     /// use stratalith_codec::Reader;
     /// assert_eq!(Reader::new(b"abc").remaining(), 3);
