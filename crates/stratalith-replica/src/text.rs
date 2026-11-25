@@ -131,7 +131,11 @@ impl TextReplica {
     ///
     /// ```
     /// use stratalith_replica::text::TextReplica;
-    /// assert_eq!(TextReplica::default().visible_len(), 0);
+    /// let replica = TextReplica::default();
+    ///
+    /// let result = replica.visible_len();
+    ///
+    /// assert_eq!(result, 0);
     /// ```
     pub fn visible_len(&self) -> usize {
         self.state.union.visible_len()
@@ -141,7 +145,11 @@ impl TextReplica {
     ///
     /// ```
     /// use stratalith_replica::text::TextReplica;
-    /// assert_eq!(TextReplica::default().element_at(0), None);
+    /// let replica = TextReplica::default();
+    ///
+    /// let result = replica.element_at(0);
+    ///
+    /// assert_eq!(result, None);
     /// ```
     pub fn element_at(&self, offset: usize) -> Option<ElementId> {
         self.state.union.visible_at(offset)
@@ -154,14 +162,19 @@ impl TextReplica {
     /// use stratalith_replica::text::{ElementId, OperationId, TextOperation, TextReplica};
     /// let mut text = TextReplica::default();
     /// let id = OperationId { writer: [1; 16], sequence: 1, operation: 0 };
-    /// assert_eq!(text.visible_range_of(ElementId { insertion: id, character: 0 }), None);
+    ///
+    /// let unknown = text.visible_range_of(ElementId { insertion: id, character: 0 });
     /// text.apply(&TextOperation { id, timestamp: 1,
     ///     edit: text.prepare_replace(0..0, "猫🌱".into()).unwrap() }).unwrap();
     /// let plant = text.element_at(1).unwrap();
-    /// assert_eq!(text.visible_range_of(plant), Some(1..2));
+    /// let visible = text.visible_range_of(plant);
     /// text.apply(&TextOperation { id: OperationId { sequence: 2, ..id }, timestamp: 2,
     ///     edit: text.prepare_replace(1..2, String::new()).unwrap() }).unwrap();
-    /// assert_eq!(text.visible_range_of(plant), Some(1..1));
+    /// let deleted = text.visible_range_of(plant);
+    ///
+    /// assert_eq!(unknown, None);
+    /// assert_eq!(visible, Some(1..2));
+    /// assert_eq!(deleted, Some(1..1));
     /// ```
     pub fn visible_range_of(&self, id: ElementId) -> Option<Range<usize>> {
         self.state.union.visible_range_of(id)
@@ -173,8 +186,12 @@ impl TextReplica {
     /// ```
     /// use stratalith_replica::text::TextReplica;
     /// let text = TextReplica::default();
-    /// assert_eq!(text.element_spans(0..0), Some(vec![]));
-    /// assert_eq!(text.element_spans(0..1), None);
+    /// for (range, expected) in [(0..0, Some(vec![])), (0..1, None)] {
+    ///
+    ///     let spans = text.element_spans(range);
+    ///
+    ///     assert_eq!(spans, expected);
+    /// }
     /// ```
     pub fn element_spans(&self, range: Range<usize>) -> Option<Vec<ElementSpan>> {
         self.state.union.head_spans(range)
@@ -188,7 +205,10 @@ impl TextReplica {
     /// let text = TextReplica::default();
     /// let id = OperationId { writer: [1; 16], sequence: 1, operation: 0 };
     /// let edit = text.prepare_replace(0..0, "a".into()).unwrap();
-    /// assert_eq!(text.validate_replace(id, &edit), Ok(()));
+    ///
+    /// let result = text.validate_replace(id, &edit);
+    ///
+    /// assert_eq!(result, Ok(()));
     /// assert!(text.operations().is_empty());
     /// ```
     pub fn validate_replace(&self, id: OperationId, edit: &TextEdit) -> Result<(), ApplyError> {
