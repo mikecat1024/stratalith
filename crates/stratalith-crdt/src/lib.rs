@@ -1,10 +1,9 @@
-//! Conflict-free replicated data types. [`LwwRegister`] merges values by a totally ordered
-//! timestamp. A replica can use a [`LamportClock`] to timestamp its local edits.
+//! General-purpose CRDT primitives and logical time.
+//!
+//! [`LwwRegister`] merges writes by their totally ordered timestamps.
+//! [`clock`] supplies logical timestamps for ordering writes.
 
-mod lamport_clock;
+pub mod clock;
 mod lww_register;
-mod undo_groups;
 
-pub use lamport_clock::LamportClock;
 pub use lww_register::{ConflictingTimestamp, LwwRegister};
-pub use undo_groups::UndoneGroups;

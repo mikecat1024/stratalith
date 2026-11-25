@@ -1,3 +1,5 @@
+//! Lamport logical time for a single replica.
+
 /// One replica's logical clock. Observe received timestamps before issuing
 /// the next local timestamp. The initial counter is zero.
 #[derive(Default)]
@@ -8,7 +10,7 @@ impl LamportClock {
     /// observations leave the counter unchanged.
     ///
     /// ```
-    /// use stratalith_crdt::LamportClock;
+    /// use stratalith_crdt::clock::LamportClock;
     ///
     /// let mut clock = LamportClock::default();
     ///
@@ -25,7 +27,7 @@ impl LamportClock {
     /// timestamp. An exhausted clock returns `None` on every subsequent tick.
     ///
     /// ```
-    /// use stratalith_crdt::LamportClock;
+    /// use stratalith_crdt::clock::LamportClock;
     ///
     /// let mut clock = LamportClock::default();
     ///
