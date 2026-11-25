@@ -146,17 +146,7 @@ impl<'a> Reader<'a> {
         self.0.len()
     }
 
-    /// ```
-    /// use stratalith_codec::Reader;
-    /// let mut reader = Reader::new(b"abc");
-    ///
-    /// let oversized = reader.read_bytes(4);
-    /// let prefix = reader.read_bytes(2);
-    ///
-    /// assert_eq!(oversized, None);
-    /// assert_eq!(prefix, Some(b"ab".as_slice()));
-    /// ```
-    pub fn read_bytes(&mut self, len: usize) -> Option<&'a [u8]> {
+    fn read_bytes(&mut self, len: usize) -> Option<&'a [u8]> {
         let (bytes, rest) = self.0.split_at_checked(len)?;
         self.0 = rest;
         Some(bytes)
@@ -210,5 +200,17 @@ impl<'a> Reader<'a> {
     /// ```
     pub fn read_u64_le(&mut self) -> Option<u64> {
         self.read_array().map(u64::from_le_bytes)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Reader;
+
+    #[test]
+    fn oversized_read_preserves_input() {
+        let mut reader = Reader::new(b"abc");
+        assert_eq!(reader.read_bytes(4), None);
+        assert_eq!(reader.read_bytes(2), Some(b"ab".as_slice()));
     }
 }
