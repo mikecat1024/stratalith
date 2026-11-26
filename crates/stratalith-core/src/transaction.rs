@@ -144,6 +144,10 @@ impl ChangeSet {
 
 #[derive(Debug)]
 pub enum EditError {
+    SharedOperation(crate::collaboration::ApplyError),
+    SharedTextUnavailable,
+    InvalidWriter,
+    ClockExhausted,
     Position(PositionError),
     ExpectedParagraph(NodeId),
     NotAdjacentParagraphs,
@@ -157,9 +161,23 @@ impl From<PositionError> for EditError {
     }
 }
 
+impl From<crate::collaboration::ApplyError> for EditError {
+    fn from(error: crate::collaboration::ApplyError) -> Self {
+        Self::SharedOperation(error)
+    }
+}
+
 impl std::fmt::Display for EditError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::SharedOperation(error) => error.fmt(f),
+            Self::SharedTextUnavailable => {
+                f.write_str("shared text requires edits within one plain paragraph")
+            }
+            Self::InvalidWriter => {
+                f.write_str("a shared session requires a fresh nonzero writer ID")
+            }
+            Self::ClockExhausted => f.write_str("shared text logical clock exhausted"),
             Self::Position(e) => e.fmt(f),
             Self::ExpectedParagraph(id) => write!(f, "expected paragraph at {id:?}"),
             Self::CannotMoveListItem(id) => write!(f, "list item {id:?} cannot move to that level"),

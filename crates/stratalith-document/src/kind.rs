@@ -1,0 +1,254 @@
+#[macro_use]
+mod macros;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HeadingLevel {
+    H1,
+    H2,
+    H3,
+    H4,
+    H5,
+    H6,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ListKind {
+    Bullet,
+    Ordered { start: u32 },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Paragraph;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BlockQuote;
+
+/// Contains only list items. `tight` controls paragraph rendering within items.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct List {
+    pub kind: ListKind,
+    pub tight: bool,
+}
+
+/// Contains blocks and can only be inserted into a list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListItem;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ThematicBreak;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BlockHtml(pub String);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Heading {
+    pub level: HeadingLevel,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CodeBlock {
+    pub language: Option<String>,
+    pub code: String,
+}
+
+/// Choose the style for a formatting command on selected text, such as
+/// [`Strong`](Self::Strong) for a toolbar's bold button.
+pub enum InlineFormat {
+    Emphasis,
+    Strong,
+    Code,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Text(pub String);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Code(pub String);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SoftBreak;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HardBreak;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InlineHtml(pub String);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Strong;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Emphasis;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Link {
+    pub url: String,
+    pub title: Option<String>,
+}
+
+/// Inline children describe the image and supply its alternative text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Image {
+    pub url: String,
+    pub title: Option<String>,
+}
+
+node_kinds! {
+    /// The kind and attributes of a node in the document tree.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub enum NodeKind {
+        Paragraph, BlockQuote, List, ListItem, ThematicBreak, BlockHtml, Heading, CodeBlock,
+        Text, Code, SoftBreak, HardBreak, InlineHtml, Strong, Emphasis, Link, Image,
+    }
+}
+
+node_kinds! {
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub enum BlockKind of NodeKind {
+        Paragraph, BlockQuote, List, ListItem, ThematicBreak, BlockHtml, Heading, CodeBlock,
+    }
+}
+
+node_kinds! {
+    pub(crate) enum TopLevelBlockKind of BlockKind {
+        Paragraph, BlockQuote, List, ThematicBreak, BlockHtml, Heading, CodeBlock,
+    }
+}
+
+node_kinds! {
+    pub(crate) enum TextBlockKind of BlockKind {
+        Paragraph, Heading, CodeBlock,
+    }
+}
+
+node_kinds! {
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub enum InlineKind of NodeKind {
+        Text, Code, SoftBreak, HardBreak, InlineHtml, Strong, Emphasis, Link, Image,
+    }
+}
+
+node_kinds! {
+    /// A borrowed node kind that occupies cursor units within a text block.
+    pub enum CursorKind<'doc> of NodeKind {
+        Text, Code, CodeBlock, SoftBreak, HardBreak, InlineHtml, Image,
+    }
+}
+
+impl CursorKind<'_> {
+    /// Text counts Unicode scalar values. Breaks, images and inline HTML occupy one unit.
+    ///
+    /// ```
+    /// use stratalith_document::{CursorKind, NodeKind, kind};
+    /// for (kind, expected) in [
+    ///     (NodeKind::from(kind::CodeBlock { language: None, code: "猫😀".into() }), Some(2)),
+    ///     (kind::Text(String::new()).into(), Some(0)),
+    ///     (kind::Image { url: "cat.png".into(), title: None }.into(), Some(1)),
+    ///     (kind::Paragraph.into(), None),
+    ///     (kind::ThematicBreak.into(), None),
+    /// ] {
+    ///
+    ///     let length = CursorKind::try_from(&kind).ok().map(|node| usize::from(node.cursor_len()));
+    ///
+    ///     assert_eq!(length, expected);
+    /// }
+    /// ```
+    pub fn cursor_len(&self) -> CursorLen {
+        CursorLen(match self {
+            Self::Text(Text(text))
+            | Self::Code(Code(text))
+            | Self::CodeBlock(CodeBlock { code: text, .. }) => text.chars().count(),
+            Self::SoftBreak(_) | Self::HardBreak(_) | Self::Image(_) | Self::InlineHtml(_) => 1,
+        })
+    }
+}
+
+/// A length in the cursor units used by [`crate::TextBlockPosition`].
+pub struct CursorLen(usize);
+
+impl From<CursorLen> for usize {
+    fn from(len: CursorLen) -> Self {
+        len.0
+    }
+}
+
+enum Children {
+    Blocks,
+    ListItems,
+    Inlines,
+}
+
+impl NodeKind {
+    /// ```
+    /// use stratalith_document::{NodeKind, kind};
+    /// for (kind, expected) in [(NodeKind::from(kind::ListItem), true), (kind::Text("a".into()).into(), false)] {
+    ///
+    ///     let is_block = kind.is_block();
+    ///
+    ///     assert_eq!(is_block, expected);
+    /// }
+    /// ```
+    pub fn is_block(&self) -> bool {
+        BlockKind::contains_node(self)
+    }
+
+    pub(crate) fn is_top_level(&self) -> bool {
+        TopLevelBlockKind::contains_node(self)
+    }
+
+    /// A caret can be positioned within a paragraph, heading, or code block.
+    ///
+    /// ```
+    /// use stratalith_document::{NodeKind, kind};
+    /// for (kind, expected) in [
+    ///     (NodeKind::from(kind::Paragraph), true),
+    ///     (kind::Heading { level: kind::HeadingLevel::H1 }.into(), true),
+    ///     (kind::CodeBlock { language: None, code: String::new() }.into(), true),
+    ///     (kind::BlockQuote.into(), false),
+    ///     (kind::Text("word".into()).into(), false),
+    /// ] {
+    ///
+    ///     let is_text_block = kind.is_text_block();
+    ///
+    ///     assert_eq!(is_text_block, expected);
+    /// }
+    /// ```
+    pub fn is_text_block(&self) -> bool {
+        TextBlockKind::contains_node(self)
+    }
+
+    /// Checks the immediate parent-child relationship, without ancestor constraints.
+    pub(super) fn accepts(&self, child: &Self) -> bool {
+        match self.allowed_children() {
+            Some(Children::Blocks) => child.is_block() && !matches!(child, Self::ListItem(_)),
+            Some(Children::ListItems) => matches!(child, Self::ListItem(_)),
+            Some(Children::Inlines) => InlineKind::contains_node(child),
+            None => false,
+        }
+    }
+
+    pub(super) fn can_have_children(&self) -> bool {
+        self.allowed_children().is_some()
+    }
+
+    fn allowed_children(&self) -> Option<Children> {
+        match self {
+            Self::Paragraph(_)
+            | Self::Heading(_)
+            | Self::Strong(_)
+            | Self::Emphasis(_)
+            | Self::Link(_)
+            | Self::Image(_) => Some(Children::Inlines),
+            Self::BlockQuote(_) | Self::ListItem(_) => Some(Children::Blocks),
+            Self::List(_) => Some(Children::ListItems),
+            Self::CodeBlock(_)
+            | Self::ThematicBreak(_)
+            | Self::BlockHtml(_)
+            | Self::Text(_)
+            | Self::Code(_)
+            | Self::SoftBreak(_)
+            | Self::HardBreak(_)
+            | Self::InlineHtml(_) => None,
+        }
+    }
+}
