@@ -5002,12 +5002,21 @@ version = "0.1.0"
 dependencies = [
  "stratalith-codec",
  "stratalith-crdt",
+ "stratalith-document",
  "stratalith-history",
+ "stratalith-replica",
 ]
 
 [[package]]
 name = "stratalith-crdt"
 version = "0.1.0"
+
+[[package]]
+name = "stratalith-document"
+version = "0.1.0"
+dependencies = [
+ "stratalith-codec",
+]
 
 [[package]]
 name = "stratalith-gpui-example"
@@ -5027,6 +5036,15 @@ name = "stratalith-markdown"
 version = "0.1.0"
 dependencies = [
  "stratalith-core",
+ "stratalith-document",
+]
+
+[[package]]
+name = "stratalith-replica"
+version = "0.1.0"
+dependencies = [
+ "stratalith-crdt",
+ "stratalith-history",
 ]
 
 [[package]]

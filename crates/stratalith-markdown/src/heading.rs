@@ -1,4 +1,4 @@
-use stratalith_core::HeadingLevel;
+use stratalith_document::HeadingLevel;
 
 pub(crate) const LEVELS: [HeadingLevel; 6] = [
     HeadingLevel::H1,

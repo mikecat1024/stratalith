@@ -196,6 +196,39 @@ impl NodeKind {
         TopLevelBlockKind::contains_node(self)
     }
 
+    /// Check a placement from its immediate parent back towards the root.
+    /// An empty ancestry checks a top-level placement.
+    ///
+    /// ```
+    /// use stratalith_document::{kind, NodeKind};
+    /// let paragraph = NodeKind::from(kind::Paragraph);
+    /// let text = NodeKind::from(kind::Text("abc".into()));
+    ///
+    /// let allowed = text.can_be_placed_under([&paragraph]);
+    ///
+    /// assert!(allowed);
+    /// ```
+    pub fn can_be_placed_under<'a>(
+        &self,
+        ancestors: impl IntoIterator<Item = &'a NodeKind>,
+    ) -> bool {
+        let mut ancestors = ancestors.into_iter();
+        let Some(parent) = ancestors.next() else {
+            return self.is_top_level();
+        };
+        if !parent.accepts(self) {
+            return false;
+        }
+        if !matches!(self, Self::Link(_)) {
+            return true;
+        }
+        // Image descriptions start a new context for links.
+        let boundary = std::iter::once(parent)
+            .chain(ancestors)
+            .find(|kind| kind.is_block() || matches!(kind, Self::Link(_) | Self::Image(_)));
+        !matches!(boundary, Some(Self::Link(_)))
+    }
+
     /// A caret can be positioned within a paragraph, heading, or code block.
     ///
     /// ```

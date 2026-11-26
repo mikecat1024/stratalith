@@ -6,11 +6,11 @@
 #[path = "support/common_mark_html.rs"]
 mod html;
 
-use stratalith_core::{Document, NodeKind};
+use stratalith_document::{Document, NodeKind};
 use stratalith_markdown::{parse, serialize};
 
 fn tree(doc: &Document) -> Vec<(&NodeKind, usize)> {
-    doc.nodes()
+    doc.walk()
         .map(|node| (node.kind(), node.children().len()))
         .collect()
 }

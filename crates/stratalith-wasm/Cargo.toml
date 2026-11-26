@@ -8,5 +8,6 @@ license.workspace = true
 crate-type = ["cdylib"]
 
 [dependencies]
+stratalith-document.workspace = true
 stratalith-core.workspace = true
 stratalith-markdown.workspace = true

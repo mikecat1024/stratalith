@@ -33,13 +33,16 @@ mod editor {
         view.replace_text_in_range(None, "L😀R", window, cx);
         press(view, "left", window, cx);
         press(view, "shift-left", window, cx);
-        let before = view.engine.selection();
+        let before = view.engine.view().selection_positions();
 
         view.paste("**bold**");
         let pasted = view.rows[0].text.clone();
-        let caret = view.engine.selection();
+        let caret = view.engine.view().selection_positions();
         press(view, "ctrl-z", window, cx);
-        let undone = (view.rows[0].text.clone(), view.engine.selection());
+        let undone = (
+            view.rows[0].text.clone(),
+            view.engine.view().selection_positions(),
+        );
         press(view, "ctrl-shift-z", window, cx);
 
         assert_eq!((before.anchor().offset, before.focus().offset), (2, 1));
@@ -47,7 +50,7 @@ mod editor {
         assert_eq!(caret.focus().offset, 5);
         assert_eq!(undone, ("L😀R".into(), before));
         assert_eq!(view.rows[0].text, pasted);
-        assert_eq!(view.engine.selection(), caret);
+        assert_eq!(view.engine.view().selection_positions(), caret);
     }
 
     fn heading_shortcut(view: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
@@ -74,7 +77,7 @@ mod editor {
 
         assert!(matches!(
             heading,
-            NodeKind::Block(BlockKind::Heading {
+            NodeKind::Heading(kind::Heading {
                 level: stratalith_core::HeadingLevel::H1
             })
         ));

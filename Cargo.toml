@@ -10,9 +10,11 @@ license = "MIT"
 stratalith-codec = { path = "crates/stratalith-codec" }
 stratalith-core = { path = "crates/stratalith-core" }
 stratalith-crdt = { path = "crates/stratalith-crdt" }
+stratalith-document = { path = "crates/stratalith-document" }
 stratalith-history = { path = "crates/stratalith-history" }
 stratalith-macros = { path = "crates/stratalith-macros" }
 stratalith-markdown = { path = "crates/stratalith-markdown" }
+stratalith-replica = { path = "crates/stratalith-replica" }
 
 [profile.wasm-release]
 inherits = "release"

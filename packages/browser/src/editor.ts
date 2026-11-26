@@ -366,5 +366,26 @@ export function attachEditor(
     destroy();
     throw error;
   }
-  return { destroy };
+  return {
+    destroy,
+    async applyRemote(this: void, operation: Uint8Array) {
+      if (composition && !listeners.signal.aborted) {
+        await new Promise<void>((resolve, reject) => {
+          const abort = () => reject(new Error("Editor destroyed during composition"));
+          listeners.signal.addEventListener("abort", abort, { once: true });
+          editor.addEventListener("compositionend", () => {
+            listeners.signal.removeEventListener("abort", abort);
+            resolve();
+          }, { once: true, signal: listeners.signal });
+        });
+      }
+      if (listeners.signal.aborted) {
+        throw new Error("Editor has been destroyed");
+      }
+      const state = markdown.applyRemote(operation, selectionNow());
+      if (state) {
+        restore(state);
+      }
+    },
+  };
 }

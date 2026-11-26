@@ -7,7 +7,7 @@ use crate::{
     MarkdownError,
     parser::{html, links::References, syntax::Block},
 };
-use stratalith_core::HeadingLevel;
+use stratalith_document::HeadingLevel;
 
 // A closing fence belongs to the current block. A sibling's first line must be
 // interpreted again at the enclosing level, using its already recognized start.

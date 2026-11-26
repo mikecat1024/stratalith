@@ -1,22 +1,23 @@
 use gpui::{FontStyle, FontWeight, HighlightStyle, TextLayout, UnderlineStyle, px, rgb, rgba};
 use std::ops::Range;
-use stratalith_core::{Affinity, BlockKind, BlockPosition, Document, InlineKind, NodeId, NodeKind};
+use stratalith_core::kind;
+use stratalith_core::{Affinity, Document, NodeId, NodeKind, TextBlockPosition};
 
 /// Byte boundaries in the displayed string for each engine offset. Images and
 /// raw HTML each occupy one engine unit even when their labels span many bytes.
 pub(super) struct BlockText {
-    pub id: NodeId,
-    pub start: usize,
-    pub text: String,
-    pub boundaries: Vec<usize>,
-    pub styles: Vec<(Range<usize>, HighlightStyle)>,
-    pub images: Vec<String>,
-    pub links: Vec<(Range<usize>, String)>,
-    pub layout: Option<TextLayout>,
+    pub(super) id: NodeId,
+    pub(super) start: usize,
+    pub(super) text: String,
+    pub(super) boundaries: Vec<usize>,
+    pub(super) styles: Vec<(Range<usize>, HighlightStyle)>,
+    pub(super) images: Vec<String>,
+    pub(super) links: Vec<(Range<usize>, String)>,
+    pub(super) layout: Option<TextLayout>,
 }
 
 impl BlockText {
-    pub fn new(doc: &Document, id: NodeId) -> Option<Self> {
+    pub(super) fn new(doc: &Document, id: NodeId) -> Option<Self> {
         let node = doc.node(id)?;
         let mut block = Self {
             id,
@@ -29,10 +30,10 @@ impl BlockText {
             layout: None,
         };
         match node.kind() {
-            NodeKind::Block(BlockKind::CodeBlock { code, .. }) => {
+            NodeKind::CodeBlock(kind::CodeBlock { code, .. }) => {
                 block.push(code, false, HighlightStyle::default())
             }
-            NodeKind::Block(BlockKind::Paragraph | BlockKind::Heading { .. }) => {
+            NodeKind::Paragraph(_) | NodeKind::Heading(_) => {
                 for &child in node.children() {
                     block.inline(doc, child, HighlightStyle::default());
                 }
@@ -56,19 +57,27 @@ impl BlockText {
 
     fn inline(&mut self, doc: &Document, id: NodeId, mut style: HighlightStyle) {
         let node = doc.node(id).unwrap();
-        let NodeKind::Inline(kind) = node.kind() else {
-            return;
-        };
+        let kind = node.kind();
         match kind {
-            InlineKind::Text(value) => return self.push(value, false, style),
-            InlineKind::Html(value) | InlineKind::Code(value) => {
+            NodeKind::Paragraph(_)
+            | NodeKind::Heading(_)
+            | NodeKind::BlockQuote(_)
+            | NodeKind::List(_)
+            | NodeKind::ListItem(_)
+            | NodeKind::ThematicBreak(_)
+            | NodeKind::BlockHtml(_)
+            | NodeKind::CodeBlock(_) => return,
+            NodeKind::Text(kind::Text(value)) => return self.push(value, false, style),
+            NodeKind::InlineHtml(kind::InlineHtml(value)) | NodeKind::Code(kind::Code(value)) => {
                 style.background_color = Some(rgba(0x88888828).into());
-                return self.push(value, matches!(kind, InlineKind::Html(_)), style);
+                return self.push(value, matches!(kind, NodeKind::InlineHtml(_)), style);
             }
-            InlineKind::SoftBreak | InlineKind::HardBreak => return self.push("\n", false, style),
-            InlineKind::Strong => style.font_weight = Some(FontWeight::BOLD),
-            InlineKind::Emphasis => style.font_style = Some(FontStyle::Italic),
-            InlineKind::Link { url, .. } => {
+            NodeKind::SoftBreak(_) | NodeKind::HardBreak(_) => {
+                return self.push("\n", false, style);
+            }
+            NodeKind::Strong(_) => style.font_weight = Some(FontWeight::BOLD),
+            NodeKind::Emphasis(_) => style.font_style = Some(FontStyle::Italic),
+            NodeKind::Link(kind::Link { url, .. }) => {
                 let Ok(url) = gpui::http_client::Url::parse(url) else {
                     for &child in node.children() {
                         self.inline(doc, child, style);
@@ -89,7 +98,7 @@ impl BlockText {
                 }
                 return;
             }
-            InlineKind::Image { url, .. } => {
+            NodeKind::Image(kind::Image { url, .. }) => {
                 if let Ok(url) = gpui::http_client::Url::parse(url)
                     && matches!(url.scheme(), "http" | "https")
                 {
@@ -113,7 +122,7 @@ impl BlockText {
         }
     }
 
-    pub fn word_edge(&self, byte: usize, backward: bool) -> BlockPosition {
+    pub(super) fn word_edge(&self, byte: usize, backward: bool) -> TextBlockPosition {
         fn span(mut chars: impl Iterator<Item = char>) -> usize {
             let mut bytes = 0;
             let mut category = None;
@@ -141,12 +150,12 @@ impl BlockText {
         position
     }
 
-    pub fn position(&self, byte: usize) -> BlockPosition {
+    pub(super) fn position(&self, byte: usize) -> TextBlockPosition {
         let offset = self
             .boundaries
             .partition_point(|&b| b <= byte)
             .saturating_sub(1);
-        BlockPosition {
+        TextBlockPosition {
             block: self.id,
             offset,
             affinity: if offset == 0 {

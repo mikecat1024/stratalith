@@ -2,9 +2,7 @@ mod arena;
 mod edit;
 mod extract;
 mod navigation;
-mod rebuild;
 pub use navigation::{CursorNode, TextBlock};
-pub use rebuild::TreeRebuild;
 
 use crate::kind::TopLevelBlockKind;
 use crate::{BlockKind, NodeKind};
@@ -83,13 +81,32 @@ impl Document {
         self.arena.get(id)
     }
 
+    /// IDs for new nodes in a transaction against this revision, in insertion order.
+    /// Previewing them does not advance the document's allocator.
+    ///
+    /// ```
+    /// use stratalith_document::{Document, Edit, Transaction, kind};
+    /// let mut doc = Document::new();
+    /// let id = doc.unissued_node_ids().next().unwrap();
+    ///
+    /// Transaction::new([Edit::InsertNode {
+    ///     id, parent: None, index: 0, kind: kind::Paragraph.into(),
+    /// }]).apply(&mut doc, None)?;
+    ///
+    /// assert_eq!(doc.blocks(), &[id]);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn unissued_node_ids(&self) -> impl Iterator<Item = NodeId> + use<> {
+        self.arena.unissued_ids()
+    }
+
     /// Inserts a new top-level block with a fresh ID.
     pub(crate) fn insert_top_level_block(
         &mut self,
         index: usize,
         kind: impl Into<TopLevelBlockKind>,
     ) -> Result<NodeId, DocumentError> {
-        check_index(index, self.blocks.len())?;
+        validate_insertion_index(index, self.blocks.len())?;
         let block = BlockKind::from(kind.into());
         let id = self.allocate(None, block.into());
         self.blocks.insert(index, id);
@@ -103,8 +120,7 @@ impl Document {
         index: usize,
         kind: NodeKind,
     ) -> Result<NodeId, DocumentError> {
-        let count = self.check_child(parent, &kind)?;
-        check_index(index, count)?;
+        self.validate_node_placement(Some(parent), index, &kind)?;
         let id = self.allocate(Some(parent), kind);
         self.arena
             .get_mut(parent)
@@ -114,31 +130,33 @@ impl Document {
         Ok(id)
     }
 
-    fn check_child(&self, parent: NodeId, kind: &NodeKind) -> Result<usize, DocumentError> {
+    fn validate_node_placement(
+        &self,
+        parent: Option<NodeId>,
+        index: usize,
+        kind: &NodeKind,
+    ) -> Result<(), DocumentError> {
+        let Some(parent) = parent else {
+            if kind.is_top_level() {
+                return validate_insertion_index(index, self.blocks.len());
+            }
+            return Err(if kind.is_block() {
+                DocumentError::ListItemNeedsList
+            } else {
+                DocumentError::ExpectedRootBlock
+            });
+        };
         let node = self
             .node(parent)
             .ok_or(DocumentError::NodeNotFound(parent))?;
         if !node.kind.can_have_children() {
             return Err(DocumentError::CannotHaveChildren(parent));
         }
-        if !node.kind.accepts(kind) {
+        let ancestors = std::iter::successors(Some(node), |n| n.parent.map(|id| self.live(id)));
+        if !kind.can_be_placed_under(ancestors.map(Node::kind)) {
             return Err(DocumentError::InvalidChild { parent });
         }
-        if matches!(kind, NodeKind::Link(_)) {
-            self.ensure_no_enclosing_link(parent)?;
-        }
-        Ok(node.children.len())
-    }
-
-    fn ensure_no_enclosing_link(&self, parent: NodeId) -> Result<(), DocumentError> {
-        // Image descriptions allow links even when the image is inside a link.
-        let ancestor = self.find_ancestor_or_self(parent, |node| {
-            node.kind().is_block() || matches!(node.kind(), NodeKind::Link(_) | NodeKind::Image(_))
-        })?;
-        if matches!(ancestor.kind(), NodeKind::Link(_)) {
-            return Err(DocumentError::InvalidChild { parent });
-        }
-        Ok(())
+        validate_insertion_index(index, node.children.len())
     }
 
     /// Removes a node and all its descendants, without reusing their IDs.
@@ -222,7 +240,7 @@ impl Document {
     }
 
     fn allocate(&mut self, parent: Option<NodeId>, kind: NodeKind) -> NodeId {
-        self.arena.insert_with_key(|id| Node {
+        self.arena.insert_with_new_id(|id| Node {
             id,
             parent,
             kind,
@@ -231,7 +249,7 @@ impl Document {
     }
 }
 
-fn check_index(index: usize, len: usize) -> Result<(), DocumentError> {
+fn validate_insertion_index(index: usize, len: usize) -> Result<(), DocumentError> {
     if index > len {
         return Err(DocumentError::InvalidIndex { index, len });
     }

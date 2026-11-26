@@ -93,6 +93,14 @@ pub struct TextBlock<'doc> {
 }
 
 impl Document {
+    pub(super) fn subtree_cursor_len(&self, root: NodeId) -> usize {
+        self.walk_with(vec![root], Walk::step)
+            .filter_map(|visit| match visit {
+                Walk::Node(node) => Some(usize::from(node.cursor_len())),
+                Walk::EnterContainer(_) => None,
+            })
+            .sum()
+    }
     /// Concatenate text and code in document order, including link labels and
     /// image descriptions. Explicit inline breaks yield newlines. Block boundaries,
     /// thematic breaks and raw HTML nodes contribute no characters.
@@ -205,6 +213,20 @@ impl Document {
 }
 
 impl<'doc> TextBlock<'doc> {
+    // One Unicode scalar per cursor unit, including a placeholder for each image or inline HTML node.
+    pub(super) fn text_in_cursor_units(&self) -> String {
+        let mut text = String::new();
+        for leaf in self.cursor_walk() {
+            match leaf.kind() {
+                CursorKind::Text(kind::Text(s))
+                | CursorKind::Code(kind::Code(s))
+                | CursorKind::CodeBlock(kind::CodeBlock { code: s, .. }) => text.push_str(s),
+                CursorKind::HardBreak(_) | CursorKind::SoftBreak(_) => text.push('\n'),
+                CursorKind::Image(_) | CursorKind::InlineHtml(_) => text.push('\u{fffc}'),
+            }
+        }
+        text
+    }
     /// Returns [`PositionError::NodeNotFound`] for a missing node, or
     /// [`PositionError::NotTextBlock`] for a node other than a paragraph, heading, or code block.
     ///
@@ -292,9 +314,7 @@ impl<'doc> TextBlock<'doc> {
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     pub fn cursor_len(&self) -> usize {
-        self.cursor_walk()
-            .map(|node| usize::from(node.cursor_len()))
-            .sum()
+        self.document.subtree_cursor_len(self.node.id())
     }
 }
 

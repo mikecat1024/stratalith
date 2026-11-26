@@ -5,7 +5,7 @@ mod links;
 mod syntax;
 
 use crate::MarkdownError;
-use stratalith_core::Document;
+use stratalith_document::Document;
 
 /// Allocates fresh document-local node IDs. Deeply nested input returns
 /// [`MarkdownError::NestingLimit`] to bound parser stack usage.
@@ -29,52 +29,51 @@ fn normalize_line_endings_and_nul(source: &str) -> std::borrow::Cow<'_, str> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use stratalith_core::builder::{
+    use stratalith_document::builder::{
         block, document, emphasis, inline, paragraph, strong, text, text_block,
     };
-    use stratalith_core::{BlockKind, HeadingLevel, InlineKind, ListKind, NodeKind};
+    use stratalith_document::kind;
+    use stratalith_document::{HeadingLevel, ListKind, NodeKind};
 
     fn tree(doc: &Document) -> Vec<(&NodeKind, usize)> {
-        doc.nodes()
-            .map(|n| (n.kind(), n.children().len()))
-            .collect()
+        doc.walk().map(|n| (n.kind(), n.children().len())).collect()
     }
 
     #[test]
     fn parses_nested_block_and_inline_kinds() {
         let source = "## Heading\n\n3. [**red *blue***](book \"Book\")\n   - `white`\n4. next";
         let link = inline(
-            InlineKind::Link {
+            kind::Link {
                 url: "book".into(),
                 title: Some("Book".into()),
             },
             [strong([text("red "), emphasis([text("blue")])])],
         );
         let nested_list = block(
-            BlockKind::List {
+            kind::List {
                 kind: ListKind::Bullet,
                 tight: true,
             },
             [block(
-                BlockKind::ListItem,
-                [paragraph([inline(InlineKind::Code("white".into()), [])])],
+                kind::ListItem,
+                [paragraph([inline(kind::Code("white".into()), [])])],
             )],
         );
         let expected_doc = document([
             text_block(
-                BlockKind::Heading {
+                kind::Heading {
                     level: HeadingLevel::H2,
                 },
                 [text("Heading")],
             ),
             block(
-                BlockKind::List {
+                kind::List {
                     kind: ListKind::Ordered { start: 3 },
                     tight: true,
                 },
                 [
-                    block(BlockKind::ListItem, [paragraph([link]), nested_list]),
-                    block(BlockKind::ListItem, [paragraph([text("next")])]),
+                    block(kind::ListItem, [paragraph([link]), nested_list]),
+                    block(kind::ListItem, [paragraph([text("next")])]),
                 ],
             ),
         ])
@@ -89,7 +88,7 @@ mod tests {
     #[test]
     fn blank_line_in_fenced_code_keeps_its_list_tight() {
         let source = "- ~~~\n  a\n\n  b\n  ~~~";
-        let expected = NodeKind::Block(BlockKind::List {
+        let expected = NodeKind::from(kind::List {
             kind: ListKind::Bullet,
             tight: true,
         });

@@ -4,9 +4,9 @@ use text::byte_for_utf16;
 /// The OS may replace marked text repeatedly. Keep it outside the engine until
 /// commit so an IME conversion occupies a single undo step.
 pub(super) struct Composition {
-    pub target: Range<usize>,
-    pub text: String,
-    pub selected: Range<usize>,
+    pub(super) target: Range<usize>,
+    pub(super) text: String,
+    pub(super) selected: Range<usize>,
 }
 
 impl Editor {
@@ -26,12 +26,12 @@ impl Editor {
         text
     }
 
-    pub(super) fn global_byte(&self, pos: BlockPosition) -> usize {
+    pub(super) fn global_byte(&self, pos: TextBlockPosition) -> usize {
         let index = self.row_index(pos);
         self.rows[index].start + self.rows[index].boundaries[pos.offset]
     }
 
-    fn position_at_byte(&self, mut byte: usize) -> BlockPosition {
+    fn position_at_byte(&self, mut byte: usize) -> TextBlockPosition {
         for row in &self.rows {
             if byte <= row.text.len() {
                 return row.position(byte);
@@ -42,7 +42,7 @@ impl Editor {
     }
 
     pub(super) fn selected_bytes(&self) -> Range<usize> {
-        let selection = self.engine.selection();
+        let selection = self.engine.view().selection_positions();
         let a = self.global_byte(selection.anchor());
         let b = self.global_byte(selection.focus());
         a.min(b)..a.max(b)
@@ -77,12 +77,15 @@ impl Editor {
         let target = if range == self.selected_bytes() {
             self.engine.selection()
         } else {
-            Selection::new(
-                self.position_at_byte(range.start),
-                self.position_at_byte(range.end),
-            )
+            self.engine
+                .view()
+                .track_selection(BlockSpan::new(
+                    self.position_at_byte(range.start),
+                    self.position_at_byte(range.end),
+                ))
+                .unwrap()
         };
-        self.edit(Command::Input(InputCommand::ReplaceRange { target, text }));
+        self.edit(Command::ReplaceRange { target, text });
     }
 
     pub(super) fn finish_composition(&mut self) {
@@ -121,7 +124,7 @@ impl EntityInputHandler for Editor {
                 false,
             )
         } else {
-            let sel = self.engine.selection();
+            let sel = self.engine.view().selection_positions();
             (
                 self.selected_bytes(),
                 self.global_byte(sel.anchor()) > self.global_byte(sel.focus()),

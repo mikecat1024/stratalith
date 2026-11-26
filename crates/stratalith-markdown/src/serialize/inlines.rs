@@ -2,7 +2,8 @@ use super::children::{Child, children, visible_nodes};
 use super::{Renderer, escaped, fence_width};
 use crate::{MarkdownError, error::check_depth};
 use std::fmt::Write;
-use stratalith_core::{InlineKind, NodeId, NodeKind};
+use stratalith_document::kind;
+use stratalith_document::{NodeId, NodeKind};
 
 #[derive(Clone, Copy, PartialEq)]
 enum TextEdge {
@@ -135,10 +136,7 @@ impl Renderer<'_> {
         let Child::Node(node) = next else {
             return TextEdge::Ordinary;
         };
-        if !matches!(
-            node.kind(),
-            NodeKind::Inline(InlineKind::Strong | InlineKind::Emphasis)
-        ) {
+        if !matches!(node.kind(), NodeKind::Strong(_) | NodeKind::Emphasis(_)) {
             return TextEdge::Ordinary;
         }
         // An opener directly before punctuation (including nested Markdown
@@ -147,9 +145,7 @@ impl Renderer<'_> {
             .next()
             .map(|child| child.kind())
         {
-            Some(NodeKind::Inline(InlineKind::Text(text)))
-                if text.starts_with(is_word_character) =>
-            {
+            Some(NodeKind::Text(kind::Text(text))) if text.starts_with(is_word_character) => {
                 TextEdge::Ordinary
             }
             _ => TextEdge::EmphasisBoundary,
@@ -171,7 +167,7 @@ impl Renderer<'_> {
         let mut nested = visible_nodes(self.0, ids);
         let closes_as_one_run = nested
             .next()
-            .is_some_and(|child| matches!(child.kind(), NodeKind::Inline(InlineKind::Strong)))
+            .is_some_and(|child| matches!(child.kind(), NodeKind::Strong(_)))
             && nested.next().is_none();
         self.write_inlines(out, ids, (!closes_as_one_run).then_some(mark), depth + 1)?;
         let following = if matches!(mark, EmphasisMark::Underscore)
@@ -209,43 +205,50 @@ impl Renderer<'_> {
                 }
                 Child::Node(node) => node,
             };
-            let NodeKind::Inline(kind) = node.kind() else {
-                unreachable!("inline parent")
-            };
+            let kind = node.kind();
             previous = match kind {
-                InlineKind::Text(_) => unreachable!("text runs handled above"),
-                InlineKind::Strong => self.write_emphasis(
+                NodeKind::Paragraph(_)
+                | NodeKind::Heading(_)
+                | NodeKind::BlockQuote(_)
+                | NodeKind::List(_)
+                | NodeKind::ListItem(_)
+                | NodeKind::ThematicBreak(_)
+                | NodeKind::BlockHtml(_)
+                | NodeKind::CodeBlock(_) => unreachable!("expected an inline"),
+                NodeKind::Text(_) => unreachable!("text runs handled above"),
+                NodeKind::Strong(_) => self.write_emphasis(
                     out,
                     node.children(),
                     EmphasisStyle::Strong,
                     previous.next_mark(),
                     depth,
                 )?,
-                InlineKind::Emphasis => self.write_emphasis(
+                NodeKind::Emphasis(_) => self.write_emphasis(
                     out,
                     node.children(),
                     EmphasisStyle::Emphasis,
                     previous.next_mark(),
                     depth,
                 )?,
-                InlineKind::SoftBreak => {
+                NodeKind::SoftBreak(_) => {
                     out.push('\n');
                     PreviousInline::Start {
                         enclosing_mark: None,
                     }
                 }
-                InlineKind::HardBreak => {
+                NodeKind::HardBreak(_) => {
                     out.push_str("\\\n");
                     PreviousInline::Start {
                         enclosing_mark: None,
                     }
                 }
-                InlineKind::Code(code) => {
+                NodeKind::Code(kind::Code(code)) => {
                     write_code_span(out, code)?;
                     PreviousInline::Ordinary
                 }
-                InlineKind::Link { url, title } | InlineKind::Image { url, title } => {
-                    if matches!(kind, InlineKind::Image { .. }) {
+                NodeKind::Link(kind::Link { url, title })
+                | NodeKind::Image(kind::Image { url, title }) => {
+                    if matches!(kind, NodeKind::Image(_)) {
                         out.push('!');
                     }
                     out.push('[');
@@ -261,7 +264,7 @@ impl Renderer<'_> {
                     out.push(')');
                     PreviousInline::Ordinary
                 }
-                InlineKind::Html(html) => {
+                NodeKind::InlineHtml(kind::InlineHtml(html)) => {
                     out.push_str(html);
                     PreviousInline::Ordinary
                 }

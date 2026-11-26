@@ -5,13 +5,13 @@
 
 mod markdown;
 mod rich_text;
-mod tree;
 
 use std::{cell::RefCell, time::Duration};
 use stratalith_core::{
-    Affinity, BlockPosition, Command, Document, EditorEngine, HistoryCommand, InlineKind,
-    InputCommand, NodeId, NodeKind, Selection, builder,
+    Affinity, BlockSpan, Command, Document, EditorEngine, NodeId, NodeKind, TextBlockPosition,
+    builder,
 };
+use stratalith_document::kind;
 
 struct View {
     text: String,
@@ -30,8 +30,8 @@ impl View {
             blocks.push((id, text.len()));
             for &child in document.node(id).unwrap().children() {
                 match document.node(child).unwrap().kind() {
-                    NodeKind::Inline(InlineKind::Text(value)) => text.push_str(value),
-                    NodeKind::Inline(InlineKind::HardBreak) => text.push('\n'),
+                    NodeKind::Text(kind::Text(value)) => text.push_str(value),
+                    NodeKind::HardBreak(_) => text.push('\n'),
                     _ => unreachable!("unexpected inline in plain-text editor"),
                 }
             }
@@ -39,7 +39,7 @@ impl View {
         Self { text, blocks }
     }
 
-    fn position(&self, offset: usize) -> Option<BlockPosition> {
+    fn position(&self, offset: usize) -> Option<TextBlockPosition> {
         let mut units = 0;
         let mut byte = 0;
         for ch in self.text.chars() {
@@ -54,14 +54,14 @@ impl View {
         }
         let index = self.blocks.partition_point(|&(_, start)| start <= byte) - 1;
         let (block, start) = self.blocks[index];
-        Some(BlockPosition {
+        Some(TextBlockPosition {
             block,
             offset: self.text[start..byte].chars().count(),
             affinity: Affinity::Downstream,
         })
     }
 
-    fn offset(&self, position: BlockPosition) -> usize {
+    fn offset(&self, position: TextBlockPosition) -> usize {
         let &(_, start) = self
             .blocks
             .iter()
@@ -111,7 +111,7 @@ impl Session {
         let document = builder::document([builder::paragraph([])]).unwrap();
         let view = View::render(&document);
         let engine =
-            EditorEngine::new(document, Selection::caret(view.position(0).unwrap())).unwrap();
+            EditorEngine::new(document, BlockSpan::caret(view.position(0).unwrap())).unwrap();
         Self {
             engine,
             view,
@@ -119,9 +119,9 @@ impl Session {
         }
     }
 
-    fn selection(&self, anchor: usize, focus: usize) -> Option<Selection> {
+    fn selection(&self, anchor: usize, focus: usize) -> Option<stratalith_core::Selection> {
         // Preserve the core's affinity when the browser echoes our selection.
-        let current = self.engine.selection();
+        let current = self.engine.view().selection_positions();
         let endpoint = |offset, previous| {
             if self.view.offset(previous) == offset {
                 Some(previous)
@@ -129,10 +129,13 @@ impl Session {
                 self.view.position(offset)
             }
         };
-        Some(Selection::new(
-            endpoint(anchor, current.anchor())?,
-            endpoint(focus, current.focus())?,
-        ))
+        self.engine
+            .view()
+            .track_selection(BlockSpan::new(
+                endpoint(anchor, current.anchor())?,
+                endpoint(focus, current.focus())?,
+            ))
+            .ok()
     }
 }
 
@@ -140,7 +143,7 @@ thread_local! { static SESSION: RefCell<Session> = RefCell::new(Session::new());
 
 /// Writable UTF-8 input for the next InsertText. A subsequent resize invalidates the pointer.
 #[unsafe(no_mangle)]
-pub extern "C" fn prepare_input(len: usize) -> *mut u8 {
+extern "C" fn prepare_input(len: usize) -> *mut u8 {
     SESSION.with_borrow_mut(|s| {
         s.input.resize(len, 0);
         s.input.as_mut_ptr()
@@ -148,7 +151,7 @@ pub extern "C" fn prepare_input(len: usize) -> *mut u8 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn select(anchor: usize, focus: usize) -> bool {
+extern "C" fn select(anchor: usize, focus: usize) -> bool {
     SESSION.with_borrow_mut(|s| {
         s.selection(anchor, focus)
             .is_some_and(|selection| s.engine.set_selection(selection).is_ok())
@@ -165,7 +168,7 @@ unsafe extern "C" {
 /// A successful command (including a no-op) synchronously delivers one patch.
 /// Invalid commands, text or positions return false without invoking the host.
 #[unsafe(no_mangle)]
-pub extern "C" fn execute(op: u32, anchor: usize, focus: usize, millis: u32) -> bool {
+extern "C" fn execute(op: u32, anchor: usize, focus: usize, millis: u32) -> bool {
     SESSION.with_borrow_mut(|s| {
         let Some(selection) = s.selection(anchor, focus) else {
             return false;
@@ -175,16 +178,16 @@ pub extern "C" fn execute(op: u32, anchor: usize, focus: usize, millis: u32) -> 
                 let Ok(text) = std::str::from_utf8(&s.input) else {
                     return false;
                 };
-                Command::Input(InputCommand::InsertText(text.to_owned()))
+                Command::InsertText(text.to_owned())
             }
-            1 => Command::Input(InputCommand::Backspace),
-            2 => Command::Input(InputCommand::Delete),
-            3 => Command::Input(InputCommand::Enter),
-            4 => Command::History(HistoryCommand::Undo),
-            5 => Command::History(HistoryCommand::Redo),
-            6 => Command::Input(InputCommand::InsertHardBreak),
-            7 => Command::Input(InputCommand::IndentListItem),
-            8 => Command::Input(InputCommand::OutdentListItem),
+            1 => Command::Backspace,
+            2 => Command::Delete,
+            3 => Command::Enter,
+            4 => Command::Undo,
+            5 => Command::Redo,
+            6 => Command::InsertHardBreak,
+            7 => Command::IndentListItem,
+            8 => Command::OutdentListItem,
             _ => return false,
         };
         let Ok(changed) = s.engine.execute(
@@ -200,7 +203,7 @@ pub extern "C" fn execute(op: u32, anchor: usize, focus: usize, millis: u32) -> 
         }
         let next = View::render(s.engine.document());
         let (start, end, insert) = patch(&s.view.text, &next.text);
-        let selection = s.engine.selection();
+        let selection = s.engine.view().selection_positions();
         // SAFETY: host reads these bytes synchronously, before next is moved or dropped.
         unsafe {
             update(

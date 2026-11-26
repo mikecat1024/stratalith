@@ -1,5 +1,5 @@
 use std::fmt;
-use stratalith_core::{DocumentError, PositionError};
+use stratalith_document::{DocumentError, PositionError};
 
 #[derive(Debug)]
 pub enum MarkdownError {

@@ -1,0 +1,598 @@
+mod blocks;
+mod shortcuts;
+use super::{EditStep, EditorEngine, HistoryCommand, Selection};
+use crate::{
+    Affinity, BlockSpan, Document, Edit, EditError, NodeKind, PositionError, TextBlockPosition,
+    Transaction,
+};
+use std::time::Duration;
+use stratalith_document::{TextBlock, kind};
+
+pub enum Command {
+    Undo,
+    Redo,
+    /// Replaces the selection. A web URL links a nonempty inline selection
+    /// when the label can be wrapped in a link. An empty string leaves it intact.
+    InsertText(String),
+    /// Replaces a host-resolved range, recording the dispatch selection for Undo.
+    /// Empty content deletes the range. A collapsed empty replacement is a no-op.
+    ReplaceRange {
+        target: Selection,
+        text: String,
+    },
+    /// Inserts parsed blocks at the target range as one undoable edit.
+    Paste {
+        target: Selection,
+        fragment: Document,
+    },
+    /// Deletes the selection or the preceding unit of [`TextBlockPosition`].
+    /// At a block boundary, unwraps a list item or joins adjacent inline content.
+    /// If the document contains only an empty heading, replaces it with an empty paragraph.
+    Backspace,
+    /// Deletes the selection or the following unit of [`TextBlockPosition`].
+    /// At a block boundary, joins adjacent inline content in document order.
+    Delete,
+    /// Replaces the selection with a paragraph split or a newline in a code block.
+    /// Continues list items and moves heading or quoted suffixes into a paragraph.
+    Enter,
+    /// Insert a hard break. Within one code block, move the surviving suffix
+    /// to a sibling paragraph and place the caret at its start.
+    InsertHardBreak,
+    /// Nest the item containing the selection focus under its previous sibling.
+    IndentListItem,
+    /// Promote the focused item one list level. A top-level item stays in place.
+    OutdentListItem,
+}
+
+impl EditorEngine {
+    /// Uses the host selection at dispatch. Undo and redo restore the selection
+    /// recorded in history. The supplied selection must be valid in the current document.
+    /// Returns true when the document was edited or a history entry restored.
+    /// Errors and no-ops preserve the editor state and history.
+    ///
+    /// Supply elapsed time from a common monotonic origin to group consecutive typing.
+    /// With `None`, a text insertion forms its own undo step.
+    ///
+    /// ```
+    /// use stratalith_core::{builder, Affinity, TextBlockPosition, Command, EditorEngine, BlockSpan};
+    /// let doc = builder::document([builder::paragraph([])])?;
+    /// let at = TextBlockPosition { block: doc.blocks()[0], offset: 0, affinity: Affinity::Downstream };
+    /// let mut editor = EditorEngine::new(doc, BlockSpan::caret(at))?;
+    /// let base = editor.operations().len();
+    ///
+    /// editor.execute(Command::InsertText("猫".into()), editor.selection(), None)?;
+    ///
+    /// assert_eq!(editor.operations().len(), base + 1);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn execute(
+        &mut self,
+        command: Command,
+        dispatch: Selection,
+        now: Option<Duration>,
+    ) -> Result<bool, super::EditorError> {
+        let selection = self.view().resolve_selection(dispatch)?;
+        let steps = match command {
+            Command::InsertText(text) if text.is_empty() => Ok(Vec::new()),
+            Command::InsertText(text) => {
+                replace_text(&self.document, selection, selection, text, now)
+            }
+            Command::ReplaceRange { target, text } => {
+                let target = self.view().resolve_selection(target)?;
+                replace_text(&self.document, selection, target, text, now)
+            }
+            Command::Paste { target, fragment } => paste(
+                &self.document,
+                self.view().resolve_selection(target)?,
+                fragment,
+            ),
+            Command::InsertHardBreak => insert_hard_break(&self.document, selection),
+            Command::IndentListItem => {
+                move_list_item(&self.document, selection, Edit::IndentListItem)
+            }
+            Command::OutdentListItem => {
+                move_list_item(&self.document, selection, Edit::OutdentListItem)
+            }
+            Command::Enter => replace_with_break(&self.document, selection, LineBreak::Paragraph),
+            Command::Backspace => delete(&self.document, selection, Direction::Backward),
+            Command::Delete => delete(&self.document, selection, Direction::Forward),
+            Command::Undo => return self.apply_history(HistoryCommand::Undo),
+            Command::Redo => return self.apply_history(HistoryCommand::Redo),
+        }?;
+        let changed = !steps.is_empty();
+        let ids = (0..steps.len())
+            .map(|_| super::issue_operation_id(self.writer, &mut self.clock))
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut before = dispatch;
+        let mut previous = None;
+        for (step, id) in steps.into_iter().zip(ids) {
+            previous = Some(self.commit_edit_step(id, before, step, previous.as_ref())?);
+            before = self.selection();
+        }
+        Ok(changed)
+    }
+}
+
+impl EditStep {
+    fn standalone(document: Document, after: BlockSpan) -> Self {
+        Self {
+            document,
+            splice: None,
+            suffix: None,
+            after,
+            typing_at: None,
+        }
+    }
+}
+
+enum Direction {
+    Backward,
+    Forward,
+}
+
+enum LineBreak {
+    Paragraph,
+    Hard,
+}
+
+struct TextReplacement {
+    start: TextBlockPosition,
+    end: TextBlockPosition,
+    text: String,
+}
+
+impl TextReplacement {
+    fn stage(
+        self,
+        document: &Document,
+        cursor: TextBlockPosition,
+        affinity: Affinity,
+        typing_at: Option<Duration>,
+    ) -> Result<EditStep, EditError> {
+        let end = self.end;
+        let splice = splice_for_single_node(document, self.start, end, &self.text);
+        let mut step = EditStep::stage_transaction(
+            document,
+            self.into_transaction(),
+            cursor,
+            affinity,
+            typing_at,
+        )?;
+        step.splice = splice;
+        step.suffix = Some((end, step.after.focus()));
+        Ok(step)
+    }
+
+    fn from_selection(
+        document: &Document,
+        target: BlockSpan,
+        text: String,
+    ) -> Result<Self, PositionError> {
+        let [start, end] = selected_endpoints(document, target)?;
+        Ok(Self { start, end, text })
+    }
+
+    fn has_nonempty_range(&self) -> bool {
+        self.start != self.end
+    }
+
+    fn into_transaction(self) -> Transaction {
+        let mut edits = Vec::new();
+        if self.has_nonempty_range() {
+            edits.push(Edit::Delete(BlockSpan::new(self.start, self.end)));
+        }
+        if !self.text.is_empty() {
+            edits.push(Edit::InsertText {
+                at: self.start,
+                text: self.text,
+            });
+        }
+        Transaction::new(edits)
+    }
+}
+
+fn splice_for_single_node(
+    document: &Document,
+    start: TextBlockPosition,
+    end: TextBlockPosition,
+    insert: impl Into<String>,
+) -> Option<(crate::NodeId, stratalith_replica::text::TextSplice)> {
+    let first = start.to_node_position(document).ok()?;
+    let last = end.to_node_position(document).ok()?;
+    (first.node() == last.node()).then(|| {
+        (
+            first.node(),
+            stratalith_replica::text::TextSplice {
+                range: first.node_offset()..last.node_offset(),
+                insert: insert.into(),
+            },
+        )
+    })
+}
+
+enum TextInput {
+    Plain(String),
+    Url(String),
+}
+
+enum LineBreakAction {
+    HardBreak,
+    ExitCodeBlock,
+}
+
+impl LineBreakAction {
+    fn for_selection(
+        document: &Document,
+        start: TextBlockPosition,
+        end: TextBlockPosition,
+    ) -> Option<Self> {
+        let in_code = |at: TextBlockPosition| {
+            matches!(
+                document.node(at.block).unwrap().kind(),
+                NodeKind::CodeBlock(_)
+            )
+        };
+        match (in_code(start), in_code(end)) {
+            (true, true) if start.block == end.block => Some(Self::ExitCodeBlock),
+            (false, false) => Some(Self::HardBreak),
+            _ => None,
+        }
+    }
+}
+
+impl TextInput {
+    fn classify(text: String) -> Self {
+        if is_web_url(&text) {
+            Self::Url(text)
+        } else {
+            Self::Plain(text)
+        }
+    }
+}
+
+fn is_web_url(text: &str) -> bool {
+    let Some((scheme, rest)) = text.split_once("://") else {
+        return false;
+    };
+    if !(scheme.eq_ignore_ascii_case("https") || scheme.eq_ignore_ascii_case("http"))
+        || text
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || matches!(c, '<' | '>' | '"' | '\\'))
+    {
+        return false;
+    }
+    let authority = rest.split(['/', '?', '#']).next().unwrap();
+    let host_port = authority.rsplit('@').next().unwrap();
+    let (host, port) = if let Some(ipv6) = host_port.strip_prefix('[') {
+        let Some((address, tail)) = ipv6.split_once(']') else {
+            return false;
+        };
+        if address.parse::<std::net::Ipv6Addr>().is_err() {
+            return false;
+        }
+        (address, tail)
+    } else {
+        let end = host_port.find(':').unwrap_or(host_port.len());
+        let (host, port) = host_port.split_at(end);
+        if host.contains(['[', ']', '|', '^', '%']) {
+            return false;
+        }
+        (host, port)
+    };
+    !host.is_empty()
+        && (port.is_empty()
+            || port
+                .strip_prefix(':')
+                .is_some_and(|p| p.parse::<u16>().is_ok()))
+}
+
+fn plain_text_for_paste_splice(fragment: &Document) -> Option<&str> {
+    let [block] = fragment.blocks() else {
+        return None;
+    };
+    let paragraph = fragment.node(*block)?;
+    if !paragraph.is_kind(kind::Paragraph) {
+        return None;
+    }
+    match paragraph.children() {
+        [] => Some(""),
+        [leaf] => match fragment.node(*leaf)?.kind() {
+            NodeKind::Text(kind::Text(text)) => Some(text),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn paste(
+    document: &Document,
+    target: BlockSpan,
+    fragment: Document,
+) -> Result<Vec<EditStep>, EditError> {
+    if fragment.blocks().is_empty() {
+        return Ok(Vec::new());
+    }
+    let [start, end] = target.ordered_endpoints(document)?;
+    let splice = plain_text_for_paste_splice(&fragment)
+        .and_then(|text| splice_for_single_node(document, start, end, text));
+    let (document, changes) =
+        Transaction::new([Edit::InsertFragment { target, fragment }]).stage(document)?;
+    let Some(stratalith_document::Change::InsertFragment { caret, suffix, .. }) =
+        changes.changes().last()
+    else {
+        unreachable!("nonempty fragment records its insertion");
+    };
+    let (after, suffix_start) = (*caret, *suffix);
+    Ok(vec![EditStep {
+        document,
+        after: BlockSpan::caret(after),
+        typing_at: None,
+        splice,
+        suffix: Some((end, suffix_start)),
+    }])
+}
+
+fn insert_hard_break(
+    document: &Document,
+    selection: BlockSpan,
+) -> Result<Vec<EditStep>, EditError> {
+    let [start, end] = selection.ordered_endpoints(document)?;
+    match LineBreakAction::for_selection(document, start, end) {
+        Some(LineBreakAction::ExitCodeBlock) => {
+            let cursor = TextBlockPosition {
+                affinity: Affinity::Downstream,
+                ..start
+            };
+            let mut step = EditStep::stage_transaction(
+                document,
+                Transaction::new([Edit::SplitCodeBlock(selection)]),
+                cursor,
+                Affinity::Downstream,
+                None,
+            )?;
+            step.suffix = Some((end, step.after.focus()));
+            Ok(vec![step])
+        }
+        Some(LineBreakAction::HardBreak) => {
+            replace_with_break(document, selection, LineBreak::Hard)
+        }
+        None => Ok(Vec::new()),
+    }
+}
+
+fn move_list_item(
+    document: &Document,
+    selection: BlockSpan,
+    edit: fn(crate::NodeId) -> Edit,
+) -> Result<Vec<EditStep>, EditError> {
+    let Ok(item) = document
+        .find_ancestor_or_self(selection.focus().block, |node| node.is_kind(kind::ListItem))
+    else {
+        return Ok(Vec::new());
+    };
+    match Transaction::new([edit(item.id())]).stage(document) {
+        Ok((document, _)) => {
+            // Moving the subtree preserves block IDs and offsets at both endpoints.
+            Ok(vec![EditStep::standalone(document, selection)])
+        }
+        Err(EditError::CannotMoveListItem(_)) => Ok(Vec::new()),
+        Err(error) => Err(error),
+    }
+}
+
+// A caret may have two affinities at the same offset. The focus determines
+// where typing goes. A nonempty selection is replaced at its ordered start.
+fn selected_endpoints(
+    document: &Document,
+    selection: BlockSpan,
+) -> Result<[TextBlockPosition; 2], PositionError> {
+    let (anchor, focus) = (selection.anchor(), selection.focus());
+    if anchor.block == focus.block && anchor.offset == focus.offset {
+        Ok([focus, focus])
+    } else {
+        selection.ordered_endpoints(document)
+    }
+}
+
+fn replace_text(
+    document: &Document,
+    before: BlockSpan,
+    target: BlockSpan,
+    text: String,
+    now: Option<Duration>,
+) -> Result<Vec<EditStep>, EditError> {
+    let text = match TextInput::classify(text) {
+        TextInput::Url(url) => {
+            let [_, end] = target.ordered_endpoints(document)?;
+            if let Ok((document, _)) = Transaction::new([Edit::Link {
+                target,
+                url: url.clone(),
+            }])
+            .stage(document)
+            {
+                let after = BlockSpan::caret(TextBlockPosition {
+                    affinity: Affinity::Downstream,
+                    ..end
+                });
+                return Ok(vec![EditStep::standalone(document, after)]);
+            }
+            url
+        }
+        TextInput::Plain(text) => text,
+    };
+    let replacement = TextReplacement::from_selection(document, target, text)?;
+    let at = replacement.start;
+    let collapsed = !replacement.has_nonempty_range();
+    let inserts_text = !replacement.text.is_empty();
+    if collapsed && !inserts_text {
+        return Ok(Vec::new());
+    }
+    let check_shortcut = shortcuts::may_trigger(&replacement.text);
+    let input = replacement.stage(
+        document,
+        TextBlockPosition {
+            affinity: Affinity::Downstream,
+            ..at
+        },
+        if inserts_text {
+            Affinity::Upstream
+        } else {
+            at.affinity
+        },
+        now.filter(|_| inserts_text && collapsed && before == target),
+    )?;
+    if check_shortcut
+        && let Some((document, caret)) =
+            shortcuts::stage(&input.document, at.offset, input.after.focus())
+    {
+        return Ok(vec![
+            input,
+            EditStep::standalone(document, BlockSpan::caret(caret)),
+        ]);
+    }
+    Ok(vec![input])
+}
+
+fn replace_with_break(
+    document: &Document,
+    selection: BlockSpan,
+    replacement: LineBreak,
+) -> Result<Vec<EditStep>, EditError> {
+    let [at, end] = selected_endpoints(document, selection)?;
+    let collapsed = at == end;
+    let edit = match replacement {
+        LineBreak::Hard => Edit::InsertHardBreak(at),
+        LineBreak::Paragraph
+            if matches!(
+                document.node(at.block).unwrap().kind(),
+                NodeKind::CodeBlock(_)
+            ) =>
+        {
+            Edit::InsertText {
+                at,
+                text: "\n".into(),
+            }
+        }
+        LineBreak::Paragraph => {
+            let (document, after) = blocks::stage_paragraph_break(document, selection)?;
+            let mut step = EditStep::standalone(document, BlockSpan::caret(after));
+            step.suffix = Some((end, step.after.focus()));
+            return Ok(vec![step]);
+        }
+    };
+    let mut edits = Vec::new();
+    if !collapsed {
+        edits.push(Edit::Delete(selection));
+    }
+    edits.push(edit);
+    // Follow the insertion or split even when the input targeted upstream text.
+    let cursor = TextBlockPosition {
+        affinity: Affinity::Downstream,
+        ..at
+    };
+    let mut input = EditStep::stage_transaction(
+        document,
+        Transaction::new(edits),
+        cursor,
+        Affinity::Downstream,
+        None,
+    )?;
+    input.suffix = Some((end, input.after.focus()));
+    Ok(vec![input])
+}
+
+fn delete(
+    document: &Document,
+    selection: BlockSpan,
+    direction: Direction,
+) -> Result<Vec<EditStep>, EditError> {
+    let [at, end] = selected_endpoints(document, selection)?;
+    let collapsed = at == end;
+    if collapsed
+        && matches!(direction, Direction::Backward)
+        && let Some((document, caret)) = blocks::stage_block_exit_on_backspace(document, at)
+    {
+        return Ok(vec![EditStep::standalone(
+            document,
+            BlockSpan::caret(caret),
+        )]);
+    }
+    let target = if collapsed {
+        let Some(target) = delete_target_at_caret(document, at, &direction) else {
+            return Ok(Vec::new());
+        };
+        target
+    } else {
+        selection
+    };
+    let affinity = if collapsed
+        && matches!(direction, Direction::Backward)
+        && at.offset > 0
+        && in_mark_before(document, at)
+    {
+        Affinity::Upstream
+    } else {
+        at.affinity
+    };
+    let replacement = TextReplacement::from_selection(document, target, String::new())?;
+    let step = replacement.stage(document, at, affinity, None)?;
+    Ok(vec![step])
+}
+
+fn delete_target_at_caret(
+    document: &Document,
+    at: TextBlockPosition,
+    direction: &Direction,
+) -> Option<BlockSpan> {
+    let offset = match direction {
+        Direction::Backward => at.offset.checked_sub(1),
+        Direction::Forward => (at.offset < TextBlock::new(document, at.block).ok()?.cursor_len())
+            .then(|| at.offset + 1),
+    };
+    if let Some(offset) = offset {
+        return Some(BlockSpan::new(at, TextBlockPosition { offset, ..at }));
+    }
+
+    blocks::range_to_join_adjacent_blocks(document, at, direction)
+}
+
+fn in_mark_before(document: &Document, at: TextBlockPosition) -> bool {
+    let position = crate::TextBlockPosition {
+        affinity: crate::Affinity::Upstream,
+        ..at
+    };
+    let Ok(point) = position.to_node_position(document) else {
+        return false;
+    };
+    document
+        .find_ancestor_or_self(point.node(), |n| {
+            matches!(
+                n.kind(),
+                NodeKind::Code(_) | NodeKind::Strong(_) | NodeKind::Emphasis(_)
+            )
+        })
+        .is_ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::plain_text_for_paste_splice;
+    use stratalith_document::builder::{document, paragraph, strong, text};
+
+    #[test]
+    fn only_empty_or_single_text_paragraphs_qualify_for_splicing() {
+        for (blocks, expected) in [
+            (vec![paragraph([])], Some("")),
+            (vec![paragraph([text("milk")])], Some("milk")),
+            (vec![paragraph([strong([text("milk")])])], None),
+            (vec![paragraph([text("mi"), text("lk")])], None),
+            (vec![paragraph([]), paragraph([])], None),
+        ] {
+            let fragment = document(blocks).unwrap();
+
+            let text = plain_text_for_paste_splice(&fragment);
+
+            assert_eq!(text, expected);
+        }
+    }
+}

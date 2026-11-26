@@ -1,6 +1,6 @@
 use super::line::Line;
 use crate::{heading::LEVELS, parser::html};
-use stratalith_core::{HeadingLevel, ListKind};
+use stratalith_document::{HeadingLevel, ListKind};
 
 fn heading(line: &str) -> Option<(HeadingLevel, &str)> {
     let body = line.trim_start_matches('#');

@@ -40,10 +40,10 @@ impl Backticks {
 }
 
 pub(super) struct Run {
-    pub mark: char,
-    pub width: usize,
-    pub opens: bool,
-    pub closes: bool,
+    pub(super) mark: char,
+    pub(super) width: usize,
+    pub(super) opens: bool,
+    pub(super) closes: bool,
 }
 
 impl Run {
@@ -80,7 +80,7 @@ pub(super) enum LabelKind {
 }
 
 pub(super) struct LabelOpening {
-    pub kind: LabelKind,
+    pub(super) kind: LabelKind,
     start: usize,
 }
 
@@ -125,7 +125,7 @@ pub(super) struct Lexer<'a> {
 }
 
 impl<'a> Lexer<'a> {
-    pub fn new(source: &'a str) -> Self {
+    pub(super) fn new(source: &'a str) -> Self {
         Self {
             source,
             offset: 0,

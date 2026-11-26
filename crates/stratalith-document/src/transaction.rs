@@ -20,6 +20,17 @@ use crate::{Affinity, BlockSpan, Document, NodeId, PositionError, TextBlockPosit
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 pub enum Edit {
+    /// Insert a childless node at a sibling index using a fresh or retired ID.
+    /// Subsequent edits can address it as a parent.
+    InsertNode {
+        id: NodeId,
+        parent: Option<NodeId>,
+        index: usize,
+        kind: crate::NodeKind,
+    },
+    /// Remove the subtree. Reinserting a retired ID in the same transaction
+    /// preserves references to that node.
+    RemoveNode(NodeId),
     /// Insert into the text or inline context selected by affinity.
     InsertText {
         at: TextBlockPosition,
@@ -127,7 +138,8 @@ pub enum ListTarget {
     Existing(NodeId),
 }
 
-/// Group the edits for one editor command so they succeed or fail together.
+/// Apply a group of document changes atomically.
+///
 /// For example, a Markdown shortcut can delete a leading `# ` and turn the
 /// paragraph into a heading in the same transaction (see [`Edit`]).
 ///
@@ -147,7 +159,7 @@ pub enum ListTarget {
 /// let mut selection = BlockSpan::caret(at);
 ///
 /// let changes = tx.apply(&mut doc, Some(&mut selection))?;
-/// let mapped: TextBlockPosition = changes.get_position_after_edits(before).into();
+/// let mapped: TextBlockPosition = changes.get_position_after_edits(before)?.into();
 ///
 /// let children = doc.node(at.block).unwrap().children();
 /// assert_eq!(children.len(), 1);
@@ -200,28 +212,22 @@ impl Transaction {
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     pub fn apply(
-        self,
+        mut self,
         document: &mut Document,
         selection: Option<&mut BlockSpan>,
     ) -> Result<ChangeSet, EditError> {
         if let Some(span) = selection.as_deref() {
             span.validate(document)?;
-        }
-        let changes = self.commit(document)?;
-        if let Some(span) = selection {
-            *span = changes.map_selection(*span);
-        }
-        Ok(changes)
-    }
-
-    fn commit(mut self, document: &mut Document) -> Result<ChangeSet, EditError> {
-        // Replacing a leaf validates the target before its single write.
-        if matches!(self.edits.as_slice(), [Edit::ReplaceNodeText { .. }]) {
+        } else if matches!(self.edits.as_slice(), [Edit::ReplaceNodeText { .. }]) {
+            // Replacing a leaf validates the target before its single write.
             let mut changes = Vec::new();
             document.apply(self.edits.pop().unwrap(), &mut changes)?;
             return Ok(ChangeSet(changes));
         }
         let (staged, changes) = self.stage(document)?;
+        if let Some(span) = selection {
+            *span = changes.map_selection(*span)?;
+        }
         *document = staged;
         Ok(changes)
     }
@@ -245,9 +251,23 @@ impl Transaction {
         // Apply to an independent tree so a failed edit leaves the source intact.
         let mut staged = document.clone();
         let mut changes = Vec::new();
+        let mut removed_blocks = std::collections::HashMap::new();
         for edit in self.edits {
+            match &edit {
+                Edit::RemoveNode(id) => staged.capture_text_before_subtree_removal(
+                    *id,
+                    changes.len(),
+                    &mut removed_blocks,
+                ),
+                Edit::InsertNode { .. } => {}
+                _ => staged.finalize_position_changes_for_removed_blocks(
+                    &mut removed_blocks,
+                    &mut changes,
+                ),
+            }
             staged.apply(edit, &mut changes)?;
         }
+        staged.finalize_position_changes_for_removed_blocks(&mut removed_blocks, &mut changes);
         Ok((staged, ChangeSet(changes)))
     }
 }
@@ -286,7 +306,7 @@ pub enum Change {
     },
     RemoveBlock {
         block: NodeId,
-        into: TextBlockPosition,
+        into: Option<TextBlockPosition>,
     },
 }
 
@@ -320,7 +340,8 @@ impl ChangeSet {
         &self.0
     }
 
-    /// Map both endpoints through the changes in order.
+    /// Map both endpoints through the changes in order. Removing the last
+    /// available text block leaves no destination for a saved position.
     ///
     /// ```
     /// use stratalith_document::{builder, Affinity, TextBlockPosition, Edit, BlockSpan, Transaction};
@@ -328,16 +349,16 @@ impl ChangeSet {
     /// let at = TextBlockPosition { block: doc.blocks()[0], offset: 0, affinity: Affinity::Downstream };
     /// let (_, changes) = Transaction::new([Edit::InsertText { at, text: "abc".into() }]).stage(&doc)?;
     ///
-    /// let mapped = changes.map_selection(BlockSpan::caret(at));
+    /// let mapped = changes.map_selection(BlockSpan::caret(at))?;
     ///
     /// assert_eq!(mapped.focus().offset, 3);
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
-    pub fn map_selection(&self, mut selection: BlockSpan) -> BlockSpan {
-        for change in &self.0 {
-            selection = selection.map(|position| change.map_position(position));
-        }
-        selection
+    pub fn map_selection(&self, selection: BlockSpan) -> Result<BlockSpan, PositionError> {
+        Ok(BlockSpan::new(
+            self.map_position(selection.anchor())?,
+            self.map_position(selection.focus())?,
+        ))
     }
 
     /// Applies the changes in order to a position from the original document.
@@ -350,17 +371,22 @@ impl ChangeSet {
     ///     changes.get_position_after_edits(after);
     /// }
     /// ```
-    pub fn get_position_after_edits(&self, before: BeforeEditPosition) -> AfterEditPosition {
-        AfterEditPosition(
-            self.0
-                .iter()
-                .fold(before.0, |pos, change| change.map_position(pos)),
-        )
+    pub fn get_position_after_edits(
+        &self,
+        before: BeforeEditPosition,
+    ) -> Result<AfterEditPosition, PositionError> {
+        self.map_position(before.0).map(AfterEditPosition)
+    }
+
+    fn map_position(&self, pos: TextBlockPosition) -> Result<TextBlockPosition, PositionError> {
+        self.0
+            .iter()
+            .try_fold(pos, |pos, change| change.map_position(pos))
     }
 }
 
 impl Change {
-    fn map_position(&self, mut pos: TextBlockPosition) -> TextBlockPosition {
+    fn map_position(&self, mut pos: TextBlockPosition) -> Result<TextBlockPosition, PositionError> {
         let follows = |offset| {
             pos.offset > offset
                 || (pos.offset == offset && matches!(pos.affinity, Affinity::Downstream))
@@ -404,22 +430,30 @@ impl Change {
                 }
             }
             Change::RemoveBlock { block, into } if pos.block == block => {
+                let into = into.ok_or(PositionError::NoCursorPosition(block))?;
                 pos.block = into.block;
                 pos.offset = into.offset;
             }
             _ => {}
         }
-        pos
+        Ok(pos)
     }
 }
 
 #[derive(Debug)]
 pub enum EditError {
+    Document(crate::DocumentError),
     Position(PositionError),
     ExpectedParagraph(NodeId),
     NotAdjacentParagraphs,
     CannotMoveListItem(NodeId),
     IncompatibleBlockContents,
+}
+
+impl From<crate::DocumentError> for EditError {
+    fn from(error: crate::DocumentError) -> Self {
+        Self::Document(error)
+    }
 }
 
 impl From<PositionError> for EditError {
@@ -431,6 +465,7 @@ impl From<PositionError> for EditError {
 impl std::fmt::Display for EditError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::Document(e) => e.fmt(f),
             Self::Position(e) => e.fmt(f),
             Self::ExpectedParagraph(id) => write!(f, "expected paragraph at {id:?}"),
             Self::CannotMoveListItem(id) => write!(f, "list item {id:?} cannot move to that level"),
@@ -465,6 +500,119 @@ mod tests {
 
     fn caret(at: TextBlockPosition) -> BlockSpan {
         BlockSpan::caret(at)
+    }
+
+    #[test]
+    fn moving_a_subtree_in_one_edit_sequence_preserves_ids_and_selection() {
+        let mut doc = document([paragraph([text("cat")]), paragraph([])]).unwrap();
+        let (block, other) = (doc.blocks()[0], doc.blocks()[1]);
+        let leaf = doc.node(block).unwrap().children()[0];
+        let before = BlockSpan::new(pos(block, 3), pos(block, 1));
+        let mut selection = before;
+        let move_block = Transaction::new([
+            Edit::RemoveNode(block),
+            Edit::InsertNode {
+                id: block,
+                parent: None,
+                index: 1,
+                kind: kind::Paragraph.into(),
+            },
+            Edit::InsertNode {
+                id: leaf,
+                parent: Some(block),
+                index: 0,
+                kind: kind::Text("cat".into()).into(),
+            },
+        ]);
+
+        move_block.apply(&mut doc, Some(&mut selection)).unwrap();
+
+        assert_eq!(doc.blocks(), &[other, block]);
+        assert_eq!(doc.node(block).unwrap().children(), &[leaf]);
+        assert_eq!(selection, before);
+    }
+
+    #[test]
+    fn rejected_node_insertion_preserves_the_root_and_next_id() {
+        let mut doc = document([paragraph([])]).unwrap();
+        let original = doc.blocks()[0];
+        let id = doc.unissued_node_ids().next().unwrap();
+        let change = Transaction::new([
+            Edit::RemoveNode(original),
+            Edit::InsertNode {
+                id,
+                parent: None,
+                index: 0,
+                kind: kind::Paragraph.into(),
+            },
+            Edit::InsertNode {
+                id,
+                parent: None,
+                index: 1,
+                kind: kind::Paragraph.into(),
+            },
+        ]);
+
+        let result = change.apply(&mut doc, None);
+
+        assert!(
+            matches!(result, Err(EditError::Document(crate::DocumentError::NodeUnavailable(used))) if used == id)
+        );
+        assert_eq!(doc.blocks(), &[original]);
+        assert_eq!(doc.unissued_node_ids().next(), Some(id));
+    }
+
+    #[test]
+    fn removing_the_last_text_block_without_a_selection_leaves_an_empty_document() {
+        let mut doc = document([paragraph([])]).unwrap();
+        let block = doc.blocks()[0];
+        let saved = caret(pos(block, 0));
+
+        let changes = Transaction::new([Edit::RemoveNode(block)])
+            .apply(&mut doc, None)
+            .unwrap();
+        let mapped = changes.map_selection(saved);
+
+        assert!(doc.blocks().is_empty());
+        assert!(matches!(mapped, Err(PositionError::NoCursorPosition(id)) if id == block));
+    }
+
+    #[test]
+    fn removing_the_last_caret_destination_rolls_back_a_tracked_edit() {
+        let mut doc = document([paragraph([])]).unwrap();
+        let block = doc.blocks()[0];
+        let mut selection = caret(pos(block, 0));
+
+        let result =
+            Transaction::new([Edit::RemoveNode(block)]).apply(&mut doc, Some(&mut selection));
+
+        assert!(
+            matches!(result, Err(EditError::Position(PositionError::NoCursorPosition(id))) if id == block)
+        );
+        assert_eq!(doc.blocks(), &[block]);
+        assert_eq!(selection, caret(pos(block, 0)));
+    }
+
+    #[test]
+    fn distinct_inline_insertions_map_the_caret_between_them() {
+        let mut doc = document([paragraph([text("aa")])]).unwrap();
+        let block = doc.blocks()[0];
+        let mut ids = doc.unissued_node_ids();
+        let insert = |id, index| Edit::InsertNode {
+            id,
+            parent: Some(block),
+            index,
+            kind: kind::Text("a".into()).into(),
+        };
+        let edit = Transaction::new([
+            insert(ids.next().unwrap(), 0),
+            insert(ids.next().unwrap(), 2),
+        ]);
+        let mut selection = caret(pos(block, 1));
+
+        edit.apply(&mut doc, Some(&mut selection)).unwrap();
+
+        assert_eq!(selection.focus(), pos(block, 2));
     }
 
     fn greeting<'a>(
@@ -547,7 +695,7 @@ mod tests {
         let mut after = BlockSpan::new(upstream, at);
 
         let changes = tx.apply(&mut doc, Some(&mut after)).unwrap();
-        let mapped: TextBlockPosition = changes.get_position_after_edits(before).into();
+        let mapped: TextBlockPosition = changes.get_position_after_edits(before).unwrap().into();
 
         let right = doc.blocks()[1];
         let bold = doc.node(right).unwrap().children()[0];
@@ -627,7 +775,7 @@ mod tests {
         let mut after = BlockSpan::new(pos(last, 2), pos(middle, 0));
 
         let changes = tx.apply(&mut doc, Some(&mut after)).unwrap();
-        let mapped: TextBlockPosition = changes.get_position_after_edits(before).into();
+        let mapped: TextBlockPosition = changes.get_position_after_edits(before).unwrap().into();
 
         assert_eq!(after.anchor(), pos(first, 6));
         assert_eq!(after.focus(), pos(first, 5));

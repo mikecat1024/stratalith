@@ -1,6 +1,5 @@
 use crate::Node;
 use std::collections::HashMap;
-use std::collections::hash_map::Entry;
 
 /// Identifies a node within its document, including when undo restores it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -13,21 +12,35 @@ pub(super) struct NodeArena {
 }
 
 impl NodeArena {
-    pub(super) fn insert_with_key(&mut self, create: impl FnOnce(NodeId) -> Node) -> NodeId {
+    fn issue_next_id(&mut self) -> NodeId {
         let id = NodeId(self.next_id);
         self.next_id = self.next_id.checked_add(1).expect("node IDs exhausted");
+        id
+    }
+
+    pub(super) fn insert_with_new_id(&mut self, create: impl FnOnce(NodeId) -> Node) -> NodeId {
+        let id = self.issue_next_id();
         self.nodes.insert(id, create(id));
         id
     }
 
-    pub(super) fn restore(&mut self, node: Node) -> bool {
-        if node.id.0 < self.next_id
-            && let Entry::Vacant(entry) = self.nodes.entry(node.id)
-        {
-            entry.insert(node);
-            return true;
+    pub(super) fn unissued_ids(&self) -> impl Iterator<Item = NodeId> + use<> {
+        (self.next_id..u64::MAX).map(NodeId)
+    }
+
+    pub(super) fn insert_with_supplied_id(
+        &mut self,
+        node: Node,
+    ) -> Result<(), super::DocumentError> {
+        let id = node.id();
+        if id.0 > self.next_id || self.nodes.contains_key(&id) {
+            return Err(super::DocumentError::NodeUnavailable(id));
         }
-        false
+        if id.0 == self.next_id {
+            self.issue_next_id();
+        }
+        self.nodes.insert(id, node);
+        Ok(())
     }
 
     pub(super) fn get(&self, id: NodeId) -> Option<&Node> {
@@ -76,9 +89,9 @@ mod tests {
     #[test]
     fn stale_key_cannot_mutate_or_remove_replacement() {
         let mut arena = NodeArena::default();
-        let old = arena.insert_with_key(node);
+        let old = arena.insert_with_new_id(node);
         arena.remove(old).unwrap();
-        let new = arena.insert_with_key(node);
+        let new = arena.insert_with_new_id(node);
 
         let stale_mutation = arena.get_mut(old).is_some();
         let stale_removal = arena.remove(old);
@@ -92,7 +105,7 @@ mod tests {
     #[test]
     fn live_key_allows_mutation() {
         let mut arena = NodeArena::default();
-        let id = arena.insert_with_key(node);
+        let id = arena.insert_with_new_id(node);
 
         arena.get_mut(id).unwrap().kind = NodeKind::from(kind::Heading {
             level: crate::HeadingLevel::H2,
@@ -124,7 +137,7 @@ mod tests {
     #[test]
     fn removal_invalidates_key() {
         let mut arena = NodeArena::default();
-        let id = arena.insert_with_key(node);
+        let id = arena.insert_with_new_id(node);
 
         let removed = arena.remove(id).unwrap();
 

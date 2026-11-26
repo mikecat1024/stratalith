@@ -4,7 +4,8 @@ mod inlines;
 use crate::{MarkdownError, error::check_depth, heading::LEVELS};
 use children::equivalent;
 use std::fmt::Write;
-use stratalith_core::{BlockKind, Document, ListKind, Node, NodeId, NodeKind};
+use stratalith_document::kind;
+use stratalith_document::{Document, ListKind, Node, NodeId, NodeKind};
 
 /// Emits canonical Markdown using LF line endings. Returns an error for Core
 /// states whose content or structure cannot be preserved by the rendering,
@@ -33,7 +34,9 @@ pub fn serialize(doc: &Document) -> Result<String, MarkdownError> {
 ///
 /// let fragment = parse("😀**O**").unwrap();
 ///
-/// assert_eq!(serialize_fragment(&fragment).unwrap(), "😀**O**");
+/// let markdown = serialize_fragment(&fragment).unwrap();
+///
+/// assert_eq!(markdown, "😀**O**");
 /// ```
 pub fn serialize_fragment(doc: &Document) -> Result<String, MarkdownError> {
     Renderer(doc).blocks(doc.blocks(), "\n\n", 0)
@@ -82,12 +85,10 @@ impl Renderer<'_> {
             }
             let node = self.node(id);
             let children = node.children();
-            let NodeKind::Block(kind) = node.kind() else {
-                unreachable!()
-            };
+            let kind = node.kind();
             match kind {
-                BlockKind::Paragraph => self.write_inlines(&mut output, children, None, depth)?,
-                BlockKind::Heading { level } => {
+                NodeKind::Paragraph(_) => self.write_inlines(&mut output, children, None, depth)?,
+                NodeKind::Heading(kind::Heading { level }) => {
                     let n = LEVELS.iter().position(|v| v == level).unwrap() + 1;
                     let mut text = String::new();
                     self.write_inlines(&mut text, children, None, depth)?;
@@ -100,8 +101,8 @@ impl Renderer<'_> {
                         output.push_str(&text);
                     }
                 }
-                BlockKind::ThematicBreak => output.push_str("***"),
-                BlockKind::CodeBlock { language, code } => {
+                NodeKind::ThematicBreak(_) => output.push_str("***"),
+                NodeKind::CodeBlock(kind::CodeBlock { language, code }) => {
                     let info = language.as_deref().unwrap_or_default();
                     let mark = if info.contains('`') { '~' } else { '`' };
                     let fence = mark.to_string().repeat(fence_width(code, mark, 3));
@@ -114,7 +115,7 @@ impl Renderer<'_> {
                     let space = if info.starts_with(mark) { " " } else { "" };
                     write!(output, "{fence}{space}{info}\n{code}{newline}{fence}").unwrap();
                 }
-                BlockKind::BlockQuote => {
+                NodeKind::BlockQuote(_) => {
                     let body = self.blocks(children, "\n\n", depth + 1)?;
                     output.push_str("> ");
                     for (index, line) in body.split('\n').enumerate() {
@@ -124,13 +125,24 @@ impl Renderer<'_> {
                         output.push_str(line);
                     }
                 }
-                BlockKind::List { kind, tight } => {
+                NodeKind::List(kind::List { kind, tight }) => {
                     self.write_list(&mut output, children, *kind, *tight, alternate, depth + 1)?
                 }
-                BlockKind::Html(html) => output.push_str(html.strip_suffix('\n').unwrap_or(html)),
-                BlockKind::ListItem => unreachable!("list renders its items"),
+                NodeKind::BlockHtml(kind::BlockHtml(html)) => {
+                    output.push_str(html.strip_suffix('\n').unwrap_or(html))
+                }
+                NodeKind::ListItem(_) => unreachable!("list renders its items"),
+                NodeKind::Text(_)
+                | NodeKind::Code(_)
+                | NodeKind::SoftBreak(_)
+                | NodeKind::HardBreak(_)
+                | NodeKind::InlineHtml(_)
+                | NodeKind::Strong(_)
+                | NodeKind::Emphasis(_)
+                | NodeKind::Link(_)
+                | NodeKind::Image(_) => unreachable!("expected a block"),
             };
-            alternate = matches!(kind, BlockKind::List { .. }) && !alternate;
+            alternate = matches!(kind, NodeKind::List(_)) && !alternate;
         }
         Ok(output)
     }
@@ -174,13 +186,14 @@ impl Renderer<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use stratalith_core::HeadingLevel;
-    use stratalith_core::builder::{block, document, paragraph, text, text_block};
+    use stratalith_document::HeadingLevel;
+    use stratalith_document::builder::{block, document, paragraph, text, text_block};
+    use stratalith_document::kind;
 
     #[test]
     fn serializes_editor_created_nodes_with_literal_markup() {
         let doc = document([text_block(
-            BlockKind::Heading {
+            kind::Heading {
                 level: HeadingLevel::H4,
             },
             [text("a * b")],
@@ -195,7 +208,7 @@ mod tests {
     #[test]
     fn serializes_editor_created_html_verbatim() {
         let html = "<section>\n";
-        let doc = document([block(BlockKind::Html(html.into()), [])]).unwrap();
+        let doc = document([block(kind::BlockHtml(html.into()), [])]).unwrap();
 
         let markdown = serialize(&doc).unwrap();
 
@@ -205,9 +218,9 @@ mod tests {
     #[test]
     fn refuses_to_drop_an_empty_paragraph_between_blocks() {
         let doc = document([
-            text_block(BlockKind::Paragraph, [text("first")]),
-            block(BlockKind::Paragraph, []),
-            text_block(BlockKind::Paragraph, [text("last")]),
+            text_block(kind::Paragraph, [text("first")]),
+            block(kind::Paragraph, []),
+            text_block(kind::Paragraph, [text("last")]),
         ])
         .unwrap();
 

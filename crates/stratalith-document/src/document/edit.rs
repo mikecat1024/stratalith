@@ -12,6 +12,43 @@ fn byte_offset(text: &str, scalar: usize) -> usize {
         .map_or(text.len(), |(byte, _)| byte)
 }
 
+fn record_position_changes_for_text_replacement(
+    location: crate::TextBlockPosition,
+    old: &str,
+    text: &str,
+    cursor_position_changes: &mut Vec<Change>,
+) {
+    let prefix = old
+        .chars()
+        .zip(text.chars())
+        .take_while(|(a, b)| a == b)
+        .count();
+    let removed = old.chars().count() - prefix;
+    let inserted = text.chars().count() - prefix;
+    let suffix = old
+        .chars()
+        .rev()
+        .zip(text.chars().rev())
+        .take(removed.min(inserted))
+        .take_while(|(a, b)| a == b)
+        .count();
+    let start = location.offset + prefix;
+    if removed > suffix {
+        cursor_position_changes.push(Change::Delete {
+            block: location.block,
+            start,
+            end: start + removed - suffix,
+        });
+    }
+    if inserted > suffix {
+        cursor_position_changes.push(Change::Insert {
+            block: location.block,
+            offset: start,
+            len: inserted - suffix,
+        });
+    }
+}
+
 impl Document {
     /// Appends the records used to remap cursor positions to a buffer shared by
     /// all edits in the transaction, avoiding a temporary vector for each edit.
@@ -21,6 +58,49 @@ impl Document {
         cursor_position_changes: &mut Vec<Change>,
     ) -> Result<(), EditError> {
         match edit {
+            Edit::InsertNode {
+                id,
+                parent,
+                index,
+                kind,
+            } => {
+                self.validate_node_placement(parent, index, &kind)?;
+                self.arena.insert_with_supplied_id(super::Node {
+                    id,
+                    parent,
+                    kind,
+                    children: Vec::new(),
+                })?;
+                self.siblings_mut(parent).insert(index, id);
+                if let Ok(at) = self.offset_in_text_block(id)
+                    && at.block != id
+                    && let Ok(leaf) = CursorKind::try_from(self.live(id).kind())
+                {
+                    let len = usize::from(leaf.cursor_len());
+                    if len > 0 {
+                        cursor_position_changes.push(Change::Insert {
+                            block: at.block,
+                            offset: at.offset,
+                            len,
+                        });
+                    }
+                }
+            }
+            Edit::RemoveNode(id) => {
+                if let Ok(at) = self.offset_in_text_block(id)
+                    && at.block != id
+                {
+                    let len = self.subtree_cursor_len(id);
+                    if len > 0 {
+                        cursor_position_changes.push(Change::Delete {
+                            block: at.block,
+                            start: at.offset,
+                            end: at.offset + len,
+                        });
+                    }
+                }
+                self.remove_node(id)?;
+            }
             Edit::InsertText { at, text } => {
                 let point = at.to_node_position(self)?;
                 if text.is_empty() {
@@ -155,11 +235,11 @@ impl Document {
                 self.remove_node(block).unwrap();
                 cursor_position_changes.push(Change::RemoveBlock {
                     block,
-                    into: crate::TextBlockPosition {
+                    into: Some(crate::TextBlockPosition {
                         block: new,
                         offset: 0,
                         affinity: crate::Affinity::Downstream,
-                    },
+                    }),
                 });
             }
             Edit::Format {
@@ -225,38 +305,82 @@ impl Document {
             .text_mut(node)
             .ok_or(EditError::IncompatibleBlockContents)?;
         if let Some(location) = location {
-            let prefix = old
-                .chars()
-                .zip(text.chars())
-                .take_while(|(a, b)| a == b)
-                .count();
-            let removed = old.chars().count() - prefix;
-            let inserted = text.chars().count() - prefix;
-            let suffix = old
-                .chars()
-                .rev()
-                .zip(text.chars().rev())
-                .take(removed.min(inserted))
-                .take_while(|(a, b)| a == b)
-                .count();
-            let start = location.offset + prefix;
-            if removed > suffix {
-                cursor_position_changes.push(Change::Delete {
-                    block: location.block,
-                    start,
-                    end: start + removed - suffix,
-                });
-            }
-            if inserted > suffix {
-                cursor_position_changes.push(Change::Insert {
-                    block: location.block,
-                    offset: start,
-                    len: inserted - suffix,
-                });
-            }
+            record_position_changes_for_text_replacement(
+                location,
+                old,
+                &text,
+                cursor_position_changes,
+            );
         }
         *old = text;
         Ok(())
+    }
+
+    pub(crate) fn capture_text_before_subtree_removal(
+        &self,
+        root: NodeId,
+        change_index_at_removal: usize,
+        removed: &mut HashMap<NodeId, (usize, String)>,
+    ) {
+        if !self.node(root).is_some_and(|n| n.kind().is_block()) {
+            return;
+        }
+        for n in self.walk_with(vec![root], super::WalkStep::Descend) {
+            if let Ok(block) = TextBlock::new(self, n.id()) {
+                removed
+                    .entry(n.id())
+                    .or_insert_with(|| (change_index_at_removal, block.text_in_cursor_units()));
+            }
+        }
+    }
+
+    pub(crate) fn finalize_position_changes_for_removed_blocks(
+        &self,
+        removed: &mut HashMap<NodeId, (usize, String)>,
+        changes: &mut Vec<Change>,
+    ) {
+        if removed.is_empty() {
+            return;
+        }
+        // Inserts that repopulate a restored block would move its old caret
+        // twice. Compare that block's contents across the move instead.
+        let mut index = 0;
+        changes.retain(|change| {
+            let keep = match change {
+                Change::Insert { block, .. } | Change::Delete { block, .. } => removed
+                    .get(block)
+                    .is_none_or(|(change_index_at_removal, _)| index < *change_index_at_removal),
+                _ => true,
+            };
+            index += 1;
+            keep
+        });
+        let start = |block| crate::TextBlockPosition {
+            block,
+            offset: 0,
+            affinity: Affinity::Downstream,
+        };
+        let fallback = self
+            .walk()
+            .find(|n| n.kind().is_text_block())
+            .map(|n| start(n.id()));
+        let mut deleted_block_changes = Vec::new();
+        for (block, (_, text_before_removal)) in removed.drain() {
+            if let Ok(restored) = TextBlock::new(self, block) {
+                record_position_changes_for_text_replacement(
+                    start(block),
+                    &text_before_removal,
+                    &restored.text_in_cursor_units(),
+                    changes,
+                );
+            } else {
+                deleted_block_changes.push(Change::RemoveBlock {
+                    block,
+                    into: fallback,
+                });
+            }
+        }
+        changes.extend(deleted_block_changes);
     }
 
     fn text_mut(&mut self, id: NodeId) -> Option<&mut String> {
@@ -825,7 +949,10 @@ impl Document {
             if self.node(block).is_some() {
                 self.remove_node(block).unwrap();
             }
-            cursor_position_changes.push(Change::RemoveBlock { block, into: start });
+            cursor_position_changes.push(Change::RemoveBlock {
+                block,
+                into: Some(start),
+            });
         }
         self.join_contents(start.block, end.block);
         cursor_position_changes.push(Change::Join {

@@ -1,4 +1,4 @@
-// Keep the tag order and field layout in sync with stratalith-wasm/src/tree.rs.
+// Keep the tag order and field layout in sync with stratalith-document/src/binary.rs.
 const kinds = [
   "paragraph",
   "quote",
@@ -145,6 +145,9 @@ interface MarkdownExports extends WebAssembly.Exports {
     ...arguments_: [...DocumentSelection, number, ...DocumentSelection]
   ): number;
   rich_text_state(): number;
+  start_sharing(): number;
+  document_operation(index: number): number;
+  apply_document_operation(...selection: DocumentSelection): number;
   markdown_output_pointer(): number;
   markdown_output_length(): number;
 }
@@ -156,6 +159,9 @@ function isMarkdownApi(api: WebAssembly.Exports): api is MarkdownExports {
     typeof api.selected_markdown === "function" &&
     typeof api.edit_rich_text === "function" &&
     typeof api.rich_text_state === "function" &&
+    typeof api.start_sharing === "function" &&
+    typeof api.document_operation === "function" &&
+    typeof api.apply_document_operation === "function" &&
     typeof api.markdown_output_pointer === "function" &&
     typeof api.markdown_output_length === "function"
   );
@@ -224,6 +230,30 @@ export async function loadMarkdown(wasmUrl: string | URL) {
   };
 
   return {
+    startSharing(this: void, writer: Uint8Array) {
+      convert(writer, () => api.start_sharing());
+    },
+    /** Read the next log entry by zero-based index, including imported entries. */
+    operation(this: void, index: number) {
+      if (!Number.isInteger(index) || index < 0 || index > 0xffffffff) {
+        throw new RangeError("Invalid operation index");
+      }
+      const bytes = convert(new Uint8Array(), () => api.document_operation(index));
+      if (!bytes.length) {
+        return null;
+      }
+      return bytes.slice();
+    },
+    applyRemote(operation: Uint8Array, selection?: DocumentSelection) {
+      const cursor = selection ?? readEditorState(
+        convert(new Uint8Array(), () => api.rich_text_state()),
+      ).selection;
+      const output = convert(operation, () => api.apply_document_operation(...cursor));
+      if (!output.length) {
+        return null;
+      }
+      return readEditorState(output);
+    },
     current() {
       return readEditorState(convert(new Uint8Array(), () => api.rich_text_state()));
     },

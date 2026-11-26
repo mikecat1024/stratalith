@@ -1,5 +1,6 @@
-use stratalith_core::{
-    Affinity, BlockKind, BlockPosition, Document, InlineKind, Node, NodeId, NodeKind, Selection,
+use stratalith_document::kind;
+use stratalith_document::{
+    Affinity, BlockSpan, Document, Node, NodeId, NodeKind, TextBlockPosition,
 };
 use stratalith_markdown::parse;
 
@@ -67,24 +68,33 @@ impl SourceSelection {
         // a caret placeholder gives the editor the empty paragraph it needs.
         if let Self::Caret(at) = self {
             let mut marked = probe(source, *at);
-            let placeholder = marked.nodes().find_map(|node| {
+            let placeholder = marked.walk().find_map(|node| {
                 let paragraph = marked.node(node.parent()?)?;
                 let item = marked.node(paragraph.parent()?)?;
-                let empty_item_text = matches!(node.kind(), NodeKind::Inline(InlineKind::Text(text)) if text == SENTINEL)
-                    && matches!(paragraph.kind(), NodeKind::Block(BlockKind::Paragraph))
+                let empty_item_text = matches!(node.kind(), NodeKind::Text(kind::Text(text)) if text == SENTINEL)
+                    && paragraph.is_kind(kind::Paragraph)
                     && paragraph.children().len() == 1
-                    && matches!(item.kind(), NodeKind::Block(BlockKind::ListItem));
+                    && item.is_kind(kind::ListItem);
                 empty_item_text.then_some(node.id())
             });
             if let Some(id) = placeholder {
-                marked.remove_node(id).unwrap();
+                let block = marked.node(id).unwrap().parent().unwrap();
+                let at = |offset| TextBlockPosition {
+                    block,
+                    offset,
+                    affinity: Affinity::Downstream,
+                };
+                let range = BlockSpan::new(at(0), at(1));
+                stratalith_document::Transaction::new([stratalith_document::Edit::Delete(range)])
+                    .apply(&mut marked, None)
+                    .unwrap();
                 return marked;
             }
         }
         parse(source).expect("parse input Markdown")
     }
 
-    pub(super) fn resolve(self, source: &str, doc: &Document) -> Selection {
+    pub(super) fn resolve(self, source: &str, doc: &Document) -> BlockSpan {
         // Probe one endpoint at a time. Source bytes and editor offsets differ
         // for Markdown syntax, multibyte characters, and inline objects.
         let position = |offset, marker: &str| {
@@ -94,26 +104,19 @@ impl SourceSelection {
             })
         };
         match self {
-            Self::Caret(at) => Selection::caret(position(at, "$$")),
+            Self::Caret(at) => BlockSpan::caret(position(at, "$$")),
             Self::Range { anchor, focus } => {
-                Selection::new(position(anchor, "[|"), position(focus, "|]"))
+                BlockSpan::new(position(anchor, "[|"), position(focus, "|]"))
             }
         }
     }
 }
 
 fn text_blocks(doc: &Document) -> impl Iterator<Item = &Node> {
-    doc.nodes().filter(|node| {
-        matches!(
-            node.kind(),
-            NodeKind::Block(
-                BlockKind::Paragraph | BlockKind::Heading { .. } | BlockKind::CodeBlock { .. }
-            )
-        )
-    })
+    doc.walk().filter(|node| node.kind().is_text_block())
 }
 
-fn locate(doc: &Document, marked: &Document, marker: &str) -> Option<BlockPosition> {
+fn locate(doc: &Document, marked: &Document, marker: &str) -> Option<TextBlockPosition> {
     if text_blocks(marked).count() != text_blocks(doc).count() {
         return None;
     }
@@ -133,7 +136,7 @@ fn locate(doc: &Document, marked: &Document, marker: &str) -> Option<BlockPositi
                     (false, true) => Affinity::Upstream,
                     _ => Affinity::Downstream,
                 };
-                return Some(BlockPosition {
+                return Some(TextBlockPosition {
                     block: original.id(),
                     offset: offset + before.chars().count(),
                     affinity,
@@ -149,14 +152,13 @@ fn locate(doc: &Document, marked: &Document, marker: &str) -> Option<BlockPositi
 fn collect_text<'a>(doc: &'a Document, id: NodeId, pieces: &mut Vec<&'a str>) {
     let node = doc.node(id).unwrap();
     match node.kind() {
-        NodeKind::Block(BlockKind::CodeBlock { code: text, .. })
-        | NodeKind::Inline(InlineKind::Text(text) | InlineKind::Code(text)) => pieces.push(text),
-        NodeKind::Inline(
-            InlineKind::Image { .. }
-            | InlineKind::Html(_)
-            | InlineKind::HardBreak
-            | InlineKind::SoftBreak,
-        ) => pieces.push("\u{fffc}"),
+        NodeKind::CodeBlock(kind::CodeBlock { code: text, .. })
+        | NodeKind::Text(kind::Text(text))
+        | NodeKind::Code(kind::Code(text)) => pieces.push(text),
+        NodeKind::Image(_)
+        | NodeKind::InlineHtml(_)
+        | NodeKind::HardBreak(_)
+        | NodeKind::SoftBreak(_) => pieces.push("\u{fffc}"),
         _ => {
             for &child in node.children() {
                 collect_text(doc, child, pieces);

@@ -7,9 +7,9 @@ use gpui::*;
 use std::ops::Range;
 use std::time::Instant;
 use stratalith_core::builder::{document, paragraph};
+use stratalith_core::kind;
 use stratalith_core::{
-    Affinity, BlockKind, BlockPosition, Command, EditorEngine, HistoryCommand, InputCommand,
-    ListKind, NodeId, NodeKind, Selection,
+    Affinity, BlockSpan, Command, EditorEngine, ListKind, NodeId, NodeKind, TextBlockPosition,
 };
 use stratalith_markdown::{paste_command, serialize_fragment};
 use text::BlockText;
@@ -33,7 +33,7 @@ struct Editor {
 impl Editor {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let doc = document([paragraph([])]).unwrap();
-        let at = BlockPosition {
+        let at = TextBlockPosition {
             block: doc.blocks()[0],
             offset: 0,
             affinity: Affinity::Downstream,
@@ -42,7 +42,7 @@ impl Editor {
         window.focus(&focus);
         let rows = vec![BlockText::new(&doc, at.block).unwrap()];
         Self {
-            engine: EditorEngine::new(doc, Selection::caret(at)).unwrap(),
+            engine: EditorEngine::new(doc, BlockSpan::caret(at)).unwrap(),
             focus,
             rows,
             started: Instant::now(),
@@ -66,7 +66,7 @@ impl Editor {
                     let doc = self.engine.document();
                     let mut start = 0;
                     self.rows = doc
-                        .nodes()
+                        .walk()
                         .filter_map(|n| BlockText::new(doc, n.id()))
                         .map(|mut row| {
                             row.start = start;
@@ -81,22 +81,27 @@ impl Editor {
         }
     }
 
-    fn select(&mut self, pos: BlockPosition, extend: bool) {
+    fn select(&mut self, pos: TextBlockPosition, extend: bool) {
         let anchor = if extend {
-            self.engine.selection().anchor()
+            self.engine.view().selection_positions().anchor()
         } else {
             pos
         };
-        if let Err(e) = self.engine.set_selection(Selection::new(anchor, pos)) {
+        if let Err(e) = self
+            .engine
+            .view()
+            .track_selection(BlockSpan::new(anchor, pos))
+            .and_then(|s| self.engine.set_selection(s))
+        {
             self.message = Some(e.to_string());
         }
     }
 
-    fn row_index(&self, pos: BlockPosition) -> usize {
+    fn row_index(&self, pos: TextBlockPosition) -> usize {
         self.rows.iter().position(|r| r.id == pos.block).unwrap()
     }
 
-    fn hit(&self, point: Point<Pixels>) -> Option<BlockPosition> {
+    fn hit(&self, point: Point<Pixels>) -> Option<TextBlockPosition> {
         let mut nearest = None;
         for row in &self.rows {
             let layout = row.layout.as_ref()?;
@@ -113,19 +118,15 @@ impl Editor {
     }
 
     fn navigate(&mut self, key: &str, shift: bool, edge: bool, word: bool) {
-        let selection = self.engine.selection();
+        let selection = self.engine.view().selection_positions();
         let pos = selection.focus();
         let index = self.row_index(pos);
         let row = &self.rows[index];
         let byte = row.boundaries[pos.offset];
         let next = match key {
             "left" | "right" if !shift && selection.anchor() != pos => {
-                let range = selection.range(self.engine.document()).unwrap();
-                if key == "left" {
-                    range.start()
-                } else {
-                    range.end()
-                }
+                let [start, end] = selection.ordered_endpoints(self.engine.document()).unwrap();
+                if key == "left" { start } else { end }
             }
             "home" => row.position(0),
             "end" => row.position(row.text.len()),
@@ -176,7 +177,7 @@ impl Editor {
     }
 
     fn paste(&mut self, text: &str) {
-        match paste_command(self.engine.document(), self.engine.selection(), text) {
+        match paste_command(&self.engine, self.engine.selection(), text) {
             Ok(Some(command)) => self.edit(command),
             Ok(None) => (),
             Err(error) => self.message = Some(error.to_string()),
@@ -195,10 +196,10 @@ impl Editor {
         } else {
             mods.control
         };
-        let sel = self.engine.selection();
+        let sel = self.engine.view().selection_positions();
         match (key, shortcut) {
-            ("z", true) if !mods.shift => self.edit(Command::History(HistoryCommand::Undo)),
-            ("z" | "y", true) => self.edit(Command::History(HistoryCommand::Redo)),
+            ("z", true) if !mods.shift => self.edit(Command::Undo),
+            ("z" | "y", true) => self.edit(Command::Redo),
             ("a", true) => {
                 self.select(self.rows[0].position(0), false);
                 self.select(self.rows.last().unwrap().position(usize::MAX), true);
@@ -214,10 +215,10 @@ impl Editor {
                     Ok(text) => {
                         cx.write_to_clipboard(ClipboardItem::new_string(text));
                         if key == "x" {
-                            self.edit(Command::Input(InputCommand::ReplaceRange {
-                                target: sel,
+                            self.edit(Command::ReplaceRange {
+                                target: self.engine.selection(),
                                 text: String::new(),
-                            }));
+                            });
                         }
                     }
                     Err(e) => self.message = Some(e),
@@ -244,27 +245,27 @@ impl Editor {
                 };
                 if focus.offset == sel.focus().offset {
                     self.edit(if backward {
-                        Command::Input(InputCommand::Backspace)
+                        Command::Backspace
                     } else {
-                        Command::Input(InputCommand::Delete)
+                        Command::Delete
                     });
                 } else {
-                    self.edit(Command::Input(InputCommand::ReplaceRange {
-                        target: Selection::new(sel.focus(), focus),
+                    self.edit(Command::ReplaceRange {
+                        target: self
+                            .engine
+                            .view()
+                            .track_selection(BlockSpan::new(sel.focus(), focus))
+                            .unwrap(),
                         text: String::new(),
-                    }));
+                    });
                 }
             }
-            ("backspace", false) => self.edit(Command::Input(InputCommand::Backspace)),
-            ("delete", false) => self.edit(Command::Input(InputCommand::Delete)),
-            ("enter", false) if mods.shift => {
-                self.edit(Command::Input(InputCommand::InsertHardBreak))
-            }
-            ("enter", false) => self.edit(Command::Input(InputCommand::Enter)),
-            ("tab", false) if mods.shift => {
-                self.edit(Command::Input(InputCommand::OutdentListItem))
-            }
-            ("tab", false) => self.edit(Command::Input(InputCommand::IndentListItem)),
+            ("backspace", false) => self.edit(Command::Backspace),
+            ("delete", false) => self.edit(Command::Delete),
+            ("enter", false) if mods.shift => self.edit(Command::InsertHardBreak),
+            ("enter", false) => self.edit(Command::Enter),
+            ("tab", false) if mods.shift => self.edit(Command::OutdentListItem),
+            ("tab", false) => self.edit(Command::IndentListItem),
             _ => return,
         }
         window.prevent_default();
@@ -283,7 +284,7 @@ impl Editor {
         window: &Window,
     ) -> Div {
         let start = self.rows[index].start;
-        let focus = self.engine.selection().focus();
+        let focus = self.engine.view().selection_positions().focus();
         let row = &mut self.rows[index];
         let len = row.text.len();
         let local = |byte: usize| byte.saturating_sub(start).min(len);
@@ -398,18 +399,17 @@ impl Editor {
     ) -> Div {
         let doc = self.engine.document();
         let node = doc.node(id).unwrap();
-        let NodeKind::Block(kind) = node.kind() else {
-            unreachable!()
-        };
+        let kind = node.kind();
+        assert!(kind.is_block(), "expected a block");
         let panel = rgba(0x88888822);
         match kind {
-            BlockKind::Paragraph | BlockKind::Heading { .. } | BlockKind::CodeBlock { .. } => {
-                let placeholder = matches!(kind, BlockKind::Paragraph)
+            NodeKind::Paragraph(_) | NodeKind::Heading(_) | NodeKind::CodeBlock(_) => {
+                let placeholder = matches!(kind, NodeKind::Paragraph(_))
                     && doc.blocks() == [id]
                     && self.rows[*next].text.is_empty();
                 let mut frame = div().w_full();
                 match kind {
-                    BlockKind::Heading { level } => {
+                    NodeKind::Heading(kind::Heading { level }) => {
                         let font_size = [32., 24., 18.72, 16., 13.28, 10.72][*level as usize];
                         frame = frame
                             .text_size(px(font_size))
@@ -417,7 +417,7 @@ impl Editor {
                             .when(*level as usize == 0, |s| s.mb(px(32. * 0.67 - 16.)))
                             .font_weight(FontWeight::BOLD);
                     }
-                    BlockKind::CodeBlock { .. } => {
+                    NodeKind::CodeBlock(_) => {
                         frame = frame.p_3().rounded_sm().bg(panel).font_family("monospace")
                     }
                     _ => (),
@@ -430,8 +430,8 @@ impl Editor {
                 *next += 1;
                 frame
             }
-            BlockKind::ThematicBreak => div().w_full().h_px().bg(rgb(0x808080)),
-            BlockKind::Html(value) => div()
+            NodeKind::ThematicBreak(_) => div().w_full().h_px().bg(rgb(0x808080)),
+            NodeKind::BlockHtml(kind::BlockHtml(value)) => div()
                 .p_3()
                 .bg(panel)
                 .font_family("monospace")
@@ -440,18 +440,18 @@ impl Editor {
                 let mut frame = div().flex().flex_col().w_full().gap_4();
                 let mut list = None;
                 match kind {
-                    BlockKind::BlockQuote => {
+                    NodeKind::BlockQuote(_) => {
                         frame = frame.border_l_3().border_color(rgb(0x808080)).pl_4()
                     }
-                    BlockKind::List { kind, tight } => {
+                    NodeKind::List(kind::List { kind, tight }) => {
                         list = Some(*kind);
                         frame = frame.when(*tight, |s| s.gap_0());
                     }
-                    BlockKind::ListItem => {
+                    NodeKind::ListItem(_) => {
                         let parent = node.parent().and_then(|id| doc.node(id));
                         if matches!(
                             parent.map(|n| n.kind()),
-                            Some(NodeKind::Block(BlockKind::List { tight: true, .. }))
+                            Some(NodeKind::List(kind::List { tight: true, .. }))
                         ) {
                             frame = frame.gap_0();
                         }

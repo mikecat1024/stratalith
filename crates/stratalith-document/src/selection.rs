@@ -10,16 +10,6 @@ pub struct BlockSpan {
 }
 
 impl BlockSpan {
-    pub(crate) fn map(
-        self,
-        mut convert: impl FnMut(TextBlockPosition) -> TextBlockPosition,
-    ) -> Self {
-        BlockSpan {
-            anchor: convert(self.anchor),
-            focus: convert(self.focus),
-        }
-    }
-
     /// Creates a directional selection from its origin to its active end.
     ///
     /// ```

@@ -363,7 +363,60 @@ async function headingShortcutHistory() {
   equal(editor.innerHTML, heading);
 }
 
+async function sharedHeading() {
+  const source = await loadMarkdown("./stratalith.wasm");
+  const element = document.createElement("div");
+  document.body.replaceChildren(element);
+  const peer = await mountEditor(element, { wasmUrl: "./stratalith.wasm" });
+  source.startSharing(new Uint8Array(16).fill(1));
+  peer.startSharing(new Uint8Array(16).fill(2));
+  source.edit(EditCommand.Paste, source.current().selection, "# **猫**");
+
+  for (let index = 0; ; index++) {
+    const operation = source.operation(index);
+    if (!operation) {
+      break;
+    }
+    await peer.applyRemote(operation);
+    await peer.applyRemote(operation);
+  }
+
+  equal(element.querySelector("h1 strong")?.textContent, "猫");
+  peer.destroy();
+}
+
+async function remoteSplitPreservesCaret() {
+  const source = await loadMarkdown("./stratalith.wasm");
+  const element = document.createElement("div");
+  document.body.replaceChildren(element);
+  const peer = await mountEditor(element, { wasmUrl: "./stratalith.wasm" });
+  source.startSharing(new Uint8Array(16).fill(1));
+  peer.startSharing(new Uint8Array(16).fill(2));
+  insert(source, "abcd");
+  const seed = source.operation(0);
+  if (!seed) {
+    throw new Error("Missing initial insertion");
+  }
+  await peer.applyRemote(seed);
+  document.getSelection()?.collapse(nodeAt(element, "p"), 3);
+
+  source.edit(EditCommand.Enter, [0, 2, 0, 2, 0]);
+  const split = source.operation(1);
+  if (!split) {
+    throw new Error("Missing paragraph split");
+  }
+  await peer.applyRemote(split);
+  input(element, "insertText", "X");
+
+  const paragraphs = Array.from(element.querySelectorAll("p"), (paragraph) => paragraph.textContent);
+  equal(paragraphs, ["ab", "cXd"]);
+  peer.destroy();
+}
+
 async function run() {
+  await remoteSplitPreservesCaret();
+
+  await sharedHeading();
   await headingShortcutHistory();
   await destroyDetachesInput();
   await remountAcceptsInput();

@@ -1,17 +1,13 @@
-pub mod builder;
-pub mod collaboration;
-mod document;
-mod engine;
-mod kind;
-mod position;
-mod selection;
-mod transaction;
+//! Start an editing session with [`EditorEngine::new`], then dispatch [`Command`]s.
+//! To exchange edits with peers, call [`EditorEngine::start_sharing`] and deliver
+//! [`EditorEngine::operations`] through [`EditorEngine::apply_remote`].
 
-pub use document::{Document, DocumentError, DocumentNodes, Node, NodeId};
-pub use engine::{Command, EditorEngine, HistoryCommand, InputCommand};
-pub use kind::{BlockKind, HeadingLevel, InlineKind, ListKind, NodeKind};
-pub use position::{Affinity, BlockPosition, NodePosition, PositionError};
-pub use selection::{Range, Selection};
-pub use transaction::{
-    AfterEditPosition, BeforeEditPosition, Change, ChangeSet, Edit, EditError, Transaction,
+pub mod collaboration;
+mod engine;
+
+pub use engine::{Command, EditorEngine, EditorError, EditorView, Selection};
+pub use stratalith_document::{
+    Affinity, BlockKind, BlockSpan, Document, HeadingLevel, InlineKind, ListKind, NodeId, NodeKind,
+    TextBlockPosition, builder, kind,
 };
+use stratalith_document::{Edit, EditError, PositionError, Transaction};

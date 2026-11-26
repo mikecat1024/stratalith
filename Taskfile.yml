@@ -18,6 +18,19 @@ tasks:
       - cargo nextest run --locked --workspace
       - cargo test --locked --workspace --doc
 
+  deslop:
+    desc: Check the Rust workspace for architectural issues
+    deps: [deslop:install]
+    cmds:
+      - target/deslop-please/bin/deslop-please {{.CLI_ARGS}}
+
+  deslop:install:
+    internal: true
+    status:
+      - test -x target/deslop-please/bin/deslop-please
+    cmds:
+      - cargo install --locked --version 0.1.6 --root target/deslop-please deslop-please
+
   web:build:
     desc: Build the WebAssembly editor and browser assets
     cmds:

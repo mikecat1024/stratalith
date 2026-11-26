@@ -1,12 +1,10 @@
 use super::*;
-use stratalith_core::{Document, NodeKind};
+use stratalith_document::{Document, NodeKind};
 
 include!(concat!(env!("OUT_DIR"), "/markdown_cases.rs"));
 
 fn tree(doc: &Document) -> Vec<(&NodeKind, usize)> {
-    doc.nodes()
-        .map(|n| (n.kind(), n.children().len()))
-        .collect()
+    doc.walk().map(|n| (n.kind(), n.children().len())).collect()
 }
 
 #[stratalith_macros::stratest]

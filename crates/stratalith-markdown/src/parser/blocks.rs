@@ -159,7 +159,7 @@ impl BlockParser {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use stratalith_core::ListKind;
+    use stratalith_document::ListKind;
 
     #[test]
     fn collects_inline_source_only_in_text_blocks() {
