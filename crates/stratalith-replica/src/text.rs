@@ -307,7 +307,7 @@ impl TextReplica {
     /// use stratalith_replica::text::{
     ///     OperationId, TextReplica, TextOperation,
     /// };
-    /// use stratalith_crdt::clock::LamportClock;
+    /// use stratalith_crdt::lamport_clock::LamportClock;
     /// use stratalith_history::ApplyOutcome;
     ///
     /// let mut clock = LamportClock::default();
