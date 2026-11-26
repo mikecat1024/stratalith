@@ -10,7 +10,7 @@ impl LamportClock {
     /// observations leave the counter unchanged.
     ///
     /// ```
-    /// use stratalith_crdt::clock::LamportClock;
+    /// use stratalith_crdt::lamport_clock::LamportClock;
     ///
     /// let mut clock = LamportClock::default();
     ///
@@ -27,7 +27,7 @@ impl LamportClock {
     /// timestamp. An exhausted clock returns `None` on every subsequent tick.
     ///
     /// ```
-    /// use stratalith_crdt::clock::LamportClock;
+    /// use stratalith_crdt::lamport_clock::LamportClock;
     ///
     /// let mut clock = LamportClock::default();
     ///
