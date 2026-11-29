@@ -160,7 +160,11 @@ struct Exchange {
     uploads: Vec<Delta>,
 }
 
-fn subscribe(relay: &mut Relay<u8, u8>, connection: u8, session: &DocumentPeer) -> Exchange {
+fn subscribe<R, E, S: stratalith_store::DeltaStore>(
+    relay: &mut Relay<u8, u8, S>,
+    connection: u8,
+    session: &Session<R, E>,
+) -> Exchange {
     let mut deliveries = relay
         .route(connection, &connection, session.subscribe())
         .unwrap();
@@ -182,6 +186,104 @@ fn subscribe(relay: &mut Relay<u8, u8>, connection: u8, session: &DocumentPeer) 
     Exchange {
         downloads,
         uploads: session.backfill(&request).unwrap(),
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn compacted_register_replay_preserves_offline_writes_and_future_merges() {
+    use stratalith_store::SqliteStore;
+    let path = std::env::temp_dir().join(format!(
+        "stratalith-register-{}.sqlite3",
+        std::process::id()
+    ));
+    let mut store = SqliteStore::open(&path).unwrap();
+    let mut relay = Relay::with_store(SqliteStore::open(&path).unwrap());
+    let peer = |writer| Session::new(TARGET, [writer; 16], Register::new(writer), Register::apply);
+    let mut alice = peer(1);
+    let mut offline = peer(2);
+    let mut reference = peer(3);
+    let mut fresh = peer(3);
+    let write = |session: &mut Session<Register, _>, value| {
+        let bytes = session.replica.write(value).unwrap();
+        session.publish([bytes]).outgoing.pop().unwrap()
+    };
+    subscribe(&mut relay, 1, &alice);
+    let first = write(&mut alice, 10);
+    let middle = write(&mut alice, 20);
+    let latest = write(&mut alice, 30);
+    let _ = offline.receive(first.clone()).unwrap();
+    let x = write(&mut offline, 80);
+    let y = write(&mut offline, 90);
+    for delta in [latest.clone(), first, middle] {
+        let _ = relay.route(1, &1, Message::Delta(delta)).unwrap();
+    }
+    for delta in subscribe(&mut relay, 3, &reference).downloads {
+        let _ = reference.receive(delta).unwrap();
+    }
+    relay.disconnect(&3);
+
+    let retired = store.compact(TARGET, Register::subsumed).unwrap();
+    let replay = subscribe(&mut relay, 4, &fresh);
+    for delta in &replay.downloads {
+        let _ = fresh.receive(delta.clone()).unwrap();
+    }
+    let restored_value = fresh.replica.value();
+    let reconnect = subscribe(&mut relay, 2, &offline);
+    for delta in &reconnect.downloads {
+        let _ = offline.receive(delta.clone()).unwrap();
+    }
+    for delta in &reconnect.uploads {
+        let _ = relay.route(2, &2, Message::Delta(delta.clone())).unwrap();
+        let _ = reference.receive(delta.clone()).unwrap();
+        let _ = fresh.receive(delta.clone()).unwrap();
+    }
+    let second = store.compact(TARGET, Register::subsumed).unwrap();
+    let repeat = store.compact(TARGET, Register::subsumed).unwrap();
+    let settled = subscribe(&mut relay, 2, &offline);
+    let merged = [
+        reference.replica.value(),
+        fresh.replica.value(),
+        offline.replica.value(),
+    ];
+    let next = write(&mut fresh, 42);
+    let expected = write(&mut reference, 42);
+    let _ = relay.route(4, &4, Message::Delta(next.clone())).unwrap();
+    let subsequent = subscribe(&mut relay, 2, &offline);
+    drop(relay);
+    drop(store);
+    std::fs::remove_file(path).unwrap();
+
+    assert_eq!(retired, 2);
+    assert_eq!(replay.downloads, std::slice::from_ref(&latest));
+    assert_eq!(restored_value, 30);
+    assert_eq!(reconnect.downloads, [latest]);
+    assert_eq!(reconnect.uploads, [x, y]);
+    assert_eq!(merged, [90; 3]);
+    assert_eq!((second, repeat), (2, 0));
+    assert!(settled.downloads.is_empty() && settled.uploads.is_empty());
+    assert_eq!(next, expected);
+    assert_eq!(subsequent.downloads, [next]);
+    assert!(subsequent.uploads.is_empty());
+}
+
+#[test]
+fn unknown_or_ambiguous_register_histories_retain_every_delta() {
+    let target = TARGET;
+    let mut alice = Session::new(target, [1; 16], Register::new(1), Register::apply);
+    let write = alice.replica.write(10).unwrap();
+    let conflict = Register::new(1).write(12).unwrap();
+    for suspect in [conflict, vec![0xff]] {
+        let history = alice
+            .publish([write.clone(), suspect])
+            .outgoing
+            .into_iter()
+            .map(|delta| (delta.id, delta.payload))
+            .collect();
+
+        let obsolete = Register::subsumed(&history);
+
+        assert!(obsolete.is_empty());
     }
 }
 

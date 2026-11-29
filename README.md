@@ -29,3 +29,19 @@ cargo run --locked -p stratalith-sync --example sync_editors
 Restart the relay with the same file to resume synchronization. When a replica subscribes to its original target, the relay reads that target's committed history and the two sides exchange their missing deltas. A publisher receives `Message::Persisted` after its delta commits. If the confirmation is lost, sending the same ID and bytes again returns the confirmation.
 
 The `stratalith-store` crate defines the async `DeltaStore` contract. The `sqlite` feature enables the native adapter. Run its persistence and interrupted-write tests independently with `cargo test --locked -p stratalith-store --features sqlite`.
+
+### Compact a target
+
+Pass the target's 16-byte ID as 32 hexadecimal digits. Replace the example ID below with your target. The relay command packs document operations by writer and preserves their exact bytes for replay, including dependencies and selective undo.
+
+```sh
+cargo run --locked -p stratalith-sync --example sync_relay -- compact ./sync.sqlite3 01010101010101010101010101010101
+```
+
+Applications can pass their CRDT's policy to `SqliteStore::compact`. For targets owned by the example LWW register, the following command also removes superseded writes from replay. An offline replica receives the winning write and uploads its outstanding changes. To check retries, the store keeps a packed receipt for each retired ID. Payloads under 32 bytes fit inline. Larger payloads are replaced by their SHA-256 digests.
+
+```sh
+cargo run --locked -p stratalith-sync --example register -- compact ./sync.sqlite3 01010101010101010101010101010101
+```
+
+Compaction takes a SQLite write lock while replacing a target's rows. It then runs `VACUUM` if the database has free pages. Existing version 1 databases upgrade on open.

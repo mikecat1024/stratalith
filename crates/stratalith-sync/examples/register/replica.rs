@@ -1,11 +1,15 @@
+use std::collections::{BTreeMap, BTreeSet};
 use stratalith_crdt::LwwRegister;
+use stratalith_store::{DeltaId, History};
 use stratalith_sync::Apply;
+
+type State = LwwRegister<(u64, u8), u8>;
 
 /// This application synchronizes a single byte. Its wire format is the
 /// Lamport counter (u64 LE), the writer ID (one byte), and the value.
 pub struct Register {
     writer: u8,
-    state: LwwRegister<(u64, u8), u8>,
+    state: State,
 }
 
 impl Register {
@@ -33,15 +37,41 @@ impl Register {
         Ok(bytes)
     }
 
-    pub fn apply(&mut self, bytes: &[u8]) -> Result<Apply, &'static str> {
+    fn decode(bytes: &[u8]) -> Result<State, &'static str> {
         let (counter, rest) = bytes.split_first_chunk().ok_or("missing timestamp")?;
         let &[writer, value] = rest else {
             return Err("invalid register write");
         };
-        let stamp = (u64::from_le_bytes(*counter), writer);
+        Ok(LwwRegister::new(
+            (u64::from_le_bytes(*counter), writer),
+            value,
+        ))
+    }
+
+    /// Only an unambiguous history of register writes can be reduced to the
+    /// maximum timestamp. Unknown frames or conflicting stamps retain the replay.
+    pub fn subsumed(history: &History) -> BTreeSet<DeltaId> {
+        let mut writes = BTreeMap::new();
+        for (&id, bytes) in history {
+            let Ok(write) = Self::decode(bytes) else {
+                return BTreeSet::new();
+            };
+            if write.timestamp().0 == 0 {
+                return BTreeSet::new();
+            }
+            writes.insert(id, write);
+        }
+        let Ok(Some(winner)) = LwwRegister::retained_write(&writes) else {
+            return BTreeSet::new();
+        };
+        history.keys().filter(|id| *id != winner).copied().collect()
+    }
+
+    pub fn apply(&mut self, bytes: &[u8]) -> Result<Apply, &'static str> {
+        let write = Self::decode(bytes)?;
         let before = *self.state.timestamp();
         self.state
-            .merge(LwwRegister::new(stamp, value))
+            .merge(write)
             .map_err(|_| "conflicting timestamp")?;
         Ok(if *self.state.timestamp() == before {
             Apply::Unchanged

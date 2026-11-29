@@ -1,3 +1,4 @@
+mod compact;
 mod connection;
 
 use connection::accept_peer;
@@ -12,8 +13,12 @@ use stratalith_sync::Relay;
 
 fn main() -> io::Result<()> {
     let mut args = std::env::args_os().skip(1);
-    let addr = args
-        .next()
+    let first = args.next();
+    if first.as_deref() == Some(std::ffi::OsStr::new("compact")) {
+        // This relay accepts opaque CRDTs. Every replay payload may still be needed.
+        return compact::run(args, |_| Default::default());
+    }
+    let addr = first
         .map(|addr| {
             addr.into_string()
                 .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid listen address"))
