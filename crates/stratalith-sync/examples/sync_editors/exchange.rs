@@ -36,18 +36,24 @@ impl Socket {
                 }
                 Message::Delta(delta) => apply(document, delta)?,
                 Message::Subscribe(_) => return Err("unexpected subscription request".into()),
+                Message::Persisted { .. } => {
+                    return Err("unexpected persistence confirmation before subscription".into());
+                }
             }
         }
     }
 
     pub(super) fn receive(&mut self, document: &mut DocumentPeer) -> Result<(), Error> {
-        let Message::Delta(delta) = self.read()? else {
-            return Err("expected a delta".into());
-        };
-        apply(document, delta)
+        loop {
+            match self.read()? {
+                Message::Delta(delta) => return apply(document, delta),
+                Message::Persisted { .. } => continue,
+                _ => return Err("expected a delta".into()),
+            }
+        }
     }
 
-    fn read(&mut self) -> Result<Message, Error> {
+    pub(super) fn read(&mut self) -> Result<Message, Error> {
         let frame = self
             .0
             .next()

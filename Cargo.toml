@@ -15,6 +15,7 @@ stratalith-history = { path = "crates/stratalith-history" }
 stratalith-macros = { path = "crates/stratalith-macros" }
 stratalith-markdown = { path = "crates/stratalith-markdown" }
 stratalith-replica = { path = "crates/stratalith-replica" }
+stratalith-store = { path = "crates/stratalith-store" }
 stratalith-websocket = { path = "crates/stratalith-websocket" }
 stratalith-websocket-client = { path = "crates/stratalith-websocket-client" }
 stratalith-websocket-server = { path = "crates/stratalith-websocket-server" }

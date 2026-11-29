@@ -55,11 +55,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "stratalith-store"
+version = "0.1.0"
+
+[[package]]
 name = "stratalith-sync"
 version = "0.1.0"
 dependencies = [
  "stratalith-core",
  "stratalith-crdt",
+ "stratalith-store",
  "stratalith-websocket-client",
  "stratalith-websocket-server",
 ]

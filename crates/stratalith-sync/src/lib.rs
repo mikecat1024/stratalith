@@ -1,7 +1,7 @@
 //! Live and reconnect delta exchange for replicas sharing a starting state.
 //! Assign a distinct [`TargetId`] to each object and baseline. Both the
-//! replica's [`Session`] and the [`Relay`] keep payloads in memory across
-//! connections. A subscription exchanges receipt ranges for each writer.
+//! replica's [`Session`] and the default [`Relay`] keep payloads in memory
+//! across connections. A subscription exchanges receipt ranges for each writer.
 //! A receipt means the receiver retains the payload. Its CRDT may still be
 //! waiting for a dependency.
 //!
@@ -14,7 +14,9 @@
 //! replica has exchanged its history, the application must recover a compatible
 //! history from another source or initialize the replicas from a common snapshot
 //! under a fresh target. Preserve outstanding local edits during recovery.
-//! Snapshot transfer and process-level persistence are outside this protocol.
+//! A relay with a durable store sends [`Message::Persisted`] to the publisher
+//! after committing a delta. After a lost confirmation, retry the same delta.
+//! Replica-side persistence and snapshot transfer are left to the host.
 //!
 //! For a native WebSocket demonstration, start
 //! `cargo run -p stratalith-sync --example sync_relay`, then run
@@ -28,6 +30,7 @@ mod relay;
 mod session;
 
 pub use history::{DeltaRequest, SyncState};
-pub use message::{Delta, DeltaId, Message, TargetId};
-pub use relay::{Delivery, Relay};
+pub use message::Message;
+pub use relay::{Delivery, Relay, RelayError};
 pub use session::{Apply, LocalChanges, ReceiveReport, Session, SyncError};
+pub use stratalith_store::{Delta, DeltaId, TargetId};

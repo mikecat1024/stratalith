@@ -1,38 +1,19 @@
 use crate::history::{DeltaRequest, Ranges, SyncState};
+use crate::{Delta, DeltaId, TargetId};
 
-/// Identifies a synchronized object with a shared starting state.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub struct TargetId(pub [u8; 16]);
-
-/// Stable across deliveries, including forwarding by another replica.
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
-pub struct DeltaId {
-    pub writer: [u8; 16],
-    pub sequence: u64,
+pub(super) fn encode_id(id: DeltaId, bytes: &mut Vec<u8>) {
+    bytes.extend(id.writer);
+    bytes.extend(id.sequence.to_le_bytes());
 }
 
-impl DeltaId {
-    pub(super) fn encode(&self, bytes: &mut Vec<u8>) {
-        bytes.extend(self.writer);
-        bytes.extend(self.sequence.to_le_bytes());
-    }
-
-    pub(super) fn decode(bytes: &mut &[u8]) -> Result<Self, &'static str> {
-        let (writer, tail) = bytes.split_first_chunk().ok_or("truncated writer ID")?;
-        let (sequence, tail) = tail.split_first_chunk().ok_or("truncated sequence")?;
-        *bytes = tail;
-        Ok(Self {
-            writer: *writer,
-            sequence: u64::from_le_bytes(*sequence),
-        })
-    }
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct Delta {
-    pub target: TargetId,
-    pub id: DeltaId,
-    pub payload: Vec<u8>,
+pub(super) fn decode_id(bytes: &mut &[u8]) -> Result<DeltaId, &'static str> {
+    let (writer, tail) = bytes.split_first_chunk().ok_or("truncated writer ID")?;
+    let (sequence, tail) = tail.split_first_chunk().ok_or("truncated sequence")?;
+    *bytes = tail;
+    Ok(DeltaId {
+        writer: *writer,
+        sequence: u64::from_le_bytes(*sequence),
+    })
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -41,12 +22,17 @@ pub enum Message {
     /// Follows the replay and requests the missing uploads from this subscription.
     Subscribed(DeltaRequest),
     Delta(Delta),
+    /// The relay has durably committed these bytes, including an identical retry.
+    Persisted {
+        target: TargetId,
+        id: DeltaId,
+    },
 }
 
-const VERSION: &[u8] = b"STSY\x02";
+const VERSION: &[u8] = b"STSY\x03";
 
 impl Message {
-    /// Each transport message carries one subscription, replay request or delta.
+    /// Each transport message carries one subscription, replay request, delta or confirmation.
     ///
     /// ```
     /// # mod app { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/examples/register/replica.rs")); }
@@ -64,6 +50,7 @@ impl Message {
             Self::Subscribe(state) => (0, state.target),
             Self::Subscribed(request) => (1, request.target),
             Self::Delta(delta) => (2, delta.target),
+            Self::Persisted { target, .. } => (3, *target),
         };
         let mut bytes = VERSION.to_vec();
         bytes.push(tag);
@@ -72,9 +59,10 @@ impl Message {
             Self::Subscribe(state) => state.ranges.encode(&mut bytes),
             Self::Subscribed(request) => request.ranges.encode(&mut bytes),
             Self::Delta(delta) => {
-                delta.id.encode(&mut bytes);
+                encode_id(delta.id, &mut bytes);
                 bytes.extend_from_slice(&delta.payload);
             }
+            Self::Persisted { id, .. } => encode_id(*id, &mut bytes),
         }
         bytes
     }
@@ -106,9 +94,16 @@ impl Message {
             })),
             2 => Ok(Self::Delta(Delta {
                 target,
-                id: DeltaId::decode(&mut payload)?,
+                id: decode_id(&mut payload)?,
                 payload: payload.to_vec(),
             })),
+            3 => {
+                let id = decode_id(&mut payload)?;
+                if !payload.is_empty() {
+                    return Err("trailing bytes in persistence confirmation");
+                }
+                Ok(Self::Persisted { target, id })
+            }
             _ => Err("invalid sync message"),
         }
     }

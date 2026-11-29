@@ -1,7 +1,6 @@
+use crate::message::{decode_id, encode_id};
 use crate::{Delta, DeltaId, TargetId};
-use std::collections::BTreeMap;
-
-pub(super) type History = BTreeMap<DeltaId, Vec<u8>>;
+pub(super) use stratalith_store::History;
 
 /// Exact receipts for one target, including out-of-order deltas held for retry.
 #[derive(Debug, Eq, PartialEq)]
@@ -105,7 +104,7 @@ impl Ranges {
 
     pub(super) fn encode(&self, bytes: &mut Vec<u8>) {
         for span in &self.0 {
-            span.first.encode(bytes);
+            encode_id(span.first, bytes);
             bytes.extend(span.last.to_le_bytes());
         }
     }
@@ -113,7 +112,7 @@ impl Ranges {
     pub(super) fn decode(mut bytes: &[u8]) -> Result<Self, &'static str> {
         let mut spans = Vec::<Span>::new();
         while !bytes.is_empty() {
-            let first = DeltaId::decode(&mut bytes)?;
+            let first = decode_id(&mut bytes)?;
             let (last, tail) = bytes
                 .split_first_chunk()
                 .ok_or("truncated sequence range")?;
