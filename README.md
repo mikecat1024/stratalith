@@ -14,7 +14,7 @@ See [Editor input bindings](docs/input-bindings.md) for recommended shortcuts, t
 
 ## Run a local sync relay
 
-The native relay stores delta history in a SQLite file. On macOS it links to the system SQLite library. On Linux install the SQLite development library (for example, `libsqlite3-dev` on Debian or Ubuntu).
+The native relay stores delta history in a SQLite file. On macOS it links to the system SQLite library. On Linux the build uses a C compiler and archiver for the epoll adapter, and links to SQLite (install `build-essential` and `libsqlite3-dev` on Debian or Ubuntu).
 
 ```sh
 cargo run --locked -p stratalith-sync --example sync_relay -- 127.0.0.1:9001 ./sync.sqlite3

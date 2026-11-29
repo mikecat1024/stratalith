@@ -1,11 +1,14 @@
-//! Blocking TCP server for the Stratalith WebSocket protocol engine.
+//! TCP server for the Stratalith WebSocket protocol engine. Linux hosts can
+//! drive all peers on the calling thread with the `reactor` module.
 //! A reverse proxy can terminate TLS and forward the HTTP upgrade to this listener.
 //! Run the echo endpoint with `cargo run -p stratalith-websocket-server --example echo`.
 //! Run the RFC 6455 wire tests with `cargo test -p stratalith-websocket-server --test network`.
 
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 mod input;
+#[cfg(target_os = "linux")]
+pub mod reactor;
 
 use input::Input;
 use std::io::{self, Write};

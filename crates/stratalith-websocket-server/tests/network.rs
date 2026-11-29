@@ -231,3 +231,7 @@ fn missing_close_reply_releases_worker_and_socket_at_the_deadline() {
         io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
     ));
 }
+
+#[cfg(target_os = "linux")]
+#[path = "network/reactor.rs"]
+mod reactor;
