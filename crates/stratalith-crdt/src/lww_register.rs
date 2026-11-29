@@ -46,6 +46,22 @@ impl<Timestamp, T> LwwRegister<Timestamp, T> {
     pub fn value(&self) -> &T {
         &self.value
     }
+
+    /// The timestamp of the retained write, including after out-of-order merges.
+    ///
+    /// ```
+    /// use stratalith_crdt::LwwRegister;
+    /// let mut register = LwwRegister::new((2, 'a'), 42);
+    /// register.merge(LwwRegister::new((1, 'b'), 17))?;
+    ///
+    /// let timestamp = register.timestamp();
+    ///
+    /// assert_eq!(*timestamp, (2, 'a'));
+    /// # Ok::<(), stratalith_crdt::ConflictingTimestamp>(())
+    /// ```
+    pub fn timestamp(&self) -> &Timestamp {
+        &self.timestamp
+    }
 }
 
 impl<Timestamp: Ord, T: Eq> LwwRegister<Timestamp, T> {
