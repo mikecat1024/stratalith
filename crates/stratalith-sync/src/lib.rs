@@ -4,6 +4,9 @@
 //!
 //! Use [`Relay::route`] on the server and [`Session::publish`] and [`Session::receive`]
 //! on each replica. The transport carries one encoded [`Message`] per delivery.
+//! For a native WebSocket demonstration, start
+//! `cargo run -p stratalith-sync --example sync_relay`, then run
+//! `cargo run -p stratalith-sync --example sync_editors` in another terminal.
 
 #![forbid(unsafe_code)]
 

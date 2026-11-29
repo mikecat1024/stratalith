@@ -1,0 +1,50 @@
+use std::io;
+use std::net::TcpListener;
+use std::sync::{Arc, Mutex};
+use stratalith_sync::{Message, Relay};
+use stratalith_websocket_server::{
+    Connection, Limits, Message as WebSocketMessage, Sender, accept,
+};
+
+pub(super) type Routes = Arc<Mutex<Relay<u64, Sender>>>;
+
+fn serve(peer: u64, connection: &mut Connection, routes: &Routes) -> io::Result<()> {
+    let sender = connection.sender();
+    for message in connection {
+        let WebSocketMessage::Binary(bytes) = message? else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "expected binary sync message",
+            ));
+        };
+        let incoming = Message::from_bytes(&bytes).map_err(invalid_data)?;
+        let delivery = routes
+            .lock()
+            .unwrap()
+            .route(peer, &sender, incoming)
+            .map_err(invalid_data)?;
+        let outgoing = WebSocketMessage::Binary(delivery.message.to_bytes());
+        for destination in delivery.recipients {
+            // A failed writer closes its own connection. Other subscribers
+            // still receive the delta and the publisher stays connected.
+            let _ = destination.send(&outgoing);
+        }
+    }
+    Ok(())
+}
+
+fn invalid_data(message: &'static str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, message)
+}
+
+pub(super) fn accept_peer(
+    listener: &TcpListener,
+    peer: u64,
+    routes: Routes,
+) -> io::Result<std::thread::JoinHandle<io::Result<()>>> {
+    accept(listener, Limits::default(), move |connection| {
+        let result = serve(peer, connection, &routes);
+        routes.lock().unwrap().disconnect(&peer);
+        result
+    })
+}

@@ -58,7 +58,10 @@ dependencies = [
 name = "stratalith-sync"
 version = "0.1.0"
 dependencies = [
+ "stratalith-core",
  "stratalith-crdt",
+ "stratalith-websocket-client",
+ "stratalith-websocket-server",
 ]
 
 [[package]]

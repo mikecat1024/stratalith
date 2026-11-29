@@ -6,4 +6,7 @@ license.workspace = true
 publish = false
 
 [dev-dependencies]
+stratalith-core.workspace = true
 stratalith-crdt.workspace = true
+stratalith-websocket-client.workspace = true
+stratalith-websocket-server.workspace = true
