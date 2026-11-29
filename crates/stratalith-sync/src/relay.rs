@@ -152,7 +152,7 @@ impl<Peer: Eq + Hash, Sender: Clone, Store: DeltaStore> Relay<Peer, Sender, Stor
             }
         }
 
-        // The native WebSocket host already runs each connection on a worker thread.
+        // Wake the synchronous caller if its store completes on another thread.
         let waker = Waker::from(Arc::new(WakeThread(thread::current())));
         let mut future = std::pin::pin!(self.route_async(peer, sender, message));
         loop {

@@ -7,12 +7,7 @@ mod document;
 #[path = "../examples/sync_editors/exchange.rs"]
 mod exchange;
 
-use std::{
-    net::TcpListener,
-    sync::{Arc, Mutex, mpsc},
-    thread,
-    time::Duration,
-};
+use std::{net::TcpListener, sync::mpsc, thread, time::Duration};
 use stratalith_store::{DeltaStore, MemoryStore, SqliteStore};
 use stratalith_sync::{Message, Relay, TargetId};
 
@@ -24,12 +19,32 @@ fn over_websocket<S: DeltaStore + Send + 'static, T: Send + 'static>(
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let address = listener.local_addr().unwrap().to_string();
     let server = thread::spawn(move || {
-        let routes = Arc::new(Mutex::new(Relay::with_store(store)));
-        let peers: Vec<_> = (0..connections)
-            .map(|id| connection::accept_peer(&listener, id, routes.clone()).unwrap())
-            .collect();
-        for peer in peers {
-            peer.join().unwrap().unwrap();
+        #[cfg(target_os = "linux")]
+        {
+            use stratalith_websocket_server::{
+                Limits,
+                reactor::{Event, Reactor},
+            };
+            let limits = Limits::default();
+            let mut server = Reactor::new(listener, limits, limits.max_message_size + 10).unwrap();
+            let mut relay = Relay::with_store(store);
+            let mut finished = 0;
+            while finished < connections {
+                let event = server.next_event().unwrap();
+                finished += u64::from(matches!(event, Event::Disconnected(_)));
+                connection::handle(event, &mut server, &mut relay);
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            use std::sync::{Arc, Mutex};
+            let routes = Arc::new(Mutex::new(Relay::with_store(store)));
+            let peers: Vec<_> = (0..connections)
+                .map(|id| connection::accept_peer(&listener, id, routes.clone()).unwrap())
+                .collect();
+            for peer in peers {
+                peer.join().unwrap().unwrap();
+            }
         }
     });
     let (tx, rx) = mpsc::channel();
@@ -135,4 +150,51 @@ fn restarting_the_sqlite_relay_replays_missing_deltas_and_backfills_offline_edit
 
     assert_eq!(documents[0], documents[1]);
     assert!(matches!(documents[0].as_str(), "SAB" | "SBA"));
+}
+
+#[test]
+fn simultaneous_writers_receive_every_other_edit_and_converge() {
+    let writers = b'A'..=b'Z';
+    let count = writers.len();
+    let target = TargetId([18; 16]);
+    let path =
+        std::env::temp_dir().join(format!("stratalith-fanout-{}.sqlite3", std::process::id()));
+    let store = SqliteStore::open(&path).unwrap();
+
+    let replicas = over_websocket(store, count as u64, move |address| {
+        let subscribed = std::sync::Barrier::new(count);
+        let results = thread::scope(|scope| {
+            let workers: Vec<_> = writers
+                .map(|writer| {
+                    let subscribed = &subscribed;
+                    scope.spawn(move || {
+                        let mut editor = exchange::editor(target, [writer; 16]).unwrap();
+                        let mut socket = exchange::Socket::open(address, &mut editor).unwrap();
+                        subscribed.wait();
+                        for delta in
+                            exchange::edit(&mut editor, &char::from(writer).to_string()).unwrap()
+                        {
+                            socket.send(Message::Delta(delta)).unwrap();
+                        }
+                        for _ in 1..count {
+                            socket.receive(&mut editor).unwrap();
+                        }
+                        socket.close().unwrap();
+                        exchange::text(&editor)
+                    })
+                })
+                .collect();
+            workers
+                .into_iter()
+                .map(|worker| worker.join().unwrap())
+                .collect::<Vec<_>>()
+        });
+        Ok(results)
+    });
+    std::fs::remove_file(path).unwrap();
+
+    assert!(replicas.iter().all(|text| text == &replicas[0]));
+    let mut letters = replicas[0].as_bytes().to_vec();
+    letters.sort_unstable();
+    assert_eq!(letters, (b'A'..=b'Z').collect::<Vec<_>>());
 }

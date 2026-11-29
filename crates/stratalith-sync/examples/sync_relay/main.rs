@@ -1,13 +1,7 @@
 mod compact;
 mod connection;
 
-use connection::accept_peer;
-use std::{
-    io,
-    net::TcpListener,
-    path::PathBuf,
-    sync::{Arc, Mutex},
-};
+use std::{io, net::TcpListener, path::PathBuf};
 use stratalith_store::SqliteStore;
 use stratalith_sync::Relay;
 
@@ -36,15 +30,33 @@ fn main() -> io::Result<()> {
         ));
     }
     let store = SqliteStore::open(&path)?;
-    let routes = Arc::new(Mutex::new(Relay::with_store(store)));
     let listener = TcpListener::bind(addr)?;
     eprintln!(
         "Listening on ws://{} using {}",
         listener.local_addr()?,
         path.display()
     );
-    for peer in 0.. {
-        accept_peer(&listener, peer, routes.clone())?;
+    serve(listener, store)
+}
+
+#[cfg(target_os = "linux")]
+fn serve(listener: TcpListener, store: SqliteStore) -> io::Result<()> {
+    use stratalith_websocket_server::{Limits, reactor::Reactor};
+    let limits = Limits::default();
+    let mut server = Reactor::new(listener, limits, limits.max_message_size + 10)?;
+    let mut relay = Relay::with_store(store);
+    loop {
+        let event = server.next_event()?;
+        connection::handle(event, &mut server, &mut relay);
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn serve(listener: TcpListener, store: SqliteStore) -> io::Result<()> {
+    use std::sync::{Arc, Mutex};
+    let relay = Arc::new(Mutex::new(Relay::with_store(store)));
+    for id in 0.. {
+        connection::accept_peer(&listener, id, relay.clone())?;
     }
     Ok(())
 }
