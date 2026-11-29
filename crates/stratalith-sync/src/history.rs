@@ -59,7 +59,7 @@ impl Ranges {
     }
 
     /// Walk stored IDs rather than expanding ranges supplied by a peer.
-    pub(super) fn missing_from(&self, history: &History) -> Self {
+    pub(super) fn missing_from<T>(&self, history: &std::collections::BTreeMap<DeltaId, T>) -> Self {
         let mut missing = Vec::new();
         'spans: for span in &self.0 {
             let mut first = span.first;
@@ -154,7 +154,7 @@ mod tests {
     #[test]
     fn a_request_skips_known_ids_at_both_ends_and_in_the_middle_of_a_range() {
         let announced = Ranges(vec![span(0, u64::MAX)]);
-        let history = [0, 2, u64::MAX]
+        let history: History = [0, 2, u64::MAX]
             .map(|sequence| (id(sequence), vec![]))
             .into();
 

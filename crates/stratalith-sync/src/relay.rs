@@ -5,7 +5,7 @@ use std::{
     fmt,
     hash::Hash,
 };
-use stratalith_store::{DeltaStore, MemoryStore, PutOutcome};
+use stratalith_store::{DeltaStore, MemoryStore, PutOutcome, StoredDelta};
 
 /// A transport can deliver these messages after releasing its lock on the relay.
 #[must_use]
@@ -200,13 +200,18 @@ impl<Peer: Eq + Hash, Sender: Clone, Store: DeltaStore> Relay<Peer, Sender, Stor
                 let mut replies: Vec<_> = history
                     .into_iter()
                     .filter(|(id, _)| !state.ranges.contains(*id))
-                    .map(|(id, payload)| Delivery {
-                        recipients: vec![sender.clone()],
-                        message: Message::Delta(Delta {
-                            target,
-                            id,
-                            payload,
-                        }),
+                    .filter_map(|(id, record)| {
+                        let StoredDelta::Replay(payload) = record else {
+                            return None;
+                        };
+                        Some(Delivery {
+                            recipients: vec![sender.clone()],
+                            message: Message::Delta(Delta {
+                                target,
+                                id,
+                                payload,
+                            }),
+                        })
                     })
                     .collect();
                 replies.push(Delivery {
@@ -295,7 +300,7 @@ mod tests {
     use super::*;
     use crate::{DeltaId, SyncState};
     use std::io;
-    use stratalith_store::History;
+    use stratalith_store::StoredHistory;
 
     #[derive(Default)]
     struct LostCommitResponse(MemoryStore);
@@ -304,7 +309,7 @@ mod tests {
         type Error = io::Error;
         const DURABLE: bool = true;
 
-        async fn load(&mut self, target: TargetId) -> io::Result<History> {
+        async fn load(&mut self, target: TargetId) -> io::Result<StoredHistory> {
             Ok(self.0.load(target).await.unwrap())
         }
 

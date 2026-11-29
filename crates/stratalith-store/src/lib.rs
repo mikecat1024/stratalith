@@ -30,6 +30,16 @@ pub struct Delta {
 
 pub type History = BTreeMap<DeltaId, Vec<u8>>;
 
+/// A subsumed ID is still bound to its original bytes for persistence retries.
+/// Replaying the remaining deltas supplies its effect to any replica.
+#[derive(Debug, PartialEq, Eq)]
+pub enum StoredDelta {
+    Replay(Vec<u8>),
+    Subsumed,
+}
+
+pub type StoredHistory = BTreeMap<DeltaId, StoredDelta>;
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum PutOutcome {
     Inserted,
@@ -47,7 +57,8 @@ pub trait DeltaStore {
     /// Successful writes survive a process restart if this is true.
     const DURABLE: bool;
 
-    /// Return all records for this target, including previously confirmed writes.
+    /// Return every known ID for this target. Include the payload for each
+    /// delta needed for replay and a receipt marker for each subsumed delta.
     /// Fetch all backend pages or return an error before exposing partial history.
     ///
     /// ```
@@ -62,7 +73,7 @@ pub trait DeltaStore {
     /// # let ready = std::pin::pin!(example()).as_mut().poll(&mut std::task::Context::from_waker(std::task::Waker::noop()));
     /// # assert!(matches!(ready, std::task::Poll::Ready(Ok(()))));
     /// ```
-    async fn load(&mut self, target: TargetId) -> Result<History, Self::Error>;
+    async fn load(&mut self, target: TargetId) -> Result<StoredHistory, Self::Error>;
 
     /// An error leaves the caller without confirmation. Retry with the same bytes.
     ///
@@ -91,8 +102,14 @@ impl DeltaStore for MemoryStore {
     type Error = Infallible;
     const DURABLE: bool = false;
 
-    async fn load(&mut self, target: TargetId) -> Result<History, Infallible> {
-        Ok(self.0.get(&target).cloned().unwrap_or_default())
+    async fn load(&mut self, target: TargetId) -> Result<StoredHistory, Infallible> {
+        Ok(self
+            .0
+            .get(&target)
+            .into_iter()
+            .flatten()
+            .map(|(&id, bytes)| (id, StoredDelta::Replay(bytes.clone())))
+            .collect())
     }
 
     async fn put(&mut self, delta: &Delta) -> Result<PutOutcome, Infallible> {

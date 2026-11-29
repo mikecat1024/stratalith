@@ -121,6 +121,10 @@ fn restarting_the_sqlite_relay_replays_missing_deltas_and_backfills_offline_edit
     });
     exchange::edit(&mut bob, "B").unwrap();
 
+    SqliteStore::open(&path)
+        .unwrap()
+        .compact(target, |_| Default::default())
+        .unwrap();
     let documents = over_websocket(SqliteStore::open(&path).unwrap(), 2, move |address| {
         exchange::Socket::open(address, &mut bob)?.close()?;
         let mut fresh = exchange::editor(target, [3; 16])?;

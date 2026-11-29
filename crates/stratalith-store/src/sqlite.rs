@@ -1,12 +1,16 @@
 mod connection;
+mod pack;
+mod receipt;
 
-use crate::{Delta, DeltaId, DeltaStore, History, PutOutcome, TargetId};
+use crate::{
+    Delta, DeltaId, DeltaStore, History, PutOutcome, StoredDelta, StoredHistory, TargetId,
+};
 use connection::Connection;
-use std::{io, path::Path};
+use std::{collections::BTreeSet, io, path::Path};
 
 // The file header contains the application ID "STDL" and the schema version.
 const APPLICATION_ID: i64 = 0x5354444c;
-const FORMAT_VERSION: i64 = 1;
+const FORMAT_VERSION: i64 = 2;
 const INSERT: &std::ffi::CStr = c"INSERT INTO deltas(target, writer, sequence, payload)
     VALUES (?1, ?2, ?3, ?4) ON CONFLICT(target, writer, sequence) DO NOTHING";
 
@@ -38,7 +42,7 @@ impl SqliteStore {
         let app = db.integer(c"PRAGMA application_id", &[])?;
         let version = db.integer(c"PRAGMA user_version", &[])?;
         match (app, version) {
-            (APPLICATION_ID, FORMAT_VERSION) => {}
+            (APPLICATION_ID, 1 | FORMAT_VERSION) => {}
             (0, 0) if db.integer(c"SELECT count(*) FROM sqlite_schema", &[])? == 0 => {
                 db.execute(
                     c"CREATE TABLE deltas (
@@ -51,7 +55,6 @@ impl SqliteStore {
                     &[],
                 )?;
                 db.execute(c"PRAGMA application_id = 0x5354444c", &[])?;
-                db.execute(c"PRAGMA user_version = 1", &[])?;
             }
             (APPLICATION_ID, _) => {
                 return Err(io::Error::new(
@@ -66,37 +69,111 @@ impl SqliteStore {
                 ));
             }
         }
+        if version < FORMAT_VERSION {
+            db.execute(
+                c"CREATE TABLE packs (
+                    target BLOB NOT NULL, writer BLOB NOT NULL, start BLOB NOT NULL,
+                    records BLOB NOT NULL, PRIMARY KEY (target, writer, start)
+                ) WITHOUT ROWID",
+                &[],
+            )?;
+            db.execute(c"PRAGMA user_version = 2", &[])?;
+        }
         // Closing on any earlier error rolls back the entire initialization.
         db.execute(c"COMMIT", &[])?;
         Ok(Self(db))
     }
+
+    /// Pack the history of one target, then return free database pages to the filesystem.
+    /// The target's CRDT may select IDs whose effects are subsumed by the remaining
+    /// replay, including for offline replicas with concurrent edits. Return an empty
+    /// set when every operation may still be needed. Only replayable records are
+    /// passed to the policy, in memory under a SQLite write lock. The return
+    /// value counts newly subsumed IDs. Retired writes use at most 32 bytes per payload
+    /// for retry verification, in addition to their packed IDs.
+    ///
+    /// The replacement commits atomically. An error reclaiming disk space after
+    /// that commit can be retried by calling this method again.
+    ///
+    /// ```
+    /// use stratalith_store::{SqliteStore, TargetId};
+    /// let path = std::env::temp_dir().join(format!("stratalith-pack-{}.db", std::process::id()));
+    /// let mut store = SqliteStore::open(&path)?;
+    ///
+    /// let subsumed = store.compact(TargetId([1; 16]), |_| Default::default())?;
+    ///
+    /// assert_eq!(subsumed, 0);
+    /// # drop(store);
+    /// # std::fs::remove_file(path)?;
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn compact(
+        &mut self,
+        target: TargetId,
+        subsumed: impl FnOnce(&History) -> BTreeSet<DeltaId>,
+    ) -> io::Result<usize> {
+        let count = self
+            .0
+            .write_transaction(|db| pack::compact(db, target, subsumed))?;
+        if self.0.integer(c"PRAGMA freelist_count", &[])? > 0 {
+            self.0.execute(c"VACUUM", &[])?;
+        }
+        Ok(count)
+    }
+}
+
+// Both arms share one SQLite read snapshot during concurrent compaction.
+fn visit_records(
+    db: &mut Connection,
+    target: TargetId,
+    mut visit: impl FnMut(DeltaId, bool, &[u8]),
+) -> io::Result<()> {
+    let mut rows = db.prepare(
+        c"SELECT writer, sequence, payload, 0 FROM deltas WHERE target = ?1
+              UNION ALL SELECT writer, start, records, 1 FROM packs WHERE target = ?1",
+        &[&target.0],
+    )?;
+    while let Some(row) = rows.next()? {
+        let writer = row
+            .blob(0)?
+            .try_into()
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid writer ID"))?;
+        let sequence = row
+            .blob(1)?
+            .try_into()
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid sequence"))?;
+        let id = DeltaId {
+            writer,
+            sequence: u64::from_be_bytes(sequence),
+        };
+        let payload = row.blob(2)?;
+        if row.integer(3)? == 0 {
+            visit(id, false, payload);
+        } else {
+            pack::visit(payload, id.sequence, |sequence, covered, bytes| {
+                visit(DeltaId { sequence, ..id }, covered, bytes)
+            })?;
+        }
+    }
+    Ok(())
 }
 
 impl DeltaStore for SqliteStore {
     type Error = io::Error;
     const DURABLE: bool = true;
 
-    async fn load(&mut self, target: TargetId) -> io::Result<History> {
-        let mut rows = self.0.prepare(
-            c"SELECT writer, sequence, payload FROM deltas WHERE target = ?1",
-            &[&target.0],
-        )?;
-        let mut history = History::new();
-        while let Some(row) = rows.next()? {
-            let writer = row
-                .blob(0)?
-                .try_into()
-                .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid writer ID"))?;
-            let sequence = row
-                .blob(1)?
-                .try_into()
-                .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid sequence"))?;
-            let id = DeltaId {
-                writer,
-                sequence: u64::from_be_bytes(sequence),
-            };
-            history.insert(id, row.blob(2)?.to_vec());
-        }
+    async fn load(&mut self, target: TargetId) -> io::Result<StoredHistory> {
+        let mut history = StoredHistory::new();
+        visit_records(&mut self.0, target, |id, covered, bytes| {
+            history.insert(
+                id,
+                if covered {
+                    StoredDelta::Subsumed
+                } else {
+                    StoredDelta::Replay(bytes.to_vec())
+                },
+            );
+        })?;
         Ok(history)
     }
 
@@ -105,21 +182,26 @@ impl DeltaStore for SqliteStore {
         // the complete u64 range and its ordering in the primary key.
         let sequence = delta.id.sequence.to_be_bytes();
         let params: &[&[u8]] = &[&delta.target.0, &delta.id.writer, &sequence, &delta.payload];
-        self.0.execute(INSERT, params)?;
-        if self.0.changes() == 1 {
-            return Ok(PutOutcome::Inserted);
-        }
-        // Records are immutable, so this comparison remains valid across
-        // connections. A conflicting retry must never replace the original.
-        let identical = self.0.integer(
-            c"SELECT payload = ?4 FROM deltas
+        self.0.write_transaction(|db| {
+            if let Some(outcome) = pack::check_retry(db, delta)? {
+                return Ok(outcome);
+            }
+            db.execute(INSERT, params)?;
+            if db.changes() == 1 {
+                return Ok(PutOutcome::Inserted);
+            }
+            // Records are immutable, so this comparison remains valid across
+            // connections. A conflicting retry must never replace the original.
+            let identical = db.integer(
+                c"SELECT payload = ?4 FROM deltas
             WHERE target = ?1 AND writer = ?2 AND sequence = ?3",
-            params,
-        )?;
-        Ok(if identical == 1 {
-            PutOutcome::AlreadyPresent
-        } else {
-            PutOutcome::Conflict
+                params,
+            )?;
+            Ok(if identical == 1 {
+                PutOutcome::AlreadyPresent
+            } else {
+                PutOutcome::Conflict
+            })
         })
     }
 }
@@ -197,7 +279,10 @@ mod tests {
 
         assert_eq!(
             history,
-            History::from([(a.id, a.payload), (b.id, b.payload)])
+            StoredHistory::from([
+                (a.id, StoredDelta::Replay(a.payload)),
+                (b.id, StoredDelta::Replay(b.payload))
+            ])
         );
     }
 
@@ -216,7 +301,10 @@ mod tests {
 
         assert_eq!(duplicate, PutOutcome::AlreadyPresent);
         assert_eq!(rejected, PutOutcome::Conflict);
-        assert_eq!(history, History::from([(original.id, original.payload)]));
+        assert_eq!(
+            history,
+            StoredHistory::from([(original.id, StoredDelta::Replay(original.payload))])
+        );
     }
 
     #[test]
@@ -234,6 +322,202 @@ mod tests {
         assert!(failure.is_err());
         assert!(after_failure.is_empty());
         assert_eq!(retry, PutOutcome::Inserted);
+    }
+
+    #[test]
+    fn packing_reduces_file_size_and_preserves_every_required_payload() {
+        let db = TestDb::new();
+        let mut store = SqliteStore::open(db.path()).unwrap();
+        let target = TargetId([1; 16]);
+        // Opaque operations with a common header but distinct, significant tails.
+        let mut expected = StoredHistory::new();
+        for sequence in 0..1024 {
+            let mut record = delta(1, sequence, &[0xab; 200]);
+            record.payload.extend(sequence.to_le_bytes());
+            run(store.put(&record)).unwrap();
+            expected.insert(record.id, StoredDelta::Replay(record.payload));
+        }
+        let before = fs::metadata(db.path()).unwrap().len();
+
+        store.compact(target, |_| BTreeSet::new()).unwrap();
+        let after = fs::metadata(db.path()).unwrap().len();
+        let mut reopened = SqliteStore::open(db.path()).unwrap();
+        let restored = run(reopened.load(target)).unwrap();
+
+        assert!(after < before, "{before} -> {after} bytes");
+        assert_eq!(restored, expected);
+    }
+
+    #[test]
+    fn packed_ids_bind_retries_and_leave_sequence_holes_open() {
+        let db = TestDb::new();
+        let mut store = SqliteStore::open(db.path()).unwrap();
+        let mut writer = SqliteStore::open(db.path()).unwrap();
+        let old = delta(1, u64::MAX - 2, &[1]);
+        let winner = delta(1, u64::MAX, &[3]);
+        let late = delta(1, u64::MAX - 1, &[2]);
+        let other = delta(2, old.id.sequence, &[4]);
+        for record in [&old, &winner, &other] {
+            run(writer.put(record)).unwrap();
+        }
+
+        store
+            .compact(old.target, |_| BTreeSet::from([old.id]))
+            .unwrap();
+        let duplicate = run(writer.put(&old)).unwrap();
+        let conflict = run(writer.put(&delta(1, old.id.sequence, &[9]))).unwrap();
+        let inserted = run(writer.put(&late)).unwrap();
+        store
+            .compact(old.target, |_| BTreeSet::from([late.id]))
+            .unwrap();
+        let restored = run(writer.load(old.target)).unwrap();
+        let untouched = run(writer.load(other.target)).unwrap();
+
+        assert_eq!(duplicate, PutOutcome::AlreadyPresent);
+        assert_eq!(conflict, PutOutcome::Conflict);
+        assert_eq!(inserted, PutOutcome::Inserted);
+        assert_eq!(
+            restored,
+            StoredHistory::from([
+                (old.id, StoredDelta::Subsumed),
+                (late.id, StoredDelta::Subsumed),
+                (winner.id, StoredDelta::Replay(winner.payload)),
+            ])
+        );
+        assert_eq!(
+            untouched,
+            StoredHistory::from([(other.id, StoredDelta::Replay(other.payload))])
+        );
+    }
+
+    #[test]
+    fn retiring_a_large_value_reclaims_its_pages_and_still_checks_retries() {
+        let db = TestDb::new();
+        let mut store = SqliteStore::open(db.path()).unwrap();
+        let old = delta(1, 0, &vec![0x45; 256 * 1024]);
+        let changed = delta(1, 0, &vec![0x46; old.payload.len()]);
+        let latest = delta(1, 1, &vec![0x47; 128 * 1024]);
+        run(store.put(&old)).unwrap();
+        run(store.put(&latest)).unwrap();
+        let before = fs::metadata(db.path()).unwrap().len();
+
+        store
+            .compact(old.target, |_| BTreeSet::from([old.id]))
+            .unwrap();
+        store.compact(old.target, |_| BTreeSet::new()).unwrap();
+        let mut reopened = SqliteStore::open(db.path()).unwrap();
+        let after = fs::metadata(db.path()).unwrap().len();
+        let retry = run(reopened.put(&old)).unwrap();
+        let conflict = run(reopened.put(&changed)).unwrap();
+        let restored = run(reopened.load(old.target)).unwrap();
+
+        assert!(before >= after + 240 * 1024, "{before} -> {after} bytes");
+        assert_eq!(retry, PutOutcome::AlreadyPresent);
+        assert_eq!(conflict, PutOutcome::Conflict);
+        assert_eq!(
+            restored,
+            StoredHistory::from([
+                (old.id, StoredDelta::Subsumed),
+                (latest.id, StoredDelta::Replay(latest.payload))
+            ])
+        );
+    }
+
+    #[test]
+    fn a_version_one_store_can_be_compacted_on_open() {
+        let db = TestDb::new();
+        let old = delta(1, 0, &[42]);
+        let mut store = SqliteStore::open(db.path()).unwrap();
+        run(store.put(&old)).unwrap();
+        store.0.execute(c"DROP TABLE packs", &[]).unwrap();
+        store.0.execute(c"PRAGMA user_version = 1", &[]).unwrap();
+        drop(store);
+
+        let mut upgraded = SqliteStore::open(db.path()).unwrap();
+        upgraded.compact(old.target, |_| BTreeSet::new()).unwrap();
+        let history = run(upgraded.load(old.target)).unwrap();
+
+        assert_eq!(
+            history,
+            StoredHistory::from([(old.id, StoredDelta::Replay(old.payload))])
+        );
+    }
+
+    #[test]
+    fn a_failed_compaction_rolls_back_and_can_be_retried_on_the_same_connection() {
+        let db = TestDb::new();
+        let mut store = SqliteStore::open(db.path()).unwrap();
+        let old = delta(1, 0, &vec![0; 128 * 1024]);
+        let winner = delta(1, 1, &[1]);
+        let unknown = delta(1, 2, &[2]);
+        run(store.put(&old)).unwrap();
+        run(store.put(&winner)).unwrap();
+        let before = run(store.load(old.target)).unwrap();
+
+        let invalid = store.compact(old.target, |_| BTreeSet::from([old.id, unknown.id]));
+        let after = run(store.load(old.target)).unwrap();
+        let retry = store
+            .compact(old.target, |_| BTreeSet::from([old.id]))
+            .unwrap();
+
+        assert_eq!(invalid.unwrap_err().kind(), io::ErrorKind::InvalidInput);
+        assert_eq!(after, before);
+        assert_eq!(retry, 1);
+    }
+
+    #[test]
+    fn process_exit_during_compaction_recovers_previous_packs_and_loose_writes() {
+        let db = TestDb::new();
+        let mut store = SqliteStore::open(db.path()).unwrap();
+        let old = delta(1, 0, &[0]);
+        let first = delta(1, 1, &vec![1; 1024 * 1024]);
+        let second = delta(1, 2, &[2]);
+        run(store.put(&old)).unwrap();
+        run(store.put(&first)).unwrap();
+        store
+            .compact(old.target, |_| BTreeSet::from([old.id]))
+            .unwrap();
+        run(store.put(&second)).unwrap();
+        let before = run(store.load(old.target)).unwrap();
+        drop(store);
+        let mut child = Command::new(std::env::current_exe().unwrap());
+        child
+            .args([
+                "--ignored",
+                "--exact",
+                "sqlite::tests::exit_after_replacing_compacted_rows",
+            ])
+            .env("STRATALITH_COMPACTION_TEST_DB", db.path());
+
+        let status = child.status().unwrap();
+        let mut reopened = SqliteStore::open(db.path()).unwrap();
+        let recovered = run(reopened.load(old.target)).unwrap();
+        let retry = reopened
+            .compact(old.target, |_| BTreeSet::from([first.id]))
+            .unwrap();
+
+        assert_eq!(status.code(), Some(74));
+        assert_eq!(recovered, before);
+        assert_eq!(retry, 1);
+    }
+
+    #[test]
+    #[ignore = "child process for the interrupted compaction test"]
+    fn exit_after_replacing_compacted_rows() {
+        let Some(path) = std::env::var_os("STRATALITH_COMPACTION_TEST_DB") else {
+            return;
+        };
+        let mut store = SqliteStore::open(path).unwrap();
+        let first = delta(1, 1, &[1]);
+        store.0.execute(c"PRAGMA cache_size = 2", &[]).unwrap();
+
+        store
+            .0
+            .write_transaction::<()>(|db| {
+                pack::compact(db, first.target, |_| BTreeSet::from([first.id]))?;
+                process::exit(74);
+            })
+            .unwrap();
     }
 
     #[test]
@@ -279,7 +563,10 @@ mod tests {
         let history = run(reopened.load(committed.target)).unwrap();
 
         assert_eq!(status.code(), Some(73));
-        assert_eq!(history, History::from([(committed.id, committed.payload)]));
+        assert_eq!(
+            history,
+            StoredHistory::from([(committed.id, StoredDelta::Replay(committed.payload))])
+        );
     }
 
     #[test]

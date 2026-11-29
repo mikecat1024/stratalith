@@ -179,6 +179,32 @@ impl Connection {
     pub(super) fn changes(&self) -> c_int {
         unsafe { sqlite3_changes(self.0.as_ptr()) }
     }
+
+    pub(super) fn write_transaction<T>(
+        &mut self,
+        write: impl FnOnce(&mut Self) -> io::Result<T>,
+    ) -> io::Result<T> {
+        struct Transaction<'a> {
+            db: &'a mut Connection,
+            committed: bool,
+        }
+        impl Drop for Transaction<'_> {
+            fn drop(&mut self) {
+                if !self.committed {
+                    let _ = self.db.execute(c"ROLLBACK", &[]);
+                }
+            }
+        }
+        self.execute(c"BEGIN IMMEDIATE", &[])?;
+        let mut transaction = Transaction {
+            db: self,
+            committed: false,
+        };
+        let result = write(transaction.db)?;
+        transaction.db.execute(c"COMMIT", &[])?;
+        transaction.committed = true;
+        Ok(result)
+    }
 }
 
 impl Drop for Connection {

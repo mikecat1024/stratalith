@@ -16,6 +16,9 @@
 //! under a fresh target. Preserve outstanding local edits during recovery.
 //! A relay with a durable store sends [`Message::Persisted`] to the publisher
 //! after committing a delta. After a lost confirmation, retry the same delta.
+//! A compacted store can keep an ID for retry verification while replaying
+//! its effect through the surviving CRDT writes. Reconnect uses the same
+//! subscription and backfill exchange.
 //! Replica-side persistence and snapshot transfer are left to the host.
 //!
 //! For a native WebSocket demonstration, start
