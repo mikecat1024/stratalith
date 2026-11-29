@@ -60,9 +60,9 @@ impl Editor {
             self.engine.selection(),
             Some(self.started.elapsed()),
         ) {
-            Ok(changed) => {
+            Ok(committed) => {
                 self.message = None;
-                if changed {
+                if !committed.is_empty() {
                     let doc = self.engine.document();
                     let mut start = 0;
                     self.rows = doc

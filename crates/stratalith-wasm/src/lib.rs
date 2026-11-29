@@ -190,14 +190,14 @@ extern "C" fn execute(op: u32, anchor: usize, focus: usize, millis: u32) -> bool
             8 => Command::OutdentListItem,
             _ => return false,
         };
-        let Ok(changed) = s.engine.execute(
+        let Ok(committed) = s.engine.execute(
             command,
             selection,
             Some(Duration::from_millis(millis.into())),
         ) else {
             return false;
         };
-        if !changed {
+        if committed.is_empty() {
             // A no-op keeps the host selection, including a move since the last selection event.
             s.engine.set_selection(selection).unwrap();
         }

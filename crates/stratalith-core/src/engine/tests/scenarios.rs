@@ -3976,8 +3976,10 @@ fn scenario(#[case] input: Scenario, #[case] steps: impl IntoIterator<Item = (Co
 
         let result = editor.execute(command, editor.selection(), None);
 
-        result.unwrap_or_else(|error| panic!("step {step}: {error}"));
-        super::receive(&mut peer, &editor);
+        let committed = result.unwrap_or_else(|error| panic!("step {step}: {error}"));
+        for operation in committed {
+            peer.apply_remote(operation).unwrap();
+        }
 
         assert_eq!(
             tree(peer.document()),

@@ -272,21 +272,23 @@ impl EditorEngine {
         Ok(outcome)
     }
 
-    fn apply_history(&mut self, command: HistoryCommand) -> Result<bool, EditorError> {
-        self.history.try_apply(command, |group| {
-            let undone = matches!(command, HistoryCommand::Undo);
-            let id = issue_operation_id(self.writer, &mut self.clock)?;
-            let op = self.replica.operation_with_current_dependencies(
-                id,
-                DocumentEdit::SetUndone {
-                    targets: group.operations.clone(),
-                    undone,
-                },
-            );
-            self.replica.apply(&mut self.document, &op)?;
-            self.selection = if undone { group.before } else { group.after };
-            Ok(())
-        })
+    fn apply_history(&mut self, command: HistoryCommand) -> Result<(), EditorError> {
+        self.history
+            .try_apply(command, |group| {
+                let undone = matches!(command, HistoryCommand::Undo);
+                let id = issue_operation_id(self.writer, &mut self.clock)?;
+                let op = self.replica.operation_with_current_dependencies(
+                    id,
+                    DocumentEdit::SetUndone {
+                        targets: group.operations.clone(),
+                        undone,
+                    },
+                );
+                self.replica.apply(&mut self.document, &op)?;
+                self.selection = if undone { group.before } else { group.after };
+                Ok(())
+            })
+            .map(|_| ())
     }
 
     fn commit_edit_step(
@@ -461,23 +463,25 @@ mod tests {
             .unwrap();
 
         let after_first_undo = editor.document().clone();
-        let grouped = editor
+        let grouped_operations = editor
             .execute(Command::Undo, editor.selection(), None)
-            .unwrap();
-        let more = editor
+            .unwrap()
+            .len();
+        let remaining_operations = editor
             .execute(Command::Undo, editor.selection(), None)
-            .unwrap();
+            .unwrap()
+            .len();
 
         assert_eq!(
             tree(&after_first_undo),
             tree(&document([paragraph([text("abc")])]).unwrap())
         );
-        assert!(grouped);
+        assert_eq!(grouped_operations, 1);
         assert_eq!(
             tree(editor.document()),
             tree(&document([paragraph([])]).unwrap())
         );
-        assert!(!more);
+        assert_eq!(remaining_operations, 0);
     }
 
     #[test]
@@ -536,14 +540,15 @@ mod tests {
             .execute(Command::Undo, editor.selection(), None)
             .unwrap();
         let before = editor.view().selection_positions();
-        let more = editor
+        let remaining_operations = editor
             .execute(Command::Undo, editor.selection(), None)
-            .unwrap();
+            .unwrap()
+            .len();
         editor
             .execute(Command::Redo, editor.selection(), None)
             .unwrap();
 
-        assert!(!more);
+        assert_eq!(remaining_operations, 0);
         assert_eq!(before, BlockSpan::caret(at));
         assert_eq!(
             typed,
@@ -754,7 +759,7 @@ mod tests {
             .unwrap();
 
         assert!(matches!(stale, Err(PositionError::NodeNotFound(id)) if id == abandoned.block));
-        assert!(!redone);
+        assert!(redone.is_empty());
         assert_ne!(
             editor.view().selection_positions().focus().block,
             abandoned.block
@@ -776,9 +781,9 @@ mod tests {
             .execute(Command::Undo, editor.selection(), None)
             .unwrap();
 
-        let changed = editor.execute(command, editor.selection(), None).unwrap();
+        let committed = editor.execute(command, editor.selection(), None).unwrap();
 
-        assert!(!changed);
+        assert!(committed.is_empty());
         assert_eq!(
             tree(editor.document()),
             tree(&document([paragraph([])]).unwrap())
@@ -789,7 +794,7 @@ mod tests {
             .execute(Command::Redo, editor.selection(), None)
             .unwrap();
 
-        assert!(redone);
+        assert_eq!(redone.len(), 1);
         assert_eq!(
             tree(editor.document()),
             tree(&document([paragraph([text("x")])]).unwrap())
@@ -841,11 +846,11 @@ mod tests {
         assert!(matches!(split, Err(EditError::ExpectedParagraph(id)) if id == block));
         assert_text(&editor, id.unwrap(), "abc");
         assert_eq!(editor.view().selection_positions(), selection);
-        assert!(
-            editor
-                .execute(Command::Redo, editor.selection(), None)
-                .unwrap()
-        );
+        let redone = editor
+            .execute(Command::Redo, editor.selection(), None)
+            .unwrap();
+
+        assert_eq!(redone.len(), 1);
         assert_text(&editor, id.unwrap(), "c");
     }
 
@@ -885,11 +890,11 @@ mod tests {
         ));
         assert_eq!(tree(editor.document()), tree(&before));
         assert_eq!(editor.view().selection_positions(), BlockSpan::caret(at));
-        assert!(
-            editor
-                .execute(Command::Redo, editor.selection(), None)
-                .unwrap()
-        );
+        let redone = editor
+            .execute(Command::Redo, editor.selection(), None)
+            .unwrap();
+
+        assert_eq!(redone.len(), 1);
         assert_eq!(editor.view().selection_positions().focus().offset, 2);
     }
 

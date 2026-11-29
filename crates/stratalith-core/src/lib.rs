@@ -1,6 +1,6 @@
 //! Start an editing session with [`EditorEngine::new`], then dispatch [`Command`]s.
 //! To exchange edits with peers, call [`EditorEngine::start_sharing`] and deliver
-//! [`EditorEngine::operations`] through [`EditorEngine::apply_remote`].
+//! the operations returned by [`EditorEngine::execute`] through [`EditorEngine::apply_remote`].
 
 pub mod collaboration;
 mod engine;

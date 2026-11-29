@@ -1,6 +1,7 @@
 mod blocks;
 mod shortcuts;
 use super::{EditStep, EditorEngine, HistoryCommand, Selection};
+use crate::collaboration::DocumentOperation;
 use crate::{
     Affinity, BlockSpan, Document, Edit, EditError, NodeKind, PositionError, TextBlockPosition,
     Transaction,
@@ -47,8 +48,8 @@ pub enum Command {
 impl EditorEngine {
     /// Uses the host selection at dispatch. Undo and redo restore the selection
     /// recorded in history. The supplied selection must be valid in the current document.
-    /// Returns true when the document was edited or a history entry restored.
-    /// Errors and no-ops preserve the editor state and history.
+    /// Returns this command's committed operations in order, including undo and redo.
+    /// A no-op returns an empty slice. Errors and no-ops preserve the document and history.
     ///
     /// Supply elapsed time from a common monotonic origin to group consecutive typing.
     /// With `None`, a text insertion forms its own undo step.
@@ -58,11 +59,10 @@ impl EditorEngine {
     /// let doc = builder::document([builder::paragraph([])])?;
     /// let at = TextBlockPosition { block: doc.blocks()[0], offset: 0, affinity: Affinity::Downstream };
     /// let mut editor = EditorEngine::new(doc, BlockSpan::caret(at))?;
-    /// let base = editor.operations().len();
     ///
-    /// editor.execute(Command::InsertText("猫".into()), editor.selection(), None)?;
+    /// let committed = editor.execute(Command::InsertText("猫".into()), editor.selection(), None)?;
     ///
-    /// assert_eq!(editor.operations().len(), base + 1);
+    /// assert_eq!(committed.len(), 1);
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     pub fn execute(
@@ -70,7 +70,18 @@ impl EditorEngine {
         command: Command,
         dispatch: Selection,
         now: Option<Duration>,
-    ) -> Result<bool, super::EditorError> {
+    ) -> Result<&[DocumentOperation], super::EditorError> {
+        let start = self.operations().len();
+        self.apply_command(command, dispatch, now)?;
+        Ok(&self.operations()[start..])
+    }
+
+    fn apply_command(
+        &mut self,
+        command: Command,
+        dispatch: Selection,
+        now: Option<Duration>,
+    ) -> Result<(), super::EditorError> {
         let selection = self.view().resolve_selection(dispatch)?;
         let steps = match command {
             Command::InsertText(text) if text.is_empty() => Ok(Vec::new()),
@@ -99,7 +110,6 @@ impl EditorEngine {
             Command::Undo => return self.apply_history(HistoryCommand::Undo),
             Command::Redo => return self.apply_history(HistoryCommand::Redo),
         }?;
-        let changed = !steps.is_empty();
         let ids = (0..steps.len())
             .map(|_| super::issue_operation_id(self.writer, &mut self.clock))
             .collect::<Result<Vec<_>, _>>()?;
@@ -109,7 +119,7 @@ impl EditorEngine {
             previous = Some(self.commit_edit_step(id, before, step, previous.as_ref())?);
             before = self.selection();
         }
-        Ok(changed)
+        Ok(())
     }
 }
 

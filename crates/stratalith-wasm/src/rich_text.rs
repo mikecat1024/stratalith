@@ -170,10 +170,14 @@ extern "C" fn edit_rich_text(
             let typing_at = typing_millis_plus_one
                 .checked_sub(1)
                 .map(|ms| Duration::from_millis(ms.into()));
-            let changed = editor
+            let committed = editor
                 .execute(command, selection, typing_at)
                 .map_err(|error| error.to_string())?;
-            Ok(if changed { state(editor) } else { Vec::new() })
+            Ok(if committed.is_empty() {
+                Vec::new()
+            } else {
+                state(editor)
+            })
         })
     })
 }
