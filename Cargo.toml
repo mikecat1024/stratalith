@@ -15,6 +15,7 @@ stratalith-history = { path = "crates/stratalith-history" }
 stratalith-macros = { path = "crates/stratalith-macros" }
 stratalith-markdown = { path = "crates/stratalith-markdown" }
 stratalith-replica = { path = "crates/stratalith-replica" }
+stratalith-websocket = { path = "crates/stratalith-websocket" }
 
 [profile.wasm-release]
 inherits = "release"

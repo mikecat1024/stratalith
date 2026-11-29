@@ -62,3 +62,7 @@ dependencies = [
  "stratalith-document",
  "stratalith-markdown",
 ]
+
+[[package]]
+name = "stratalith-websocket"
+version = "0.1.0"
