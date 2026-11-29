@@ -68,6 +68,14 @@ name = "stratalith-websocket"
 version = "0.1.0"
 
 [[package]]
+name = "stratalith-websocket-client"
+version = "0.1.0"
+dependencies = [
+ "stratalith-websocket",
+ "stratalith-websocket-server",
+]
+
+[[package]]
 name = "stratalith-websocket-server"
 version = "0.1.0"
 dependencies = [
