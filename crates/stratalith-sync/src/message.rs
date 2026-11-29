@@ -1,30 +1,58 @@
-/// Identifies a synchronized object across connections and replicas.
+use crate::history::{DeltaRequest, Ranges, SyncState};
+
+/// Identifies a synchronized object with a shared starting state.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct TargetId(pub [u8; 16]);
+
+/// Stable across deliveries, including forwarding by another replica.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub struct DeltaId {
+    pub writer: [u8; 16],
+    pub sequence: u64,
+}
+
+impl DeltaId {
+    pub(super) fn encode(&self, bytes: &mut Vec<u8>) {
+        bytes.extend(self.writer);
+        bytes.extend(self.sequence.to_le_bytes());
+    }
+
+    pub(super) fn decode(bytes: &mut &[u8]) -> Result<Self, &'static str> {
+        let (writer, tail) = bytes.split_first_chunk().ok_or("truncated writer ID")?;
+        let (sequence, tail) = tail.split_first_chunk().ok_or("truncated sequence")?;
+        *bytes = tail;
+        Ok(Self {
+            writer: *writer,
+            sequence: u64::from_le_bytes(*sequence),
+        })
+    }
+}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Delta {
     pub target: TargetId,
+    pub id: DeltaId,
     pub payload: Vec<u8>,
 }
 
 #[derive(Debug, Eq, PartialEq)]
 pub enum Message {
-    Subscribe(TargetId),
-    /// The relay has registered the subscription. Live delivery starts at registration.
-    Subscribed(TargetId),
+    Subscribe(SyncState),
+    /// Follows the replay and requests the missing uploads from this subscription.
+    Subscribed(DeltaRequest),
     Delta(Delta),
 }
 
-const VERSION: &[u8] = b"STSY\x01";
+const VERSION: &[u8] = b"STSY\x02";
 
 impl Message {
-    /// One complete transport message carries one sync message. The delta uses
-    /// all bytes after the tag and the fixed-width target ID.
+    /// Each transport message carries one subscription, replay request or delta.
     ///
     /// ```
-    /// use stratalith_sync::{Message, TargetId};
-    /// let subscribe = Message::Subscribe(TargetId([1; 16]));
+    /// # mod app { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/examples/register/replica.rs")); }
+    /// use stratalith_sync::{Session, Message, TargetId};
+    /// let session = Session::new(TargetId([1; 16]), [2; 16], app::Register::new(2), app::Register::apply);
+    /// let subscribe = session.subscribe();
     ///
     /// let bytes = subscribe.to_bytes();
     ///
@@ -32,22 +60,29 @@ impl Message {
     /// # Ok::<(), &'static str>(())
     /// ```
     pub fn to_bytes(&self) -> Vec<u8> {
-        let (tag, target, payload): (u8, _, &[u8]) = match self {
-            Self::Subscribe(target) => (0, target, &[]),
-            Self::Subscribed(target) => (1, target, &[]),
-            Self::Delta(delta) => (2, &delta.target, &delta.payload),
+        let (tag, target) = match self {
+            Self::Subscribe(state) => (0, state.target),
+            Self::Subscribed(request) => (1, request.target),
+            Self::Delta(delta) => (2, delta.target),
         };
-        let mut bytes = Vec::with_capacity(VERSION.len() + 17 + payload.len());
-        bytes.extend_from_slice(VERSION);
+        let mut bytes = VERSION.to_vec();
         bytes.push(tag);
-        bytes.extend_from_slice(&target.0);
-        bytes.extend_from_slice(payload);
+        bytes.extend(target.0);
+        match self {
+            Self::Subscribe(state) => state.ranges.encode(&mut bytes),
+            Self::Subscribed(request) => request.ranges.encode(&mut bytes),
+            Self::Delta(delta) => {
+                delta.id.encode(&mut bytes);
+                bytes.extend_from_slice(&delta.payload);
+            }
+        }
         bytes
     }
 
     /// ```
-    /// use stratalith_sync::{Delta, Message, TargetId};
-    /// let delta = Message::Delta(Delta { target: TargetId([2; 16]), payload: vec![0, 255] });
+    /// use stratalith_sync::{Delta, DeltaId, Message, TargetId};
+    /// let id = DeltaId { writer: [1; 16], sequence: 0 };
+    /// let delta = Message::Delta(Delta { target: TargetId([2; 16]), id, payload: vec![0, 255] });
     /// let bytes = delta.to_bytes();
     ///
     /// let decoded = Message::from_bytes(&bytes)?;
@@ -58,13 +93,20 @@ impl Message {
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, &'static str> {
         let body = bytes.strip_prefix(VERSION).ok_or("unknown sync format")?;
         let (tag, body) = body.split_first().ok_or("missing sync message tag")?;
-        let (id, payload) = body.split_first_chunk().ok_or("truncated sync target")?;
+        let (id, mut payload) = body.split_first_chunk().ok_or("truncated sync target")?;
         let target = TargetId(*id);
         match tag {
-            0 if payload.is_empty() => Ok(Self::Subscribe(target)),
-            1 if payload.is_empty() => Ok(Self::Subscribed(target)),
+            0 => Ok(Self::Subscribe(SyncState {
+                target,
+                ranges: Ranges::decode(payload)?,
+            })),
+            1 => Ok(Self::Subscribed(DeltaRequest {
+                target,
+                ranges: Ranges::decode(payload)?,
+            })),
             2 => Ok(Self::Delta(Delta {
                 target,
+                id: DeltaId::decode(&mut payload)?,
                 payload: payload.to_vec(),
             })),
             _ => Err("invalid sync message"),
@@ -78,7 +120,11 @@ mod tests {
 
     #[test]
     fn subscription_frames_reject_truncation_unknown_tags_and_trailing_bytes() {
-        let bytes = Message::Subscribe(TargetId([7; 16])).to_bytes();
+        let bytes = Message::Subscribe(SyncState {
+            target: TargetId([7; 16]),
+            ranges: Ranges::default(),
+        })
+        .to_bytes();
         let mut unknown = bytes.clone();
         unknown[VERSION.len()] = 255;
         let mut trailing = bytes.clone();

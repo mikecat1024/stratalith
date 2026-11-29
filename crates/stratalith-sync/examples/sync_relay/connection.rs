@@ -18,16 +18,18 @@ fn serve(peer: u64, connection: &mut Connection, routes: &Routes) -> io::Result<
             ));
         };
         let incoming = Message::from_bytes(&bytes).map_err(invalid_data)?;
-        let delivery = routes
+        let deliveries = routes
             .lock()
             .unwrap()
             .route(peer, &sender, incoming)
             .map_err(invalid_data)?;
-        let outgoing = WebSocketMessage::Binary(delivery.message.to_bytes());
-        for destination in delivery.recipients {
-            // A failed writer closes its own connection. Other subscribers
-            // still receive the delta and the publisher stays connected.
-            let _ = destination.send(&outgoing);
+        for delivery in deliveries {
+            let outgoing = WebSocketMessage::Binary(delivery.message.to_bytes());
+            for destination in delivery.recipients {
+                // A failed writer closes its own connection. Other subscribers
+                // still receive the delta and the publisher stays connected.
+                let _ = destination.send(&outgoing);
+            }
         }
     }
     Ok(())

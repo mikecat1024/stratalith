@@ -5,8 +5,8 @@ use stratalith_sync::{Session, TargetId};
 
 fn main() {
     let target = TargetId([1; 16]);
-    let mut alice = Session::new(target, Register::new(1), Register::apply);
-    let mut bob = Session::new(target, Register::new(2), Register::apply);
+    let mut alice = Session::new(target, [1; 16], Register::new(1), Register::apply);
+    let mut bob = Session::new(target, [2; 16], Register::new(2), Register::apply);
     let alice_write = alice.replica.write(42).unwrap();
     let bob_write = bob.replica.write(17).unwrap();
     let a = alice.publish([alice_write]);

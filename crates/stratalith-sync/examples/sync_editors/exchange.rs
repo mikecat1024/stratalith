@@ -26,10 +26,15 @@ impl Peer {
         let request = OpeningHandshakeRequest::new(address, "/")?;
         let socket = connect(address, request, Limits::default())?;
         let mut peer = Self { document, socket };
-        peer.send(Message::Subscribe(target))?;
+        peer.send(peer.document.subscribe())?;
         loop {
             match peer.read()? {
-                Message::Subscribed(id) if id == target => return Ok(peer),
+                Message::Subscribed(request) => {
+                    for delta in peer.document.backfill(&request)? {
+                        peer.send(Message::Delta(delta))?;
+                    }
+                    return Ok(peer);
+                }
                 Message::Delta(delta) => peer.apply(delta)?,
                 _ => return Err("unexpected subscription response".into()),
             }

@@ -11,7 +11,7 @@ pub(super) fn share(
     writer: [u8; 16],
 ) -> Result<DocumentPeer, EditorError> {
     editor.start_sharing(writer)?;
-    Ok(Session::new(target, editor, apply))
+    Ok(Session::new(target, writer, editor, apply))
 }
 
 pub(super) fn dispatch(

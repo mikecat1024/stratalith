@@ -6,7 +6,7 @@ mod register;
 use document::DocumentPeer;
 use register::Register;
 use stratalith_core::{Affinity, BlockSpan, Command, EditorEngine, TextBlockPosition, builder};
-use stratalith_sync::{Delta, Session, TargetId, WrongTarget};
+use stratalith_sync::{Delta, DeltaId, Message, Relay, Session, SyncError, TargetId};
 
 const TARGET: TargetId = TargetId([3; 16]);
 
@@ -103,8 +103,8 @@ fn a_shortcut_publishes_both_the_typed_marker_and_its_conversion() {
 
 #[test]
 fn a_register_converges_with_concurrent_older_and_replayed_writes() {
-    let mut alice = Session::new(TARGET, Register::new(1), Register::apply);
-    let mut bob = Session::new(TARGET, Register::new(2), Register::apply);
+    let mut alice = Session::new(TARGET, [1; 16], Register::new(1), Register::apply);
+    let mut bob = Session::new(TARGET, [2; 16], Register::new(2), Register::apply);
     let outgoing = |sync: &mut Session<Register, _>, value| {
         let write = sync.replica.write(value).unwrap();
         let [delta] = sync.publish([write]).outgoing.try_into().unwrap();
@@ -138,13 +138,118 @@ fn a_register_converges_with_concurrent_older_and_replayed_writes() {
 fn wrong_target_is_rejected_before_applying_or_queueing_its_delta() {
     let delta = Delta {
         target: TargetId([4; 16]),
+        id: DeltaId {
+            writer: [1; 16],
+            sequence: 0,
+        },
         payload: Register::new(1).write(9).unwrap(),
     };
-    let mut other = Session::new(TARGET, (), |_, _| -> Result<_, ()> {
+    let mut other = Session::new(TARGET, [2; 16], (), |_, _| -> Result<_, ()> {
         panic!("wrong target reached replica")
     });
 
     let received = other.receive(delta);
 
-    assert!(matches!(received, Err(WrongTarget)));
+    assert!(matches!(received, Err(SyncError::WrongTarget)));
+}
+
+/// Capture the payloads selected by each side before they reach the transport.
+/// A test can then drop the connection at a particular delivery.
+struct Exchange {
+    downloads: Vec<Delta>,
+    uploads: Vec<Delta>,
+}
+
+fn subscribe(relay: &mut Relay<u8, u8>, connection: u8, session: &DocumentPeer) -> Exchange {
+    let mut deliveries = relay
+        .route(connection, &connection, session.subscribe())
+        .unwrap();
+    let ack = deliveries.pop().unwrap();
+    assert_eq!(ack.recipients, [connection]);
+    let Message::Subscribed(request) = ack.message else {
+        panic!("expected subscription response")
+    };
+    let downloads = deliveries
+        .into_iter()
+        .map(|delivery| {
+            assert_eq!(delivery.recipients, [connection]);
+            let Message::Delta(delta) = delivery.message else {
+                panic!("expected replay delta")
+            };
+            delta
+        })
+        .collect();
+    Exchange {
+        downloads,
+        uploads: session.backfill(&request).unwrap(),
+    }
+}
+
+fn forward(
+    relay: &mut Relay<u8, u8>,
+    sender: u8,
+    recipient: u8,
+    session: &mut DocumentPeer,
+    delta: Delta,
+) {
+    let [delivery] = relay
+        .route(sender, &sender, Message::Delta(delta))
+        .unwrap()
+        .try_into()
+        .ok()
+        .unwrap();
+    assert_eq!(delivery.recipients, [recipient]);
+    let Message::Delta(delta) = delivery.message else {
+        panic!("expected forwarded delta")
+    };
+    let report = session.receive(delta).unwrap();
+    assert!(report.rejected.is_empty());
+}
+
+#[test]
+fn reconnect_after_partial_download_and_upload_exchanges_only_the_remaining_deltas() {
+    let mut relay = Relay::default();
+    let mut alice = editor(1);
+    let mut bob = editor(2);
+    subscribe(&mut relay, 1, &alice);
+    subscribe(&mut relay, 2, &bob);
+    let a = insert(&mut alice, "A");
+    let b = insert(&mut alice, "B");
+    let c = insert(&mut alice, "C");
+    forward(&mut relay, 1, 2, &mut bob, c);
+    relay.disconnect(&2);
+    for delta in [&a, &b] {
+        let _ = relay.route(1, &1, Message::Delta(delta.clone())).unwrap();
+    }
+    let x = insert(&mut bob, "X");
+    let y = insert(&mut bob, "Y");
+
+    let first = subscribe(&mut relay, 3, &bob);
+    let deferred = bob.pending_count();
+    let _ = bob.receive(first.downloads[0].clone()).unwrap();
+    relay.disconnect(&3);
+
+    let second = subscribe(&mut relay, 4, &bob);
+    let resolved = bob.receive(second.downloads[0].clone()).unwrap();
+    forward(&mut relay, 4, 1, &mut alice, second.uploads[0].clone());
+    relay.disconnect(&4);
+
+    let third = subscribe(&mut relay, 5, &bob);
+    forward(&mut relay, 5, 1, &mut alice, third.uploads[0].clone());
+    relay.disconnect(&5);
+    let settled = subscribe(&mut relay, 6, &bob);
+
+    assert_eq!(first.downloads, [a, b.clone()]);
+    assert_eq!(first.uploads, [x.clone(), y.clone()]);
+    assert_eq!(deferred, 1);
+    assert_eq!(second.downloads, [b]);
+    assert_eq!(second.uploads, [x, y.clone()]);
+    assert_eq!(resolved.applied, 2);
+    assert!(third.downloads.is_empty());
+    assert_eq!(third.uploads, [y]);
+    assert!(settled.downloads.is_empty());
+    assert!(settled.uploads.is_empty());
+    assert_eq!(alice.subscribe(), bob.subscribe());
+    assert_eq!(text(&alice), text(&bob));
+    assert!(matches!(text(&bob).as_str(), "ABCXY" | "XYABC"));
 }
