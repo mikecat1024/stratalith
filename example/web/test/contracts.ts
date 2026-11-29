@@ -370,13 +370,12 @@ async function sharedHeading() {
   const peer = await mountEditor(element, { wasmUrl: "./stratalith.wasm" });
   source.startSharing(new Uint8Array(16).fill(1));
   peer.startSharing(new Uint8Array(16).fill(2));
-  source.edit(EditCommand.Paste, source.current().selection, "# **猫**");
+  const pasted = source.edit(EditCommand.Paste, source.current().selection, "# **猫**");
+  if (!pasted) {
+    throw new Error("Expected a committed paste");
+  }
 
-  for (let index = 0; ; index++) {
-    const operation = source.operation(index);
-    if (!operation) {
-      break;
-    }
+  for (const operation of pasted.operations()) {
     await peer.applyRemote(operation);
     await peer.applyRemote(operation);
   }
@@ -391,7 +390,8 @@ async function remoteSplitPreservesCaret() {
   document.body.replaceChildren(element);
   const peer = await mountEditor(element, { wasmUrl: "./stratalith.wasm" });
   source.startSharing(new Uint8Array(16).fill(1));
-  peer.startSharing(new Uint8Array(16).fill(2));
+  const batches: (readonly Uint8Array[])[] = [];
+  peer.startSharing(new Uint8Array(16).fill(2), (batch) => batches.push(batch));
   insert(source, "abcd");
   const seed = source.operation(0);
   if (!seed) {
@@ -408,12 +408,49 @@ async function remoteSplitPreservesCaret() {
   await peer.applyRemote(split);
   input(element, "insertText", "X");
 
-  const paragraphs = Array.from(element.querySelectorAll("p"), (paragraph) => paragraph.textContent);
+  const paragraphs = Array.from(
+    element.querySelectorAll("p"),
+    (paragraph) => paragraph.textContent,
+  );
   equal(paragraphs, ["ab", "cXd"]);
+  equal(
+    batches.map((batch) => batch.length),
+    [1],
+  );
+  for (const operation of batches[0]) {
+    source.applyRemote(operation);
+  }
+  equal(
+    source.current().nodes.map((node) => node.children[0]),
+    [
+      { kind: "text", value: "ab", children: [] },
+      { kind: "text", value: "cXd", children: [] },
+    ],
+  );
   peer.destroy();
 }
 
+async function sharedShortcutPublishesEveryLocalOperation() {
+  const element = document.createElement("div");
+  document.body.replaceChildren(element);
+  const editor = await mountEditor(element, { wasmUrl: "./stratalith.wasm" });
+  const batches: number[] = [];
+  editor.startSharing(new Uint8Array(16).fill(1), (batch) =>
+    batches.push(batch.length),
+  );
+
+  input(element, "historyUndo");
+  input(element, "insertText", "# ");
+  input(element, "historyUndo");
+  input(element, "historyRedo");
+
+  equal(batches, [2, 1, 1]);
+  equal(element.querySelector("h1")?.textContent, "");
+  editor.destroy();
+}
+
 async function run() {
+  await sharedShortcutPublishesEveryLocalOperation();
   await remoteSplitPreservesCaret();
 
   await sharedHeading();

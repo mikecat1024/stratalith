@@ -203,17 +203,25 @@ export function attachEditor(
     listener: (event: HTMLElementEventMap[EventName]) => void,
   ) => editor.addEventListener(type, listener, { signal: listeners.signal });
   const previousEditable = editor.getAttribute("contenteditable");
+  let publish: ((operations: readonly Uint8Array[]) => void) | undefined;
   const edit = (...args: InputEdit) => {
+    let result;
     try {
-      const result = markdown.edit(...args);
-      if (result) {
-        restore(result);
+      result = markdown.edit(...args);
+      if (!result) {
+        return false;
       }
-      return Boolean(result);
+      restore(result);
     } catch (error) {
       showError(error);
       return false;
     }
+    try {
+      publish?.(result.operations());
+    } catch (error) {
+      showError(error);
+    }
+    return true;
   };
 
   const applyInput = (operation: InputEdit | null, event: InputEvent) => {
@@ -368,6 +376,11 @@ export function attachEditor(
   }
   return {
     destroy,
+    /** Publish one batch per committed local command, after rendering it. */
+    startSharing(this: void, writer: Uint8Array, onLocalOperations?: typeof publish) {
+      markdown.startSharing(writer);
+      publish = onLocalOperations;
+    },
     async applyRemote(this: void, operation: Uint8Array) {
       if (composition && !listeners.signal.aborted) {
         await new Promise<void>((resolve, reject) => {

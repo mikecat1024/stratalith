@@ -89,7 +89,8 @@ extern "C" fn selected_markdown(
     })
 }
 
-/// Applies a rich-text command. Successful edits return both endpoints and the tree.
+/// Successful edits return the selection and tree followed by the first log index
+/// and count (u32 LE) of operations committed by this dispatch.
 /// A successful no-op returns an empty buffer.
 #[unsafe(no_mangle)]
 extern "C" fn edit_rich_text(
@@ -170,14 +171,18 @@ extern "C" fn edit_rich_text(
             let typing_at = typing_millis_plus_one
                 .checked_sub(1)
                 .map(|ms| Duration::from_millis(ms.into()));
-            let committed = editor
+            let count = editor
                 .execute(command, selection, typing_at)
-                .map_err(|error| error.to_string())?;
-            Ok(if committed.is_empty() {
-                Vec::new()
-            } else {
-                state(editor)
-            })
+                .map_err(|error| error.to_string())?
+                .len();
+            if count == 0 {
+                return Ok(Vec::new());
+            }
+            let first = editor.operations().len() - count;
+            let mut output = state(editor);
+            output.extend((first as u32).to_le_bytes());
+            output.extend((count as u32).to_le_bytes());
+            Ok(output)
         })
     })
 }

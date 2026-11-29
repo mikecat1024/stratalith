@@ -229,21 +229,23 @@ export async function loadMarkdown(wasmUrl: string | URL) {
     return output;
   };
 
+  /** Read a log entry by zero-based index, including imported entries. */
+  const readOperation = (index: number) => {
+    if (!Number.isInteger(index) || index < 0 || index > 0xffffffff) {
+      throw new RangeError("Invalid operation index");
+    }
+    const bytes = convert(new Uint8Array(), () => api.document_operation(index));
+    if (!bytes.length) {
+      return null;
+    }
+    return bytes.slice();
+  };
+
   return {
     startSharing(this: void, writer: Uint8Array) {
       convert(writer, () => api.start_sharing());
     },
-    /** Read the next log entry by zero-based index, including imported entries. */
-    operation(this: void, index: number) {
-      if (!Number.isInteger(index) || index < 0 || index > 0xffffffff) {
-        throw new RangeError("Invalid operation index");
-      }
-      const bytes = convert(new Uint8Array(), () => api.document_operation(index));
-      if (!bytes.length) {
-        return null;
-      }
-      return bytes.slice();
-    },
+    operation: readOperation,
     applyRemote(operation: Uint8Array, selection?: DocumentSelection) {
       const cursor = selection ?? readEditorState(
         convert(new Uint8Array(), () => api.rich_text_state()),
@@ -270,7 +272,26 @@ export async function loadMarkdown(wasmUrl: string | URL) {
       if (!output.length) {
         return null;
       }
-      return readEditorState(output);
+      const range = new DataView(
+        output.buffer,
+        output.byteOffset + output.length - 8,
+        8,
+      );
+      const first = range.getUint32(0, true);
+      const count = range.getUint32(4, true);
+      return {
+        ...readEditorState(output.subarray(0, -8)),
+        /** Materialize this command's operations from the append-only log when sharing. */
+        operations() {
+          return Array.from({ length: count }, (_, offset) => {
+            const bytes = readOperation(first + offset);
+            if (!bytes) {
+              throw new Error("Missing committed document operation");
+            }
+            return bytes;
+          });
+        },
+      };
     },
     selected(selection: DocumentSelection): string {
       return decoder.decode(
