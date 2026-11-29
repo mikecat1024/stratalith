@@ -44,12 +44,15 @@ On Linux the relay and echo examples use a single thread for socket I/O. The lev
 
 Each example allows 16 MiB per incoming message and 16 MiB plus 10 bytes of queued output per peer. When a recipient exhausts its queue, the server flushes previously accepted frames before disconnecting it. A write that makes no progress for 10 seconds expires. A sync client can reconnect and request its missing deltas.
 
-Run the wire and sync tests in the same Linux image.
+Use the same Linux image to run the wire and sync tests, or to measure the echo transport independently of SQLite.
 
 ```sh
 docker compose build relay
 docker compose run --rm relay cargo test --locked -p stratalith-websocket-server -p stratalith-sync
+docker compose run --rm relay python3 example/epoll/benchmark.py --clients 1024 --rounds 40 --cycles 5
 ```
+
+Each cycle opens the requested number of WebSockets, exchanges one 16-byte binary message per client per round, verifies every echo, then closes all connections. The benchmark reports completed round trips per second and client-observed p50 and p99 latency. Linux `/proc` supplies the echo process's CPU usage (100% is one core), RSS, peak RSS, thread count and FD count. The benchmark checks for a single server thread and verifies that the FD count returns to baseline after each cycle. Compare idle RSS across cycles to see whether retained memory keeps growing.
 
 ### Compact a target
 
