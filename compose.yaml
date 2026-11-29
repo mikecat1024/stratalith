@@ -1,0 +1,16 @@
+services:
+  relay:
+    build:
+      context: .
+      dockerfile: example/epoll/Dockerfile
+    ports:
+      - "127.0.0.1:9001:9001"
+    volumes:
+      - relay-data:/data
+    ulimits:
+      nofile:
+        soft: 65536
+        hard: 65536
+
+volumes:
+  relay-data:

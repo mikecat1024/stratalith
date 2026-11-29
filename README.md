@@ -30,6 +30,27 @@ Restart the relay with the same file to resume synchronization. When a replica s
 
 The `stratalith-store` crate defines the async `DeltaStore` contract. The `sqlite` feature enables the native adapter. Run its persistence and interrupted-write tests independently with `cargo test --locked -p stratalith-store --features sqlite`.
 
+### Run the Linux epoll server on macOS
+
+From the repository root, start the Linux relay with Docker Compose. Connect the editor demonstration above to `127.0.0.1:9001`. The `relay-data` volume keeps the SQLite history between runs.
+
+```sh
+docker compose up --build -d relay
+cargo run --locked -p stratalith-sync --example sync_editors
+docker compose down
+```
+
+On Linux the relay and echo examples use a single thread for socket I/O. The level-triggered epoll loop limits accepts, reads, writes and decoded events per turn. It also reschedules frames already buffered in userspace. SQLite commits run synchronously on the relay thread.
+
+Each example allows 16 MiB per incoming message and 16 MiB plus 10 bytes of queued output per peer. When a recipient exhausts its queue, the server flushes previously accepted frames before disconnecting it. A write that makes no progress for 10 seconds expires. A sync client can reconnect and request its missing deltas.
+
+Run the wire and sync tests in the same Linux image.
+
+```sh
+docker compose build relay
+docker compose run --rm relay cargo test --locked -p stratalith-websocket-server -p stratalith-sync
+```
+
 ### Compact a target
 
 Pass the target's 16-byte ID as 32 hexadecimal digits. Replace the example ID below with your target. The relay command packs document operations by writer and preserves their exact bytes for replay, including dependencies and selective undo.
