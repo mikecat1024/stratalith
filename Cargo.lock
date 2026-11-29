@@ -55,6 +55,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "stratalith-sync"
+version = "0.1.0"
+dependencies = [
+ "stratalith-crdt",
+]
+
+[[package]]
 name = "stratalith-wasm"
 version = "0.1.0"
 dependencies = [
