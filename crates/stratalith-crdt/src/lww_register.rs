@@ -1,4 +1,5 @@
 use std::cmp::Ordering;
+use std::collections::BTreeMap;
 
 /// Two different values claimed the same timestamp.
 #[derive(Debug, Eq, PartialEq)]
@@ -65,6 +66,38 @@ impl<Timestamp, T> LwwRegister<Timestamp, T> {
 }
 
 impl<Timestamp: Ord, T: Eq> LwwRegister<Timestamp, T> {
+    /// Select the one write sufficient for replay onto any register sharing
+    /// the baseline. A history containing different values at the same
+    /// timestamp cannot be compacted. The keys identify writes independently
+    /// of their timestamps.
+    ///
+    /// ```
+    /// use std::collections::BTreeMap;
+    /// use stratalith_crdt::LwwRegister;
+    /// let writes = BTreeMap::from([
+    ///     ("first", LwwRegister::new((1, 'a'), 42)),
+    ///     ("concurrent", LwwRegister::new((1, 'b'), 17)),
+    /// ]);
+    ///
+    /// let retained = LwwRegister::retained_write(&writes)?;
+    ///
+    /// assert_eq!(retained, Some(&"concurrent"));
+    /// # Ok::<(), stratalith_crdt::ConflictingTimestamp>(())
+    /// ```
+    pub fn retained_write<Id>(
+        writes: &BTreeMap<Id, Self>,
+    ) -> Result<Option<&Id>, ConflictingTimestamp> {
+        let mut timestamps = BTreeMap::new();
+        for (id, write) in writes {
+            if let Some((_, previous)) = timestamps.insert(&write.timestamp, (id, &write.value))
+                && previous != &write.value
+            {
+                return Err(ConflictingTimestamp);
+            }
+        }
+        Ok(timestamps.last_key_value().map(|(_, &(id, _))| id))
+    }
+
     /// Keeps the value with the greater timestamp. Replaying the same write
     /// is idempotent. A conflicting timestamp leaves the register unchanged.
     ///
