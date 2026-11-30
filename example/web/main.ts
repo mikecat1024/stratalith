@@ -1,5 +1,6 @@
 import { attachEditor } from "../../packages/browser/src/editor.js";
 import { openDraft } from "./draft.js";
+import { connectRelay } from "./relay.js";
 import {
   type DocumentSelection,
   EditCommand,
@@ -115,20 +116,31 @@ try {
       source.textContent = String(error);
     }
   };
-  try {
-    const stored = await openDraft();
-    if (stored.snapshot) {
-      markdown.restoreDraft(stored.snapshot);
-      updateSource(markdown.current().nodes);
-      draftStatus.textContent = "Saved locally";
-    } else {
-      markdown.edit(EditCommand.Paste, markdown.current().selection, sample);
+  const restoreLocalDraft = async () => {
+    try {
+      const stored = await openDraft();
+      if (stored.snapshot) {
+        markdown.restoreDraft(stored.snapshot);
+        updateSource(markdown.current().nodes);
+        draftStatus.textContent = "Saved locally";
+      } else {
+        markdown.edit(EditCommand.Paste, markdown.current().selection, sample);
+      }
+      draft = stored;
+    } catch (error) {
+      draftStatus.textContent = `Autosave unavailable: ${String(error)}`;
     }
-    draft = stored;
-  } catch (error) {
-    draftStatus.textContent = `Autosave unavailable: ${String(error)}`;
+  };
+  const relay = new URLSearchParams(location.search).get("relay");
+  if (!relay) {
+    await restoreLocalDraft();
   }
-  attachEditor(editor, markdown, showError);
+  const mounted = attachEditor(editor, markdown, showError);
+  if (relay) {
+    connectRelay(mounted.sharing, relay, (message) => {
+      draftStatus.textContent = message;
+    });
+  }
   const save = () => {
     try {
       const file = new Blob([markdown.toMarkdown()], {
