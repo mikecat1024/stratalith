@@ -35,5 +35,5 @@ mod session;
 pub use history::{DeltaRequest, SyncState};
 pub use message::Message;
 pub use relay::{Delivery, Relay, RelayError};
-pub use session::{Apply, LocalChanges, ReceiveReport, Session, SyncError};
+pub use session::{Apply, LocalChanges, ReceiveReport, RelayReply, Session, SyncError};
 pub use stratalith_store::{Delta, DeltaId, TargetId};

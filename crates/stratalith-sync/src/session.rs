@@ -52,6 +52,7 @@ pub enum SyncError {
     WrongTarget,
     ConflictingId,
     HistoryUnavailable,
+    UnexpectedSubscribe,
 }
 
 impl std::fmt::Display for SyncError {
@@ -60,11 +61,18 @@ impl std::fmt::Display for SyncError {
             Self::WrongTarget => "message belongs to another sync target",
             Self::ConflictingId => "delta conflicts with its writer's history",
             Self::HistoryUnavailable => "requested history is unavailable",
+            Self::UnexpectedSubscribe => "a client cannot accept a subscription request",
         })
     }
 }
 
 impl std::error::Error for SyncError {}
+
+pub enum RelayReply<E> {
+    Received(ReceiveReport<E>),
+    Subscribed(Vec<Delta>),
+    Persisted,
+}
 
 /// A target's replica, delta history and causal backlog survive connection changes.
 pub struct Session<R, E> {
@@ -79,6 +87,30 @@ pub struct Session<R, E> {
 }
 
 impl<R, E> Session<R, E> {
+    /// Handle one relay message on the same session across reconnects. Send the
+    /// deltas in a subscription reply back to the relay.
+    ///
+    /// ```
+    /// use stratalith_sync::{Apply, Relay, RelayReply, Session, TargetId};
+    /// let mut session = Session::new(TargetId([1; 16]), [2; 16], (), |_, _| Ok::<_, ()>(Apply::Applied));
+    /// let mut relay = Relay::default();
+    /// let reply = relay.route(1, &(), session.subscribe())?.pop().unwrap();
+    ///
+    /// let event = session.receive_message(reply.message)?;
+    ///
+    /// assert!(matches!(event, RelayReply::Subscribed(upload) if upload.is_empty()));
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn receive_message(&mut self, message: Message) -> Result<RelayReply<E>, SyncError> {
+        match message {
+            Message::Delta(delta) => self.receive(delta).map(RelayReply::Received),
+            Message::Subscribed(request) => self.backfill(&request).map(RelayReply::Subscribed),
+            Message::Persisted { target, .. } if target == self.target => Ok(RelayReply::Persisted),
+            Message::Persisted { .. } => Err(SyncError::WrongTarget),
+            Message::Subscribe(_) => Err(SyncError::UnexpectedSubscribe),
+        }
+    }
+
     /// Allocate a unique writer for each new history of this target. Reuse the
     /// session (including its writer and counters) when replacing a connection.
     ///
