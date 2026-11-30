@@ -3,7 +3,7 @@
 Examples:
     Run in the relay container from the repository root::
 
-        python3 example/epoll/benchmark.py --clients 512 --rounds 20 --cycles 4
+        python3 example/epoll/benchmark_echo.py --clients 512 --rounds 20 --cycles 4
 """
 
 import argparse

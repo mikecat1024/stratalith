@@ -6,7 +6,7 @@ RUN apt-get update \
 WORKDIR /stratalith
 COPY Cargo.toml Cargo.lock ./
 COPY crates crates
-COPY example/epoll/benchmark.py example/epoll/benchmark.py
+COPY example/epoll/benchmark*.py example/epoll/
 RUN cargo build --release --locked -p stratalith-websocket-server --example echo \
     && cargo build --release --locked -p stratalith-sync --example sync_relay
 EXPOSE 9001
