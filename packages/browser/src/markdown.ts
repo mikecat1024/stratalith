@@ -146,6 +146,7 @@ interface MarkdownExports extends WebAssembly.Exports {
     ...arguments_: [...DocumentSelection, number, ...DocumentSelection]
   ): number;
   rich_text_state(): number;
+  restore_rich_text(): number;
   markdown_output_pointer(): number;
   markdown_output_length(): number;
 }
@@ -159,6 +160,7 @@ function isMarkdownApi(api: WebAssembly.Exports): api is MarkdownExports {
       "selected_markdown",
       "edit_rich_text",
       "rich_text_state",
+      "restore_rich_text",
       "markdown_output_pointer",
       "markdown_output_length",
     ].every((name) => typeof api[name] === "function")
@@ -210,6 +212,7 @@ function readEditorState(output: Uint8Array) {
 function bindSharing(
   api: MarkdownExports,
   convert: (input: Uint8Array, run: () => number) => Uint8Array,
+  changed: (bytes: Uint8Array) => ReturnType<typeof readEditorState>,
 ) {
   if (!isSyncApi(api)) {
     return undefined;
@@ -238,12 +241,15 @@ function bindSharing(
       if (!output.length) {
         return null;
       }
-      return readEditorState(output);
+      return changed(output);
     },
   };
 }
 
-export async function loadMarkdown(wasmUrl: string | URL) {
+export async function loadMarkdown(
+  wasmUrl: string | URL,
+  onChange?: (snapshot: Uint8Array, nodes: MarkdownNode[]) => void,
+) {
   const response = await fetch(wasmUrl);
   if (!response.ok) {
     throw new Error(response.statusText);
@@ -275,9 +281,18 @@ export async function loadMarkdown(wasmUrl: string | URL) {
     return output;
   };
 
-  const sharing = bindSharing(api, convert);
+  const changed = (bytes: Uint8Array) => {
+    const state = readEditorState(bytes);
+    onChange?.(bytes.slice(), state.nodes);
+    return state;
+  };
+
+  const sharing = bindSharing(api, convert, changed);
   return {
     sharing,
+    restoreDraft(snapshot: Uint8Array) {
+      convert(snapshot, () => api.restore_rich_text());
+    },
     toMarkdown(this: void) {
       return decoder.decode(convert(new Uint8Array(), () => api.document_markdown()));
     },
@@ -298,7 +313,7 @@ export async function loadMarkdown(wasmUrl: string | URL) {
         return null;
       }
       if (!sharing) {
-        return { ...readEditorState(output), operations: undefined };
+        return { ...changed(output), operations: undefined };
       }
       const range = new DataView(
         output.buffer,
@@ -308,7 +323,7 @@ export async function loadMarkdown(wasmUrl: string | URL) {
       const first = range.getUint32(0, true);
       const count = range.getUint32(4, true);
       return {
-        ...readEditorState(output.subarray(0, -8)),
+        ...changed(output.subarray(0, -8)),
         /** Materialize this command's operations from the append-only log when sharing. */
         operations() {
           return Array.from({ length: count }, (_, offset) => {

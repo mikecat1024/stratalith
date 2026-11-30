@@ -33,6 +33,44 @@ def check_markdown_download(page: Page, url: str) -> None:
     assert contents.endswith("- Pack a camera\n")
 
 
+def check_autosave(page: Page, url: str) -> None:
+    page.goto(url)
+    heading = page.get_by_role("heading", level=1)
+    heading.evaluate("(node) => document.getSelection().selectAllChildren(node)")
+    page.keyboard.insert_text("自動保存")
+    page.keyboard.press("Enter")
+    page.keyboard.insert_text("取り消す")
+    page.keyboard.press("Control+z")
+    expect(page.get_by_text("Saved locally", exact=True)).to_be_visible()
+
+    page.reload()
+
+    expect(heading).to_have_text("自動保存")
+    expect(page.locator("#editor > h1 + p")).to_have_text("")
+    page.keyboard.insert_text("再開")
+    expect(page.locator("#editor > h1 + p")).to_have_text("再開")
+
+
+def check_stale_tab_preserves_saved_edits(page: Page, url: str) -> None:
+    page.goto(url)
+    stale = page.context.new_page()
+    stale.goto(url)
+    select_heading = "(node) => document.getSelection().selectAllChildren(node)"
+    stale.get_by_role("heading", level=1).evaluate(select_heading)
+    page.get_by_role("heading", level=1).evaluate(select_heading)
+    page.keyboard.insert_text("先に保存した編集")
+    expect(page.get_by_text("Saved locally", exact=True)).to_be_visible()
+
+    stale.keyboard.insert_text("別のタブの編集")
+
+    expect(stale.locator("#draft-status")).to_contain_text(
+        "Another tab changed the draft"
+    )
+    page.reload()
+    expect(page.get_by_role("heading", level=1)).to_have_text("先に保存した編集")
+    stale.close()
+
+
 def main() -> None:
     assets = Path(__file__).resolve().parents[3] / "target" / "example-test"
     handler = partial(SimpleHTTPRequestHandler, directory=str(assets))
@@ -44,10 +82,16 @@ def main() -> None:
                 page = browser.new_page()
                 page.goto(f"http://127.0.0.1:{server.server_port}/contracts.html")
                 expect(page.locator("body")).to_have_text("PASS", timeout=30_000)
-                with browser.new_context() as context:
-                    check_markdown_download(
-                        context.new_page(), f"http://127.0.0.1:{server.server_port}/"
-                    )
+                for check in (
+                    check_markdown_download,
+                    check_autosave,
+                    check_stale_tab_preserves_saved_edits,
+                ):
+                    with browser.new_context() as context:
+                        check(
+                            context.new_page(),
+                            f"http://127.0.0.1:{server.server_port}/",
+                        )
                 browser.close()
         finally:
             server.shutdown()

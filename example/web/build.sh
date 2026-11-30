@@ -32,5 +32,5 @@ node --input-type=module -e '
         mkdirSync(dirname(output), { recursive: true });
         writeFileSync(output, stripTypeScriptTypes(source, { mode: "transform" }));
     }
-' "$asset_dir" packages/browser/src/*.ts example/web/main.ts "$@"
+' "$asset_dir" packages/browser/src/*.ts example/web/*.ts "$@"
 cp example/web/index.html "$asset_dir/"

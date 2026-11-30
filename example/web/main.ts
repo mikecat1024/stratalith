@@ -1,4 +1,5 @@
 import { attachEditor } from "../../packages/browser/src/editor.js";
+import { openDraft } from "./draft.js";
 import {
   type DocumentSelection,
   EditCommand,
@@ -20,11 +21,13 @@ const editor = document.querySelector("#editor");
 const source = document.querySelector("#source");
 const status = document.querySelector("#status");
 const saveButton = document.querySelector("#save");
+const draftStatus = document.querySelector("#draft-status");
 if (
   !(editor instanceof HTMLElement) ||
   !(source instanceof HTMLElement) ||
   !(status instanceof HTMLElement) ||
-  !(saveButton instanceof HTMLButtonElement)
+  !(saveButton instanceof HTMLButtonElement) ||
+  !(draftStatus instanceof HTMLElement)
 ) {
   throw new Error("Missing editor elements");
 }
@@ -82,23 +85,50 @@ function documentRange(nodes: MarkdownNode[]): DocumentSelection {
 }
 
 try {
-  const markdown = await loadMarkdown("./stratalith.wasm");
-  const demo = {
-    ...markdown,
-    edit(...args: Parameters<typeof markdown.edit>) {
-      const state = markdown.edit(...args);
-      if (state) {
-        try {
-          source.textContent = markdown.selected(documentRange(state.nodes));
-        } catch (error) {
-          source.textContent = String(error);
-        }
+  let draft: Awaited<ReturnType<typeof openDraft>> | undefined;
+  let latest = 0;
+  const autosave = async (bytes: Uint8Array) => {
+    if (!draft) {
+      return;
+    }
+    const change = ++latest;
+    draftStatus.textContent = "Saving…";
+    try {
+      await draft.save(bytes);
+      if (change === latest) {
+        draftStatus.textContent = "Saved locally";
       }
-      return state;
-    },
+    } catch (error) {
+      if (change === latest) {
+        draftStatus.textContent = `Autosave failed: ${String(error)}`;
+      }
+    }
   };
-  demo.edit(EditCommand.Paste, demo.current().selection, sample);
-  attachEditor(editor, demo, showError);
+  const markdown = await loadMarkdown("./stratalith.wasm", (bytes, nodes) => {
+    void autosave(bytes);
+    updateSource(nodes);
+  });
+  const updateSource = (nodes: MarkdownNode[]) => {
+    try {
+      source.textContent = markdown.selected(documentRange(nodes));
+    } catch (error) {
+      source.textContent = String(error);
+    }
+  };
+  try {
+    const stored = await openDraft();
+    if (stored.snapshot) {
+      markdown.restoreDraft(stored.snapshot);
+      updateSource(markdown.current().nodes);
+      draftStatus.textContent = "Saved locally";
+    } else {
+      markdown.edit(EditCommand.Paste, markdown.current().selection, sample);
+    }
+    draft = stored;
+  } catch (error) {
+    draftStatus.textContent = `Autosave unavailable: ${String(error)}`;
+  }
+  attachEditor(editor, markdown, showError);
   const save = () => {
     try {
       const file = new Blob([markdown.toMarkdown()], {
