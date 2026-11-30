@@ -78,7 +78,7 @@ mod editor {
         assert!(matches!(
             heading,
             NodeKind::Heading(kind::Heading {
-                level: stratalith_core::HeadingLevel::H1
+                level: stratalith::HeadingLevel::H1
             })
         ));
         assert_eq!(literal, "# ");

@@ -1,16 +1,14 @@
-#[path = "../examples/sync_editors/document.rs"]
-mod document;
 #[path = "../examples/register/replica.rs"]
 mod register;
 
-use document::DocumentPeer;
 use register::Register;
-use stratalith_core::{Affinity, BlockSpan, Command, EditorEngine, TextBlockPosition, builder};
+use stratalith::sync::{self, DocumentSession};
+use stratalith::{Affinity, BlockSpan, Command, EditorEngine, TextBlockPosition, builder};
 use stratalith_sync::{Delta, DeltaId, Message, Relay, Session, SyncError, TargetId};
 
 const TARGET: TargetId = TargetId([3; 16]);
 
-fn editor(writer: u8) -> DocumentPeer {
+fn editor(writer: u8) -> DocumentSession {
     let document = builder::document([builder::paragraph([])]).unwrap();
     let position = TextBlockPosition {
         block: document.blocks()[0],
@@ -18,23 +16,23 @@ fn editor(writer: u8) -> DocumentPeer {
         affinity: Affinity::Downstream,
     };
     let editor = EditorEngine::new(document, BlockSpan::caret(position)).unwrap();
-    document::share(editor, TARGET, [writer; 16]).unwrap()
+    sync::share(editor, TARGET, [writer; 16]).unwrap()
 }
 
-fn edit(peer: &mut DocumentPeer, command: Command) -> Vec<Delta> {
-    let changes = document::dispatch(peer, command).unwrap();
+fn edit(peer: &mut DocumentSession, command: Command) -> Vec<Delta> {
+    let changes = sync::execute(peer, command, peer.replica.selection(), None).unwrap();
     assert!(changes.received.rejected.is_empty());
     changes.outgoing
 }
 
-fn insert(session: &mut DocumentPeer, text: &str) -> Delta {
+fn insert(session: &mut DocumentSession, text: &str) -> Delta {
     let [delta] = edit(session, Command::InsertText(text.into()))
         .try_into()
         .unwrap();
     delta
 }
 
-fn text(peer: &DocumentPeer) -> String {
+fn text(peer: &DocumentSession) -> String {
     let doc = peer.replica.document();
     doc.text_content(doc.blocks()[0]).unwrap()
 }
@@ -97,7 +95,7 @@ fn a_shortcut_publishes_both_the_typed_marker_and_its_conversion() {
     let document = bob.replica.document();
     assert!(matches!(
         document.node(document.blocks()[0]).unwrap().kind(),
-        stratalith_core::NodeKind::Heading(_)
+        stratalith::NodeKind::Heading(_)
     ));
 }
 
@@ -291,7 +289,7 @@ fn forward(
     relay: &mut Relay<u8, u8>,
     sender: u8,
     recipient: u8,
-    session: &mut DocumentPeer,
+    session: &mut DocumentSession,
     delta: Delta,
 ) {
     let [delivery] = relay

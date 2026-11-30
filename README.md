@@ -12,6 +12,25 @@ Stratalith is a portable, zero-dependency Rust engine for WYSIWYG Markdown editi
 
 See [Editor input bindings](docs/input-bindings.md) for recommended shortcuts, their Rust commands, and the input handled by the browser adapter.
 
+## Choose editor features
+
+Rust applications can depend on the `stratalith` crate at `crates/stratalith`. With no features, it provides editing, selection, undo/redo, and local draft snapshots. All configurations apply edits through the same replica.
+
+| Cargo features | Additional functionality |
+| --- | --- |
+| `markdown` | Parse, paste, and serialize Markdown through `stratalith::markdown`. |
+| `sync` | Start a document session with `stratalith::sync::share`, publish edits with `sync::execute`, and exchange missing operations after reconnecting. The host chooses the transport. |
+| `markdown`, `sync` | Edit Markdown and synchronize the same document. |
+
+This dependency enables both features in a workspace member's `Cargo.toml`.
+
+```toml
+[dependencies]
+stratalith = { workspace = true, features = ["markdown", "sync"] }
+```
+
+The GPUI example uses `markdown` alone. SQLite persistence and native WebSocket transports are separate choices for hosts and relays.
+
 ## Run a local sync relay
 
 The native relay stores delta history in a SQLite file. On macOS it links to the system SQLite library. On Linux the build uses a C compiler and archiver for the epoll adapter, and links to SQLite (install `build-essential` and `libsqlite3-dev` on Debian or Ubuntu).

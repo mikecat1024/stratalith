@@ -6,12 +6,12 @@ use gpui::prelude::*;
 use gpui::*;
 use std::ops::Range;
 use std::time::Instant;
-use stratalith_core::builder::{document, paragraph};
-use stratalith_core::kind;
-use stratalith_core::{
+use stratalith::builder::{document, paragraph};
+use stratalith::kind;
+use stratalith::markdown::{paste_command, serialize_fragment};
+use stratalith::{
     Affinity, BlockSpan, Command, EditorEngine, ListKind, NodeId, NodeKind, TextBlockPosition,
 };
-use stratalith_markdown::{paste_command, serialize_fragment};
 use text::BlockText;
 
 const PLACEHOLDER: &str =

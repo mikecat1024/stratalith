@@ -1,4 +1,3 @@
-mod document;
 mod exchange;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {

@@ -71,9 +71,9 @@ impl EditorEngine {
         dispatch: Selection,
         now: Option<Duration>,
     ) -> Result<&[DocumentOperation], super::EditorError> {
-        let start = self.operations().len();
+        let start = self.replica.operations().len();
         self.apply_command(command, dispatch, now)?;
-        Ok(&self.operations()[start..])
+        Ok(&self.replica.operations()[start..])
     }
 
     fn apply_command(

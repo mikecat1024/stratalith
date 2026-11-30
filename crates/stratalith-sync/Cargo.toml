@@ -9,7 +9,7 @@ publish = false
 stratalith-store.workspace = true
 
 [dev-dependencies]
-stratalith-core.workspace = true
+stratalith = { workspace = true, features = ["sync"] }
 stratalith-crdt.workspace = true
 stratalith-websocket-client.workspace = true
 stratalith-websocket-server.workspace = true

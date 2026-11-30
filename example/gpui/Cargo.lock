@@ -4993,6 +4993,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
 
 [[package]]
+name = "stratalith"
+version = "0.1.0"
+dependencies = [
+ "stratalith-core",
+ "stratalith-markdown",
+]
+
+[[package]]
 name = "stratalith-codec"
 version = "0.1.0"
 
@@ -5000,7 +5008,6 @@ version = "0.1.0"
 name = "stratalith-core"
 version = "0.1.0"
 dependencies = [
- "stratalith-codec",
  "stratalith-crdt",
  "stratalith-document",
  "stratalith-history",
@@ -5023,8 +5030,7 @@ name = "stratalith-gpui-example"
 version = "0.1.0"
 dependencies = [
  "gpui",
- "stratalith-core",
- "stratalith-markdown",
+ "stratalith",
 ]
 
 [[package]]

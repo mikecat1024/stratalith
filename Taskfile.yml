@@ -15,8 +15,17 @@ tasks:
   test:
     desc: Run the Rust workspace tests
     cmds:
+      - task: test:features
       - cargo nextest run --locked --workspace
       - cargo test --locked --workspace --doc
+
+  test:features:
+    desc: Build the supported editor feature combinations independently
+    cmds:
+      - cargo check --locked -p stratalith
+      - cargo check --locked -p stratalith --features markdown
+      - cargo test --locked -p stratalith --features sync --doc
+      - cargo check --locked -p stratalith --features markdown,sync
 
   deslop:
     desc: Check the Rust workspace for architectural issues

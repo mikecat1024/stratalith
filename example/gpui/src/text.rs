@@ -1,7 +1,7 @@
 use gpui::{FontStyle, FontWeight, HighlightStyle, TextLayout, UnderlineStyle, px, rgb, rgba};
 use std::ops::Range;
-use stratalith_core::kind;
-use stratalith_core::{Affinity, Document, NodeId, NodeKind, TextBlockPosition};
+use stratalith::kind;
+use stratalith::{Affinity, Document, NodeId, NodeKind, TextBlockPosition};
 
 /// Byte boundaries in the displayed string for each engine offset. Images and
 /// raw HTML each occupy one engine unit even when their labels span many bytes.
@@ -195,7 +195,7 @@ mod tests {
     #[test]
     fn an_image_description_occupies_one_engine_offset() {
         let doc =
-            stratalith_markdown::parse("😀![**猫**です](https://example.org/cat.png)末").unwrap();
+            stratalith::markdown::parse("😀![**猫**です](https://example.org/cat.png)末").unwrap();
         let row = super::BlockText::new(&doc, doc.blocks()[0]).unwrap();
 
         let after_image = row.position("😀猫です".len());

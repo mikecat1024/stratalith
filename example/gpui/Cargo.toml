@@ -8,8 +8,7 @@ publish = false
 
 [dependencies]
 gpui = { version = "0.2.2", features = ["runtime_shaders"] }
-stratalith-core = { path = "../../crates/stratalith-core" }
-stratalith-markdown = { path = "../../crates/stratalith-markdown" }
+stratalith = { path = "../../crates/stratalith", features = ["markdown"] }
 
 # GPUI runs the native event loop on the process's main thread.
 [[test]]

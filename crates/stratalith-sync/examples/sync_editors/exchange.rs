@@ -1,6 +1,6 @@
-use super::document::{self, DocumentPeer};
 use std::io::{self, Read};
-use stratalith_core::{Affinity, BlockSpan, Command, EditorEngine, TextBlockPosition, builder};
+use stratalith::sync::{self, DocumentSession};
+use stratalith::{Affinity, BlockSpan, Command, EditorEngine, TextBlockPosition, builder};
 use stratalith_sync::{Delta, Message, TargetId};
 use stratalith_websocket_client::{
     Connection, Limits, Message as WebSocketMessage, OpeningHandshakeRequest, connect,
@@ -8,7 +8,7 @@ use stratalith_websocket_client::{
 
 type Error = Box<dyn std::error::Error>;
 
-pub(super) fn editor(target: TargetId, writer: [u8; 16]) -> Result<DocumentPeer, Error> {
+pub(super) fn editor(target: TargetId, writer: [u8; 16]) -> Result<DocumentSession, Error> {
     let doc = builder::document([builder::paragraph([])])?;
     let position = TextBlockPosition {
         block: doc.blocks()[0],
@@ -16,13 +16,13 @@ pub(super) fn editor(target: TargetId, writer: [u8; 16]) -> Result<DocumentPeer,
         affinity: Affinity::Downstream,
     };
     let editor = EditorEngine::new(doc, BlockSpan::caret(position))?;
-    Ok(document::share(editor, target, writer)?)
+    Ok(sync::share(editor, target, writer)?)
 }
 
 pub(super) struct Socket(Connection);
 
 impl Socket {
-    pub(super) fn open(address: &str, document: &mut DocumentPeer) -> Result<Self, Error> {
+    pub(super) fn open(address: &str, document: &mut DocumentSession) -> Result<Self, Error> {
         let request = OpeningHandshakeRequest::new(address, "/")?;
         let mut socket = Self(connect(address, request, Limits::default())?);
         socket.send(document.subscribe())?;
@@ -43,7 +43,7 @@ impl Socket {
         }
     }
 
-    pub(super) fn receive(&mut self, document: &mut DocumentPeer) -> Result<(), Error> {
+    pub(super) fn receive(&mut self, document: &mut DocumentSession) -> Result<(), Error> {
         loop {
             match self.read()? {
                 Message::Delta(delta) => return apply(document, delta),
@@ -77,7 +77,7 @@ impl Socket {
     }
 }
 
-fn apply(document: &mut DocumentPeer, delta: Delta) -> Result<(), Error> {
+fn apply(document: &mut DocumentSession, delta: Delta) -> Result<(), Error> {
     let report = document.receive(delta)?;
     if let Some(error) = report.rejected.into_iter().next() {
         return Err(error);
@@ -85,15 +85,20 @@ fn apply(document: &mut DocumentPeer, delta: Delta) -> Result<(), Error> {
     Ok(())
 }
 
-pub(super) fn edit(document: &mut DocumentPeer, text: &str) -> Result<Vec<Delta>, Error> {
-    let changes = document::dispatch(document, Command::InsertText(text.into()))?;
+pub(super) fn edit(document: &mut DocumentSession, text: &str) -> Result<Vec<Delta>, Error> {
+    let changes = sync::execute(
+        document,
+        Command::InsertText(text.into()),
+        document.replica.selection(),
+        None,
+    )?;
     if let Some(error) = changes.received.rejected.into_iter().next() {
         return Err(error);
     }
     Ok(changes.outgoing)
 }
 
-pub(super) fn text(peer: &DocumentPeer) -> String {
+pub(super) fn text(peer: &DocumentSession) -> String {
     let document = peer.replica.document();
     document.text_content(document.blocks()[0]).unwrap()
 }

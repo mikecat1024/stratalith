@@ -3,7 +3,9 @@ mod error;
 mod snapshot;
 mod view;
 use crate::collaboration::tree::{MappedDocument, NodeMap, ROOT_PARAGRAPH, Replica};
-use crate::collaboration::{ApplyOutcome, DocumentEdit, DocumentOperation, NodeEdit, OperationId};
+#[cfg(any(feature = "sync", test))]
+use crate::collaboration::{ApplyOutcome, DocumentOperation};
+use crate::collaboration::{DocumentEdit, NodeEdit, OperationId};
 pub use command::Command;
 pub use error::EditorError;
 use stratalith_crdt::lamport_clock::LamportClock;
@@ -64,7 +66,7 @@ impl EditorEngine {
     ///
     /// let editor = EditorEngine::new(doc, BlockSpan::caret(at))?;
     ///
-    /// assert_eq!(editor.operations().len(), 1);
+    /// assert_eq!(editor.document().text_content(at.block).as_deref(), Some("draft"));
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     pub fn new(document: Document, selection: BlockSpan) -> Result<Self, PositionError> {
@@ -167,6 +169,7 @@ impl EditorEngine {
     /// assert!(operations.is_empty());
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
+    #[cfg(any(feature = "sync", test))]
     pub fn operations(&self) -> &[DocumentOperation] {
         self.replica.operations()
     }
@@ -185,6 +188,7 @@ impl EditorEngine {
     /// assert!(editor.operations().is_empty());
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
+    #[cfg(any(feature = "sync", test))]
     pub fn start_sharing(&mut self, writer: [u8; 16]) -> Result<(), EditorError> {
         if writer == PRIVATE_WRITER || (self.writer != PRIVATE_WRITER && self.writer != writer) {
             return Err(EditorError::InvalidWriter);
@@ -215,6 +219,7 @@ impl EditorEngine {
     /// assert_eq!(bob.document().blocks().len(), 2);
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
+    #[cfg(any(feature = "sync", test))]
     pub fn apply_remote(&mut self, op: &DocumentOperation) -> Result<ApplyOutcome, EditorError> {
         self.apply_remote_with_selection(op, self.selection)
     }
@@ -247,6 +252,7 @@ impl EditorEngine {
     /// assert_eq!(bob.view().selection_positions(), caret(block, 2));
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
+    #[cfg(any(feature = "sync", test))]
     pub fn apply_remote_with_selection(
         &mut self,
         op: &DocumentOperation,

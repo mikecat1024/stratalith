@@ -9,5 +9,5 @@ crate-type = ["cdylib"]
 
 [dependencies]
 stratalith-document.workspace = true
-stratalith-core.workspace = true
+stratalith-core = { workspace = true, features = ["sync"] }
 stratalith-markdown.workspace = true

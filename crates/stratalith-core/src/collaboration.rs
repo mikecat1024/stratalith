@@ -2,6 +2,7 @@
 //! Resolve offsets on the originating replica, then deliver the same operation
 //! to each peer. Undo and redo address the original operation by ID.
 
+#[cfg(any(feature = "sync", test))]
 mod operation_format;
 pub(crate) mod tree;
 

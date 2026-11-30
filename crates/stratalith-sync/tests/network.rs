@@ -2,8 +2,6 @@
 
 #[path = "../examples/sync_relay/connection.rs"]
 mod connection;
-#[path = "../examples/sync_editors/document.rs"]
-mod document;
 #[path = "../examples/sync_editors/exchange.rs"]
 mod exchange;
 #[cfg(target_os = "linux")]
