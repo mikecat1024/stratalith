@@ -30,7 +30,7 @@ node --input-type=module -e '
         const source = readFileSync(file, "utf8");
         const output = assetDir + "/" + file.replace(/\.ts$/, ".js");
         mkdirSync(dirname(output), { recursive: true });
-        writeFileSync(output, stripTypeScriptTypes(source, { mode: "transform" }));
+        writeFileSync(output, stripTypeScriptTypes(source));
     }
 ' "$asset_dir" packages/browser/src/*.ts example/web/*.ts "$@"
 cp example/web/index.html "$asset_dir/"

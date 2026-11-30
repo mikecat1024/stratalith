@@ -48,9 +48,11 @@ const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
 class TreeReader {
   private offset = 0;
+  private readonly bytes: Uint8Array;
   private readonly view: DataView;
 
-  constructor(private readonly bytes: Uint8Array) {
+  constructor(bytes: Uint8Array) {
+    this.bytes = bytes;
     this.view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   }
 
@@ -182,19 +184,21 @@ function isSyncApi(api: MarkdownExports): api is SyncExports {
 /** Anchor and focus block indices and scalar offsets, followed by the upstream-affinity bit for each endpoint. */
 export type DocumentSelection = [number, number, number, number, number];
 
-export const enum EditCommand {
-  InsertText = 0,
-  Backspace = 1,
-  Delete,
-  Enter,
-  Undo,
-  Redo,
-  HardBreak,
-  Indent,
-  Outdent,
-  ReplaceRange,
-  Paste,
-}
+export const EditCommand = {
+  InsertText: 0,
+  Backspace: 1,
+  Delete: 2,
+  Enter: 3,
+  Undo: 4,
+  Redo: 5,
+  HardBreak: 6,
+  Indent: 7,
+  Outdent: 8,
+  ReplaceRange: 9,
+  Paste: 10,
+} as const;
+
+export type EditCommand = (typeof EditCommand)[keyof typeof EditCommand];
 
 function readEditorState(output: Uint8Array) {
   const view = new DataView(output.buffer, output.byteOffset, output.byteLength);
