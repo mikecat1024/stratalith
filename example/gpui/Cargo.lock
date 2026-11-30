@@ -4998,6 +4998,7 @@ version = "0.1.0"
 dependencies = [
  "stratalith-core",
  "stratalith-markdown",
+ "stratalith-sync",
 ]
 
 [[package]]
@@ -5008,6 +5009,7 @@ version = "0.1.0"
 name = "stratalith-core"
 version = "0.1.0"
 dependencies = [
+ "stratalith-codec",
  "stratalith-crdt",
  "stratalith-document",
  "stratalith-history",
@@ -5031,6 +5033,7 @@ version = "0.1.0"
 dependencies = [
  "gpui",
  "stratalith",
+ "stratalith-websocket-client",
 ]
 
 [[package]]
@@ -5051,6 +5054,28 @@ version = "0.1.0"
 dependencies = [
  "stratalith-crdt",
  "stratalith-history",
+]
+
+[[package]]
+name = "stratalith-store"
+version = "0.1.0"
+
+[[package]]
+name = "stratalith-sync"
+version = "0.1.0"
+dependencies = [
+ "stratalith-store",
+]
+
+[[package]]
+name = "stratalith-websocket"
+version = "0.1.0"
+
+[[package]]
+name = "stratalith-websocket-client"
+version = "0.1.0"
+dependencies = [
+ "stratalith-websocket",
 ]
 
 [[package]]

@@ -1,11 +1,13 @@
 mod images;
 mod input;
+#[cfg(feature = "sync")]
+mod relay;
 mod save;
 mod text;
 
 use gpui::prelude::*;
 use gpui::*;
-use std::ops::Range;
+use std::ops::{Deref, DerefMut, Range};
 use std::time::Instant;
 use stratalith::builder::{document, paragraph};
 use stratalith::kind;
@@ -20,8 +22,48 @@ const PLACEHOLDER: &str =
 const BODY_SIZE: f32 = 16.;
 const LINE_HEIGHT: f32 = 1.65;
 
+enum EditingSession {
+    Local(EditorEngine),
+    #[cfg(feature = "sync")]
+    Shared(relay::Peer),
+}
+
+impl Deref for EditingSession {
+    type Target = EditorEngine;
+    fn deref(&self) -> &EditorEngine {
+        match self {
+            Self::Local(engine) => engine,
+            #[cfg(feature = "sync")]
+            Self::Shared(peer) => &peer.session.replica,
+        }
+    }
+}
+
+impl DerefMut for EditingSession {
+    fn deref_mut(&mut self) -> &mut EditorEngine {
+        match self {
+            Self::Local(engine) => engine,
+            #[cfg(feature = "sync")]
+            Self::Shared(peer) => &mut peer.session.replica,
+        }
+    }
+}
+
+impl EditingSession {
+    fn edit(&mut self, command: Command, now: std::time::Duration) -> Result<bool, String> {
+        match self {
+            Self::Local(engine) => engine
+                .execute(command, engine.selection(), Some(now))
+                .map(|ops| !ops.is_empty())
+                .map_err(|e| e.to_string()),
+            #[cfg(feature = "sync")]
+            Self::Shared(peer) => peer.edit(command, now),
+        }
+    }
+}
+
 struct Editor {
-    engine: EditorEngine,
+    engine: EditingSession,
     focus: FocusHandle,
     rows: Vec<BlockText>,
     started: Instant,
@@ -45,15 +87,33 @@ impl Editor {
                 Ok((engine, draft)) => (engine, Some(draft), String::new()),
                 Err(error) => (None, None, format!("Autosave unavailable: {error}")),
             };
-        let engine = engine.unwrap_or_else(|| {
-            let doc = document([paragraph([])]).unwrap();
-            let at = TextBlockPosition {
-                block: doc.blocks()[0],
-                offset: 0,
-                affinity: Affinity::Downstream,
-            };
-            EditorEngine::new(doc, BlockSpan::caret(at)).unwrap()
-        });
+        let engine = engine.unwrap_or_else(Self::empty_engine);
+        Self::with_session(
+            EditingSession::Local(engine),
+            draft,
+            draft_status,
+            window,
+            cx,
+        )
+    }
+
+    fn empty_engine() -> EditorEngine {
+        let doc = document([paragraph([])]).unwrap();
+        let at = TextBlockPosition {
+            block: doc.blocks()[0],
+            offset: 0,
+            affinity: Affinity::Downstream,
+        };
+        EditorEngine::new(doc, BlockSpan::caret(at)).unwrap()
+    }
+
+    fn with_session(
+        engine: EditingSession,
+        draft: Option<save::Draft>,
+        draft_status: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let focus = cx.focus_handle();
         window.focus(&focus);
         let rows = BlockText::rows(engine.document());
@@ -74,14 +134,10 @@ impl Editor {
 
     fn edit(&mut self, command: Command) {
         self.composition = None;
-        match self.engine.execute(
-            command,
-            self.engine.selection(),
-            Some(self.started.elapsed()),
-        ) {
-            Ok(committed) => {
+        match self.engine.edit(command, self.started.elapsed()) {
+            Ok(changed) => {
                 self.message = None;
-                if !committed.is_empty() {
+                if changed {
                     self.rows = BlockText::rows(self.engine.document());
                     self.reveal = true;
                     if let Some(draft) = &self.draft {
@@ -646,15 +702,30 @@ impl Render for Editor {
 }
 
 fn main() {
+    #[cfg(feature = "sync")]
+    let relay = match std::env::args().skip(1).collect::<Vec<_>>().as_slice() {
+        [] => None,
+        [flag, address] if flag == "--relay" => Some(address.clone()),
+        _ => {
+            eprintln!("Usage: stratalith-gpui-example [--relay HOST:PORT]");
+            std::process::exit(2);
+        }
+    };
     let app = Application::new();
     let client = images::ImageClient(app.background_executor());
-    app.with_http_client(std::sync::Arc::new(client)).run(|cx| {
-        cx.on_window_closed(|cx| cx.quit()).detach();
-        cx.open_window(WindowOptions::default(), |window, cx| {
-            window.set_window_title("Stratalith Editor");
-            cx.new(|cx| Editor::new(save::Draft::for_app(), window, cx))
-        })
-        .expect("open the Markdown editor window");
-        cx.activate(true);
-    });
+    app.with_http_client(std::sync::Arc::new(client))
+        .run(move |cx| {
+            cx.on_window_closed(|cx| cx.quit()).detach();
+            cx.open_window(WindowOptions::default(), move |window, cx| {
+                #[cfg(feature = "sync")]
+                if let Some(address) = relay {
+                    window.set_window_title("Stratalith · Shared document");
+                    return cx.new(|cx| Editor::shared(address, window, cx));
+                }
+                window.set_window_title("Stratalith Editor");
+                cx.new(|cx| Editor::new(save::Draft::for_app(), window, cx))
+            })
+            .expect("open the Markdown editor window");
+            cx.activate(true);
+        });
 }

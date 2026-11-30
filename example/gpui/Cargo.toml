@@ -6,9 +6,13 @@ publish = false
 
 [workspace]
 
+[features]
+sync = ["stratalith/sync", "dep:stratalith-websocket-client"]
+
 [dependencies]
 gpui = { version = "0.2.2", features = ["runtime_shaders"] }
 stratalith = { path = "../../crates/stratalith", features = ["markdown"] }
+stratalith-websocket-client = { path = "../../crates/stratalith-websocket-client", optional = true }
 
 # GPUI runs the native event loop on the process's main thread.
 [[test]]
