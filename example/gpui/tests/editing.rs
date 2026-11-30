@@ -42,6 +42,54 @@ mod editor {
         });
     }
 
+    #[cfg(feature = "sync")]
+    pub(super) fn exchange_with_browser(address: String) {
+        use std::time::Duration;
+        Application::new().run(move |cx| {
+            let options = WindowOptions {
+                show: false,
+                focus: false,
+                ..Default::default()
+            };
+            let window = cx
+                .open_window(options, |window, cx| {
+                    cx.new(|cx| Editor::shared(address, window, cx))
+                })
+                .unwrap();
+            cx.spawn(async move |cx| {
+                let start = Instant::now();
+                let mut announced = false;
+                loop {
+                    assert!(
+                        start.elapsed() < Duration::from_secs(45),
+                        "timed out waiting for the browser"
+                    );
+                    let done = window
+                        .update(cx, |editor, window, cx| {
+                            if !announced && editor.draft_status == "Shared document · Connected" {
+                                println!("GPUI subscribed");
+                                announced = true;
+                            }
+                            let row = &editor.rows[0].text;
+                            if row == "Web" {
+                                editor.replace_text_in_range(Some(3..3), " + GPUI", window, cx);
+                            }
+                            editor.rows[0].text == "Web + GPUI ✓"
+                        })
+                        .unwrap();
+                    if done {
+                        break;
+                    }
+                    cx.background_executor()
+                        .timer(Duration::from_millis(20))
+                        .await;
+                }
+                cx.update(|cx| cx.quit()).unwrap();
+            })
+            .detach();
+        });
+    }
+
     fn autosave_edits(view: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
         view.paste("# 旅の記録");
         press(view, "enter", window, cx);
@@ -133,5 +181,11 @@ mod editor {
 }
 
 fn main() {
+    #[cfg(feature = "sync")]
+    if let [flag, address] = std::env::args().skip(1).collect::<Vec<_>>().as_slice()
+        && flag == "--shared"
+    {
+        return editor::exchange_with_browser(address.to_owned());
+    }
     editor::run_contracts();
 }

@@ -30,6 +30,8 @@ Previously saved local drafts are available at <http://127.0.0.1:8080/index.html
 
 Close the GPUI window when you finish. Run `docker compose down` to stop the web editor and relay.
 
+With Chrome and uv installed, run `task demo:test` to verify edits in both directions and replay after a browser reload. The test starts its own relay with a temporary database.
+
 ## Choose editor features
 
 Rust applications can depend on the `stratalith` crate at `crates/stratalith`. With no features, it provides editing, selection, undo/redo, and local draft snapshots. All configurations apply edits through the same replica.

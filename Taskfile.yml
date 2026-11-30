@@ -13,6 +13,13 @@ tasks:
       - docker compose up --build --wait web
       - cargo run --locked --manifest-path example/gpui/Cargo.toml --features sync -- --relay 127.0.0.1:9001
 
+  demo:test:
+    desc: Exchange live edits between Chrome and GPUI using an isolated relay
+    deps: [web:build:sync]
+    cmds:
+      - cargo build --locked -p stratalith-sync --example sync_relay
+      - uv run example/web/test/shared.py
+
   clean:
     desc: Remove build artifacts for the root workspace and GPUI example
     cmds:
