@@ -1,5 +1,6 @@
 mod command;
 mod error;
+mod snapshot;
 mod view;
 use crate::collaboration::tree::{MappedDocument, NodeMap, ROOT_PARAGRAPH, Replica};
 use crate::collaboration::{ApplyOutcome, DocumentEdit, DocumentOperation, NodeEdit, OperationId};

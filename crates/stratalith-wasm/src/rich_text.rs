@@ -3,7 +3,6 @@ use std::{cell::RefCell, time::Duration};
 use stratalith_core::{
     Affinity, BlockSpan, Command, Document, EditorEngine, NodeId, TextBlockPosition, builder,
 };
-use stratalith_document::binary;
 
 thread_local! { static EDITOR: RefCell<EditorEngine> = RefCell::new(empty_editor()); }
 
@@ -45,27 +44,18 @@ fn selection(document: &Document, coordinates: [usize; 5]) -> Result<BlockSpan, 
     ))
 }
 
-fn state(editor: &EditorEngine) -> Vec<u8> {
-    let selection = editor.view().selection_positions();
-    let document = editor.document();
-    let mut output = Vec::new();
-    for endpoint in [selection.anchor(), selection.focus()] {
-        let index = blocks(document)
-            .position(|id| id == endpoint.block)
-            .unwrap();
-        output.extend((index as u32).to_le_bytes());
-        output.extend((endpoint.offset as u32).to_le_bytes());
-    }
-    let affinity = u32::from(selection.anchor().affinity == Affinity::Upstream)
-        | (u32::from(selection.focus().affinity == Affinity::Upstream) << 1);
-    output.extend(affinity.to_le_bytes());
-    output.extend(binary::encode(document));
-    output
+#[unsafe(no_mangle)]
+extern "C" fn rich_text_state() -> bool {
+    convert(|_| Ok(EDITOR.with_borrow(EditorEngine::snapshot)))
 }
 
 #[unsafe(no_mangle)]
-extern "C" fn rich_text_state() -> bool {
-    convert(|_| Ok(EDITOR.with_borrow(state)))
+extern "C" fn restore_rich_text() -> bool {
+    convert(|bytes| {
+        let editor = EditorEngine::from_snapshot(bytes)?;
+        EDITOR.replace(editor);
+        Ok(Vec::new())
+    })
 }
 
 /// Copies a range of the current editor document. Coordinates use block preorder.
@@ -179,7 +169,7 @@ extern "C" fn edit_rich_text(
                 return Ok(Vec::new());
             }
             let first = editor.operations().len() - count;
-            let mut output = state(editor);
+            let mut output = editor.snapshot();
             output.extend((first as u32).to_le_bytes());
             output.extend((count as u32).to_le_bytes());
             Ok(output)
@@ -235,7 +225,7 @@ extern "C" fn apply_document_operation(
                 )
                 .map_err(|e| e.to_string())?;
             Ok(match result {
-                stratalith_core::collaboration::ApplyOutcome::Applied => state(editor),
+                stratalith_core::collaboration::ApplyOutcome::Applied => editor.snapshot(),
                 stratalith_core::collaboration::ApplyOutcome::Duplicate => Vec::new(),
             })
         })
