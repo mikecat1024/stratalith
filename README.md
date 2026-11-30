@@ -14,6 +14,22 @@ See [Editor input bindings](docs/input-bindings.md) for recommended shortcuts, t
 
 Both examples automatically save a local draft after each edit. The browser uses IndexedDB for the current site. The GPUI app uses its application data directory. Opening the editor again restores the document and the selection from the last edit and starts a fresh undo history. Choose **Export Markdown** or press Command+S (Ctrl+S on Windows and Linux) to write a separate `.md` file.
 
+## Try the editors side by side
+
+With Task, rustup, Node.js 24 or later, and Docker Compose installed, run this from the repository root.
+
+```sh
+task demo
+```
+
+The task installs the `wasm32-unknown-unknown` target if needed and builds the shared web editor into `target/example-sync` on your machine. Compose starts nginx to serve those files and the sync relay to exchange edits. Cargo opens the native **Stratalith · Shared document** window.
+
+Open <http://127.0.0.1:8080> and look for **Shared document · Connected** in both editors. Type in either window to edit the same document. The relay stores its history in the `relay-data` volume and replays it when an editor rejoins.
+
+Previously saved local drafts are available at <http://127.0.0.1:8080/index.html> and through `task gpui:run`. If the relay disconnects, keep the shared window open until it reconnects so it can upload pending edits.
+
+Close the GPUI window when you finish. Run `docker compose down` to stop the web editor and relay.
+
 ## Choose editor features
 
 Rust applications can depend on the `stratalith` crate at `crates/stratalith`. With no features, it provides editing, selection, undo/redo, and local draft snapshots. All configurations apply edits through the same replica.
@@ -31,7 +47,7 @@ This dependency enables both features in a workspace member's `Cargo.toml`.
 stratalith = { workspace = true, features = ["markdown", "sync"] }
 ```
 
-The GPUI example uses `markdown` alone. The browser demo builds a local Markdown editor by default. Run `./example/web/build.sh --sync` to build its Wasm module with operation exchange enabled. Pass that module to `mountEditor` to use `editor.sharing.startSharing`, `operation`, and `applyRemote`. SQLite persistence and native WebSocket transports are separate choices for hosts and relays.
+The standalone GPUI example uses `markdown` alone. The shared demo enables its `sync` feature and passes the relay address with `--relay HOST:PORT`. The browser demo builds a local Markdown editor by default. Run `task web:build:sync` to build its Wasm module with operation exchange enabled. Pass that module to `mountEditor` to use `editor.sharing.startSharing`, `operation`, and `applyRemote`. SQLite persistence and native WebSocket transports are separate choices for hosts and relays.
 
 ## Run a local sync relay
 

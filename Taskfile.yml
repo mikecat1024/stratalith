@@ -6,6 +6,13 @@ tasks:
     cmds:
       - task --list
 
+  demo:
+    desc: Serve the web editor at http://127.0.0.1:8080 and start the relay and native GPUI editor
+    deps: [web:build:sync]
+    cmds:
+      - docker compose up --build --wait web
+      - cargo run --locked --manifest-path example/gpui/Cargo.toml --features sync -- --relay 127.0.0.1:9001
+
   clean:
     desc: Remove build artifacts for the root workspace and GPUI example
     cmds:
@@ -44,6 +51,12 @@ tasks:
     desc: Build the WebAssembly editor and browser assets
     cmds:
       - ./example/web/build.sh
+
+  web:build:sync:
+    desc: Prepare the Wasm target and build the shared web editor
+    cmds:
+      - rustup target add wasm32-unknown-unknown
+      - ./example/web/build.sh --sync
 
   web:test:
     desc: Run the browser editing contracts in headless Google Chrome

@@ -17,7 +17,11 @@ case "${1:-}" in
         cp example/web/test/contracts.html "$asset_dir/contracts.html"
         set -- example/web/test/contracts.ts
         ;;
-    --sync) build_wasm stratalith.wasm --features sync; set -- ;;
+    --sync)
+        asset_dir=target/example-sync
+        build_wasm stratalith.wasm --features sync
+        set --
+        ;;
     '') build_wasm stratalith.wasm ;;
     *) echo "Usage: $0 [--sync|--test]" >&2; exit 2 ;;
 esac
