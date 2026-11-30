@@ -5,20 +5,61 @@ mod editor {
 
     pub(super) fn run_contracts() {
         Application::new().run(|cx| {
-            for scenario in [backward_selection_paste, heading_shortcut] {
+            use std::hash::{BuildHasher, RandomState};
+            let directory = std::env::temp_dir().join(format!(
+                "stratalith-test-{:x}",
+                RandomState::new().hash_one("gpui")
+            ));
+            type Scenario = fn(&mut Editor, &mut Window, &mut Context<Editor>);
+            for (name, scenario) in [
+                ("paste", backward_selection_paste as Scenario),
+                ("heading", heading_shortcut),
+                ("autosave", autosave_edits),
+                ("autosave", check_reopened_draft),
+            ] {
+                let draft = directory.join(name);
                 let options = WindowOptions {
                     show: false,
                     focus: false,
                     ..WindowOptions::default()
                 };
                 let handle = cx
-                    .open_window(options, |window, cx| cx.new(|cx| Editor::new(window, cx)))
+                    .open_window(options, |window, cx| {
+                        cx.new(|cx| Editor::new(save::Draft::open(&draft), window, cx))
+                    })
                     .unwrap();
-                handle.update(cx, scenario).unwrap();
+                handle
+                    .update(cx, |view, window, cx| {
+                        scenario(view, window, cx);
+                        view.draft.take();
+                        window.remove_window();
+                    })
+                    .unwrap();
             }
-            println!("GPUI paste and heading history scenarios passed");
+            std::fs::remove_dir_all(directory).unwrap();
+            println!("GPUI editing and draft recovery scenarios passed");
             cx.quit();
         });
+    }
+
+    fn autosave_edits(view: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
+        view.paste("# 旅の記録");
+        press(view, "enter", window, cx);
+        view.replace_text_in_range(None, "temporary", window, cx);
+
+        press(view, "ctrl-z", window, cx);
+
+        assert_eq!(view.draft_status, "Saved locally");
+    }
+
+    fn check_reopened_draft(view: &mut Editor, _: &mut Window, _: &mut Context<Editor>) {
+        let rows: Vec<_> = view.rows.iter().map(|row| row.text.as_str()).collect();
+
+        assert_eq!(rows, ["旅の記録", ""]);
+        assert_eq!(
+            view.engine.view().selection_positions().focus().block,
+            view.rows[1].id
+        );
     }
 
     fn press(view: &mut Editor, key: &str, window: &mut Window, cx: &mut Context<Editor>) {

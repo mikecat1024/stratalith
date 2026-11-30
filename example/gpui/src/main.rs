@@ -26,6 +26,8 @@ struct Editor {
     rows: Vec<BlockText>,
     started: Instant,
     message: Option<String>,
+    draft: Option<save::Draft>,
+    draft_status: String,
     saving: bool,
     composition: Option<input::Composition>,
     scroll: ScrollHandle,
@@ -33,18 +35,32 @@ struct Editor {
 }
 
 impl Editor {
-    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let doc = document([paragraph([])]).unwrap();
-        let at = TextBlockPosition {
-            block: doc.blocks()[0],
-            offset: 0,
-            affinity: Affinity::Downstream,
-        };
+    fn new(
+        storage: std::io::Result<save::Draft>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let (engine, draft, draft_status) =
+            match storage.and_then(|draft| Ok((draft.restore()?, draft))) {
+                Ok((engine, draft)) => (engine, Some(draft), String::new()),
+                Err(error) => (None, None, format!("Autosave unavailable: {error}")),
+            };
+        let engine = engine.unwrap_or_else(|| {
+            let doc = document([paragraph([])]).unwrap();
+            let at = TextBlockPosition {
+                block: doc.blocks()[0],
+                offset: 0,
+                affinity: Affinity::Downstream,
+            };
+            EditorEngine::new(doc, BlockSpan::caret(at)).unwrap()
+        });
         let focus = cx.focus_handle();
         window.focus(&focus);
-        let rows = vec![BlockText::new(&doc, at.block).unwrap()];
+        let rows = BlockText::rows(engine.document());
         Self {
-            engine: EditorEngine::new(doc, BlockSpan::caret(at)).unwrap(),
+            engine,
+            draft,
+            draft_status,
             focus,
             rows,
             started: Instant::now(),
@@ -66,18 +82,14 @@ impl Editor {
             Ok(committed) => {
                 self.message = None;
                 if !committed.is_empty() {
-                    let doc = self.engine.document();
-                    let mut start = 0;
-                    self.rows = doc
-                        .walk()
-                        .filter_map(|n| BlockText::new(doc, n.id()))
-                        .map(|mut row| {
-                            row.start = start;
-                            start += row.text.len() + 1;
-                            row
-                        })
-                        .collect();
+                    self.rows = BlockText::rows(self.engine.document());
                     self.reveal = true;
+                    if let Some(draft) = &self.draft {
+                        self.draft_status = match draft.save(&self.engine) {
+                            Ok(()) => "Saved locally".into(),
+                            Err(error) => format!("Autosave failed: {error}"),
+                        };
+                    }
                 }
             }
             Err(e) => self.message = Some(e.to_string()),
@@ -627,6 +639,7 @@ impl Render for Editor {
                     .flex()
                     .items_center()
                     .justify_end()
+                    .child(self.draft_status.clone())
                     .child(save),
             )
     }
@@ -639,7 +652,7 @@ fn main() {
         cx.on_window_closed(|cx| cx.quit()).detach();
         cx.open_window(WindowOptions::default(), |window, cx| {
             window.set_window_title("Stratalith Editor");
-            cx.new(|cx| Editor::new(window, cx))
+            cx.new(|cx| Editor::new(save::Draft::for_app(), window, cx))
         })
         .expect("open the Markdown editor window");
         cx.activate(true);

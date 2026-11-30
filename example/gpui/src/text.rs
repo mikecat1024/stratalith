@@ -17,7 +17,19 @@ pub(super) struct BlockText {
 }
 
 impl BlockText {
-    pub(super) fn new(doc: &Document, id: NodeId) -> Option<Self> {
+    pub(super) fn rows(doc: &Document) -> Vec<Self> {
+        let mut start = 0;
+        doc.walk()
+            .filter_map(|node| Self::new(doc, node.id()))
+            .map(|mut row| {
+                row.start = start;
+                start += row.text.len() + 1;
+                row
+            })
+            .collect()
+    }
+
+    fn new(doc: &Document, id: NodeId) -> Option<Self> {
         let node = doc.node(id)?;
         let mut block = Self {
             id,
