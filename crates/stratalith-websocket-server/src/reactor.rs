@@ -26,8 +26,9 @@ use epoll::{Epoll, Interest};
 use peer::Peer;
 use std::{
     collections::{BTreeSet, HashMap, HashSet, VecDeque},
-    io,
-    net::TcpListener,
+    io::{self, Read},
+    net::{TcpListener, TcpStream},
+    os::unix::net::UnixStream,
     time::Instant,
 };
 
@@ -36,6 +37,7 @@ use std::{
 pub struct PeerId(u64);
 
 const LISTENER: PeerId = PeerId(0);
+const NOTIFICATION: PeerId = PeerId(u64::MAX);
 const BATCH: usize = 64;
 
 pub enum Event {
@@ -45,8 +47,15 @@ pub enum Event {
     Disconnected(PeerId),
 }
 
+pub enum Input {
+    Accepted(TcpStream),
+    Notified,
+    Peer(Event),
+}
+
 pub struct Reactor {
-    listener: TcpListener,
+    listener: Option<TcpListener>,
+    notifications: Option<UnixStream>,
     poller: Epoll,
     limits: Limits,
     output_limit: usize,
@@ -62,19 +71,55 @@ pub struct Reactor {
 impl Reactor {
     /// The output limit counts unsent wire bytes per peer, including frame headers.
     pub fn new(listener: TcpListener, limits: Limits, output_limit: usize) -> io::Result<Self> {
-        listener.set_nonblocking(true)?;
+        Self::open(Some(listener), None, limits, output_limit)
+    }
+
+    /// Write a byte to the other end of the stream after queuing work. One
+    /// notification can cover several messages. Only the accepting worker needs a listener.
+    ///
+    /// ```
+    /// use std::{io::Write, os::unix::net::UnixStream};
+    /// use stratalith_websocket_server::{Limits, reactor::{Input, Reactor}};
+    /// let (reader, mut writer) = UnixStream::pair()?;
+    ///
+    /// let mut worker = Reactor::worker(None, reader, Limits::default(), 1024)?;
+    /// writer.write_all(&[1])?;
+    /// let input = worker.next_input()?;
+    ///
+    /// assert!(matches!(input, Input::Notified));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn worker(
+        listener: Option<TcpListener>,
+        notifications: UnixStream,
+        limits: Limits,
+        output_limit: usize,
+    ) -> io::Result<Self> {
+        Self::open(listener, Some(notifications), limits, output_limit)
+    }
+
+    fn open(
+        listener: Option<TcpListener>,
+        notifications: Option<UnixStream>,
+        limits: Limits,
+        output_limit: usize,
+    ) -> io::Result<Self> {
         let poller = Epoll::open()?;
-        poller.watch(
-            &listener,
-            LISTENER.0,
-            true,
-            Interest {
-                read: true,
-                write: false,
-            },
-        )?;
+        let read = Interest {
+            read: true,
+            write: false,
+        };
+        if let Some(socket) = &listener {
+            socket.set_nonblocking(true)?;
+            poller.watch(socket, LISTENER.0, true, read)?;
+        }
+        if let Some(socket) = &notifications {
+            socket.set_nonblocking(true)?;
+            poller.watch(socket, NOTIFICATION.0, true, read)?;
+        }
         Ok(Self {
             listener,
+            notifications,
             poller,
             limits,
             output_limit,
@@ -91,8 +136,33 @@ impl Reactor {
     /// Waits for an application event, servicing socket readiness and deadlines.
     pub fn next_event(&mut self) -> io::Result<Event> {
         loop {
+            match self.next_input()? {
+                Input::Peer(event) => return Ok(event),
+                Input::Accepted(socket) => self.attach(socket)?,
+                Input::Notified => {}
+            }
+        }
+    }
+
+    /// Returns accepted sockets before their handshake so the caller can move
+    /// them to their owning reactor. See [`Self::attach`].
+    ///
+    /// ```
+    /// use std::net::{TcpListener, TcpStream};
+    /// use stratalith_websocket_server::{Limits, reactor::{Reactor, Input}};
+    /// let listener = TcpListener::bind(("127.0.0.1", 0))?;
+    /// let _client = TcpStream::connect(listener.local_addr()?)?;
+    /// let mut reactor = Reactor::new(listener, Limits::default(), 1024)?;
+    ///
+    /// let input = reactor.next_input()?;
+    ///
+    /// assert!(matches!(input, Input::Accepted(_)));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn next_input(&mut self) -> io::Result<Input> {
+        loop {
             if let Some(id) = self.disconnected.pop_front() {
-                return Ok(Event::Disconnected(id));
+                return Ok(Input::Peer(Event::Disconnected(id)));
             }
             if self.ready.is_empty() || self.turns_left == 0 {
                 self.refill()?;
@@ -104,12 +174,44 @@ impl Reactor {
             self.scheduled.remove(&id);
             self.turns_left -= 1;
             if id == LISTENER {
-                self.accept()?;
-                continue;
+                match self.listener.as_ref().unwrap().accept() {
+                    Ok((socket, _)) => {
+                        // Try the remaining backlog after other ready sockets.
+                        self.schedule(LISTENER);
+                        return Ok(Input::Accepted(socket));
+                    }
+                    Err(e)
+                        if matches!(
+                            e.kind(),
+                            io::ErrorKind::WouldBlock
+                                | io::ErrorKind::ConnectionAborted
+                                | io::ErrorKind::ConnectionReset
+                                | io::ErrorKind::Interrupted
+                        ) =>
+                    {
+                        continue;
+                    }
+                    Err(e) => return Err(e),
+                }
+            }
+            if id == NOTIFICATION {
+                match self.notifications.as_mut().unwrap().read(&mut [0; 4096]) {
+                    Ok(0) => return Err(io::ErrorKind::BrokenPipe.into()),
+                    Ok(_) => return Ok(Input::Notified),
+                    Err(e)
+                        if matches!(
+                            e.kind(),
+                            io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                        ) =>
+                    {
+                        continue;
+                    }
+                    Err(e) => return Err(e),
+                }
             }
             let limits = self.limits;
             if let Ok(Some(event)) = self.update(id, |peer| peer.service(id, limits)) {
-                return Ok(event);
+                return Ok(Input::Peer(event));
             }
         }
     }
@@ -120,6 +222,32 @@ impl Reactor {
     pub fn send(&mut self, id: PeerId, message: &Message) -> io::Result<()> {
         self.update(id, |peer| peer.send(message))?
             .ok_or(io::ErrorKind::NotConnected.into())
+    }
+
+    /// Pauses or resumes input for an open peer, including already buffered frames.
+    /// Outgoing frames continue to drain while the application handles its request.
+    ///
+    /// ```
+    /// use std::{io::Write, net::{TcpListener, TcpStream}};
+    /// use stratalith_websocket_server::{Limits, Message, reactor::{Event, Reactor}};
+    /// let listener = TcpListener::bind(("127.0.0.1", 0))?;
+    /// let mut client = TcpStream::connect(listener.local_addr()?)?;
+    /// client.write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n\x82\x81\0\0\0\0x")?;
+    /// let mut reactor = Reactor::new(listener, Limits::default(), 1024)?;
+    /// let Event::Opened(peer) = reactor.next_event()? else { unreachable!() };
+    ///
+    /// reactor.set_read_paused(peer, true)?;
+    /// reactor.set_read_paused(peer, false)?;
+    /// let frame = reactor.next_event()?;
+    ///
+    /// assert!(matches!(frame, Event::Message(id, Message::Binary(bytes)) if id == peer && bytes == b"x"));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn set_read_paused(&mut self, id: PeerId, paused: bool) -> io::Result<()> {
+        self.update(id, |peer| {
+            peer.set_read_paused(paused);
+            Ok(())
+        })
     }
 
     /// Starts a closing handshake. The reactor continues serving other peers
@@ -161,35 +289,37 @@ impl Reactor {
         Ok(())
     }
 
-    fn accept(&mut self) -> io::Result<()> {
-        for _ in 0..32 {
-            let (socket, _) = match self.listener.accept() {
-                Ok(pair) => pair,
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
-                Err(e)
-                    if matches!(
-                        e.kind(),
-                        io::ErrorKind::ConnectionAborted
-                            | io::ErrorKind::ConnectionReset
-                            | io::ErrorKind::Interrupted
-                    ) =>
-                {
-                    continue;
-                }
-                Err(e) => return Err(e),
-            };
-            self.last_id = self
-                .last_id
-                .checked_add(1)
-                .ok_or_else(|| io::Error::other("peer IDs exhausted"))?;
-            let id = PeerId(self.last_id);
-            socket.set_nonblocking(true)?;
-            let peer = Peer::new(socket, self.output_limit);
-            self.poller
-                .watch(&peer.socket, id.0, true, peer.interest())?;
-            self.deadlines.insert((peer.deadline().unwrap(), id));
-            self.peers.insert(id, peer);
-        }
+    /// Starts the opening handshake on this reactor. All subsequent events and
+    /// output for this socket belong to this reactor.
+    ///
+    /// ```
+    /// use std::net::{TcpListener, TcpStream};
+    /// use stratalith_websocket_server::{Limits, reactor::{Reactor, Event}};
+    /// let listener = TcpListener::bind(("127.0.0.1", 0))?;
+    /// let client = TcpStream::connect(listener.local_addr()?)?;
+    /// let (socket, _) = listener.accept()?;
+    /// let mut reactor = Reactor::new(listener, Limits::default(), 1024)?;
+    /// drop(client);
+    ///
+    /// reactor.attach(socket)?;
+    /// let event = reactor.next_event()?;
+    ///
+    /// assert!(matches!(event, Event::Disconnected(_)));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn attach(&mut self, socket: TcpStream) -> io::Result<()> {
+        self.last_id = self
+            .last_id
+            .checked_add(1)
+            .filter(|id| *id != NOTIFICATION.0)
+            .ok_or_else(|| io::Error::other("peer IDs exhausted"))?;
+        let id = PeerId(self.last_id);
+        socket.set_nonblocking(true)?;
+        let peer = Peer::new(socket, self.output_limit);
+        self.poller
+            .watch(&peer.socket, id.0, true, peer.interest())?;
+        self.deadlines.insert((peer.deadline().unwrap(), id));
+        self.peers.insert(id, peer);
         Ok(())
     }
 
@@ -215,16 +345,21 @@ impl Reactor {
         let failed = result
             .as_ref()
             .is_err_and(|e| e.kind() != io::ErrorKind::WouldBlock);
-        if failed || (!interest.read && !interest.write) {
+        if failed || peer.finished() {
             self.remove(id);
         } else {
             if previous != interest
-                && let Err(error) = self.poller.watch(&peer.socket, id.0, false, interest)
+                && let Err(error) = self.poller.watch(
+                    &peer.socket,
+                    id.0,
+                    !previous.read && !previous.write,
+                    interest,
+                )
             {
                 self.remove(id);
                 return Err(error);
             }
-            if peer.buffered {
+            if peer.buffered_input_ready() {
                 self.schedule(id);
             }
         }

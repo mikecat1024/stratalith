@@ -31,7 +31,8 @@ pub(super) struct Peer {
     phase: Phase,
     input: Vec<u8>,
     cursor: usize,
-    pub buffered: bool,
+    buffered: bool,
+    read_paused: bool,
     output: VecDeque<u8>,
     output_limit: usize,
     write_deadline: Option<Instant>,
@@ -47,6 +48,7 @@ impl Peer {
             input: Vec::new(),
             cursor: 0,
             buffered: false,
+            read_paused: false,
             output: VecDeque::new(),
             output_limit,
             write_deadline: None,
@@ -55,9 +57,23 @@ impl Peer {
 
     pub fn interest(&self) -> Interest {
         Interest {
-            read: !matches!(self.phase, Phase::Draining),
+            read: !self.read_paused && !matches!(self.phase, Phase::Draining),
             write: !self.output.is_empty(),
         }
+    }
+
+    pub fn set_read_paused(&mut self, paused: bool) {
+        if matches!(self.phase, Phase::Open(_)) {
+            self.read_paused = paused;
+        }
+    }
+
+    pub fn buffered_input_ready(&self) -> bool {
+        self.buffered && !self.read_paused
+    }
+
+    pub fn finished(&self) -> bool {
+        matches!(self.phase, Phase::Draining) && self.output.is_empty()
     }
 
     pub fn deadline(&self) -> Option<Instant> {
@@ -131,6 +147,7 @@ impl Peer {
             return Ok(());
         };
         let mut reply = Vec::new();
+        self.read_paused = false;
         self.phase = Phase::Closing {
             endpoint: endpoint
                 .close(None, &mut reply)
@@ -149,7 +166,7 @@ impl Peer {
                     (!self.output.is_empty()).then(|| Instant::now() + WRITE_TIMEOUT);
             }
         }
-        if matches!(self.phase, Phase::Draining) {
+        if self.read_paused || matches!(self.phase, Phase::Draining) {
             return Ok(None);
         }
         if !self.buffered {

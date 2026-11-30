@@ -1,3 +1,4 @@
+#include <stddef.h>
 #include <stdint.h>
 #include <sys/epoll.h>
 
@@ -6,6 +7,8 @@ int stratalith_epoll_open(void) {
 }
 
 int stratalith_epoll_watch(int poller, int fd, uint64_t token, int add, int read, int write) {
+    if (!read && !write)
+        return epoll_ctl(poller, EPOLL_CTL_DEL, fd, NULL);
     struct epoll_event event = {
         .events = (read ? EPOLLIN : 0) | (write ? EPOLLOUT : 0),
         .data.u64 = token,
