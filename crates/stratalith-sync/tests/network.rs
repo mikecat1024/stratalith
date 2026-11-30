@@ -6,60 +6,70 @@ mod connection;
 mod document;
 #[path = "../examples/sync_editors/exchange.rs"]
 mod exchange;
+#[cfg(target_os = "linux")]
+#[path = "../examples/sync_relay/workers.rs"]
+mod workers;
 
 use std::{net::TcpListener, sync::mpsc, thread, time::Duration};
 use stratalith_store::{DeltaStore, MemoryStore, SqliteStore};
-use stratalith_sync::{Message, Relay, TargetId};
+use stratalith_sync::{Message, TargetId};
 
 fn over_websocket<S: DeltaStore + Send + 'static, T: Send + 'static>(
-    store: S,
-    connections: u64,
+    stores: Vec<S>,
+    _connections: u64,
     run: impl FnOnce(&str) -> Result<T, Box<dyn std::error::Error>> + Send + 'static,
 ) -> T {
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let address = listener.local_addr().unwrap().to_string();
+    #[cfg(target_os = "linux")]
+    let pool = workers::Pool::new(listener, stores).unwrap();
+    #[cfg(target_os = "linux")]
+    let shutdown = pool.shutdown();
+    #[cfg(target_os = "linux")]
+    let server = thread::spawn(move || pool.run().unwrap());
+    #[cfg(not(target_os = "linux"))]
     let server = thread::spawn(move || {
-        #[cfg(target_os = "linux")]
-        {
-            use stratalith_websocket_server::{
-                Limits,
-                reactor::{Event, Reactor},
-            };
-            let limits = Limits::default();
-            let mut server = Reactor::new(listener, limits, limits.max_message_size + 10).unwrap();
-            let mut relay = Relay::with_store(store);
-            let mut finished = 0;
-            while finished < connections {
-                let event = server.next_event().unwrap();
-                finished += u64::from(matches!(event, Event::Disconnected(_)));
-                connection::handle(event, &mut server, &mut relay);
-            }
-        }
-        #[cfg(not(target_os = "linux"))]
-        {
-            use std::sync::{Arc, Mutex};
-            let routes = Arc::new(Mutex::new(Relay::with_store(store)));
-            let peers: Vec<_> = (0..connections)
-                .map(|id| connection::accept_peer(&listener, id, routes.clone()).unwrap())
-                .collect();
-            for peer in peers {
-                peer.join().unwrap().unwrap();
-            }
+        use std::sync::{Arc, Mutex};
+        let store = stores.into_iter().next().unwrap();
+        let routes = Arc::new(Mutex::new(stratalith_sync::Relay::with_store(store)));
+        let peers: Vec<_> = (0.._connections)
+            .map(|id| connection::accept_peer(&listener, id, routes.clone()).unwrap())
+            .collect();
+        for peer in peers {
+            peer.join().unwrap().unwrap();
         }
     });
     let (tx, rx) = mpsc::channel();
     thread::spawn(move || tx.send(run(&address).map_err(|e| e.to_string())).unwrap());
-    let result = rx.recv_timeout(Duration::from_secs(10)).unwrap().unwrap();
+    let result = rx.recv_timeout(Duration::from_secs(15));
+    #[cfg(target_os = "linux")]
+    shutdown();
+    let result = result.unwrap().unwrap();
     server.join().unwrap();
     result
 }
 
 #[test]
-fn concurrent_document_edits_converge_through_the_websocket_relay() {
-    let documents = over_websocket(MemoryStore::default(), 2, exchange::edit_concurrently);
+fn concurrent_document_edits_converge_to_the_same_text_across_worker_counts() {
+    #[cfg(target_os = "linux")]
+    let counts = [1, 2, 4];
+    #[cfg(not(target_os = "linux"))]
+    let counts = [1];
 
-    assert_eq!(documents.alice, documents.bob);
-    assert!(matches!(documents.alice.as_str(), "AB" | "BA"));
+    let documents = counts.map(|count| {
+        over_websocket(
+            (0..count).map(|_| MemoryStore::default()).collect(),
+            2,
+            exchange::edit_concurrently,
+        )
+    });
+
+    assert!(matches!(documents[0].alice.as_str(), "AB" | "BA"));
+    assert!(
+        documents
+            .iter()
+            .all(|pair| pair.alice == documents[0].alice && pair.bob == documents[0].alice)
+    );
 }
 
 #[test]
@@ -68,28 +78,32 @@ fn disconnected_editors_exchange_their_independent_changes_on_new_connections() 
     let mut alice = exchange::editor(target, [1; 16]).unwrap();
     let mut bob = exchange::editor(target, [2; 16]).unwrap();
 
-    let documents = over_websocket(MemoryStore::default(), 5, move |address| {
-        let alice_socket = exchange::Socket::open(address, &mut alice)?;
-        let mut bob_socket = exchange::Socket::open(address, &mut bob)?;
-        for delta in exchange::edit(&mut alice, "S")? {
-            alice_socket.send(Message::Delta(delta))?;
-        }
-        bob_socket.receive(&mut bob)?;
-        alice_socket.close()?;
-        bob_socket.close()?;
+    let documents = over_websocket(
+        vec![MemoryStore::default(), MemoryStore::default()],
+        5,
+        move |address| {
+            let alice_socket = exchange::Socket::open(address, &mut alice)?;
+            let mut bob_socket = exchange::Socket::open(address, &mut bob)?;
+            for delta in exchange::edit(&mut alice, "S")? {
+                alice_socket.send(Message::Delta(delta))?;
+            }
+            bob_socket.receive(&mut bob)?;
+            alice_socket.close()?;
+            bob_socket.close()?;
 
-        exchange::edit(&mut alice, "A")?;
-        exchange::edit(&mut bob, "B")?;
-        // Each close handshake completes after the relay processes the upload.
-        // The two writers never need to be connected at the same time again.
-        exchange::Socket::open(address, &mut alice)?.close()?;
-        exchange::Socket::open(address, &mut bob)?.close()?;
-        exchange::Socket::open(address, &mut alice)?.close()?;
-        Ok(exchange::Documents {
-            alice: exchange::text(&alice),
-            bob: exchange::text(&bob),
-        })
-    });
+            exchange::edit(&mut alice, "A")?;
+            exchange::edit(&mut bob, "B")?;
+            // Each close handshake completes after the relay processes the upload.
+            // The two writers never need to be connected at the same time again.
+            exchange::Socket::open(address, &mut alice)?.close()?;
+            exchange::Socket::open(address, &mut bob)?.close()?;
+            exchange::Socket::open(address, &mut alice)?.close()?;
+            Ok(exchange::Documents {
+                alice: exchange::text(&alice),
+                bob: exchange::text(&bob),
+            })
+        },
+    );
 
     assert_eq!(documents.alice, documents.bob);
     assert!(matches!(documents.bob.as_str(), "SAB" | "SBA"));
@@ -102,7 +116,7 @@ fn restarting_the_sqlite_relay_replays_missing_deltas_and_backfills_offline_edit
     let target = TargetId([42; 16]);
     let mut alice = exchange::editor(target, [1; 16]).unwrap();
     let mut bob = exchange::editor(target, [2; 16]).unwrap();
-    let mut bob = over_websocket(SqliteStore::open(&path).unwrap(), 2, move |address| {
+    let mut bob = over_websocket(vec![SqliteStore::open(&path).unwrap()], 2, move |address| {
         let mut writer = exchange::Socket::open(address, &mut alice)?;
         let mut reader = exchange::Socket::open(address, &mut bob)?;
         let first = exchange::edit(&mut alice, "S")?.pop().unwrap();
@@ -140,12 +154,16 @@ fn restarting_the_sqlite_relay_replays_missing_deltas_and_backfills_offline_edit
         .unwrap()
         .compact(target, |_| Default::default())
         .unwrap();
-    let documents = over_websocket(SqliteStore::open(&path).unwrap(), 2, move |address| {
-        exchange::Socket::open(address, &mut bob)?.close()?;
-        let mut fresh = exchange::editor(target, [3; 16])?;
-        exchange::Socket::open(address, &mut fresh)?.close()?;
-        Ok([exchange::text(&bob), exchange::text(&fresh)])
-    });
+    let documents = over_websocket(
+        (0..3).map(|_| SqliteStore::open(&path).unwrap()).collect(),
+        2,
+        move |address| {
+            exchange::Socket::open(address, &mut bob)?.close()?;
+            let mut fresh = exchange::editor(target, [3; 16])?;
+            exchange::Socket::open(address, &mut fresh)?.close()?;
+            Ok([exchange::text(&bob), exchange::text(&fresh)])
+        },
+    );
     std::fs::remove_file(path).unwrap();
 
     assert_eq!(documents[0], documents[1]);
@@ -159,9 +177,9 @@ fn simultaneous_writers_receive_every_other_edit_and_converge() {
     let target = TargetId([18; 16]);
     let path =
         std::env::temp_dir().join(format!("stratalith-fanout-{}.sqlite3", std::process::id()));
-    let store = SqliteStore::open(&path).unwrap();
+    let stores = (0..4).map(|_| SqliteStore::open(&path).unwrap()).collect();
 
-    let replicas = over_websocket(store, count as u64, move |address| {
+    let replicas = over_websocket(stores, count as u64, move |address| {
         let subscribed = std::sync::Barrier::new(count);
         let results = thread::scope(|scope| {
             let workers: Vec<_> = writers

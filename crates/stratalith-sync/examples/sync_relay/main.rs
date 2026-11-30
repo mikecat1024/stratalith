@@ -1,8 +1,11 @@
 mod compact;
 mod connection;
+#[cfg(target_os = "linux")]
+mod workers;
 
 use std::{io, net::TcpListener, path::PathBuf};
 use stratalith_store::SqliteStore;
+#[cfg(not(target_os = "linux"))]
 use stratalith_sync::Relay;
 
 fn main() -> io::Result<()> {
@@ -23,36 +26,54 @@ fn main() -> io::Result<()> {
         .next()
         .map(PathBuf::from)
         .unwrap_or_else(|| "sync.sqlite3".into());
+    #[cfg(target_os = "linux")]
+    let workers = match args.next() {
+        None => std::thread::available_parallelism()?.get(),
+        Some(arg) => arg
+            .to_str()
+            .and_then(|s| s.parse::<std::num::NonZeroUsize>().ok())
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "expected a positive worker count",
+                )
+            })?
+            .get(),
+    };
     if args.next().is_some() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "usage: sync_relay [listen-address] [database-path]",
+            "unexpected argument after relay configuration",
         ));
     }
-    let store = SqliteStore::open(&path)?;
     let listener = TcpListener::bind(addr)?;
+    #[cfg(target_os = "linux")]
+    {
+        let address = listener.local_addr()?;
+        let pool = workers::Pool::new(
+            listener,
+            (0..workers)
+                .map(|_| SqliteStore::open(&path))
+                .collect::<io::Result<_>>()?,
+        )?;
+        eprintln!(
+            "Listening on ws://{address} using {} ({workers} workers)",
+            path.display()
+        );
+        pool.run()
+    }
+    #[cfg(not(target_os = "linux"))]
+    serve(listener, &path)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn serve(listener: TcpListener, path: &std::path::Path) -> io::Result<()> {
+    let store = SqliteStore::open(path)?;
     eprintln!(
         "Listening on ws://{} using {}",
         listener.local_addr()?,
         path.display()
     );
-    serve(listener, store)
-}
-
-#[cfg(target_os = "linux")]
-fn serve(listener: TcpListener, store: SqliteStore) -> io::Result<()> {
-    use stratalith_websocket_server::{Limits, reactor::Reactor};
-    let limits = Limits::default();
-    let mut server = Reactor::new(listener, limits, limits.max_message_size + 10)?;
-    let mut relay = Relay::with_store(store);
-    loop {
-        let event = server.next_event()?;
-        connection::handle(event, &mut server, &mut relay);
-    }
-}
-
-#[cfg(not(target_os = "linux"))]
-fn serve(listener: TcpListener, store: SqliteStore) -> io::Result<()> {
     use std::sync::{Arc, Mutex};
     let relay = Arc::new(Mutex::new(Relay::with_store(store)));
     for id in 0.. {

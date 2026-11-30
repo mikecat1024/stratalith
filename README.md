@@ -40,7 +40,11 @@ cargo run --locked -p stratalith-sync --example sync_editors
 docker compose down
 ```
 
-On Linux the relay and echo examples use a single thread for socket I/O. The level-triggered epoll loop limits accepts, reads, writes and decoded events per turn. It also reschedules frames already buffered in userspace. SQLite commits run synchronously on the relay thread.
+On Linux the relay starts one epoll worker per available CPU. Pass a positive worker count after the database path to override it. For example, `sync_relay 127.0.0.1:9001 ./sync.sqlite3 1` runs the same server on one thread. The echo example uses a single epoll loop.
+
+The first worker distributes accepted sockets round-robin. Each connection stays on its owning worker until it closes. The relay hashes the target ID to select the worker that handles subscriptions, history reads and live updates for that target. Each worker opens its own SQLite connection to the same file, so a restart can use a different worker count. SQLite serializes write transactions on the file.
+
+While a request runs on another worker, the connection owner pauses input for that peer and continues serving its other sockets. This preserves frame order through a pipelined Close. Each worker can have up to 16 sync requests in flight and eight socket handoffs or outgoing deliveries awaiting acknowledgement. Workers continue processing incoming deliveries while waiting for a slot.
 
 Each example allows 16 MiB per incoming message and 16 MiB plus 10 bytes of queued output per peer. When a recipient exhausts its queue, the server flushes previously accepted frames before disconnecting it. A write that makes no progress for 10 seconds expires. A sync client can reconnect and request its missing deltas.
 
