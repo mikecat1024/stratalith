@@ -58,6 +58,15 @@ docker compose run --rm relay python3 example/epoll/benchmark_echo.py --clients 
 
 Each cycle opens the requested number of WebSockets, exchanges one 16-byte binary message per client per round, verifies every echo, then closes all connections. The benchmark reports completed round trips per second and client-observed p50 and p99 latency. Linux `/proc` supplies the echo process's CPU usage (100% is one core), RSS, peak RSS, thread count and FD count. The benchmark checks for a single server thread and verifies that the FD count returns to baseline after each cycle. Compare idle RSS across cycles to see whether retained memory keeps growing.
 
+### Compare sync throughput across CPU counts
+
+```sh
+docker compose build relay
+docker compose run --rm relay python3 example/epoll/benchmark_sync.py --workers 1 2 --pairs 32 --history 512 --rounds 256
+```
+
+The benchmark restricts the relay to the requested number of logical CPUs and starts one worker per CPU. It measures how many clients complete the WebSocket handshake and subscribe per second. Each pair shares a distinct target. The publish phase checks the durable confirmation and live delivery of every delta. The replay phase repeatedly requests the last missing delta from each target's history and checks the reply. Each run starts with a fresh database and reports operations per second, relay CPU utilization during sync and speedup over the single-worker run. The loopback clients share the machine with the relay.
+
 ### Compact a target
 
 Pass the target's 16-byte ID as 32 hexadecimal digits. Replace the example ID below with your target. The relay command packs document operations by writer and preserves their exact bytes for replay, including dependencies and selective undo.
