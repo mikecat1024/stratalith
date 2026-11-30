@@ -1,25 +1,36 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")/../.."
-cargo build --locked --profile wasm-release --target wasm32-unknown-unknown -p stratalith-wasm
-mkdir -p target/example
+asset_dir=target/example
+build_wasm() {
+    filename=$1
+    shift
+    mkdir -p "$asset_dir"
+    cargo build --locked --profile wasm-release --target wasm32-unknown-unknown -p stratalith-wasm "$@"
+    cp target/wasm32-unknown-unknown/wasm-release/stratalith_wasm.wasm "$asset_dir/$filename"
+}
 case "${1:-}" in
     --test)
-        cp example/web/test/contracts.html target/example/contracts.html
+        asset_dir=target/example-test
+        build_wasm stratalith.wasm
+        build_wasm stratalith-sync.wasm --features sync
+        cp example/web/test/contracts.html "$asset_dir/contracts.html"
         set -- example/web/test/contracts.ts
         ;;
-    *) set -- ;;
+    --sync) build_wasm stratalith.wasm --features sync; set -- ;;
+    '') build_wasm stratalith.wasm ;;
+    *) echo "Usage: $0 [--sync|--test]" >&2; exit 2 ;;
 esac
 node --input-type=module -e '
     import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
     import { stripTypeScriptTypes } from "node:module";
     import { dirname } from "node:path";
-    for (const file of process.argv.slice(1)) {
+    const [assetDir, ...files] = process.argv.slice(1);
+    for (const file of files) {
         const source = readFileSync(file, "utf8");
-        const output = "target/example/" + file.replace(/\.ts$/, ".js");
+        const output = assetDir + "/" + file.replace(/\.ts$/, ".js");
         mkdirSync(dirname(output), { recursive: true });
         writeFileSync(output, stripTypeScriptTypes(source, { mode: "transform" }));
     }
-' packages/browser/src/*.ts example/web/main.ts "$@"
-cp example/web/index.html target/example/
-cp target/wasm32-unknown-unknown/wasm-release/stratalith_wasm.wasm target/example/stratalith.wasm
+' "$asset_dir" packages/browser/src/*.ts example/web/main.ts "$@"
+cp example/web/index.html "$asset_dir/"

@@ -363,21 +363,29 @@ async function headingShortcutHistory() {
   equal(editor.innerHTML, heading);
 }
 
+function requireSharing<Sharing>(editor: { sharing: Sharing | undefined }): Sharing {
+  if (!editor.sharing) {
+    throw new Error("Expected a sync-enabled Wasm module");
+  }
+  return editor.sharing;
+}
+
 async function sharedHeading() {
-  const source = await loadMarkdown("./stratalith.wasm");
+  const source = await loadMarkdown("./stratalith-sync.wasm");
   const element = document.createElement("div");
   document.body.replaceChildren(element);
-  const peer = await mountEditor(element, { wasmUrl: "./stratalith.wasm" });
-  source.startSharing(new Uint8Array(16).fill(1));
-  peer.startSharing(new Uint8Array(16).fill(2));
+  const peer = await mountEditor(element, { wasmUrl: "./stratalith-sync.wasm" });
+  const receiver = requireSharing(peer);
+  requireSharing(source).startSharing(new Uint8Array(16).fill(1));
+  receiver.startSharing(new Uint8Array(16).fill(2));
   const pasted = source.edit(EditCommand.Paste, source.current().selection, "# **猫**");
-  if (!pasted) {
+  if (!pasted?.operations) {
     throw new Error("Expected a committed paste");
   }
 
   for (const operation of pasted.operations()) {
-    await peer.applyRemote(operation);
-    await peer.applyRemote(operation);
+    await receiver.applyRemote(operation);
+    await receiver.applyRemote(operation);
   }
 
   equal(element.querySelector("h1 strong")?.textContent, "猫");
@@ -385,27 +393,29 @@ async function sharedHeading() {
 }
 
 async function remoteSplitPreservesCaret() {
-  const source = await loadMarkdown("./stratalith.wasm");
+  const source = await loadMarkdown("./stratalith-sync.wasm");
   const element = document.createElement("div");
   document.body.replaceChildren(element);
-  const peer = await mountEditor(element, { wasmUrl: "./stratalith.wasm" });
-  source.startSharing(new Uint8Array(16).fill(1));
+  const peer = await mountEditor(element, { wasmUrl: "./stratalith-sync.wasm" });
+  const origin = requireSharing(source);
+  const receiver = requireSharing(peer);
+  origin.startSharing(new Uint8Array(16).fill(1));
   const batches: (readonly Uint8Array[])[] = [];
-  peer.startSharing(new Uint8Array(16).fill(2), (batch) => batches.push(batch));
+  receiver.startSharing(new Uint8Array(16).fill(2), (batch) => batches.push(batch));
   insert(source, "abcd");
-  const seed = source.operation(0);
+  const seed = origin.operation(0);
   if (!seed) {
     throw new Error("Missing initial insertion");
   }
-  await peer.applyRemote(seed);
+  await receiver.applyRemote(seed);
   document.getSelection()?.collapse(nodeAt(element, "p"), 3);
 
   source.edit(EditCommand.Enter, [0, 2, 0, 2, 0]);
-  const split = source.operation(1);
+  const split = origin.operation(1);
   if (!split) {
     throw new Error("Missing paragraph split");
   }
-  await peer.applyRemote(split);
+  await receiver.applyRemote(split);
   input(element, "insertText", "X");
 
   const paragraphs = Array.from(
@@ -418,7 +428,7 @@ async function remoteSplitPreservesCaret() {
     [1],
   );
   for (const operation of batches[0]) {
-    source.applyRemote(operation);
+    origin.applyRemote(operation);
   }
   equal(
     source.current().nodes.map((node) => node.children[0]),
@@ -433,9 +443,9 @@ async function remoteSplitPreservesCaret() {
 async function sharedShortcutPublishesEveryLocalOperation() {
   const element = document.createElement("div");
   document.body.replaceChildren(element);
-  const editor = await mountEditor(element, { wasmUrl: "./stratalith.wasm" });
+  const editor = await mountEditor(element, { wasmUrl: "./stratalith-sync.wasm" });
   const batches: number[] = [];
-  editor.startSharing(new Uint8Array(16).fill(1), (batch) =>
+  requireSharing(editor).startSharing(new Uint8Array(16).fill(1), (batch) =>
     batches.push(batch.length),
   );
 
@@ -450,6 +460,8 @@ async function sharedShortcutPublishesEveryLocalOperation() {
 }
 
 async function run() {
+  const local = await loadMarkdown("./stratalith.wasm");
+  equal(local.sharing, undefined);
   await sharedShortcutPublishesEveryLocalOperation();
   await remoteSplitPreservesCaret();
 

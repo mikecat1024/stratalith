@@ -217,7 +217,9 @@ export function attachEditor(
       return false;
     }
     try {
-      publish?.(result.operations());
+      if (publish && result.operations) {
+        publish(result.operations());
+      }
     } catch (error) {
       showError(error);
     }
@@ -374,11 +376,15 @@ export function attachEditor(
     destroy();
     throw error;
   }
-  return {
-    destroy,
+  const sync = markdown.sharing;
+  if (!sync) {
+    return { destroy, sharing: undefined };
+  }
+  const sharing = {
+    operation: sync.operation,
     /** Publish one batch per committed local command, after rendering it. */
     startSharing(this: void, writer: Uint8Array, onLocalOperations?: typeof publish) {
-      markdown.startSharing(writer);
+      sync.startSharing(writer);
       publish = onLocalOperations;
     },
     async applyRemote(this: void, operation: Uint8Array) {
@@ -386,19 +392,24 @@ export function attachEditor(
         await new Promise<void>((resolve, reject) => {
           const abort = () => reject(new Error("Editor destroyed during composition"));
           listeners.signal.addEventListener("abort", abort, { once: true });
-          editor.addEventListener("compositionend", () => {
-            listeners.signal.removeEventListener("abort", abort);
-            resolve();
-          }, { once: true, signal: listeners.signal });
+          editor.addEventListener(
+            "compositionend",
+            () => {
+              listeners.signal.removeEventListener("abort", abort);
+              resolve();
+            },
+            { once: true, signal: listeners.signal },
+          );
         });
       }
       if (listeners.signal.aborted) {
         throw new Error("Editor has been destroyed");
       }
-      const state = markdown.applyRemote(operation, selectionNow());
+      const state = sync.applyRemote(operation, selectionNow());
       if (state) {
         restore(state);
       }
     },
   };
+  return { destroy, sharing };
 }

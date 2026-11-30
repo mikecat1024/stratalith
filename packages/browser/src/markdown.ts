@@ -145,9 +145,6 @@ interface MarkdownExports extends WebAssembly.Exports {
     ...arguments_: [...DocumentSelection, number, ...DocumentSelection]
   ): number;
   rich_text_state(): number;
-  start_sharing(): number;
-  document_operation(index: number): number;
-  apply_document_operation(...selection: DocumentSelection): number;
   markdown_output_pointer(): number;
   markdown_output_length(): number;
 }
@@ -155,15 +152,26 @@ interface MarkdownExports extends WebAssembly.Exports {
 function isMarkdownApi(api: WebAssembly.Exports): api is MarkdownExports {
   return (
     api.memory instanceof WebAssembly.Memory &&
-    typeof api.prepare_markdown_input === "function" &&
-    typeof api.selected_markdown === "function" &&
-    typeof api.edit_rich_text === "function" &&
-    typeof api.rich_text_state === "function" &&
-    typeof api.start_sharing === "function" &&
-    typeof api.document_operation === "function" &&
-    typeof api.apply_document_operation === "function" &&
-    typeof api.markdown_output_pointer === "function" &&
-    typeof api.markdown_output_length === "function"
+    [
+      "prepare_markdown_input",
+      "selected_markdown",
+      "edit_rich_text",
+      "rich_text_state",
+      "markdown_output_pointer",
+      "markdown_output_length",
+    ].every((name) => typeof api[name] === "function")
+  );
+}
+
+interface SyncExports extends MarkdownExports {
+  start_sharing(): number;
+  document_operation(index: number): number;
+  apply_document_operation(...selection: DocumentSelection): number;
+}
+
+function isSyncApi(api: MarkdownExports): api is SyncExports {
+  return ["start_sharing", "document_operation", "apply_document_operation"].every(
+    (name) => typeof api[name] === "function",
   );
 }
 
@@ -195,6 +203,42 @@ function readEditorState(output: Uint8Array) {
     endpoint(4),
   ];
   return { nodes: new TreeReader(output.subarray(20)).nodes(), selection };
+}
+
+function bindSharing(
+  api: MarkdownExports,
+  convert: (input: Uint8Array, run: () => number) => Uint8Array,
+) {
+  if (!isSyncApi(api)) {
+    return undefined;
+  }
+  return {
+    startSharing(this: void, writer: Uint8Array) {
+      convert(writer, () => api.start_sharing());
+    },
+    /** Read a log entry by zero-based index, including imported entries. */
+    operation(this: void, index: number) {
+      if (!Number.isInteger(index) || index < 0 || index > 0xffffffff) {
+        throw new RangeError("Invalid operation index");
+      }
+      const bytes = convert(new Uint8Array(), () => api.document_operation(index));
+      if (!bytes.length) {
+        return null;
+      }
+      return bytes.slice();
+    },
+    applyRemote(operation: Uint8Array, selection?: DocumentSelection) {
+      const cursor =
+        selection ??
+        readEditorState(convert(new Uint8Array(), () => api.rich_text_state()))
+          .selection;
+      const output = convert(operation, () => api.apply_document_operation(...cursor));
+      if (!output.length) {
+        return null;
+      }
+      return readEditorState(output);
+    },
+  };
 }
 
 export async function loadMarkdown(wasmUrl: string | URL) {
@@ -229,33 +273,9 @@ export async function loadMarkdown(wasmUrl: string | URL) {
     return output;
   };
 
-  /** Read a log entry by zero-based index, including imported entries. */
-  const readOperation = (index: number) => {
-    if (!Number.isInteger(index) || index < 0 || index > 0xffffffff) {
-      throw new RangeError("Invalid operation index");
-    }
-    const bytes = convert(new Uint8Array(), () => api.document_operation(index));
-    if (!bytes.length) {
-      return null;
-    }
-    return bytes.slice();
-  };
-
+  const sharing = bindSharing(api, convert);
   return {
-    startSharing(this: void, writer: Uint8Array) {
-      convert(writer, () => api.start_sharing());
-    },
-    operation: readOperation,
-    applyRemote(operation: Uint8Array, selection?: DocumentSelection) {
-      const cursor = selection ?? readEditorState(
-        convert(new Uint8Array(), () => api.rich_text_state()),
-      ).selection;
-      const output = convert(operation, () => api.apply_document_operation(...cursor));
-      if (!output.length) {
-        return null;
-      }
-      return readEditorState(output);
-    },
+    sharing,
     current() {
       return readEditorState(convert(new Uint8Array(), () => api.rich_text_state()));
     },
@@ -272,6 +292,9 @@ export async function loadMarkdown(wasmUrl: string | URL) {
       if (!output.length) {
         return null;
       }
+      if (!sharing) {
+        return { ...readEditorState(output), operations: undefined };
+      }
       const range = new DataView(
         output.buffer,
         output.byteOffset + output.length - 8,
@@ -284,7 +307,7 @@ export async function loadMarkdown(wasmUrl: string | URL) {
         /** Materialize this command's operations from the append-only log when sharing. */
         operations() {
           return Array.from({ length: count }, (_, offset) => {
-            const bytes = readOperation(first + offset);
+            const bytes = sharing.operation(first + offset);
             if (!bytes) {
               throw new Error("Missing committed document operation");
             }

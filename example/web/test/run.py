@@ -14,7 +14,7 @@ from playwright.sync_api import expect, sync_playwright
 
 
 def main() -> None:
-    assets = Path(__file__).resolve().parents[3] / "target" / "example"
+    assets = Path(__file__).resolve().parents[3] / "target" / "example-test"
     handler = partial(SimpleHTTPRequestHandler, directory=str(assets))
     with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
         Thread(target=server.serve_forever, daemon=True).start()

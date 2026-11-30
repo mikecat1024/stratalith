@@ -79,8 +79,8 @@ extern "C" fn selected_markdown(
     })
 }
 
-/// Successful edits return the selection and tree followed by the first log index
-/// and count (u32 LE) of operations committed by this dispatch.
+/// Successful edits return the selection and tree. Sync builds append the first log
+/// index and the number of operations committed by this dispatch (u32 LE).
 /// A successful no-op returns an empty buffer.
 #[unsafe(no_mangle)]
 extern "C" fn edit_rich_text(
@@ -168,15 +168,21 @@ extern "C" fn edit_rich_text(
             if count == 0 {
                 return Ok(Vec::new());
             }
-            let first = editor.operations().len() - count;
-            let mut output = editor.snapshot();
-            output.extend((first as u32).to_le_bytes());
-            output.extend((count as u32).to_le_bytes());
+            let output = editor.snapshot();
+            #[cfg(feature = "sync")]
+            let output = {
+                let mut output = output;
+                let first = editor.operations().len() - count;
+                output.extend((first as u32).to_le_bytes());
+                output.extend((count as u32).to_le_bytes());
+                output
+            };
             Ok(output)
         })
     })
 }
 
+#[cfg(feature = "sync")]
 #[unsafe(no_mangle)]
 extern "C" fn start_sharing() -> bool {
     convert(|input| {
@@ -191,6 +197,7 @@ extern "C" fn start_sharing() -> bool {
 }
 
 /// An empty buffer marks the current end of the operation log.
+#[cfg(feature = "sync")]
 #[unsafe(no_mangle)]
 extern "C" fn document_operation(index: usize) -> bool {
     convert(|_| {
@@ -203,6 +210,7 @@ extern "C" fn document_operation(index: usize) -> bool {
     })
 }
 
+#[cfg(feature = "sync")]
 #[unsafe(no_mangle)]
 extern "C" fn apply_document_operation(
     anchor: usize,

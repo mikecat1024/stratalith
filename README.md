@@ -29,7 +29,7 @@ This dependency enables both features in a workspace member's `Cargo.toml`.
 stratalith = { workspace = true, features = ["markdown", "sync"] }
 ```
 
-The GPUI example uses `markdown` alone. SQLite persistence and native WebSocket transports are separate choices for hosts and relays.
+The GPUI example uses `markdown` alone. The browser demo builds a local Markdown editor by default. Run `./example/web/build.sh --sync` to build its Wasm module with operation exchange enabled. Pass that module to `mountEditor` to use `editor.sharing.startSharing`, `operation`, and `applyRemote`. SQLite persistence and native WebSocket transports are separate choices for hosts and relays.
 
 ## Run a local sync relay
 
