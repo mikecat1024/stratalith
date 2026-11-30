@@ -1,4 +1,6 @@
 use crate::markdown::convert;
+#[cfg(feature = "sync")]
+mod relay;
 use std::{cell::RefCell, time::Duration};
 use stratalith_core::{
     Affinity, BlockSpan, Command, Document, EditorEngine, NodeId, TextBlockPosition, builder,

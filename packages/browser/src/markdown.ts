@@ -170,15 +170,27 @@ function isMarkdownApi(api: WebAssembly.Exports): api is MarkdownExports {
 }
 
 interface SyncExports extends MarkdownExports {
+  join_relay(): number;
+  relay_subscribe(): number;
+  relay_publish(): number;
+  relay_receive(...selection: DocumentSelection): number;
+  relay_next_upload(): number;
   start_sharing(): number;
   document_operation(index: number): number;
   apply_document_operation(...selection: DocumentSelection): number;
 }
 
 function isSyncApi(api: MarkdownExports): api is SyncExports {
-  return ["start_sharing", "document_operation", "apply_document_operation"].every(
-    (name) => typeof api[name] === "function",
-  );
+  return [
+    "start_sharing",
+    "document_operation",
+    "apply_document_operation",
+    "join_relay",
+    "relay_subscribe",
+    "relay_publish",
+    "relay_receive",
+    "relay_next_upload",
+  ].every((name) => typeof api[name] === "function");
 }
 
 /** Anchor and focus block indices and scalar offsets, followed by the upstream-affinity bit for each endpoint. */
@@ -222,6 +234,26 @@ function bindSharing(
     return undefined;
   }
   return {
+    joinRelay(target: Uint8Array, writer: Uint8Array) {
+      if (target.length !== 16 || writer.length !== 16) {
+        throw new Error("Expected 16-byte target and writer IDs");
+      }
+      convert(new Uint8Array([...target, ...writer]), () => api.join_relay());
+      return {
+        subscribe: () => convert(new Uint8Array(), () => api.relay_subscribe()).slice(),
+        publish: (operation: Uint8Array) =>
+          convert(operation, () => api.relay_publish()).slice(),
+        receive(frame: Uint8Array, cursor: DocumentSelection) {
+          const output = convert(frame, () => api.relay_receive(...cursor));
+          if (output.length > 1) {
+            return { subscribed: false, state: changed(output) };
+          }
+          return { subscribed: output.length === 1, state: undefined };
+        },
+        nextUpload: () =>
+          convert(new Uint8Array(), () => api.relay_next_upload()).slice(),
+      };
+    },
     startSharing(this: void, writer: Uint8Array) {
       convert(writer, () => api.start_sharing());
     },

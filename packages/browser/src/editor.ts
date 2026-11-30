@@ -380,6 +380,25 @@ export function attachEditor(
   if (!sync) {
     return { destroy, sharing: undefined };
   }
+  const finishComposition = async () => {
+    if (composition && !listeners.signal.aborted) {
+      await new Promise<void>((resolve, reject) => {
+        const abort = () => reject(new Error("Editor destroyed during composition"));
+        listeners.signal.addEventListener("abort", abort, { once: true });
+        editor.addEventListener(
+          "compositionend",
+          () => {
+            listeners.signal.removeEventListener("abort", abort);
+            resolve();
+          },
+          { once: true, signal: listeners.signal },
+        );
+      });
+    }
+    if (listeners.signal.aborted) {
+      throw new Error("Editor has been destroyed");
+    }
+  };
   const sharing = {
     operation: sync.operation,
     /** Publish one batch per committed local command, after rendering it. */
@@ -387,24 +406,41 @@ export function attachEditor(
       sync.startSharing(writer);
       publish = onLocalOperations;
     },
+    joinRelay(
+      this: void,
+      target: Uint8Array,
+      writer: Uint8Array,
+      send: (frame: Uint8Array<ArrayBuffer>) => void,
+    ) {
+      const peer = sync.joinRelay(target, writer);
+      publish = (operations) => {
+        for (const operation of operations) {
+          send(peer.publish(operation));
+        }
+      };
+      return {
+        subscribe: peer.subscribe,
+        async receive(frame: Uint8Array) {
+          await finishComposition();
+          const { state, subscribed } = peer.receive(frame, selectionNow());
+          if (state) {
+            restore(state);
+          }
+          if (subscribed) {
+            for (
+              let upload = peer.nextUpload();
+              upload.length;
+              upload = peer.nextUpload()
+            ) {
+              send(upload);
+            }
+          }
+          return subscribed;
+        },
+      };
+    },
     async applyRemote(this: void, operation: Uint8Array) {
-      if (composition && !listeners.signal.aborted) {
-        await new Promise<void>((resolve, reject) => {
-          const abort = () => reject(new Error("Editor destroyed during composition"));
-          listeners.signal.addEventListener("abort", abort, { once: true });
-          editor.addEventListener(
-            "compositionend",
-            () => {
-              listeners.signal.removeEventListener("abort", abort);
-              resolve();
-            },
-            { once: true, signal: listeners.signal },
-          );
-        });
-      }
-      if (listeners.signal.aborted) {
-        throw new Error("Editor has been destroyed");
-      }
+      await finishComposition();
       const state = sync.applyRemote(operation, selectionNow());
       if (state) {
         restore(state);
