@@ -19,6 +19,7 @@ export async function mountEditor(element: HTMLElement, options: EditorOptions) 
     const editor = attachEditor(element, markdown, options.onError ?? reportError);
     let active = true;
     return {
+      toMarkdown: markdown.toMarkdown,
       sharing: editor.sharing,
       destroy() {
         if (active) {

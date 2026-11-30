@@ -58,6 +58,17 @@ extern "C" fn restore_rich_text() -> bool {
     })
 }
 
+#[unsafe(no_mangle)]
+extern "C" fn document_markdown() -> bool {
+    convert(|_| {
+        EDITOR.with_borrow(|editor| {
+            stratalith_markdown::serialize(editor.document())
+                .map(String::into_bytes)
+                .map_err(|error| error.to_string())
+        })
+    })
+}
+
 /// Copies a range of the current editor document. Coordinates use block preorder.
 #[unsafe(no_mangle)]
 extern "C" fn selected_markdown(

@@ -1,5 +1,6 @@
 mod images;
 mod input;
+mod save;
 mod text;
 
 use gpui::prelude::*;
@@ -25,6 +26,7 @@ struct Editor {
     rows: Vec<BlockText>,
     started: Instant,
     message: Option<String>,
+    saving: bool,
     composition: Option<input::Composition>,
     scroll: ScrollHandle,
     reveal: bool,
@@ -47,6 +49,7 @@ impl Editor {
             rows,
             started: Instant::now(),
             message: None,
+            saving: false,
             composition: None,
             scroll: ScrollHandle::new(),
             reveal: false,
@@ -198,6 +201,11 @@ impl Editor {
         };
         let sel = self.engine.view().selection_positions();
         match (key, shortcut) {
+            ("s", true) if !mods.shift && !mods.alt => {
+                if !event.is_held {
+                    self.save_markdown(cx);
+                }
+            }
             ("z", true) if !mods.shift => self.edit(Command::Undo),
             ("z" | "y", true) => self.edit(Command::Redo),
             ("a", true) => {
@@ -365,11 +373,11 @@ impl Editor {
                                 foreground,
                             ));
                             if reveal {
-                                let bottom = window.viewport_size().height;
-                                let delta = if origin.y < px(0.) {
-                                    -origin.y
+                                let viewport = scroll.bounds();
+                                let delta = if origin.y < viewport.top() {
+                                    viewport.top() - origin.y
                                 } else {
-                                    (bottom - origin.y - h).min(px(0.))
+                                    (viewport.bottom() - origin.y - h).min(px(0.))
                                 };
                                 if delta != px(0.) {
                                     let mut offset = scroll.offset();
@@ -528,15 +536,14 @@ impl Render for Editor {
         self.reveal = false;
         let entity = cx.entity();
         let focus = self.focus.clone();
-        div()
+        let editor = div()
             .id("editor")
-            .size_full()
+            .flex_1()
+            .min_h_0()
             .relative()
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
             .px_5()
-            .bg(if dark { black() } else { white() })
-            .text_color(foreground)
             .text_size(px(BODY_SIZE))
             .line_height(px(BODY_SIZE * LINE_HEIGHT))
             .cursor_text()
@@ -600,6 +607,27 @@ impl Render for Editor {
                 )
                 .absolute()
                 .inset_0(),
+            );
+        let save = div()
+            .id("save-markdown")
+            .cursor_pointer()
+            .px_3()
+            .py_1()
+            .on_click(cx.listener(|view, _, _, cx| view.save_markdown(cx)))
+            .child("Export Markdown…");
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(if dark { black() } else { white() })
+            .text_color(foreground)
+            .child(editor)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .child(save),
             )
     }
 }

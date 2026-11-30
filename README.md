@@ -12,6 +12,8 @@ Stratalith is a portable, zero-dependency Rust engine for WYSIWYG Markdown editi
 
 See [Editor input bindings](docs/input-bindings.md) for recommended shortcuts, their Rust commands, and the input handled by the browser adapter.
 
+Choose **Export Markdown** or press Command+S (Ctrl+S on Windows and Linux) to write a separate `.md` file.
+
 ## Choose editor features
 
 Rust applications can depend on the `stratalith` crate at `crates/stratalith`. With no features, it provides editing, selection, undo/redo, and local draft snapshots. All configurations apply edits through the same replica.

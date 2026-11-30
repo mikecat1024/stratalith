@@ -19,10 +19,12 @@ Leave room for **one more stop**.
 const editor = document.querySelector("#editor");
 const source = document.querySelector("#source");
 const status = document.querySelector("#status");
+const saveButton = document.querySelector("#save");
 if (
   !(editor instanceof HTMLElement) ||
   !(source instanceof HTMLElement) ||
-  !(status instanceof HTMLElement)
+  !(status instanceof HTMLElement) ||
+  !(saveButton instanceof HTMLButtonElement)
 ) {
   throw new Error("Missing editor elements");
 }
@@ -97,6 +99,38 @@ try {
   };
   demo.edit(EditCommand.Paste, demo.current().selection, sample);
   attachEditor(editor, demo, showError);
+  const save = () => {
+    try {
+      const file = new Blob([markdown.toMarkdown()], {
+        type: "text/markdown;charset=utf-8",
+      });
+      const url = URL.createObjectURL(file);
+      const link = document.createElement("a");
+      link.download = "document.md";
+      link.href = url;
+      link.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      status.hidden = true;
+    } catch (error) {
+      showError(error);
+    }
+  };
+  saveButton.addEventListener("click", save);
+  document.addEventListener("keydown", (event) => {
+    if (
+      (event.metaKey || event.ctrlKey) &&
+      !event.altKey &&
+      !event.shiftKey &&
+      !event.isComposing &&
+      event.key.toLowerCase() === "s"
+    ) {
+      event.preventDefault();
+      if (!event.repeat) {
+        save();
+      }
+    }
+  });
+  saveButton.disabled = false;
   status.hidden = true;
 } catch (error) {
   showError(error);

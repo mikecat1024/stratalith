@@ -139,6 +139,7 @@ class TreeReader {
 interface MarkdownExports extends WebAssembly.Exports {
   memory: WebAssembly.Memory;
   prepare_markdown_input(length: number): number;
+  document_markdown(): number;
   selected_markdown(...selection: DocumentSelection): number;
   edit_rich_text(
     command: number,
@@ -154,6 +155,7 @@ function isMarkdownApi(api: WebAssembly.Exports): api is MarkdownExports {
     api.memory instanceof WebAssembly.Memory &&
     [
       "prepare_markdown_input",
+      "document_markdown",
       "selected_markdown",
       "edit_rich_text",
       "rich_text_state",
@@ -276,6 +278,9 @@ export async function loadMarkdown(wasmUrl: string | URL) {
   const sharing = bindSharing(api, convert);
   return {
     sharing,
+    toMarkdown(this: void) {
+      return decoder.decode(convert(new Uint8Array(), () => api.document_markdown()));
+    },
     current() {
       return readEditorState(convert(new Uint8Array(), () => api.rich_text_state()));
     },
