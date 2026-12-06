@@ -137,18 +137,7 @@ pub(super) fn range_to_join_adjacent_blocks(
     if !inline_block(at.block) {
         return None;
     }
-    let mut outer = at.block;
-    let mut target = loop {
-        let (siblings, index) = siblings_and_index(document, outer);
-        let neighbor = match direction {
-            Direction::Backward => siblings[..index].last(),
-            Direction::Forward => siblings.get(index + 1),
-        };
-        if let Some(id) = neighbor {
-            break *id;
-        }
-        outer = document.node(outer)?.parent()?;
-    };
+    let mut target = adjacent_block(document, at.block, direction)?;
     while !inline_block(target) {
         let children = document.node(target)?.children();
         target = *match direction {
@@ -168,6 +157,24 @@ pub(super) fn range_to_join_adjacent_blocks(
             ..at
         },
     ))
+}
+
+pub(super) fn adjacent_block(
+    document: &Document,
+    mut outer: NodeId,
+    direction: &Direction,
+) -> Option<NodeId> {
+    loop {
+        let (siblings, index) = siblings_and_index(document, outer);
+        let neighbor = match direction {
+            Direction::Backward => siblings[..index].last(),
+            Direction::Forward => siblings.get(index + 1),
+        };
+        if let Some(id) = neighbor {
+            return Some(*id);
+        }
+        outer = document.node(outer)?.parent()?;
+    }
 }
 
 pub(super) fn parent_list_item(doc: &Document, block: NodeId) -> Option<NodeId> {

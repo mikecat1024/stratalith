@@ -189,6 +189,15 @@ impl EditorEngine {
 }
 
 impl EditStep {
+    fn track_suffix(&mut self, start: TextBlockPosition, end: TextBlockPosition) {
+        let after = if start.block != end.block && self.document.node(end.block).is_some() {
+            TextBlockPosition { offset: 0, ..end }
+        } else {
+            self.after.focus()
+        };
+        self.suffix = Some((end, after));
+    }
+
     fn standalone(document: Document, after: BlockSpan) -> Self {
         Self {
             document,
@@ -234,7 +243,7 @@ impl TextReplacement {
             typing_at,
         )?;
         step.splice = splice;
-        step.suffix = Some((end, step.after.focus()));
+        step.track_suffix(cursor, end);
         Ok(step)
     }
 
@@ -288,31 +297,6 @@ fn splice_for_single_node(
 enum TextInput {
     Plain(String),
     Url(String),
-}
-
-enum LineBreakAction {
-    HardBreak,
-    ExitCodeBlock,
-}
-
-impl LineBreakAction {
-    fn for_selection(
-        document: &Document,
-        start: TextBlockPosition,
-        end: TextBlockPosition,
-    ) -> Option<Self> {
-        let in_code = |at: TextBlockPosition| {
-            matches!(
-                document.node(at.block).unwrap().kind(),
-                NodeKind::CodeBlock(_)
-            )
-        };
-        match (in_code(start), in_code(end)) {
-            (true, true) if start.block == end.block => Some(Self::ExitCodeBlock),
-            (false, false) => Some(Self::HardBreak),
-            _ => None,
-        }
-    }
 }
 
 impl TextInput {
@@ -412,27 +396,27 @@ fn insert_hard_break(
     selection: BlockSpan,
 ) -> Result<Vec<EditStep>, EditError> {
     let [start, end] = selection.ordered_endpoints(document)?;
-    match LineBreakAction::for_selection(document, start, end) {
-        Some(LineBreakAction::ExitCodeBlock) => {
-            let cursor = TextBlockPosition {
-                affinity: Affinity::Downstream,
-                ..start
-            };
-            let mut step = EditStep::stage_transaction(
-                document,
-                Transaction::new([Edit::SplitCodeBlock(selection)]),
-                cursor,
-                Affinity::Downstream,
-                None,
-            )?;
-            step.suffix = Some((end, step.after.focus()));
-            Ok(vec![step])
-        }
-        Some(LineBreakAction::HardBreak) => {
-            replace_with_break(document, selection, LineBreak::Hard)
-        }
-        None => Ok(Vec::new()),
+    if !matches!(document.node(start.block).unwrap().kind(), NodeKind::CodeBlock(_)) {
+        return replace_with_break(document, selection, LineBreak::Hard);
     }
+    let edits = if start.block == end.block {
+        vec![Edit::SplitCodeBlock(selection)]
+    } else {
+        vec![Edit::Delete(selection), Edit::SplitCodeBlock(BlockSpan::caret(start))]
+    };
+    let cursor = TextBlockPosition {
+        affinity: Affinity::Downstream,
+        ..start
+    };
+    let mut step = EditStep::stage_transaction(
+        document,
+        Transaction::new(edits),
+        cursor,
+        Affinity::Downstream,
+        None,
+    )?;
+    step.track_suffix(start, end);
+    Ok(vec![step])
 }
 
 fn move_list_item(
@@ -551,7 +535,7 @@ fn replace_with_break(
         LineBreak::Paragraph => {
             let (document, after) = blocks::stage_paragraph_break(document, selection)?;
             let mut step = EditStep::standalone(document, BlockSpan::caret(after));
-            step.suffix = Some((end, step.after.focus()));
+            step.track_suffix(at, end);
             return Ok(vec![step]);
         }
     };
@@ -572,7 +556,7 @@ fn replace_with_break(
         Affinity::Downstream,
         None,
     )?;
-    input.suffix = Some((end, input.after.focus()));
+    input.track_suffix(at, end);
     Ok(vec![input])
 }
 
@@ -583,6 +567,19 @@ fn delete(
 ) -> Result<Vec<EditStep>, EditError> {
     let [at, end] = selected_endpoints(document, selection)?;
     let collapsed = at == end;
+    if collapsed {
+        let boundary = match direction {
+            Direction::Backward => at.offset == 0,
+            Direction::Forward => at.offset == TextBlock::new(document, at.block)?.cursor_len(),
+        };
+        if boundary
+            && let Some(neighbor) = blocks::adjacent_block(document, at.block, &direction)
+            && matches!(document.node(neighbor).unwrap().kind(), NodeKind::ThematicBreak(_) | NodeKind::BlockHtml(_))
+        {
+            let (document, _) = Transaction::new([Edit::RemoveNode(neighbor)]).stage(document)?;
+            return Ok(vec![EditStep::standalone(document, BlockSpan::caret(at))]);
+        }
+    }
     if collapsed
         && matches!(direction, Direction::Backward)
         && let Some((document, caret)) = blocks::stage_block_exit_on_backspace(document, at)

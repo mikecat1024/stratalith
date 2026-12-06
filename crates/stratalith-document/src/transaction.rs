@@ -46,8 +46,8 @@ pub enum Edit {
     IndentListItem(NodeId),
     OutdentListItem(NodeId),
     /// Delete between either ordering of endpoints. Across blocks, retain the
-    /// start block and append the surviving suffix. Joining code block content
-    /// with inline content returns an error.
+    /// start block and append the surviving suffix. When one endpoint is in
+    /// code and the other in rich text, keep the surviving blocks separate.
     Delete(BlockSpan),
     /// Split the paragraph at the given block offset.
     /// The content before the offset stays in the original paragraph, which

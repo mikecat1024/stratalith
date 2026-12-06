@@ -935,7 +935,7 @@ mod tests {
     }
 
     #[test]
-    fn enter_across_paragraph_and_code_preserves_document_selection_and_redo() {
+    fn enter_across_paragraph_and_code_preserves_the_unselected_text() {
         let doc = document([
             paragraph([text("ab")]),
             block(
@@ -949,33 +949,26 @@ mod tests {
         .unwrap();
         let at = block_position(doc.blocks()[0], 1);
         let range = BlockSpan::new(at, block_position(doc.blocks()[1], 1));
-        let mut editor = editor_at(doc, at);
-        editor
-            .execute(Command::InsertText("x".into()), editor.selection(), None)
-            .unwrap();
-        editor
-            .execute(Command::Undo, editor.selection(), None)
-            .unwrap();
+        let mut editor = EditorEngine::new(doc, range).unwrap();
         let before = editor.document().clone();
 
-        let result = editor.execute(
-            Command::Enter,
-            editor.view().track_selection(range).unwrap(),
-            None,
-        );
-
+        editor.execute(Command::Enter, editor.selection(), None).unwrap();
+        let [prefix, inserted, suffix] = editor.document().blocks() else {
+            panic!("expected a paragraph break before the surviving code block");
+        };
+        assert_eq!(editor.document().text_content(*prefix).as_deref(), Some("a"));
         assert!(matches!(
-            result,
-            Err(EditorError::Edit(EditError::IncompatibleBlockContents))
+            editor.document().node(*suffix).unwrap().kind(),
+            NodeKind::CodeBlock(kind::CodeBlock { code, .. }) if code == "d"
         ));
-        assert_eq!(tree(editor.document()), tree(&before));
-        assert_eq!(editor.view().selection_positions(), BlockSpan::caret(at));
-        let redone = editor
-            .execute(Command::Redo, editor.selection(), None)
-            .unwrap();
+        assert_eq!(editor.view().selection_positions().focus().block, *inserted);
+        let after = editor.document().clone();
 
-        assert_eq!(redone.len(), 1);
-        assert_eq!(editor.view().selection_positions().focus().offset, 2);
+        editor.execute(Command::Undo, editor.selection(), None).unwrap();
+        assert_eq!(tree(editor.document()), tree(&before));
+        assert_eq!(editor.view().selection_positions(), range);
+        editor.execute(Command::Redo, editor.selection(), None).unwrap();
+        assert_eq!(tree(editor.document()), tree(&after));
     }
 
     #[test]

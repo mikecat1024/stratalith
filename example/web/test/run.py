@@ -71,6 +71,44 @@ def check_stale_tab_preserves_saved_edits(page: Page, url: str) -> None:
     stale.close()
 
 
+def check_caret_navigation(page: Page, url: str) -> None:
+    page.context.grant_permissions(["clipboard-read", "clipboard-write"])
+    page.goto(url)
+    editor = page.locator("#editor")
+    editor.locator("h1").wait_for()
+    editor.focus()
+    editor.evaluate("(node) => getSelection().selectAllChildren(node)")
+    page.evaluate(
+        "(text) => navigator.clipboard.writeText(text)",
+        "# a **👍🏽b**\n\n- c\n  1. d\n\n> e\n\n```\nf\n```",
+    )
+    page.keyboard.press("Control+v")
+    bold = editor.locator("strong")
+    expect(bold).to_have_text("👍🏽b")
+    bold.evaluate("(node) => getSelection().collapse(node.firstChild, 4)")
+
+    page.keyboard.press("Shift+ArrowLeft")
+    assert page.evaluate("getSelection().toString()") == "👍🏽"
+    page.keyboard.press("ArrowRight")
+    assert page.evaluate("getSelection().focusOffset") == 4
+
+    parent = editor.locator("ul > li > p")
+    parent.evaluate("(node) => getSelection().collapse(node.firstChild, 0)")
+    for key, target in (
+        ("ArrowDown", "d"),
+        ("ArrowDown", "e"),
+        ("ArrowDown", "f\n"),
+        ("ArrowUp", "e"),
+        ("ArrowUp", "d"),
+    ):
+        page.keyboard.press(key)
+        assert page.evaluate("getSelection().focusNode.textContent") == target
+
+    page.keyboard.press("Home")
+    page.keyboard.press("Shift+End")
+    assert page.evaluate("getSelection().toString()") == "d"
+
+
 def main() -> None:
     assets = Path(__file__).resolve().parents[3] / "target" / "example-test"
     handler = partial(SimpleHTTPRequestHandler, directory=str(assets))
@@ -86,6 +124,7 @@ def main() -> None:
                     check_markdown_download,
                     check_autosave,
                     check_stale_tab_preserves_saved_edits,
+                    check_caret_navigation,
                 ):
                     with browser.new_context() as context:
                         check(

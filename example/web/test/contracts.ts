@@ -388,6 +388,64 @@ async function formattedCut() {
   equal(editor.querySelector("strong")?.textContent, "bold");
 }
 
+async function orderedListClipboard() {
+  const { editor } = await fixture((markdown) =>
+    markdown.edit(EditCommand.Paste, markdown.current().selection, "1. First\n2. Second\n3. Third"),
+  );
+  const first = nodeAt(editor, "li:first-child p");
+  const last = nodeAt(editor, "li:last-child p");
+  document.getSelection()?.setBaseAndExtent(last, last.length, first, 0);
+
+  const copied = clipboard(editor, "copy");
+  const cut = clipboard(editor, "cut");
+
+  equal(copied, "1. First\n2. Second\n3. Third");
+  equal(cut, "1. First\n2. Second\n3. Third");
+  clipboard(editor, "paste", cut);
+  const items = () => Array.from(editor.querySelectorAll("ol > li"), (item) => item.textContent);
+  const expected = ["First", "Second", "Third"];
+  equal(items(), expected);
+
+  input(editor, "historyUndo");
+  equal(items(), [""]);
+
+  input(editor, "historyRedo");
+  equal(items(), expected);
+}
+
+async function codeClipboard() {
+  const { direct, editor } = await fixture((markdown) =>
+    markdown.edit(EditCommand.Paste, markdown.current().selection, "```rs\na😀z\n```"),
+  );
+  const text = nodeAt(editor, "pre");
+  document.getSelection()?.setBaseAndExtent(text, 3, text, 1);
+
+  const cut = clipboard(editor, "cut");
+
+  equal(cut, "😀");
+  equal(direct.selected([0, 1, 0, 2, 0]), "```rs\n😀\n```");
+  clipboard(editor, "paste", cut);
+  equal(editor.querySelector("pre")?.textContent, "a😀z\n");
+}
+
+async function editAcrossCodeAndParagraph() {
+  const { host, direct, editor } = await fixture((markdown) =>
+    markdown.edit(EditCommand.Paste, markdown.current().selection, "Before\n\n```rs\na😀z\n```"),
+  );
+  const paragraph = nodeAt(editor, "p");
+  const code = nodeAt(editor, "pre");
+  document.getSelection()?.setBaseAndExtent(code, 3, paragraph, 2);
+  const before: DocumentSelection = [1, 2, 0, 2, 0];
+
+  input(editor, "insertText", "猫");
+  direct.edit(EditCommand.ReplaceRange, before, "猫");
+
+  equal(editor.querySelector("p")?.textContent, "Be猫");
+  equal(editor.querySelector("pre")?.textContent, "z\n");
+  equal(editor.querySelector("pre")?.dataset.language, "rs");
+  checkHistory(editor, host, direct, before);
+}
+
 async function destroyDetachesInput() {
   const element = document.createElement("div");
   element.contentEditable = "false";
@@ -546,6 +604,9 @@ async function run() {
   await emojiDeletion("deleteContentForward", 1);
   await emojiDeletion("deleteContentBackward", 5, () => []);
   await formattedCut();
+  await orderedListClipboard();
+  await codeClipboard();
+  await editAcrossCodeAndParagraph();
   await structuredPaste((editor, text) => clipboard(editor, "paste", text));
   await structuredPaste((editor, text) => input(editor, "insertFromPaste", text));
   await nonCancelableReplacement();

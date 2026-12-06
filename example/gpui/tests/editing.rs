@@ -13,6 +13,9 @@ mod editor {
             type Scenario = fn(&mut Editor, &mut Window, &mut Context<Editor>);
             for (name, scenario) in [
                 ("paste", backward_selection_paste as Scenario),
+                ("code-clipboard", code_clipboard),
+                ("grapheme-navigation", grapheme_navigation),
+                ("line-navigation", line_navigation),
                 ("heading", heading_shortcut),
                 ("autosave", autosave_edits),
                 ("autosave", check_reopened_draft),
@@ -218,6 +221,66 @@ mod editor {
         assert_eq!(undone, ("L😀R".into(), before));
         assert_eq!(view.rows[0].text, pasted);
         assert_eq!(view.engine.view().selection_positions(), caret);
+    }
+
+    fn code_clipboard(view: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
+        view.paste("```rs\na😀z\n```");
+        let start = view.rows[0].position(1);
+        let end = view.rows[0].position("a😀".len());
+        view.select(end, false);
+        view.select(start, true);
+
+        press(view, "ctrl-x", window, cx);
+
+        assert_eq!(
+            cx.read_from_clipboard().and_then(|item| item.text()).as_deref(),
+            Some("😀")
+        );
+        assert_eq!(
+            view.engine.document().text_content(start.block).as_deref(),
+            Some("az\n")
+        );
+
+        press(view, "ctrl-v", window, cx);
+
+        assert_eq!(
+            view.engine.document().text_content(start.block).as_deref(),
+            Some("a😀z\n")
+        );
+    }
+
+    fn grapheme_navigation(view: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
+        view.paste("# a **👍🏽** b");
+        let row = &view.rows[0];
+        let before = row.position("a ".len());
+        let after = row.position("a 👍🏽".len());
+        view.select(after, false);
+
+        press(view, "left", window, cx);
+        assert_eq!(view.engine.view().selection_positions().focus(), before);
+
+        press(view, "shift-right", window, cx);
+        assert_eq!(view.engine.view().selection_positions(), BlockSpan::new(before, after));
+        press(view, "right", window, cx);
+        assert_eq!(view.engine.view().selection_positions(), BlockSpan::caret(after));
+    }
+
+    fn line_navigation(view: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
+        view.paste("```\nabcdef\nx\nabcdef\n```");
+        let first = view.rows[0].position(4);
+        view.select(first, false);
+        press(view, "down", window, cx);
+        assert_eq!(view.engine.view().selection_positions().focus().offset, 8);
+        press(view, "shift-down", window, cx);
+        let selection = view.engine.view().selection_positions();
+        assert_eq!(selection.anchor().offset, 8);
+        assert_eq!(selection.focus().offset, 13);
+        press(view, "home", window, cx);
+        assert_eq!(view.engine.view().selection_positions().focus().offset, 9);
+        press(view, "end", window, cx);
+        assert_eq!(view.engine.view().selection_positions().focus().offset, 15);
+        press(view, "up", window, cx);
+        assert_eq!(view.engine.view().selection_positions().focus().offset, 8);
     }
 
     fn heading_shortcut(view: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {

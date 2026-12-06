@@ -11,7 +11,7 @@ use std::ops::{Deref, DerefMut, Range};
 use std::time::Instant;
 use stratalith::builder::{document, paragraph};
 use stratalith::kind;
-use stratalith::markdown::{paste_command, serialize_fragment};
+use stratalith::markdown::{paste_command, serialize_selection};
 use stratalith::{
     Affinity, BlockSpan, Command, EditorEngine, ListKind, NodeId, NodeKind, TextBlockPosition,
 };
@@ -74,6 +74,7 @@ struct Editor {
     composition: Option<input::Composition>,
     scroll: ScrollHandle,
     reveal: bool,
+    vertical_origin: Option<TextBlockPosition>,
 }
 
 impl Editor {
@@ -132,11 +133,13 @@ impl Editor {
             composition: None,
             scroll: ScrollHandle::new(),
             reveal: false,
+            vertical_origin: None,
         }
     }
 
     fn edit(&mut self, command: Command) {
         self.composition = None;
+        self.vertical_origin = None;
         match self.engine.edit(command, self.started.elapsed()) {
             Ok(changed) => {
                 self.message = None;
@@ -153,6 +156,7 @@ impl Editor {
     }
 
     fn select(&mut self, pos: TextBlockPosition, extend: bool) {
+        self.vertical_origin = None;
         let anchor = if extend {
             self.engine.view().selection_positions().anchor()
         } else {
@@ -175,7 +179,7 @@ impl Editor {
     fn hit(&self, point: Point<Pixels>) -> Option<TextBlockPosition> {
         let mut nearest = None;
         for row in &self.rows {
-            let layout = row.layout.as_ref()?;
+            let Some(layout) = &row.layout else { continue };
             let byte = layout.index_for_position(point).unwrap_or_else(|i| i);
             let bounds = layout.bounds();
             let distance = (bounds.top() - point.y)
@@ -194,63 +198,86 @@ impl Editor {
         let index = self.row_index(pos);
         let row = &self.rows[index];
         let byte = row.boundaries[pos.offset];
+        let vertical = matches!(key, "up" | "down") && !edge;
+        let origin = self.vertical_origin.unwrap_or(pos);
         let next = match key {
             "left" | "right" if !shift && selection.anchor() != pos => {
                 let [start, end] = selection.ordered_endpoints(self.engine.document()).unwrap();
                 if key == "left" { start } else { end }
             }
-            "home" => row.position(0),
-            "end" => row.position(row.text.len()),
-            "left" if edge => row.position(0),
-            "right" if edge => row.position(row.text.len()),
+            "home" if edge || word => self.rows[0].position(0),
+            "end" if edge || word => self.rows.last().unwrap().position(usize::MAX),
+            "home" => row.line_edge(byte, false),
+            "end" => row.line_edge(byte, true),
+            "left" if edge => row.line_edge(byte, false),
+            "right" if edge => row.line_edge(byte, true),
             "left" if word && byte > 0 => row.word_edge(byte, true),
             "right" if word && byte < row.text.len() => row.word_edge(byte, false),
-            "left" if pos.offset > 0 => row.position(row.boundaries[pos.offset - 1]),
+            "left" if pos.offset > 0 => row.grapheme_edge(byte, true),
             "right" if pos.offset + 1 < row.boundaries.len() => {
-                row.position(row.boundaries[pos.offset + 1])
+                row.grapheme_edge(byte, false)
             }
             "left" if index > 0 => self.rows[index - 1].position(usize::MAX),
             "right" if index + 1 < self.rows.len() => self.rows[index + 1].position(0),
-            "up" | "down" => {
-                if edge {
-                    if key == "up" {
-                        self.rows[0].position(0)
-                    } else {
-                        self.rows.last().unwrap().position(usize::MAX)
-                    }
-                } else if key == "down" && row.text.is_empty() && row.layout.is_none() {
-                    // An edit can clear the layout before the next frame. An empty row
-                    // occupies one visual line, so Down can already resolve its destination.
-                    self.rows
-                        .get(index + 1)
-                        .map_or(pos, |next| next.position(0))
-                } else {
-                    let Some(layout) = &row.layout else { return };
-                    let Some(mut p) = layout.position_for_index(byte) else {
-                        return;
-                    };
-                    p.y += if key == "up" {
-                        -layout.line_height() * 0.5
-                    } else {
-                        layout.line_height() * 1.5
-                    };
-                    if p.y < layout.bounds().top() && index > 0 {
-                        if let Some(previous) = &self.rows[index - 1].layout {
-                            p.y = previous.bounds().bottom() - px(1.);
-                        }
-                    } else if p.y >= layout.bounds().bottom()
-                        && index + 1 < self.rows.len()
-                        && let Some(next) = &self.rows[index + 1].layout
-                    {
-                        p.y = next.bounds().top() + px(1.);
-                    }
-                    self.hit(p).unwrap_or(pos)
-                }
-            }
+            "up" if edge => self.rows[0].position(0),
+            "down" if edge => self.rows.last().unwrap().position(usize::MAX),
+            "up" | "down" => self.vertical_position(index, pos, origin, key == "up"),
             _ => pos,
         };
         self.select(next, shift);
+        if vertical {
+            self.vertical_origin = Some(origin);
+        }
         self.reveal = true;
+    }
+
+    fn vertical_position(
+        &self,
+        index: usize,
+        pos: TextBlockPosition,
+        origin: TextBlockPosition,
+        up: bool,
+    ) -> TextBlockPosition {
+        let row = &self.rows[index];
+        let source = &self.rows[self.row_index(origin)];
+        let byte = row.boundaries[pos.offset];
+        let source_byte = source.boundaries[origin.offset];
+        let neighbor = if up { index.checked_sub(1) } else { Some(index + 1) }
+            .and_then(|i| self.rows.get(i));
+        if let Some(layout) = &row.layout
+            && let Some(mut point) = layout.position_for_index(byte)
+            && let Some(goal) = source.layout.as_ref().and_then(|l| l.position_for_index(source_byte))
+        {
+            point.x = goal.x;
+            point.y += layout.line_height() * if up { -0.5 } else { 1.5 };
+            let target = if point.y < layout.bounds().top() || point.y >= layout.bounds().bottom() {
+                neighbor.and_then(|row| row.layout.as_ref().map(|layout| (row, layout)))
+            } else {
+                Some((row, layout))
+            };
+            if let Some((target, target_layout)) = target {
+                if target.id != row.id {
+                    let bounds = target_layout.bounds();
+                    point.y = if up { bounds.bottom() - px(1.) } else { bounds.top() + px(1.) };
+                }
+                return target.position(target_layout.index_for_position(point).unwrap_or_else(|i| i));
+            }
+        }
+
+        // After an edit the rows exist before their layouts are measured again.
+        let column = origin.offset - source.position(source.logical_line(source_byte).start).offset;
+        let current = row.logical_line(byte);
+        let destination = if up && current.start > 0 {
+            Some((row, row.logical_line(current.start - 1)))
+        } else if !up && current.end < row.text.len() {
+            Some((row, row.logical_line(current.end + 1)))
+        } else {
+            neighbor.map(|row| (row, row.logical_line(if up { row.text.len() } else { 0 })))
+        };
+        destination.map_or(pos, |(row, line)| {
+            let offset = (row.position(line.start).offset + column).min(row.position(line.end).offset);
+            row.position(row.boundaries[offset])
+        })
     }
 
     fn paste(&mut self, text: &str) {
@@ -287,13 +314,7 @@ impl Editor {
                 self.select(self.rows.last().unwrap().position(usize::MAX), true);
             }
             ("c" | "x", true) if sel.anchor() != sel.focus() => {
-                match self
-                    .engine
-                    .document()
-                    .extract(sel)
-                    .map_err(|e| e.to_string())
-                    .and_then(|doc| serialize_fragment(&doc).map_err(|e| e.to_string()))
-                {
+                match serialize_selection(self.engine.document(), sel) {
                     Ok(text) => {
                         cx.write_to_clipboard(ClipboardItem::new_string(text));
                         if key == "x" {
@@ -303,7 +324,7 @@ impl Editor {
                             });
                         }
                     }
-                    Err(e) => self.message = Some(e),
+                    Err(e) => self.message = Some(e.to_string()),
                 }
             }
             ("v", true) => {

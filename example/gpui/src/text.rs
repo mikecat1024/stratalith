@@ -6,6 +6,7 @@ use gpui::{
 use std::ops::Range;
 use stratalith::kind;
 use stratalith::{Affinity, Document, NodeId, NodeKind, TextBlockPosition};
+use unicode_segmentation::GraphemeCursor;
 
 /// Keep text measured for caret navigation while skipping glyph painting outside the viewport.
 pub(super) struct EditorText(pub(super) StyledText);
@@ -230,6 +231,42 @@ impl BlockText {
             position.offset += 1;
         }
         position
+    }
+
+    pub(super) fn grapheme_edge(&self, byte: usize, backward: bool) -> TextBlockPosition {
+        let mut cursor = GraphemeCursor::new(byte, self.text.len(), true);
+        let edge = if backward {
+            cursor.prev_boundary(&self.text, 0)
+        } else {
+            cursor.next_boundary(&self.text, 0)
+        }
+        .expect("the cursor has the entire row")
+        .unwrap_or(byte);
+        let mut position = self.position(edge);
+        // A displayed image or raw HTML label may contain multiple graphemes.
+        if !backward && self.boundaries[position.offset] < edge {
+            position = self.position(self.boundaries[position.offset + 1]);
+        }
+        position
+    }
+
+    pub(super) fn logical_line(&self, byte: usize) -> Range<usize> {
+        let start = self.text[..byte].rfind('\n').map_or(0, |i| i + 1);
+        let end = self.text[byte..].find('\n').map_or(self.text.len(), |i| byte + i);
+        start..end
+    }
+
+    pub(super) fn line_edge(&self, byte: usize, end: bool) -> TextBlockPosition {
+        if let Some(layout) = &self.layout
+            && let Some(mut point) = layout.position_for_index(byte)
+        {
+            let bounds = layout.bounds();
+            point.y += layout.line_height() * 0.5;
+            point.x = if end { bounds.right() + px(1.) } else { bounds.left() - px(1.) };
+            return self.position(layout.index_for_position(point).unwrap_or_else(|index| index));
+        }
+        let line = self.logical_line(byte);
+        self.position(if end { line.end } else { line.start })
     }
 
     pub(super) fn position(&self, byte: usize) -> TextBlockPosition {
