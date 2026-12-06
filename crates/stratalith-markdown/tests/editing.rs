@@ -177,7 +177,7 @@ fn restore(#[case] input: &str, #[case] expected: &str) {
 #[case::indent_keeps_incompatible_child_list_kind(
     "- before\n- ta$$rget\n  1. child\n  2. next\n- after\n",
     vec![(Command::IndentListItem,
-        "- before\n  - ta$$rget\n  1) child\n  1) next\n- after\n")]
+        "- before\n  - ta$$rget\n  1) child\n  2) next\n- after\n")]
 )]
 #[case::outdent_only_child(
     "

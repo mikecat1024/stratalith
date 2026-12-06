@@ -71,7 +71,7 @@ extern "C" fn document_markdown() -> bool {
     })
 }
 
-/// Copies a range of the current editor document. Coordinates use block preorder.
+/// Serializes a range of the current editor document. Coordinates use block preorder.
 #[unsafe(no_mangle)]
 extern "C" fn selected_markdown(
     anchor: usize,
@@ -79,15 +79,19 @@ extern "C" fn selected_markdown(
     focus: usize,
     end: usize,
     affinity: usize,
+    clipboard: bool,
 ) -> bool {
     convert(|_| {
         EDITOR.with_borrow(|editor| {
             let doc = editor.document();
             let range = selection(doc, [anchor, start, focus, end, affinity])?;
-            let fragment = doc.extract(range).map_err(|error| error.to_string())?;
-            stratalith_markdown::serialize_fragment(&fragment)
-                .map(String::into_bytes)
-                .map_err(|error| error.to_string())
+            let selected = if clipboard {
+                stratalith_markdown::serialize_selection(doc, range)
+            } else {
+                let fragment = doc.extract(range).map_err(|error| error.to_string())?;
+                stratalith_markdown::serialize_fragment(&fragment)
+            };
+            selected.map(String::into_bytes).map_err(|error| error.to_string())
         })
     })
 }

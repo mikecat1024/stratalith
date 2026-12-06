@@ -155,6 +155,7 @@ impl Editor {
             RelayReply::Received(report) => {
                 if report.applied > 0 {
                     self.rows = BlockText::rows(peer.session.replica.document());
+                    self.vertical_origin = None;
                     cx.notify();
                 }
                 if let Some(error) = report.rejected.into_iter().next() {

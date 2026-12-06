@@ -142,7 +142,7 @@ interface MarkdownExports extends WebAssembly.Exports {
   memory: WebAssembly.Memory;
   prepare_markdown_input(length: number): number;
   document_markdown(): number;
-  selected_markdown(...selection: DocumentSelection): number;
+  selected_markdown(...arguments_: [...DocumentSelection, number]): number;
   edit_rich_text(
     command: number,
     ...arguments_: [...DocumentSelection, number, ...DocumentSelection]
@@ -372,9 +372,9 @@ export async function loadMarkdown(
         },
       };
     },
-    selected(selection: DocumentSelection): string {
+    selected(selection: DocumentSelection, { clipboard = false } = {}): string {
       return decoder.decode(
-        convert(new Uint8Array(), () => api.selected_markdown(...selection)),
+        convert(new Uint8Array(), () => api.selected_markdown(...selection, Number(clipboard))),
       );
     },
   };

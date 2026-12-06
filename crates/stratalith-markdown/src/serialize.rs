@@ -5,7 +5,7 @@ use crate::{MarkdownError, error::check_depth, heading::LEVELS};
 use children::equivalent;
 use std::fmt::Write;
 use stratalith_document::kind;
-use stratalith_document::{Document, ListKind, Node, NodeId, NodeKind};
+use stratalith_document::{BlockSpan, Document, ListKind, Node, NodeId, NodeKind};
 
 /// Emits canonical Markdown using LF line endings. Returns an error for Core
 /// states whose content or structure cannot be preserved by the rendering,
@@ -40,6 +40,21 @@ pub fn serialize(doc: &Document) -> Result<String, MarkdownError> {
 /// ```
 pub fn serialize_fragment(doc: &Document) -> Result<String, MarkdownError> {
     Renderer(doc).blocks(doc.blocks(), "\n\n", 0)
+}
+
+/// Formats a selection for the clipboard. A selection inside one code block
+/// copies its literal text so it can be pasted back into code without fences.
+pub fn serialize_selection(doc: &Document, selection: BlockSpan) -> Result<String, MarkdownError> {
+    let fragment = doc.extract(selection).map_err(MarkdownError::Position)?;
+    if selection.anchor().block == selection.focus().block
+        && let Some(code) = fragment.walk().find_map(|node| match node.kind() {
+            NodeKind::CodeBlock(kind::CodeBlock { code, .. }) => Some(code),
+            _ => None,
+        })
+    {
+        return Ok(code.clone());
+    }
+    serialize_fragment(&fragment)
 }
 
 struct Renderer<'a>(&'a Document);
@@ -157,15 +172,24 @@ impl Renderer<'_> {
         depth: usize,
     ) -> Result<(), MarkdownError> {
         let separator = if tight { "\n" } else { "\n\n" };
-        let marker = match kind {
-            ListKind::Bullet => if alternate { "+" } else { "-" }.to_owned(),
-            ListKind::Ordered { start } => format!("{start}{}", if alternate { ')' } else { '.' }),
-        };
-        let indent = " ".repeat(marker.len() + 1);
         for (index, &item) in items.iter().enumerate() {
             if index > 0 {
                 out.push_str(separator);
             }
+            let marker = match kind {
+                ListKind::Bullet => if alternate { "+" } else { "-" }.to_owned(),
+                ListKind::Ordered { start } => {
+                    let number = u64::from(start).saturating_add(index as u64);
+                    // CommonMark accepts at most nine digits. Only the first marker sets the start.
+                    let number = if index > 0 && number > 999_999_999 {
+                        1
+                    } else {
+                        number
+                    };
+                    format!("{number}{}", if alternate { ')' } else { '.' })
+                }
+            };
+            let indent = " ".repeat(marker.len() + 1);
             out.push_str(&marker);
             out.push(' ');
             let body = self.blocks(self.node(item).children(), separator, depth)?;
@@ -189,6 +213,23 @@ mod tests {
     use stratalith_document::HeadingLevel;
     use stratalith_document::builder::{block, document, paragraph, text, text_block};
     use stratalith_document::kind;
+
+    #[test]
+    fn numbers_ordered_list_items_and_aligns_their_continuation_lines() {
+        let markdown = "9. first\n10. second\n    - nested\n11. third";
+        let doc = crate::parse(markdown).unwrap();
+
+        assert_eq!(serialize_fragment(&doc).unwrap(), markdown);
+        assert_eq!(serialize(&doc).unwrap(), format!("{markdown}\n"));
+    }
+
+    #[test]
+    fn keeps_ordered_list_markers_within_commonmark_digit_limit() {
+        let markdown = "999999998. first\n999999999. second\n1. third";
+        let doc = crate::parse(markdown).unwrap();
+
+        assert_eq!(serialize(&doc).unwrap(), format!("{markdown}\n"));
+    }
 
     #[test]
     fn serializes_editor_created_nodes_with_literal_markup() {

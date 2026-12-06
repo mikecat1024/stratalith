@@ -916,9 +916,7 @@ impl Document {
             return Ok(());
         }
         let is_code_block = |id| matches!(self.live(id).kind, NodeKind::CodeBlock(_));
-        if is_code_block(start.block) != is_code_block(end.block) {
-            return Err(EditError::IncompatibleBlockContents);
-        }
+        let can_join = is_code_block(start.block) == is_code_block(end.block);
 
         // Keep the ancestor path to the end block until its suffix has moved.
         let mut ancestors = Vec::new();
@@ -953,6 +951,12 @@ impl Document {
                 block,
                 into: Some(start),
             });
+        }
+        // Joining a code block with rich text would discard the format of one side.
+        if !can_join {
+            self.normalize(start.block);
+            self.normalize(end.block);
+            return Ok(());
         }
         self.join_contents(start.block, end.block);
         cursor_position_changes.push(Change::Join {
@@ -1032,7 +1036,7 @@ impl Document {
         fragment: &Document,
         changes: &mut Vec<Change>,
     ) -> Result<(), EditError> {
-        let [start, _] = target.ordered_endpoints(self)?;
+        let [start, end] = target.ordered_endpoints(self)?;
         if fragment.blocks().is_empty() {
             return Ok(());
         }
@@ -1044,6 +1048,19 @@ impl Document {
             return Err(EditError::IncompatibleBlockContents);
         }
         self.delete_selection(target, changes)?;
+        // A cut can leave a list with just an empty paragraph. Replace that
+        // list when pasting another list, so a cut and paste restores its depth.
+        if let [pasted] = fragment.blocks()
+            && matches!(fragment.live(*pasted).kind, NodeKind::List(_))
+            && self.live(left).is_kind(kind::Paragraph)
+            && self.live(left).children.is_empty()
+            && let Some(item) = self.live(left).parent
+            && self.live(item).is_kind(kind::ListItem)
+            && self.live(item).children == [left]
+            && self.live(self.item_list(item)?).children == [item]
+        {
+            self.unwrap_list_item(item)?;
+        }
         let right = self.split_paragraph(left, start.to_node_position(self)?);
         let mut ids = HashMap::new();
         let mut first_text_block = None;
@@ -1092,7 +1109,9 @@ impl Document {
             offset: text_len.unwrap_or(0),
             affinity: crate::Affinity::Upstream,
         };
-        let suffix_start = if self.node(right).is_some() {
+        let suffix_start = if end.block != left && self.node(end.block).is_some() {
+            crate::TextBlockPosition { offset: 0, ..end }
+        } else if self.node(right).is_some() {
             crate::TextBlockPosition {
                 block: right,
                 offset: 0,

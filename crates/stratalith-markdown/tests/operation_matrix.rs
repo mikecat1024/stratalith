@@ -1,0 +1,200 @@
+use stratalith_core::{Affinity, BlockSpan, Command, Document, EditorEngine, TextBlockPosition};
+use stratalith_document::{NodeKind, TextBlock};
+use stratalith_macros::stratest;
+use stratalith_markdown::{parse, paste_command, serialize, serialize_selection};
+
+fn position(document: &Document, block: usize, offset: usize) -> TextBlockPosition {
+    TextBlockPosition {
+        block: document
+            .walk()
+            .filter(|node| node.kind().is_text_block())
+            .nth(block)
+            .unwrap()
+            .id(),
+        offset,
+        affinity: Affinity::Downstream,
+    }
+}
+
+#[derive(Debug, PartialEq)]
+struct EditorState {
+    tree: Vec<(NodeKind, usize)>,
+    endpoints: [(usize, usize, Affinity); 2],
+}
+
+fn snapshot(editor: &EditorEngine) -> EditorState {
+    let document = editor.document();
+    let selection = editor.view().selection_positions();
+    let endpoints = [selection.anchor(), selection.focus()].map(|point| {
+        (
+            document
+                .walk()
+                .position(|node| node.id() == point.block)
+                .unwrap(),
+            point.offset,
+            point.affinity,
+        )
+    });
+    let tree = document
+        .walk()
+        .map(|node| (node.kind().clone(), node.children().len()))
+        .collect();
+    EditorState { tree, endpoints }
+}
+
+#[stratest]
+#[case::paragraph("a😀z")]
+#[case::heading_1("# a😀z")]
+#[case::heading_2("## a😀z")]
+#[case::heading_3("### a😀z")]
+#[case::heading_4("#### a😀z")]
+#[case::heading_5("##### a😀z")]
+#[case::heading_6("###### a😀z")]
+#[case::setext_heading("a😀z\n---")]
+#[case::quote("> a😀z")]
+#[case::nested_quote("> > a😀z")]
+#[case::bullet("- a😀z\n- next")]
+#[case::ordered("7. a😀z\n8. next")]
+#[case::nested_list("- outer\n  1. a😀z\n  2. next")]
+#[case::loose_list("1. a😀z\n\n2. next")]
+#[case::empty_list_item("-")]
+#[case::rule("***")]
+#[case::block_html("<section>raw</section>")]
+#[case::fenced_code("```rs\na😀z\n```")]
+#[case::indented_code("    a😀z")]
+#[case::strong("**a😀z**")]
+#[case::emphasis("*a😀z*")]
+#[case::nested_emphasis("***a😀z***")]
+#[case::inline_code("`a😀z`")]
+#[case::soft_break("a\nz")]
+#[case::hard_break("a\\\nz")]
+#[case::inline_html("a<i>😀</i>z")]
+#[case::link("[a😀z](https://example.com)")]
+#[case::image("a![😀](photo.png)z")]
+#[case::autolink("<https://example.com>")]
+#[case::entities_and_escapes("a&amp;\\*z")]
+fn edit_every_selection(#[case] markdown: &str) {
+    let document = parse(&format!("Before\n\n{markdown}\n\nAfter")).unwrap();
+    serialize(&document).expect("the imported Markdown must be exportable");
+    let blocks: Vec<_> = document
+        .walk()
+        .filter_map(|node| TextBlock::new(&document, node.id()).ok())
+        .map(|block| block.cursor_len())
+        .collect();
+    let mut selections = Vec::new();
+    for (index, &len) in blocks.iter().enumerate() {
+        for offset in 0..=len {
+            let at = position(&document, index, offset);
+            selections.push(BlockSpan::caret(at));
+            for end in offset + 1..=len {
+                let to = position(&document, index, end);
+                selections.extend([BlockSpan::new(at, to), BlockSpan::new(to, at)]);
+            }
+        }
+        if index + 1 < blocks.len() {
+            let end = position(&document, index, len);
+            let next = position(&document, index + 1, 0);
+            selections.extend([BlockSpan::new(end, next), BlockSpan::new(next, end)]);
+        }
+    }
+    let start = position(&document, 0, 1);
+    let end = position(&document, blocks.len() - 1, 1);
+    selections.extend([BlockSpan::new(start, end), BlockSpan::new(end, start)]);
+
+    for span in selections {
+        let clipboard = serialize_selection(&document, span).unwrap();
+        for operation in [
+            "type",
+            "link",
+            "replace",
+            "cut",
+            "paste selection",
+            "paste text",
+            "paste inline",
+            "paste blocks",
+            "enter",
+            "hard break",
+            "backspace",
+            "delete",
+            "indent",
+            "outdent",
+        ] {
+            let context = || format!("{markdown:?}, {operation}, {span:?}");
+            let mut editor = EditorEngine::new(document.clone(), span).unwrap();
+            let target = editor.selection();
+            let paste = |text| paste_command(&editor, target, text).unwrap();
+            let command = match operation {
+                "type" => Some(Command::InsertText("猫".into())),
+                "link" => Some(Command::InsertText("https://example.org".into())),
+                "replace" => Some(Command::ReplaceRange {
+                    target,
+                    text: "😀".into(),
+                }),
+                "cut" => Some(Command::ReplaceRange {
+                    target,
+                    text: String::new(),
+                }),
+                "paste selection" => paste(&clipboard),
+                "paste text" => paste("猫"),
+                "paste inline" => paste("**猫**"),
+                "paste blocks" => paste("> 猫\n\n- item"),
+                "enter" => Some(Command::Enter),
+                "hard break" => Some(Command::InsertHardBreak),
+                "backspace" => Some(Command::Backspace),
+                "delete" => Some(Command::Delete),
+                "indent" => Some(Command::IndentListItem),
+                "outdent" => Some(Command::OutdentListItem),
+                _ => unreachable!(),
+            };
+            let Some(command) = command else {
+                continue;
+            };
+            let before = snapshot(&editor);
+            let committed = editor
+                .execute(command, target, None)
+                .unwrap_or_else(|error| panic!("{}: {error}", context()));
+            let changed = !committed.is_empty();
+            let after = snapshot(&editor);
+            if changed {
+                let reopened = EditorEngine::from_snapshot(&editor.snapshot()).unwrap();
+                assert_eq!(snapshot(&reopened), after, "{}: restore draft", context());
+                editor
+                    .execute(Command::Undo, editor.selection(), None)
+                    .unwrap();
+                assert_eq!(snapshot(&editor), before, "{}: undo", context());
+                editor
+                    .execute(Command::Redo, editor.selection(), None)
+                    .unwrap();
+                assert_eq!(snapshot(&editor), after, "{}: redo", context());
+            } else {
+                assert_eq!(after, before, "{}: no-op", context());
+            }
+        }
+    }
+}
+
+#[stratest]
+#[case::rule("***")]
+#[case::raw_html("<section>raw</section>")]
+fn delete_adjacent_atomic_block(#[case] markdown: &str) {
+    let document = parse(&format!("Before\n\n{markdown}\n\nAfter")).unwrap();
+    for (point, command) in [
+        (position(&document, 0, 6), Command::Delete),
+        (position(&document, 1, 0), Command::Backspace),
+    ] {
+        let mut editor = EditorEngine::new(document.clone(), BlockSpan::caret(point)).unwrap();
+        let before = snapshot(&editor);
+
+        editor.execute(command, editor.selection(), None).unwrap();
+
+        assert_eq!(
+            stratalith_markdown::serialize(editor.document()).unwrap(),
+            "Before\n\nAfter\n"
+        );
+        assert_eq!(editor.view().selection_positions(), BlockSpan::caret(point));
+        editor
+            .execute(Command::Undo, editor.selection(), None)
+            .unwrap();
+        assert_eq!(snapshot(&editor), before);
+    }
+}

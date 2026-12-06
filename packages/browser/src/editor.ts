@@ -337,7 +337,7 @@ export function attachEditor(
       return;
     }
     try {
-      const text = markdown.selected(range);
+      const text = markdown.selected(range, { clipboard: true });
       event.clipboardData.setData("text/plain", text);
       event.preventDefault();
       if (event.type === "cut") {
