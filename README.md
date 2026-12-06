@@ -14,6 +14,8 @@ See [Editor input bindings](docs/input-bindings.md) for recommended shortcuts, t
 
 Both examples automatically save a local draft after each edit. The browser uses IndexedDB for the current site. The GPUI app uses its application data directory. Opening the editor again restores the document and the selection from the last edit and starts a fresh undo history. Choose **Export Markdown** or press Command+S (Ctrl+S on Windows and Linux) to write a separate `.md` file.
 
+Run `task web:run`, then open the standalone editor at <http://localhost:8081>. To reopen a browser draft saved on port 8080, run `task web:run PORT=8080` when that port is free and open the editor with the same hostname you used before.
+
 ## Try the editors side by side
 
 With Task, rustup, Node.js 24 or later, and Docker Compose installed, run this from the repository root.

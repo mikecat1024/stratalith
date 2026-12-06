@@ -72,10 +72,10 @@ tasks:
       - uv run example/web/test/run.py
 
   web:run:
-    desc: Build and serve the web editor at http://localhost:8080
+    desc: Build and serve the web editor at http://localhost:8081 (override with PORT)
     deps: [web:build]
     cmds:
-      - python3 -m http.server 8080 --bind 127.0.0.1 --directory target/example
+      - python3 -m http.server {{.PORT | default "8081" | shellQuote}} --bind 127.0.0.1 --directory target/example
 
   gpui:test:
     desc: Run the native GPUI editor tests
