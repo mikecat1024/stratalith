@@ -451,6 +451,49 @@ mod tests {
     }
 
     #[test]
+    fn local_and_shared_edits_use_the_same_replica_document_update() {
+        let mut local = empty_editor();
+        let (mut author, mut reader) = shared_pair(document([paragraph([])]).unwrap());
+        let commands: [fn() -> Command; 4] = [
+            || Command::InsertText("旅".into()),
+            || Command::Enter,
+            || Command::Undo,
+            || Command::Redo,
+        ];
+
+        for (index, command) in commands.into_iter().enumerate() {
+            let local_selection = local.selection();
+            let shared_selection = author.selection();
+
+            let local_operations = local.execute(command(), local_selection, None).unwrap();
+            let shared_operations = author.execute(command(), shared_selection, None).unwrap();
+            let outcomes: Vec<_> = shared_operations
+                .iter()
+                .map(|operation| reader.apply_remote(operation).unwrap())
+                .collect();
+
+            assert!(!local_operations.is_empty(), "local command {index}");
+            assert!(!shared_operations.is_empty(), "shared command {index}");
+            assert!(
+                outcomes
+                    .iter()
+                    .all(|outcome| *outcome == ApplyOutcome::Applied)
+            );
+            for (mode, editor, operations) in [
+                ("local", &local, local.operations()),
+                ("shared author", &author, author.operations()),
+                ("shared reader", &reader, author.operations()),
+            ] {
+                let committed: Vec<_> = operations.iter().map(|operation| operation.id).collect();
+                assert_eq!(
+                    editor.replica.document_updates, committed,
+                    "{mode}, command {index}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn typing_groups_use_the_gap_since_the_last_insertion() {
         let doc = document([paragraph([])]).unwrap();
         let at = block_position(doc.blocks()[0], 0);

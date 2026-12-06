@@ -162,6 +162,8 @@ pub(crate) struct Replica {
     pub(crate) ids: NodeMap,
     // Undo can make a removed shared node visible again under its original local ID.
     removed_ids: HashMap<OperationId, NodeId>,
+    #[cfg(test)]
+    pub(crate) document_updates: Vec<OperationId>,
 }
 
 fn validate_patch_and_collect_created_node_ids(
@@ -560,6 +562,8 @@ impl Replica {
         let outcome = self.apply_to_replica_state(op)?;
         if outcome == ApplyOutcome::Applied {
             self.update_document_from_replica(doc, op);
+            #[cfg(test)]
+            self.document_updates.push(op.id);
         }
         Ok(outcome)
     }

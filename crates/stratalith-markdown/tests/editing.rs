@@ -163,6 +163,22 @@ fn restore(#[case] input: &str, #[case] expected: &str) {
         "
     )]
 )]
+#[case::indent_merges_compatible_child_items_and_restores_selection_through_history(
+    "- before\n  - existing\n- ta$$rget\n  - child\n    - grandchild\n  - next\n- after\n",
+    vec![
+        (Command::IndentListItem,
+            "- before\n  - existing\n  - ta$$rget\n  - child\n    - grandchild\n  - next\n- after\n"),
+        (Command::Undo,
+            "- before\n  - existing\n- ta$$rget\n  - child\n    - grandchild\n  - next\n- after\n"),
+        (Command::Redo,
+            "- before\n  - existing\n  - ta$$rget\n  - child\n    - grandchild\n  - next\n- after\n"),
+    ]
+)]
+#[case::indent_keeps_incompatible_child_list_kind(
+    "- before\n- ta$$rget\n  1. child\n  2. next\n- after\n",
+    vec![(Command::IndentListItem,
+        "- before\n  - ta$$rget\n  1) child\n  1) next\n- after\n")]
+)]
 #[case::outdent_only_child(
     "
         - A

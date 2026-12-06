@@ -151,6 +151,59 @@ async function backspace() {
   checkHistory(editor, host, direct, before);
 }
 
+async function enterBindings(inputType: string, command: EditCommand) {
+  const { host, direct, editor } = await fixture((markdown) =>
+    insert(markdown, "line"),
+  );
+  const text = nodeAt(editor, "p");
+  document.getSelection()?.collapse(text, text.length);
+  const before = direct.current().selection;
+
+  input(editor, inputType);
+  direct.edit(command, before);
+
+  checkHistory(editor, host, direct, before);
+}
+
+async function tabBindings() {
+  const { editor } = await fixture((markdown) =>
+    markdown.edit(
+      EditCommand.Paste,
+      markdown.current().selection,
+      "- before\n- target",
+    ),
+  );
+  const first = nodeAt(editor, "li:first-child p");
+  const second = nodeAt(editor, "li:nth-child(2) p");
+  const tab = (shiftKey = false) => {
+    const event = new KeyboardEvent("keydown", {
+      key: "Tab",
+      shiftKey,
+      cancelable: true,
+    });
+    editor.dispatchEvent(event);
+    return event.defaultPrevented;
+  };
+  document.getSelection()?.collapse(first, 0);
+
+  const consumedAtFirstItem = tab();
+
+  equal(consumedAtFirstItem, false);
+  document.getSelection()?.collapse(second, 2);
+
+  const consumedOnIndent = tab();
+
+  equal(consumedOnIndent, true);
+  equal(editor.querySelector("li li p")?.textContent, "target");
+  equal(document.getSelection()?.anchorOffset, 2);
+
+  const consumedOnOutdent = tab(true);
+
+  equal(consumedOnOutdent, true);
+  equal(editor.querySelector("li:nth-child(2) p")?.textContent, "target");
+  equal(editor.querySelector("li li"), null);
+}
+
 async function cancellation() {
   const { host, direct, editor } = await fixture((markdown) => {
     insert(markdown, "a");
@@ -483,6 +536,9 @@ async function run() {
   await deletion("deleteWordBackward");
   await deletion("deleteSoftLineBackward");
   await backspace();
+  await enterBindings("insertParagraph", EditCommand.Enter);
+  await enterBindings("insertLineBreak", EditCommand.HardBreak);
+  await tabBindings();
   await cancellation();
   await copy(
     (markdown) => {
