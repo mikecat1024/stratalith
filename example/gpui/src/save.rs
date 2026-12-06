@@ -1,9 +1,13 @@
 use super::{Editor, EditorEngine};
 use gpui::Context;
 use std::fs;
+use std::future::poll_fn;
 use std::hash::{BuildHasher, RandomState};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Condvar, Mutex};
+use std::task::{Poll, Waker};
+use std::thread::{self, JoinHandle};
 
 pub(super) struct Draft {
     path: PathBuf,
@@ -50,8 +54,132 @@ impl Draft {
         }
     }
 
-    pub(super) fn save(&self, editor: &EditorEngine) -> io::Result<()> {
-        write_file(&self.path, &editor.snapshot())
+    pub(super) fn start(self, cx: &Context<Editor>) -> io::Result<Autosave> {
+        let queue = Arc::new(SaveQueue::default());
+        let worker_queue = queue.clone();
+        let worker = thread::Builder::new()
+            .name("stratalith-autosave".into())
+            .spawn(move || {
+                while let Some(snapshot) = worker_queue.next_snapshot() {
+                    let result = write_file(&self.path, &snapshot);
+                    worker_queue.report(result);
+                }
+                drop(self);
+            })?;
+
+        let status_queue = queue.clone();
+        cx.spawn(async move |editor, cx| {
+            while let Some(result) = status_queue.next_result().await {
+                let status = match result {
+                    Ok(()) => "Saved locally".into(),
+                    Err(error) => format!("Autosave failed: {error}"),
+                };
+                if editor
+                    .update(cx, |editor, cx| {
+                        if editor.draft_status != status {
+                            editor.draft_status = status;
+                            cx.notify();
+                        }
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
+
+        Ok(Autosave {
+            queue,
+            worker: Some(worker),
+        })
+    }
+}
+
+pub(super) struct Autosave {
+    queue: Arc<SaveQueue>,
+    worker: Option<JoinHandle<()>>,
+}
+
+impl Autosave {
+    pub(super) fn enqueue(&self, snapshot: Vec<u8>) {
+        let mut state = self.queue.state.lock().unwrap();
+        // A snapshot contains the whole document, so replace any write still waiting to start.
+        state.pending = Some(snapshot);
+        state.result = None;
+        self.queue.ready.notify_one();
+    }
+}
+
+impl Drop for Autosave {
+    fn drop(&mut self) {
+        let listener = {
+            let mut state = self.queue.state.lock().unwrap();
+            state.closing = true;
+            state.listener.take()
+        };
+        self.queue.ready.notify_one();
+        if let Some(listener) = listener {
+            listener.wake();
+        }
+        // Keep the draft locked and finish the latest queued write before closing.
+        if let Err(error) = self.worker.take().unwrap().join() {
+            std::panic::resume_unwind(error);
+        }
+    }
+}
+
+#[derive(Default)]
+struct SaveQueue {
+    state: Mutex<SaveState>,
+    ready: Condvar,
+}
+
+#[derive(Default)]
+struct SaveState {
+    pending: Option<Vec<u8>>,
+    result: Option<io::Result<()>>,
+    listener: Option<Waker>,
+    closing: bool,
+}
+
+impl SaveQueue {
+    fn next_snapshot(&self) -> Option<Vec<u8>> {
+        let state = self.state.lock().unwrap();
+        let mut state = self
+            .ready
+            .wait_while(state, |state| state.pending.is_none() && !state.closing)
+            .unwrap();
+        state.pending.take()
+    }
+
+    fn report(&self, result: io::Result<()>) {
+        let listener = {
+            let mut state = self.state.lock().unwrap();
+            if state.pending.is_some() {
+                return;
+            }
+            state.result = Some(result);
+            state.listener.take()
+        };
+        if let Some(listener) = listener {
+            listener.wake();
+        }
+    }
+
+    async fn next_result(&self) -> Option<io::Result<()>> {
+        poll_fn(|cx| {
+            let mut state = self.state.lock().unwrap();
+            if state.closing {
+                Poll::Ready(None)
+            } else if let Some(result) = state.result.take() {
+                Poll::Ready(Some(result))
+            } else {
+                state.listener = Some(cx.waker().clone());
+                Poll::Pending
+            }
+        })
+        .await
     }
 }
 

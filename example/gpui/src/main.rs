@@ -15,7 +15,7 @@ use stratalith::markdown::{paste_command, serialize_fragment};
 use stratalith::{
     Affinity, BlockSpan, Command, EditorEngine, ListKind, NodeId, NodeKind, TextBlockPosition,
 };
-use text::BlockText;
+use text::{BlockText, EditorText};
 
 const PLACEHOLDER: &str =
     "Start typing. Type # followed by a space for a heading, or **text** for bold.";
@@ -68,7 +68,7 @@ struct Editor {
     rows: Vec<BlockText>,
     started: Instant,
     message: Option<String>,
-    draft: Option<save::Draft>,
+    draft: Option<save::Autosave>,
     draft_status: String,
     saving: bool,
     composition: Option<input::Composition>,
@@ -84,7 +84,10 @@ impl Editor {
     ) -> Self {
         let (engine, draft, draft_status) =
             match storage.and_then(|draft| Ok((draft.restore()?, draft))) {
-                Ok((engine, draft)) => (engine, Some(draft), String::new()),
+                Ok((engine, draft)) => match draft.start(cx) {
+                    Ok(draft) => (engine, Some(draft), String::new()),
+                    Err(error) => (engine, None, format!("Autosave unavailable: {error}")),
+                },
                 Err(error) => (None, None, format!("Autosave unavailable: {error}")),
             };
         let engine = engine.unwrap_or_else(Self::empty_engine);
@@ -109,7 +112,7 @@ impl Editor {
 
     fn with_session(
         engine: EditingSession,
-        draft: Option<save::Draft>,
+        draft: Option<save::Autosave>,
         draft_status: String,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -141,10 +144,7 @@ impl Editor {
                     self.rows = BlockText::rows(self.engine.document());
                     self.reveal = true;
                     if let Some(draft) = &self.draft {
-                        self.draft_status = match draft.save(&self.engine) {
-                            Ok(()) => "Saved locally".into(),
-                            Err(error) => format!("Autosave failed: {error}"),
-                        };
+                        draft.enqueue(self.engine.snapshot());
                     }
                 }
             }
@@ -218,6 +218,12 @@ impl Editor {
                     } else {
                         self.rows.last().unwrap().position(usize::MAX)
                     }
+                } else if key == "down" && row.text.is_empty() && row.layout.is_none() {
+                    // An edit can clear the layout before the next frame. An empty row
+                    // occupies one visual line, so Down can already resolve its destination.
+                    self.rows
+                        .get(index + 1)
+                        .map_or(pos, |next| next.position(0))
                 } else {
                     let Some(layout) = &row.layout else { return };
                     let Some(mut p) = layout.position_for_index(byte) else {
@@ -424,7 +430,7 @@ impl Editor {
         let styled = StyledText::new(text).with_highlights(highlights);
         let layout = styled.layout().clone();
         row.layout = Some(layout.clone());
-        let mut element = div().relative().w_full().child(styled);
+        let mut element = div().relative().w_full().child(EditorText(styled));
         if let Some(caret) = caret
             && self.focus.is_focused(window)
         {

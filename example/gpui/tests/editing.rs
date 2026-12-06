@@ -36,10 +36,88 @@ mod editor {
                     })
                     .unwrap();
             }
+            down_arrow_enters_nested_ordered_item_before_redraw(cx);
             std::fs::remove_dir_all(directory).unwrap();
             println!("GPUI editing and draft recovery scenarios passed");
             cx.quit();
         });
+    }
+
+    fn down_arrow_enters_nested_ordered_item_before_redraw(cx: &mut App) {
+        use stratalith::builder::{block, text};
+
+        let list = kind::List {
+            kind: ListKind::Ordered { start: 1 },
+            tight: true,
+        };
+        let mut parent = None;
+        let mut child = None;
+        let doc = document([block(
+            list.clone(),
+            [block(
+                kind::ListItem,
+                [
+                    paragraph([text("x")]).capture(&mut parent),
+                    block(
+                        list,
+                        [block(kind::ListItem, [paragraph([]).capture(&mut child)])],
+                    ),
+                ],
+            )],
+        )])
+        .unwrap();
+        let parent = parent.unwrap();
+        let caret = BlockSpan::caret(TextBlockPosition {
+            block: parent,
+            offset: 1,
+            affinity: Affinity::Upstream,
+        });
+        let engine = EditorEngine::new(doc, caret).unwrap();
+        let options = WindowOptions {
+            show: false,
+            focus: false,
+            ..WindowOptions::default()
+        };
+        let handle = cx
+            .open_window(options, |window, cx| {
+                cx.new(|cx| {
+                    Editor::with_session(
+                        EditingSession::Local(engine),
+                        None,
+                        String::new(),
+                        window,
+                        cx,
+                    )
+                })
+            })
+            .unwrap();
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.draw(cx).clear();
+        })
+        .unwrap();
+
+        let focus = handle
+            .update(cx, |view, window, cx| {
+                press(view, "backspace", window, cx);
+                assert!(view.rows[0].text.is_empty());
+                assert_eq!(
+                    view.engine.view().selection_positions().focus().block,
+                    parent
+                );
+
+                press(view, "down", window, cx);
+
+                let focus = view.engine.view().selection_positions().focus();
+                window.remove_window();
+                focus
+            })
+            .unwrap();
+
+        assert_eq!(
+            focus.block,
+            child.unwrap(),
+            "Down should move from the empty parent to the nested item before redraw"
+        );
     }
 
     #[cfg(feature = "sync")]
@@ -97,7 +175,7 @@ mod editor {
 
         press(view, "ctrl-z", window, cx);
 
-        assert_eq!(view.draft_status, "Saved locally");
+        assert!(view.rows[1].text.is_empty());
     }
 
     fn check_reopened_draft(view: &mut Editor, _: &mut Window, _: &mut Context<Editor>) {
