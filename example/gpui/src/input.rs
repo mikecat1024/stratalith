@@ -49,6 +49,9 @@ impl Editor {
     }
 
     fn replacement(&self, range: Option<Range<usize>>, new: &str) -> (Range<usize>, String, usize) {
+        if range.is_none() && self.composition.is_none() {
+            return (self.selected_bytes(), new.into(), 0);
+        }
         let text = self.input_text();
         let requested = range.map(|r| byte_for_utf16(&text, r.start)..byte_for_utf16(&text, r.end));
         let Some(mark) = &self.composition else {
@@ -157,8 +160,15 @@ impl EntityInputHandler for Editor {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let (target, text, _) = self.replacement(range, new);
-        self.commit(target, text);
+        if range.is_none() && self.composition.is_none() {
+            self.edit(Command::ReplaceRange {
+                target: self.engine.selection(),
+                text: new.into(),
+            });
+        } else {
+            let (target, text, _) = self.replacement(range, new);
+            self.commit(target, text);
+        }
         cx.notify();
     }
 

@@ -15,10 +15,13 @@ impl Selection {
         document: MappedDocument<'_>,
         positions: BlockSpan,
     ) -> Self {
-        Self {
-            anchor: replica.anchor_for_position(document, positions.anchor()),
-            focus: replica.anchor_for_position(document, positions.focus()),
-        }
+        let anchor = replica.anchor_for_position(document, positions.anchor());
+        let focus = if positions.anchor() == positions.focus() {
+            anchor
+        } else {
+            replica.anchor_for_position(document, positions.focus())
+        };
+        Self { anchor, focus }
     }
 }
 
@@ -89,8 +92,12 @@ impl<'a> EditorView<'a> {
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     pub fn resolve_selection(&self, selection: Selection) -> Result<BlockSpan, PositionError> {
+        let anchor = self.resolve_endpoint(selection.anchor)?;
+        if selection.anchor == selection.focus {
+            return Ok(BlockSpan::caret(anchor));
+        }
         Ok(BlockSpan::new(
-            self.resolve_endpoint(selection.anchor)?,
+            anchor,
             self.resolve_endpoint(selection.focus)?,
         ))
     }

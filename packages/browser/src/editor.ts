@@ -190,9 +190,9 @@ export function attachEditor(
     | { before: DocumentSelection; target?: DocumentSelection }
     | undefined;
 
-  const restore = ({ nodes, selection }: State) => {
+  const restore = ({ nodes, selection }: State, reuse = false) => {
     renderedSelection = selection;
-    read = renderEditableDocument(editor, nodes, selection);
+    read = renderEditableDocument(editor, nodes, selection, reuse);
   };
   const selectionNow = () => read(document.getSelection()) ?? renderedSelection;
   const restoreAt = (selection: DocumentSelection) =>
@@ -204,14 +204,14 @@ export function attachEditor(
   ) => editor.addEventListener(type, listener, { signal: listeners.signal });
   const previousEditable = editor.getAttribute("contenteditable");
   let publish: ((operations: readonly Uint8Array[]) => void) | undefined;
-  const edit = (...args: InputEdit) => {
+  const commit = (reuse: boolean, args: InputEdit) => {
     let result;
     try {
       result = markdown.edit(...args);
       if (!result) {
         return false;
       }
-      restore(result);
+      restore(result, reuse);
     } catch (error) {
       showError(error);
       return false;
@@ -226,7 +226,13 @@ export function attachEditor(
     return true;
   };
 
-  const applyInput = (operation: InputEdit | null, event: InputEvent) => {
+  const edit = (...args: InputEdit) => commit(true, args);
+
+  const applyInput = (
+    operation: InputEdit | null,
+    event: InputEvent,
+    reuse: boolean,
+  ) => {
     if (!operation) {
       return false;
     }
@@ -244,9 +250,11 @@ export function attachEditor(
       if (text === null) {
         return false;
       }
-      return edit(operation[0], operation[1], text, operation[3], operation[4]);
+      return commit(reuse, [
+        operation[0], operation[1], text, operation[3], operation[4],
+      ]);
     }
-    return edit(...operation);
+    return commit(reuse, operation);
   };
 
   listen("beforeinput", (event) => {
@@ -262,7 +270,7 @@ export function attachEditor(
     const operation = inputEdit(event, before, read);
     if (event.cancelable) {
       event.preventDefault();
-      applyInput(operation, event);
+      applyInput(operation, event, true);
     } else {
       pending = { edit: operation, before };
     }
@@ -282,7 +290,7 @@ export function attachEditor(
       operation = inputEdit(event, before, read);
     }
     pending = undefined;
-    if (!applyInput(operation, event)) {
+    if (!applyInput(operation, event, false)) {
       restoreAt(before);
     }
   });
@@ -296,13 +304,13 @@ export function attachEditor(
     if (
       current &&
       (!event.data ||
-        !edit(
+        !commit(false, [
           EditCommand.ReplaceRange,
           current.before,
           event.data,
           undefined,
           current.target ?? current.before,
-        ))
+        ]))
     ) {
       restoreAt(current.before);
     }
@@ -424,7 +432,7 @@ export function attachEditor(
           await finishComposition();
           const { state, subscribed } = peer.receive(frame, selectionNow());
           if (state) {
-            restore(state);
+            restore(state, true);
           }
           if (subscribed) {
             for (
@@ -443,7 +451,7 @@ export function attachEditor(
       await finishComposition();
       const state = sync.applyRemote(operation, selectionNow());
       if (state) {
-        restore(state);
+        restore(state, true);
       }
     },
   };

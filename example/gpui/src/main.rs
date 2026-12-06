@@ -356,21 +356,25 @@ impl Editor {
     }
 }
 
+struct RenderSelection {
+    bytes: Range<usize>,
+    caret: Option<TextBlockPosition>,
+}
+
 impl Editor {
     fn text_element(
         &mut self,
         index: usize,
-        selection: &Range<usize>,
+        selection: &RenderSelection,
         placeholder: bool,
         foreground: Hsla,
         window: &Window,
     ) -> Div {
         let start = self.rows[index].start;
-        let focus = self.engine.view().selection_positions().focus();
         let row = &mut self.rows[index];
         let len = row.text.len();
         let local = |byte: usize| byte.saturating_sub(start).min(len);
-        let selected = local(selection.start)..local(selection.end);
+        let selected = local(selection.bytes.start)..local(selection.bytes.end);
         let mut highlights = Vec::new();
         for (range, style) in &row.styles {
             for (slice, active) in [
@@ -391,8 +395,10 @@ impl Editor {
             }
         }
         let mut text = row.text.clone();
-        let mut caret =
-            (row.id == focus.block && selection.is_empty()).then(|| row.boundaries[focus.offset]);
+        let mut caret = selection
+            .caret
+            .filter(|focus| row.id == focus.block)
+            .map(|focus| row.boundaries[focus.offset]);
         if let Some(mark) = &self.composition {
             let replaced = local(mark.target.start)..local(mark.target.end);
             let first = (start..=start + len).contains(&mark.target.start);
@@ -475,7 +481,7 @@ impl Editor {
         id: NodeId,
         list_depth: usize,
         next: &mut usize,
-        selection: &Range<usize>,
+        selection: &RenderSelection,
         foreground: Hsla,
         window: &Window,
     ) -> Div {
@@ -603,7 +609,13 @@ impl Render for Editor {
             .py(padding)
             .children(self.message.clone());
         let mut next = 0;
-        let selection = self.selected_bytes();
+        let bytes = self.selected_bytes();
+        let selection = RenderSelection {
+            caret: bytes
+                .is_empty()
+                .then(|| self.engine.view().selection_positions().focus()),
+            bytes,
+        };
         for id in self.engine.document().blocks().to_vec() {
             column = column.child(self.block(id, 0, &mut next, &selection, foreground, window));
         }

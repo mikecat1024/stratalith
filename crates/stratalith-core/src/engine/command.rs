@@ -86,11 +86,15 @@ impl EditorEngine {
         let steps = match command {
             Command::InsertText(text) if text.is_empty() => Ok(Vec::new()),
             Command::InsertText(text) => {
-                replace_text(&self.document, selection, selection, text, now)
+                return self.apply_text_input(dispatch, selection, selection, text, now);
             }
             Command::ReplaceRange { target, text } => {
-                let target = self.view().resolve_selection(target)?;
-                replace_text(&self.document, selection, target, text, now)
+                let target = if target == dispatch {
+                    selection
+                } else {
+                    self.view().resolve_selection(target)?
+                };
+                return self.apply_text_input(dispatch, selection, target, text, now);
             }
             Command::Paste { target, fragment } => paste(
                 &self.document,
@@ -110,6 +114,67 @@ impl EditorEngine {
             Command::Undo => return self.apply_history(HistoryCommand::Undo),
             Command::Redo => return self.apply_history(HistoryCommand::Redo),
         }?;
+        self.commit_steps(dispatch, steps)
+    }
+
+    fn apply_text_input(
+        &mut self,
+        dispatch: Selection,
+        before: BlockSpan,
+        target: BlockSpan,
+        text: String,
+        now: Option<Duration>,
+    ) -> Result<(), super::EditorError> {
+        let [at, end] = selected_endpoints(&self.document, target)?;
+        let collapsed = at.offset == end.offset;
+        if at.block == end.block && !(collapsed && text.is_empty()) && !is_web_url(&text) {
+            let block = self.document.node(at.block).expect("resolved block");
+            let leaf = match (block.kind(), block.children()) {
+                (NodeKind::CodeBlock(kind::CodeBlock { code, .. }), []) => Some((block.id(), code)),
+                (_, [child]) => match self.document.node(*child).map(|node| node.kind()) {
+                    Some(NodeKind::Text(kind::Text(body))) => Some((*child, body)),
+                    _ => None,
+                },
+                _ => None,
+            };
+            // A partial splice of the sole plain leaf preserves its identity and shape.
+            if let Some((leaf, body)) = leaf
+                && !body.is_empty()
+                && (collapsed || at.offset > 0 || end.offset < body.chars().count())
+                && !shortcuts::may_trigger(&text)
+            {
+                let inserts_text = !text.is_empty();
+                let after = TextBlockPosition {
+                    offset: at.offset + text.chars().count(),
+                    affinity: if inserts_text {
+                        Affinity::Upstream
+                    } else {
+                        at.affinity
+                    },
+                    ..at
+                };
+                let splice = stratalith_replica::text::TextSplice {
+                    range: at.offset..end.offset,
+                    insert: text,
+                };
+                return self.commit_text_splice(
+                    dispatch,
+                    leaf,
+                    splice,
+                    after,
+                    now.filter(|_| inserts_text && collapsed && before == target),
+                );
+            }
+        }
+        let steps = replace_text(&self.document, before, target, text, now)?;
+        self.commit_steps(dispatch, steps)
+    }
+
+    fn commit_steps(
+        &mut self,
+        dispatch: Selection,
+        steps: Vec<EditStep>,
+    ) -> Result<(), super::EditorError> {
         let ids = (0..steps.len())
             .map(|_| super::issue_operation_id(self.writer, &mut self.clock))
             .collect::<Result<Vec<_>, _>>()?;

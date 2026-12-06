@@ -322,27 +322,57 @@ impl EditorEngine {
             MappedDocument::new(&step.document, &preview_node_ids),
             step.after,
         );
+        self.record_edit(id, before_anchors, after, step.typing_at);
+        Ok(CommandPreview {
+            document: step.document,
+            ids: preview_node_ids,
+        })
+    }
+
+    fn commit_text_splice(
+        &mut self,
+        before: Selection,
+        node: crate::NodeId,
+        splice: TextSplice,
+        after: TextBlockPosition,
+        typing_at: Option<Duration>,
+    ) -> Result<(), EditorError> {
+        let id = issue_operation_id(self.writer, &mut self.clock)?;
+        let op = self.replica.prepare_local_splice(id, node, splice);
+        self.replica.apply(&mut self.document, &op)?;
+        let after = Selection::from_positions(
+            &self.replica,
+            MappedDocument::new(&self.document, &self.replica.ids),
+            BlockSpan::caret(after),
+        );
+        self.record_edit(id, before, after, typing_at);
+        Ok(())
+    }
+
+    fn record_edit(
+        &mut self,
+        id: OperationId,
+        before_anchors: Selection,
+        after: Selection,
+        typing_at: Option<Duration>,
+    ) {
         if let Some(group) = self
             .history
             .open_group_mut()
-            .filter(|g| g.continues_typing(before_anchors, step.typing_at))
+            .filter(|g| g.continues_typing(before_anchors, typing_at))
         {
             group.operations.push(id);
             group.after = after;
-            group.last_typing_at = step.typing_at;
+            group.last_typing_at = typing_at;
         } else {
             self.history.record(EditGroup {
                 operations: vec![id],
                 before: before_anchors,
                 after,
-                last_typing_at: step.typing_at,
+                last_typing_at: typing_at,
             });
         }
         self.selection = after;
-        Ok(CommandPreview {
-            document: step.document,
-            ids: preview_node_ids,
-        })
     }
 }
 

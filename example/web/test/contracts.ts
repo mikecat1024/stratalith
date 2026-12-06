@@ -204,6 +204,26 @@ async function tabBindings() {
   equal(editor.querySelector("li li"), null);
 }
 
+async function incrementalRender() {
+  const { editor } = await fixture((markdown) => {
+    insert(markdown, "keep");
+    markdown.edit(EditCommand.Enter, markdown.current().selection);
+    insert(markdown, "edit");
+  });
+  const first = editor.firstElementChild!;
+  const unchanged = nodeAt(editor, "p");
+  const edited = nodeAt(editor, "p:last-child");
+  document.getSelection()?.setBaseAndExtent(edited, 4, edited, 4);
+  input(editor, "insertText", "字");
+  equal(editor.textContent, "keepedit字");
+  equal(editor.firstElementChild === first && first.firstChild === unchanged, true);
+
+  // When the browser applies a mutation itself, restore all affected DOM from the engine.
+  unchanged.data = "outside the engine";
+  editor.dispatchEvent(new InputEvent("input", { inputType: "insertText", data: "!" }));
+  equal(editor.textContent, "keepedit字!");
+}
+
 async function cancellation() {
   const { host, direct, editor } = await fixture((markdown) => {
     insert(markdown, "a");
@@ -540,6 +560,7 @@ async function run() {
   await enterBindings("insertLineBreak", EditCommand.HardBreak);
   await tabBindings();
   await cancellation();
+  await incrementalRender();
   await copy(
     (markdown) => {
       insert(markdown, "#");

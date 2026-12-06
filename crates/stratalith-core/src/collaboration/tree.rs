@@ -8,7 +8,7 @@ mod anchors;
 use crate::{Document, Edit, NodeId, NodeKind, PositionError, TextBlockPosition, Transaction};
 pub(crate) use anchors::Endpoint;
 use anchors::{CopiedSuffix, Relocations};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use stratalith_history::{OperationLog, RecordError};
 
 pub(crate) const ROOT_PARAGRAPH: OperationId = OperationId {
@@ -155,6 +155,8 @@ pub(crate) struct Replica {
     session: anchors::SessionId,
     log: OperationLog<OperationId, DocumentOperation>,
     heads: BTreeMap<[u8; 16], OperationId>,
+    // Structural replay reads only these patches, in Lamport order.
+    structural_ops: BTreeSet<(u64, OperationId)>,
     texts: BTreeMap<OperationId, TextReplica>,
     known_nodes: HashSet<OperationId>,
     relocations: Relocations,
@@ -323,6 +325,22 @@ impl Replica {
             dependencies: self.heads.values().copied().collect(),
             edit,
         }
+    }
+
+    pub(crate) fn prepare_local_splice(
+        &self,
+        id: OperationId,
+        node: NodeId,
+        splice: TextSplice,
+    ) -> DocumentOperation {
+        let node = self.ids.shared[&node];
+        let edit = self.texts[&node]
+            .prepare_replace(splice.range, splice.insert)
+            .expect("validated local splice");
+        self.operation_with_current_dependencies(
+            id,
+            DocumentEdit::Patch(vec![NodeEdit::Text { node, edit }]),
+        )
     }
 
     pub(crate) fn prepare_local_patch(
@@ -547,6 +565,14 @@ impl Replica {
                 RecordError::Apply(e) => e,
                 RecordError::ConflictingId => ApplyError::ConflictingOperation(op.id),
             })?;
+        if outcome == ApplyOutcome::Applied
+            && let DocumentEdit::Patch(edits) = &op.edit
+            && edits.iter().any(|edit| matches!(
+                edit, NodeEdit::Kind { .. } | NodeEdit::Place { .. } | NodeEdit::Remove(_)
+            ))
+        {
+            self.structural_ops.insert((op.id.sequence, op.id));
+        }
         self.heads
             .entry(op.id.writer)
             .and_modify(|head| *head = (*head).max(op.id))
@@ -606,8 +632,6 @@ impl Replica {
         &self,
         mut visit: impl FnMut(OperationId, Option<OperationId>, NodeKind),
     ) {
-        let mut ops: Vec<_> = self.operations().iter().collect();
-        ops.sort_by_key(|op| (op.id.sequence, op.id));
         let mut kinds = BTreeMap::from([
             (ROOT_PARAGRAPH, NodeKind::from(kind::Paragraph)),
             (FIRST_TEXT, NodeKind::from(kind::Text(String::new()))),
@@ -619,7 +643,8 @@ impl Replica {
         let mut parents =
             BTreeMap::from([(ROOT_PARAGRAPH, None), (FIRST_TEXT, Some(ROOT_PARAGRAPH))]);
         let mut removed = HashSet::from([FIRST_TEXT]);
-        for op in ops {
+        for (_, id) in &self.structural_ops {
+            let op = self.log.get(id).expect("committed structural operation");
             let DocumentEdit::Patch(edits) = &op.edit else {
                 continue;
             };
