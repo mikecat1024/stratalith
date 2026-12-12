@@ -158,17 +158,7 @@ impl Document {
 impl<'doc> TextBlock<'doc> {
     // One Unicode scalar per cursor unit, including a placeholder for each image or inline HTML node.
     pub(super) fn text_in_cursor_units(&self) -> String {
-        let mut text = String::new();
-        for leaf in self.cursor_walk() {
-            match leaf.kind() {
-                CursorKind::Text(kind::Text(s))
-                | CursorKind::Code(kind::Code(s))
-                | CursorKind::CodeBlock(kind::CodeBlock { code: s, .. }) => text.push_str(s),
-                CursorKind::HardBreak(_) | CursorKind::SoftBreak(_) => text.push('\n'),
-                CursorKind::Image(_) | CursorKind::InlineHtml(_) => text.push('\u{fffc}'),
-            }
-        }
-        text
+        cursor::snapshot(&self.document.arena, self.node.id())
     }
     /// Returns [`PositionError::NodeNotFound`] for a missing node, or
     /// [`PositionError::NotTextBlock`] for a node other than a paragraph, heading, or code block.
@@ -265,6 +255,23 @@ impl<'doc> TextBlock<'doc> {
 mod tests {
     use crate::builder::{document, inline, paragraph, strong, text};
     use crate::kind;
+
+    #[test]
+    fn snapshot_uses_one_scalar_per_cursor_unit() {
+        let doc = document([paragraph([
+            strong([text("猫😀")]),
+            inline(kind::SoftBreak, []),
+            inline(kind::Code("e\u{301}".into()), []),
+            inline(kind::HardBreak, []),
+            inline(kind::Image { url: "cat.png".into(), title: None }, [text("hidden")]),
+            inline(kind::InlineHtml("<br>".into()), []),
+        ])])
+        .unwrap();
+        let block = super::TextBlock::new(&doc, doc.blocks()[0]).unwrap();
+        let snapshot = block.text_in_cursor_units();
+        assert_eq!(snapshot, "猫😀\ne\u{301}\n\u{fffc}\u{fffc}");
+        assert_eq!(snapshot.chars().count(), block.cursor_len());
+    }
 
     #[test]
     fn empty_nested_link_starts_after_preceding_image() {

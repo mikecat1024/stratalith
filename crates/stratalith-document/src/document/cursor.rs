@@ -284,3 +284,117 @@ pub(super) fn scan(
     }
     (total, false)
 }
+
+#[cfg(verus_keep_ghost)]
+verus! {
+pub(super) open spec fn fragment(kind: NodeKind) -> Seq<char> {
+    match kind {
+        NodeKind::Text(t) => t.0@,
+        NodeKind::Code(c) => c.0@,
+        NodeKind::CodeBlock(b) => b.code@,
+        NodeKind::SoftBreak(_) | NodeKind::HardBreak(_) => seq!['\n'],
+        NodeKind::Image(_) | NodeKind::InlineHtml(_) => seq!['\u{fffc}'],
+        _ => Seq::empty(),
+    }
+}
+
+pub(super) open spec fn rendered(m: Map<u64, Node<NodeKind>>, seen: Seq<NodeId>) -> Seq<char>
+    decreases seen.len(),
+{
+    if seen.len() == 0 { Seq::empty() }
+    else { rendered(m, seen.drop_last()) + fragment(m[seen.last().0].kind) }
+}
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures match r {
+        WalkStep::Descend(k) => !atomic(node.kind) && *k == node.kind,
+        WalkStep::SkipChildren(k) => atomic(node.kind) && *k == node.kind,
+    },
+))]
+fn snapshot_step(node: &Node<NodeKind>) -> WalkStep<&NodeKind> {
+    match from_node(node) {
+        Some(_) => WalkStep::SkipChildren(&node.kind),
+        None => WalkStep::Descend(&node.kind),
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(
+    ensures final(text)@ == old(text)@ + fragment(*kind),
+        final(text)@.len() == old(text)@.len() + node_width(*kind),
+))]
+fn append_fragment(text: &mut String, kind: &NodeKind) {
+    match kind {
+        NodeKind::Text(t) => text.push_str(&t.0),
+        NodeKind::Code(c) => text.push_str(&c.0),
+        NodeKind::CodeBlock(b) => text.push_str(&b.code),
+        NodeKind::SoftBreak(_) | NodeKind::HardBreak(_) => text.push('\n'),
+        NodeKind::Image(_) | NodeKind::InlineHtml(_) => text.push('\u{fffc}'),
+        _ => {}
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires
+        arena.indexed(), arena.nodes@.contains_key(root.0),
+        exists|d: Map<u64, nat>| #[trigger] forest(arena.nodes@, d),
+        subtree_width(arena.nodes@, root) <= usize::MAX,
+    ensures
+        r@.len() == subtree_width(arena.nodes@, root),
+        exists|seen: Seq<NodeId>, stacks: Seq<Seq<NodeId>>, choices: Seq<bool>|
+            #[trigger] finished(arena.nodes@, root, r@.len() as usize, seen, stacks, choices)
+            && r@ == rendered(arena.nodes@, seen),
+))]
+pub(super) fn snapshot(arena: &Store<Node<NodeKind>>, root: NodeId) -> String {
+    let mut stack = Vec::new();
+    stack.push(root);
+    let mut text = String::new();
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost m = arena.nodes@;
+        let ghost d = choose|d: Map<u64, nat>| #[trigger] forest(m, d);
+        let ghost mut seen = Seq::<NodeId>::empty();
+        let ghost mut stacks = seq![stack@];
+        let ghost mut choices = Seq::<bool>::empty();
+    }
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant
+            arena.indexed(), arena.nodes@ == m, m.contains_key(root.0), forest(m, d),
+            follows(m, root, seen, stacks, choices), stacks.last() == stack@,
+            subtree_width(m, root) <= usize::MAX,
+            text@ == rendered(m, seen), text@.len() == visited_width(m, seen),
+            forall|i: int| 0 <= i < seen.len() ==>
+                #[trigger] choices[i] == !atomic(m[seen[i].0].kind),
+            text@.len() + pending_width(m, stack@, (m.dom().len() - seen.len()) as nat)
+                == subtree_width(m, root),
+        decreases m.dom().len() - seen.len(),
+    ))]
+    while !stack.is_empty() {
+        #[cfg(verus_keep_ghost)]
+        proof! { top_live(m, d, root, seen, stacks, choices); }
+        let kind = walk::next(arena, &mut stack, &snapshot_step).expect("nonempty cursor stack");
+        append_fragment(&mut text, kind);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let id = stacks.last().last();
+            let expand = !atomic(m[id.0].kind);
+            assert(stack@ == advance(m, stacks.last(), expand));
+            extend(m, root, seen, stacks, choices, stack@, expand);
+            assert(seen.push(id).drop_last() =~= seen);
+            assert forall|i: int| 0 <= i < seen.push(id).len() implies
+                #[trigger] choices.push(expand)[i] == !atomic(m[seen.push(id)[i].0].kind) by {
+                if i < seen.len() { assert(choices.push(expand)[i] == choices[i]); }
+            }
+            seen = seen.push(id);
+            stacks = stacks.push(stack@);
+            choices = choices.push(expand);
+        }
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        crate::traversal::coverage(m, d, root, seen, stacks, choices);
+        crate::traversal::remaining_bound(m, d, root, seen, stacks, choices);
+        assert(finished(m, root, text@.len() as usize, seen, stacks, choices));
+    }
+    text
+}
