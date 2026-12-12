@@ -278,3 +278,101 @@ proof fn replay_staged<H: crate::wrap::EditHandler>(
     }
 }
 }
+
+use crate::tree::Staged;
+
+verus! {
+// For typing the input is already the inserted slice. Only replacement
+// needs to extract a slice from a larger argument.
+spec fn from_input(s: Seq<char>, e: Edit, cs: Seq<Change>) -> Seq<char> {
+    if let Some((_, input)) = crate::typing::insertion(e) {
+        if cs.len() == 0 { s }
+        else if let Change::Insert { offset, .. } = cs[0] {
+            s.take(offset as int) + input + s.skip(offset as int)
+        } else { s }
+    } else if let Edit::ReplaceNodeText { text, .. } = e {
+        replay(s, text@, cs, cs.len() as int)
+    } else {
+        replay(s, seq![], cs, cs.len() as int)
+    }
+}
+
+proof fn replay_input<H: crate::wrap::EditHandler>(a: Staged, b: Staged, e: Edit, id: NodeId)
+    requires crate::wrap::sound(a.document), direct_edit(a.document, e, id),
+        Staged::apply::<H>.ensures((a, e), Ok(b)),
+    ensures ({
+        let cs = b.changes@.skip(a.changes@.len() as int);
+        &&& b.changes@ == a.changes@ + cs
+        &&& cs.len() <= 2
+        &&& from_input(crate::plain::content(a.document, id), e, cs)
+            == crate::plain::content(b.document, id)
+    }),
+{
+    let cs = b.changes@.skip(a.changes@.len() as int);
+    let s = crate::plain::content(a.document, id);
+    let t = crate::plain::content(b.document, id);
+    replay_staged::<H>(a, b, e, id);
+    if let Some((at, input)) = crate::typing::insertion(e) {
+        replay_typed(a.document, b.document, e, cs, at, input);
+        if input.len() > 0 {
+            assert(cs[0] == Change::Insert { block: id, offset: at.offset, len: input.len() as usize });
+            assert(replay(s, t, cs, 1) == apply_record(s, t, cs[0])) by { reveal_with_fuel(replay, 2); }
+        }
+    } else if let Edit::Delete(span) = e {
+        replay_deleted(a.document, b.document, span, cs);
+        if cs.len() == 1 {
+            assert(cs[0] is Delete);
+            assert(replay(s, seq![], cs, 1) == replay(s, t, cs, 1)) by { reveal_with_fuel(replay, 2); }
+        }
+    } else if let Edit::ReplaceNodeText { text, .. } = e {
+        replay_code_write(a.document, b.document, id, text, cs);
+    }
+}
+
+spec fn rebuild(s: Seq<char>, es: Seq<Edit>, logs: Seq<Seq<Change>>, n: int) -> Seq<char>
+    decreases n,
+{
+    if n <= 0 { s } else { from_input(rebuild(s, es, logs, n-1), es[n-1], logs[n-1]) }
+}
+
+spec fn flatten(logs: Seq<Seq<Change>>, n: int) -> Seq<Change>
+    decreases n,
+{
+    if n <= 0 { seq![] } else { flatten(logs, n-1) + logs[n-1] }
+}
+
+spec fn deltas(xs: Seq<Staged>) -> Seq<Seq<Change>> {
+    Seq::new((xs.len()-1) as nat, |i: int| xs[i+1].changes@.skip(xs[i].changes@.len() as int))
+}
+
+proof fn replay_prefix<H: crate::wrap::EditHandler>(
+    start: Staged, xs: Seq<Staged>, es: Seq<Edit>, id: NodeId, n: int,
+)
+    requires crate::stage::prefix(start, es, Staged::apply::<H>, xs), 0 <= n < xs.len(),
+        crate::wrap::sound(start.document),
+        forall|i: int| 0 <= i < n ==> direct_edit(xs[i].document, #[trigger] es[i], id),
+    ensures
+        crate::wrap::sound(xs[n].document),
+        xs[n].changes@ == start.changes@ + flatten(deltas(xs), n),
+        flatten(deltas(xs), n).len() <= 2*n,
+        rebuild(crate::plain::content(start.document, id), es, deltas(xs), n)
+            == crate::plain::content(xs[n].document, id),
+    decreases n,
+{
+    hide(direct_edit);
+    hide(from_input);
+    hide(crate::plain::content);
+    if n == 0 {
+        assert(start.changes@ + Seq::<Change>::empty() =~= start.changes@);
+    } else {
+        replay_prefix::<H>(start, xs, es, id, n-1);
+        let a = xs[n-1];
+        let b = xs[n];
+        assert(Staged::apply::<H>.ensures((a, es[n-1]), Ok(b)));
+        replay_input::<H>(a, b, es[n-1], id);
+        let log = deltas(xs);
+        assert(log[n-1] == b.changes@.skip(a.changes@.len() as int));
+        assert((start.changes@ + flatten(log, n-1)) + log[n-1] =~= start.changes@ + flatten(log, n));
+    }
+}
+}

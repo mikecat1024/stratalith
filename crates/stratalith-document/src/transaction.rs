@@ -1280,6 +1280,51 @@ mod tests {
         }
     }
 
+    #[test]
+    fn replay_code_batch_prefixes_without_reading_intermediate_text() {
+        let original = document([
+            block(kind::CodeBlock { language: None, code: "a猫b".into() }, []),
+        ]).unwrap();
+        let id = original.blocks()[0];
+        let edits = || [
+            Edit::InsertText { at: pos(id, 1), text: "😀".into() },
+            Edit::ReplaceNodeText { node: id, text: "a界b".into() },
+            Edit::Delete(caret(pos(id, 2))),
+            Edit::InsertHardBreak(pos(id, 2)),
+            Edit::Delete(BlockSpan::new(pos(id, 3), pos(id, 1))),
+        ];
+        let cuts = [0, 1, 3, 3, 4, 5];
+        let mut replay: Vec<_> = "a猫b".chars().collect();
+        for (i, edit) in edits().into_iter().enumerate() {
+            let mut doc = original.clone();
+            let mut selection = caret(pos(id, 0));
+            let changes = Transaction::new(edits().into_iter().take(i + 1))
+                .apply(&mut doc, Some(&mut selection)).unwrap();
+            assert_eq!(changes.changes().len(), cuts[i + 1]);
+            for record in &changes.changes()[cuts[i]..] {
+                match *record {
+                    crate::Change::Delete { start, end, .. } => {
+                        replay.drain(start..end);
+                    }
+                    crate::Change::Insert { offset, len, .. } => {
+                        let input: Vec<_> = match &edit {
+                            Edit::InsertText { text, .. } => text.chars().collect(),
+                            Edit::InsertHardBreak(_) => vec!['\n'],
+                            Edit::ReplaceNodeText { text, .. } =>
+                                text.chars().skip(offset).take(len).collect(),
+                            _ => panic!("unexpected insertion"),
+                        };
+                        assert_eq!(input.len(), len);
+                        replay.splice(offset..offset, input);
+                    }
+                    _ => panic!("unexpected code record"),
+                }
+            }
+            assert_eq!(replay.iter().collect::<String>(), doc.text_content(id).unwrap());
+        }
+        assert_eq!(replay, ['a', 'b']);
+    }
+
     fn caret(at: TextBlockPosition) -> BlockSpan {
         BlockSpan::caret(at)
     }

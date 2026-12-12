@@ -320,6 +320,23 @@ input to check replay, including empty edits and a reversed deletion.
 This is a single staged step and does not assert that the enclosing
 transaction commits.
 
+`replacement::replay_prefix` composes these steps for any finite
+successful staged prefix of direct edits on one block, from a sound
+starting state. Each step must satisfy `direct_edit` at the point of
+application. Reconstruction uses the starting scalar sequence, the edits
+and the records grouped by edit. It reads no intermediate or final text.
+Typing supplies the whole insertion, hard breaks supply a newline, and a
+replacement supplies only the slice addressed by its insertion record.
+Deletion needs no input characters. Concatenating all groups gives exactly
+the records appended to the starting log, at most two per edit.
+The grouping uses the log lengths at staged boundaries. The theorem does
+not infer those boundaries from a flat log or require the enclosing
+transaction to commit.
+
+The Rust test `replay_code_batch_prefixes_without_reading_intermediate_text`
+checks each prefix of a batch with typing, replacement, an empty deletion,
+a hard break and reversed deletion using explicit record boundaries.
+
 `transactions::record_origin` associates each position in the cumulative
 production log with a unique successful transaction and an edit within it.
 The transaction and edit prefix lengths stay at or below the position
