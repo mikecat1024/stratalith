@@ -90,7 +90,14 @@ pub(super) open spec fn target(doc: Document, edit: Edit, at: TextBlockPosition)
     else if edit is InsertText && m.contains_key(id) && crate::wrap::inline_block(m[id].kind)
         && m[id].children@.len() == 1 {
         let leaf = m[id].children@[0];
-        if m.contains_key(leaf.0) && m[leaf.0].kind is Text { Some(leaf) } else { None }
+        if !m.contains_key(leaf.0) { None } else {
+            match m[leaf.0].kind {
+                NodeKind::Text(_) => Some(leaf),
+                NodeKind::Code(c) if at.offset != c.0@.len()
+                    || at.affinity == crate::Affinity::Upstream => Some(leaf),
+                _ => None,
+            }
+        }
     } else { None }
 }
 
@@ -124,7 +131,7 @@ pub(super) proof fn direct_width(doc: Document, edit: Edit, at: TextBlockPositio
 }
 
 impl Document {
-    // Neither direct code nor a sole plain text child needs sibling merging.
+    // Neither direct code nor a sole editable text child needs sibling merging.
     // Paragraph and heading hard breaks still go through inline splitting.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires crate::wrap::sound(*old(self)),
@@ -183,8 +190,19 @@ impl Document {
                 }
                 let id = node.children[0];
                 let Some(child) = self.arena.get(id) else { return Ok(false) };
-                let NodeKind::Text(t) = &child.kind else { return Ok(false) };
-                (id, t.0.chars().count())
+                let len = match &child.kind {
+                    NodeKind::Text(t) => t.0.chars().count(),
+                    NodeKind::Code(c) => {
+                        let len = c.0.chars().count();
+                        // Downstream typing at the end creates a plain text sibling.
+                        if at.offset == len && matches!(at.affinity, crate::Affinity::Downstream) {
+                            return Ok(false);
+                        }
+                        len
+                    }
+                    _ => return Ok(false),
+                };
+                (id, len)
             }
             _ => return Ok(false),
         };

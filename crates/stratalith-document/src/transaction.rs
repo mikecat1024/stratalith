@@ -478,6 +478,36 @@ mod tests {
         }
     }
 
+    #[test]
+    fn single_inline_code_uses_affinity_at_the_trailing_boundary() {
+        let mut leaf = None;
+        let original = document([paragraph([
+            inline(kind::Code("a😀".into()), []).capture(&mut leaf),
+        ])]).unwrap();
+        let block = original.blocks()[0];
+        for (offset, expected) in [(0, "猫a😀"), (1, "a猫😀"), (2, "a😀猫")] {
+            for affinity in [Affinity::Upstream, Affinity::Downstream] {
+                let at = TextBlockPosition { affinity, ..pos(block, offset) };
+                let mut selection = caret(at);
+                let mut doc = original.clone();
+                let changes = Transaction::new([Edit::InsertText { at, text: "猫".into() }])
+                    .apply(&mut doc, Some(&mut selection)).unwrap();
+                let outside = offset == 2 && affinity == Affinity::Downstream;
+                let code = if outside { "a😀" } else { expected };
+                assert!(doc.node(leaf.unwrap()).unwrap().is_kind(kind::Code(code.into())));
+                assert_eq!(doc.text_content(block).as_deref(), Some(expected));
+                let children = doc.node(block).unwrap().children();
+                assert_eq!(children.len(), if outside { 2 } else { 1 });
+                if outside {
+                    assert!(doc.node(children[1]).unwrap().is_kind(kind::Text("猫".into())));
+                }
+                assert_eq!(selection, changes.map_selection(caret(at)).unwrap());
+                let shift = usize::from(affinity == Affinity::Downstream);
+                assert_eq!(selection, caret(TextBlockPosition { offset: offset + shift, ..at }));
+            }
+        }
+    }
+
     fn caret(at: TextBlockPosition) -> BlockSpan {
         BlockSpan::caret(at)
     }
