@@ -234,6 +234,54 @@ mod tests {
         }
     }
 
+    #[test]
+    fn code_insertions_preserve_language_and_map_both_affinities() {
+        for code in ["", "a猫😀e\u{301}"] {
+            let original = document([
+                block(kind::CodeBlock { language: Some("rust".into()), code: code.into() }, []),
+                paragraph([text("other")]),
+            ]).unwrap();
+            let id = original.blocks()[0];
+            let other = pos(original.blocks()[1], 3);
+            let len = code.chars().count();
+            for offset in 0..=len + 1 {
+                let at = pos(id, offset);
+                let up = TextBlockPosition { affinity: Affinity::Upstream, ..at };
+                for input in ["", "界😀", "\n"] {
+                    let edit = if input == "\n" {
+                        Edit::InsertHardBreak(at)
+                    } else {
+                        Edit::InsertText { at, text: input.into() }
+                    };
+                    let mut doc = original.clone();
+                    let mut selection = BlockSpan::new(up, at);
+                    let result = Transaction::new([edit]).apply(&mut doc, Some(&mut selection));
+                    if offset > len {
+                        assert!(matches!(
+                            result,
+                            Err(EditError::Position(PositionError::OffsetOutOfBounds {
+                                offset: actual, len: size
+                            })) if actual == offset && size == len
+                        ));
+                        assert_eq!(doc, original);
+                        assert_eq!(selection, BlockSpan::new(up, at));
+                        continue;
+                    }
+                    let changes = result.unwrap();
+                    let mut expected = code.to_owned();
+                    let byte = code.char_indices().nth(offset).map_or(code.len(), |(i, _)| i);
+                    expected.insert_str(byte, input);
+                    let NodeKind::CodeBlock(data) = doc.node(id).unwrap().kind() else { panic!() };
+                    assert_eq!(data.code, expected);
+                    assert_eq!(data.language.as_deref(), Some("rust"));
+                    assert_eq!(selection.anchor(), up);
+                    assert_eq!(selection.focus(), pos(id, offset + input.chars().count()));
+                    assert_eq!(changes.map_position(other).unwrap(), other);
+                }
+            }
+        }
+    }
+
     fn caret(at: TextBlockPosition) -> BlockSpan {
         BlockSpan::caret(at)
     }

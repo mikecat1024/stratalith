@@ -64,6 +64,9 @@ impl Document {
                 }
             }
             Edit::InsertText { at, text } => {
+                if self.insert_code(at, &text, cursor_position_changes)? {
+                    return Ok(());
+                }
                 let point = at.to_node_position(self)?;
                 if text.is_empty() {
                     return Ok(());
@@ -99,15 +102,13 @@ impl Document {
                 self.replace_node_text(node, text, cursor_position_changes)?
             }
             Edit::InsertHardBreak(at) => {
-                let point = at.to_node_position(self)?;
-                if matches!(self.live(at.block).kind, NodeKind::CodeBlock(_)) {
-                    let text = self.text_mut(at.block).unwrap();
-                    text.insert(byte_offset(text, at.offset), '\n');
-                } else {
-                    let (parent, index) = self.split_inline_leaf(at.block, point);
-                    self.insert_child(parent, index, kind::HardBreak.into())
-                        .expect("resolved inline insertion site");
+                if self.insert_code(at, "\n", cursor_position_changes)? {
+                    return Ok(());
                 }
+                let point = at.to_node_position(self)?;
+                let (parent, index) = self.split_inline_leaf(at.block, point);
+                self.insert_child(parent, index, kind::HardBreak.into())
+                    .expect("resolved inline insertion site");
                 cursor_position_changes.push(Change::Insert {
                     block: at.block,
                     offset: at.offset,
