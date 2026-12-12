@@ -221,58 +221,9 @@ fn map_replacement(
 }
 }
 
-use crate::ancestor::{lookup, nearest, nearest_block, stable};
+use crate::ancestor::{nearest, exposed, nearest_block};
 
 verus! {
-type ParentLink = (Option<NodeId>, bool);
-
-// A path ends at the first text block. It need not reach the document root.
-#[verifier::prophetic]
-spec fn block_path<F: Fn(NodeId) -> Option<ParentLink>>(
-    get: F, path: Seq<NodeId>,
-) -> bool {
-    &&& path.len() > 0
-    &&& lookup(get, path.last()).is_some()
-    &&& lookup(get, path.last()).unwrap().1
-    &&& forall|j: int| 0 <= j < path.len() - 1 ==>
-        lookup(get, #[trigger] path[j]) == Some((Some(path[j + 1]), false))
-}
-
-proof fn path_result<F: Fn(NodeId) -> Option<ParentLink>>(
-    get: F, path: Seq<NodeId>, i: int, fuel: nat,
-)
-    requires block_path(get, path), 0 <= i < path.len(), path.len() - i <= fuel,
-    ensures nearest(get, path[i], lookup(get, path[i]).unwrap(), fuel) == Some(path.last()),
-    decreases fuel,
-{
-    if i == path.len() - 1 {
-        assert(path[i] == path.last());
-    } else {
-        path_result(get, path, i + 1, (fuel - 1) as nat);
-        if i + 1 == path.len() - 1 {
-            assert(path[i + 1] == path.last());
-        }
-    }
-}
-
-// A repeated ID would force the same parent chain to reach a block
-// at two different depths, contradicting the first-block condition.
-proof fn distinct_ancestors<F: Fn(NodeId) -> Option<ParentLink>>(
-    get: F, path: Seq<NodeId>, i: int, j: int,
-)
-    requires block_path(get, path), 0 <= i < j < path.len(),
-    ensures path[i] != path[j],
-    decreases path.len() - j,
-{
-    if path[i] == path[j] {
-        if j == path.len() - 1 {
-            assert(path[j] == path.last());
-        } else {
-            distinct_ancestors(get, path, i + 1, j + 1);
-        }
-    }
-}
-
 pub(crate) open spec fn keys(nodes: Seq<NodeId>) -> Seq<u64> {
     nodes.map_values(|id: NodeId| id.0)
 }
@@ -286,132 +237,121 @@ pub(crate) proof fn live_bound(nodes: Seq<NodeId>, live: Set<u64>)
     vstd::set_lib::lemma_len_subset(keys(nodes).to_set(), live);
 }
 
-proof fn path_bound<F: Fn(NodeId) -> Option<ParentLink>>(
-    get: F, path: Seq<NodeId>, live: Set<u64>,
-)
-    requires block_path(get, path), keys(path).to_set().subset_of(live),
-    ensures path.len() <= live.len(),
-{
-    assert forall|i: int, j: int| 0 <= i < j < path.len()
-        implies #[trigger] path[i] != #[trigger] path[j] by {
-        distinct_ancestors(get, path, i, j);
-    }
-    live_bound(path, live);
-}
-
 pub(crate) open spec fn ids(visits: Seq<(NodeId, usize)>) -> Seq<NodeId> {
     visits.map_values(|entry: (NodeId, usize)| entry.0)
 }
 
-proof fn visit_bound(visits: Seq<(NodeId, usize)>, live: Set<u64>)
-    requires ids(visits).no_duplicates(), keys(ids(visits)).to_set().subset_of(live),
-    ensures visits.len() <= live.len(),
-{
-    live_bound(ids(visits), live);
-}
-
-// A path starts at the target. Its proper ancestors must be expanded by
-// the cursor walk, so a path through an image description does not qualify.
-spec fn visible_path(m: Map<u64, Node<crate::NodeKind>>, path: Seq<NodeId>) -> bool {
-    &&& path.len() > 0
-    &&& forall|i: int| 0 <= i < path.len() - 1 ==>
-        #[trigger] children(m, path[i+1].0).contains(path[i])
-        && !crate::cursor::atomic(m[path[i+1].0].kind)
-}
-
+// Any complete cursor scan of the nearest text block includes the target
+// when all ancestors between it and the block are expanded.
 proof fn path_visited(
-    m: Map<u64, Node<crate::NodeKind>>, path: Seq<NodeId>, i: int,
+    m: Map<u64, Node<crate::NodeKind>>, d: Map<u64, nat>, target: NodeId, block: NodeId,
     seen: Seq<NodeId>, stacks: Seq<Seq<NodeId>>, choices: Seq<bool>,
 )
     requires
-        visible_path(m, path), 0 <= i < path.len(),
-        crate::cursor::finished(m, path.last(), crate::cursor::subtree_width(m, path.last()) as usize,
+        forest(m, d), m.contains_key(target.0),
+        nearest(m, d, target) == Some(block), exposed(m, d, target),
+        crate::cursor::finished(m, block, crate::cursor::subtree_width(m, block) as usize,
             seen, stacks, choices),
-    ensures seen.contains(path[i]),
-    decreases path.len() - i,
+    ensures seen.contains(target),
+    decreases d[target.0],
 {
-    if i == path.len() - 1 {
-        assert(seen[0] == path[i]);
+    if block == target {
+        assert(seen[0] == target);
     } else {
-        path_visited(m, path, i + 1, seen, stacks, choices);
-        let j = seen.index_of(path[i+1]);
-        assert(seen[j] == path[i+1]);
-        assert(children(m, path[i+1].0).contains(path[i]));
+        let parent = m[target.0].parent.unwrap();
+        assert(crate::forest::edge(m, parent.0, target, d));
+        path_visited(m, d, parent, block, seen, stacks, choices);
+        let j = seen.index_of(parent);
+        assert(seen[j] == parent);
         assert(choices[j]);
-        assert(children(m, seen[j].0).contains(path[i]));
+        assert(children(m, seen[j].0).contains(target));
         assert(exists|k: int| 0 <= k < seen.len() && #[trigger] choices[k]
-            && children(m, seen[k].0).contains(path[i]));
+            && children(m, seen[k].0).contains(target));
     }
 }
 
-fn replace_on_path<F: Fn(NodeId) -> Option<ParentLink>>(
-    arena: &Store<Node<crate::NodeKind>>, target: NodeId, first: ParentLink, get: F,
-    field: &mut String, text: String, cursor: TextBlockPosition,
-    Ghost(s): Ghost<Sizes>, Ghost(path): Ghost<Seq<NodeId>>, Ghost(d): Ghost<Map<u64, nat>>,
-) -> (r: Result<TextBlockPosition, NodeId>)
+// A pending target must have been pushed by a visit that expanded its
+// parent. Repeating this argument rules out hits inside image descriptions.
+proof fn pending_exposed(
+    m: Map<u64, Node<crate::NodeKind>>, d: Map<u64, nat>, target: NodeId, block: NodeId,
+    seen: Seq<NodeId>, stacks: Seq<Seq<NodeId>>, choices: Seq<bool>, n: int,
+)
     requires
-        arena.indexed(), forest(arena.nodes@, d),
-        stable(get), block_path(get, path),
-        keys(path).to_set().subset_of(arena.nodes@.dom()),
-        path[0] == target, lookup(get, target) == Some(first),
-        visible_path(arena.nodes@, path),
-        inside(s, cursor), s.contains_key(path.last()),
-        crate::cursor::subtree_width(arena.nodes@, path.last()) == s[path.last()],
-        crate::cursor::node_width(arena.nodes@[target.0].kind) == old(field)@.len(),
-        s[path.last()] - old(field)@.len() + text@.len() <= usize::MAX,
-    ensures
-        final(field)@ == text@, r.is_ok(),
-        inside(s.insert(path.last(), (s[path.last()] - old(field)@.len() + text@.len()) as usize), r.unwrap()),
+        forest(m, d), m.contains_key(target.0),
+        nearest(m, d, target) == Some(block), crate::ancestor::is_block(m[block.0].kind),
+        crate::traversal::follows(m, block, seen, stacks, choices),
+        0 <= n <= seen.len(), stacks[n].contains(target),
+        forall|i: int| 0 <= i < seen.len() ==>
+            #[trigger] choices[i] == !crate::cursor::atomic(m[seen[i].0].kind),
+    ensures exposed(m, d, target),
+    decreases n,
 {
-    let limit = arena.len();
-    proof {
-        path_bound(get, path, arena.nodes@.dom());
-        path_result(get, path, 0, limit as nat);
-        keys(path).to_set_ensures();
-        assert(keys(path)[path.len() - 1] == path.last().0);
-        assert(arena.nodes@.contains_key(path.last().0));
+    if !crate::ancestor::is_block(m[target.0].kind) {
+        assert(target != block);
+        crate::traversal::origin(m, block, seen, stacks, choices, n, target);
+        let i = choose|i: int| 0 <= i < n && #[trigger] choices[i]
+            && children(m, seen[i].0).contains(target);
+        let parent = seen[i];
+        assert(crate::forest::edge(m, parent.0, target, d));
+        assert(crate::traversal::step(m, seen, stacks, choices, i));
+        assert(stacks[i].contains(parent));
+        pending_exposed(m, d, parent, block, seen, stacks, choices, i);
     }
-    let block = nearest_block(target, first, limit, get).unwrap();
-    let at = crate::offset::position(arena, block, target);
+}
+
+fn resolve(
+    arena: &Store<Node<crate::NodeKind>>, target: NodeId,
+    Ghost(block): Ghost<NodeId>, Ghost(d): Ghost<Map<u64, nat>>,
+) -> (r: Option<TextBlockPosition>)
+    requires
+        arena.indexed(), forest(arena.nodes@, d), arena.nodes@.contains_key(target.0),
+        nearest(arena.nodes@, d, target) == Some(block),
+        crate::cursor::subtree_width(arena.nodes@, block) <= usize::MAX,
+    ensures
+        r.is_some() == exposed(arena.nodes@, d, target),
+        r.is_some() ==> r.unwrap().block == block
+            && r.unwrap().affinity == Affinity::Downstream
+            && r.unwrap().offset + crate::cursor::node_width(arena.nodes@[target.0].kind)
+                <= crate::cursor::subtree_width(arena.nodes@, block),
+{
+    let node = arena.get(target).unwrap();
+    let found = nearest_block(arena, node).unwrap();
+    let at = crate::offset::position(arena, found, target);
     proof {
-        if at.is_none() {
-            let m = arena.nodes@;
+        let m = arena.nodes@;
+        if at.is_none() && exposed(m, d, target) {
             let (seen, stacks, choices) = choose|seen: Seq<NodeId>, stacks: Seq<Seq<NodeId>>, choices: Seq<bool>|
                 #[trigger] crate::cursor::finished(m, block, crate::cursor::subtree_width(m, block) as usize,
                     seen, stacks, choices) && !seen.contains(target);
-            path_visited(m, path, 0, seen, stacks, choices);
+            path_visited(m, d, target, block, seen, stacks, choices);
+        } else if at.is_some() {
+            let (seen, stacks, choices) = choose|seen: Seq<NodeId>, stacks: Seq<Seq<NodeId>>, choices: Seq<bool>|
+                #[trigger] crate::cursor::before_target(m, block, target, at.unwrap().offset, seen, stacks, choices);
+            assert(stacks.last().contains(target));
+            pending_exposed(m, d, target, block, seen, stacks, choices, seen.len() as int);
         }
     }
-    map_replacement(at.unwrap(), field, text, cursor, Ghost(s))
-}
+    at
 }
 
-verus! {
-// Derive both traversal limits and target visibility from the same arena.
-fn arena_path_bounds<T, F: Fn(NodeId) -> Option<ParentLink>>(
-    arena: &crate::store::Store<T>, target: NodeId,
-    Ghost(get): Ghost<F>, Ghost(path): Ghost<Seq<NodeId>>,
-    Ghost(visits): Ghost<Seq<(NodeId, usize)>>,
-) -> (limit: usize)
+fn replace_on_path(
+    arena: &Store<Node<crate::NodeKind>>, target: NodeId,
+    field: &mut String, text: String, cursor: TextBlockPosition,
+    Ghost(s): Ghost<Sizes>, Ghost(block): Ghost<NodeId>, Ghost(d): Ghost<Map<u64, nat>>,
+) -> (r: Result<TextBlockPosition, NodeId>)
     requires
-        arena.valid(), block_path(get, path), path[0] == target,
-        keys(path).to_set().subset_of(arena.nodes@.dom()),
-        ids(visits).no_duplicates(),
-        keys(ids(visits)).to_set().subset_of(arena.nodes@.dom()),
+        arena.indexed(), forest(arena.nodes@, d), arena.nodes@.contains_key(target.0),
+        nearest(arena.nodes@, d, target) == Some(block), exposed(arena.nodes@, d, target),
+        inside(s, cursor), s.contains_key(block),
+        crate::cursor::subtree_width(arena.nodes@, block) == s[block],
+        crate::cursor::node_width(arena.nodes@[target.0].kind) == old(field)@.len(),
+        s[block] - old(field)@.len() + text@.len() <= usize::MAX,
     ensures
-        limit == arena.nodes@.dom().len(),
-        path.len() <= limit, visits.len() <= limit,
-        arena.nodes@.contains_key(target.0),
+        final(field)@ == text@, r.is_ok(),
+        inside(s.insert(block, (s[block] - old(field)@.len() + text@.len()) as usize), r.unwrap()),
 {
-    proof {
-        path_bound(get, path, arena.nodes@.dom());
-        visit_bound(visits, arena.nodes@.dom());
-        assert(keys(path)[0] == target.0);
-        keys(path).to_set_ensures();
-    }
-    let node = arena.get(target);
-    assert(node.is_some());
-    arena.len()
+    let at = resolve(arena, target, Ghost(block), Ghost(d));
+    map_replacement(at.unwrap(), field, text, cursor, Ghost(s))
 }
 }
 

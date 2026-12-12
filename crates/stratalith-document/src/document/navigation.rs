@@ -122,11 +122,8 @@ impl Document {
     /// ```
     pub fn offset_in_text_block(&self, id: NodeId) -> Result<TextBlockPosition, PositionError> {
         let node = self.node(id).ok_or(PositionError::NodeNotFound(id))?;
-        let link = |node: &Node| (node.parent(), node.kind().is_text_block());
-        let block = crate::ancestor::nearest_block(id, link(node), self.arena.len(), |parent| {
-            self.node(parent).map(link)
-        })
-        .ok_or(PositionError::NoCursorPosition(id))?;
+        let block = super::ancestor::nearest_block(&self.arena, node)
+            .ok_or(PositionError::NoCursorPosition(id))?;
         super::offset::position(&self.arena, block, id)
             .ok_or(PositionError::NoCursorPosition(id))
     }

@@ -227,7 +227,7 @@ proof fn eventually<K>(
 }
 
 // Trace a pending entry back to the step that pushed it.
-proof fn origin<K>(
+pub(crate) proof fn origin<K>(
     m: Map<u64, Node<K>>, root: NodeId, visits: Ids, stacks: Seq<Ids>, choices: Seq<bool>,
     n: int, x: NodeId,
 )

@@ -12,6 +12,7 @@ mod extract;
 mod navigation;
 mod cursor;
 mod offset;
+mod ancestor;
 pub use cursor::CursorNode;
 pub use navigation::TextBlock;
 

@@ -140,12 +140,6 @@ node_kinds! {
 }
 
 node_kinds! {
-    pub(crate) enum TextBlockKind of BlockKind {
-        Paragraph, Heading, CodeBlock,
-    }
-}
-
-node_kinds! {
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub enum InlineKind of NodeKind {
         Text, Code, SoftBreak, HardBreak, InlineHtml, Strong, Emphasis, Link, Image,
@@ -291,8 +285,11 @@ impl NodeKind {
     ///     assert_eq!(is_text_block, expected);
     /// }
     /// ```
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures r == matches!(self, Self::Paragraph(_) | Self::Heading(_) | Self::CodeBlock(_)),
+    ))]
     pub fn is_text_block(&self) -> bool {
-        TextBlockKind::contains_node(self)
+        matches!(self, Self::Paragraph(_) | Self::Heading(_) | Self::CodeBlock(_))
     }
 
     /// Checks the immediate parent-child relationship, without ancestor constraints.

@@ -39,7 +39,6 @@ pub mod builder;
 mod document;
 pub mod kind;
 mod coordinates;
-mod ancestor;
 mod remap;
 mod position;
 mod selection;
