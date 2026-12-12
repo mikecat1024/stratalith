@@ -210,12 +210,7 @@ impl Document {
 
     // Copies a node from an already valid tree into a matching ancestry.
     fn append_copy(&mut self, parent: Option<NodeId>, kind: NodeKind) -> NodeId {
-        let id = self.allocate(parent, kind);
-        match parent {
-            Some(parent) => self.arena.get_mut(parent).unwrap().children.push(id),
-            None => self.blocks.push(id),
-        }
-        id
+        self.arena.append_copy(&mut self.blocks, parent, kind)
     }
 
     fn live(&self, id: NodeId) -> &Node {
@@ -226,10 +221,6 @@ impl Document {
         self.arena
             .get_mut(id)
             .expect("node ID refers to a live node")
-    }
-
-    fn allocate(&mut self, parent: Option<NodeId>, kind: NodeKind) -> NodeId {
-        self.arena.allocate_node(parent, kind)
     }
 }
 

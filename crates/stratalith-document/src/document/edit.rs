@@ -24,13 +24,15 @@ impl Document {
                 kind,
             } => {
                 self.validate_node_placement(parent, index, &kind)?;
-                self.arena.insert_with_supplied_id(super::Node {
+                if !self.arena.insert_with_supplied_id(
+                    &mut self.blocks,
                     id,
                     parent,
+                    index,
                     kind,
-                    children: Vec::new(),
-                })?;
-                self.siblings_mut(parent).insert(index, id);
+                ) {
+                    return Err(super::DocumentError::NodeUnavailable(id).into());
+                }
                 if let Ok(at) = self.offset_in_text_block(id)
                     && at.block != id
                     && let Ok(leaf) = CursorKind::try_from(self.live(id).kind())

@@ -22,7 +22,7 @@ the annotations or any Verus dependency. Keep executable logic unconditional.
 | [Node IDs](../crates/stratalith-document/src/document/id.rs) | A successful allocation returns the previous counter and advances it by one. Exhaustion leaves the counter unchanged. The arena caller still panics on exhaustion. |
 | [Arena storage](../crates/stratalith-document/src/document/store.rs) | The empty map satisfies the invariant that all live keys are below the next ID. Fresh insertion, supplied-ID insertion, lookup, mutable borrowing and removal preserve it. Supplied IDs can restore retired entries or consume the next ID. Duplicate and future keys are rejected. Fresh allocation requires counter space. Supplied insertion requires an ID below u64::MAX. The restoration proof covers removal, an intervening fresh allocation and restoration without overwriting that allocation. |
 | [Node registration](../crates/stratalith-document/src/document/node.rs) | Fresh allocation and supplied-ID registration preserve equality of every map key with its node ID. Fresh nodes have the requested parent and kind and no children. |
-| [Forest structure](forest.rs) | The empty arena and root list satisfy the forest invariant. Given a valid forest, available ID space, an in-range insertion index and a live parent for child insertion, the production fresh root and child insertion helpers preserve it. Roots are exactly the parentless nodes. Root and sibling lists are duplicate-free. Each parent link agrees with child membership in both directions. A strictly increasing rank on every parent-to-child edge rules out cycles. |
+| [Forest structure](forest.rs) | The empty arena and root list satisfy the forest invariant. Given a valid forest, available ID space, an in-range insertion index and a live parent for child insertion, the production helpers preserve it for fresh IDs, supplied IDs below u64::MAX and single-node copy appends. Rejection of a duplicate or future ID preserves the node map, root sequence and allocation counter. Roots are exactly the parentless nodes. Root and sibling lists are duplicate-free. Each parent link agrees with child membership in both directions. A strictly increasing rank on every parent-to-child edge rules out cycles. |
 | [Ancestor lookup](../crates/stratalith-document/src/ancestor.rs) | With a stable parent and text-block lookup, the bounded loop checks the starting node and follows parents to the nearest text block. A live path ending at the first text block cannot repeat an ID and fits within the arena node count. |
 | [Block offsets](../crates/stratalith-document/src/offset.rs) | For an iterator obeying the Verus iterator laws with at most the supplied node count and representable total width, the production loop returns the sum of widths preceding the first matching ID, with downstream affinity. An absent ID yields no position. |
 | [Coordinates](../crates/stratalith-document/src/coordinates.rs) | Insert/delete and split/join round trips, boundary selection, scalar-to-byte offsets and intersection of a deletion with a leaf. |
@@ -44,7 +44,9 @@ proof uses the standard Verus HashMap contracts for u64 keys. It covers
 arbitrary payloads. The structural proof uses the production node type
 parameterized by its kind. It does not establish kind-specific placement
 rules, the validation of insertion indices by callers, or preservation of
-the forest by supplied-ID insertion, copying, removal or reparenting. The
+the forest by removal or reparenting. For copying, the proof covers each
+append given a valid destination. The choice of destination and equivalence
+of the entire copied subtree to its source remain open. The
 arena bounds proof relates the size of the live map to the lengths of
 a live ancestor path and a duplicate-free traversal of live nodes.
 Selection validation and collaborative history still need proofs. The replacement proof starts with a mutable string reference and an

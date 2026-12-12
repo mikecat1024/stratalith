@@ -15,18 +15,6 @@ impl NodeArena {
         (self.next_id..u64::MAX).map(NodeId)
     }
 
-    pub(super) fn insert_with_supplied_id(
-        &mut self,
-        node: Node,
-    ) -> Result<(), super::DocumentError> {
-        let id = node.id();
-        if self.register_node(node) {
-            Ok(())
-        } else {
-            Err(super::DocumentError::NodeUnavailable(id))
-        }
-    }
-
     #[cfg(test)]
     pub(super) fn is_empty(&self) -> bool {
         self.nodes.is_empty()

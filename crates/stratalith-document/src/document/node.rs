@@ -116,4 +116,102 @@ impl<K> Store<Node<K>> {
         roots.insert(index, id);
         id
     }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            old(self).indexed(), id.0 < u64::MAX,
+            match parent {
+                Some(p) => old(self).nodes@.contains_key(p.0)
+                    && index <= old(self).nodes@[p.0].children@.len(),
+                None => index <= old(roots)@.len(),
+            },
+        ensures
+            final(self).indexed(),
+            r == (id.0 <= old(self).next_id && !old(self).nodes@.contains_key(id.0)),
+            final(self).next_id == if id.0 == old(self).next_id {
+                old(self).next_id + 1
+            } else { old(self).next_id as int },
+            !r ==> final(self).nodes@ == old(self).nodes@ && final(roots)@ == old(roots)@,
+            r ==> {
+                let m = old(self).nodes@;
+                let n = final(self).nodes@;
+                let added = m.insert(id.0, n[id.0]);
+                &&& n[id.0].parent == parent
+                &&& n[id.0].kind == kind
+                &&& n[id.0].children@.len() == 0
+                &&& match parent {
+                    None => n == added && final(roots)@ == old(roots)@.insert(index as int, id),
+                    Some(p) => {
+                        &&& final(roots)@ == old(roots)@
+                        &&& n == added.insert(p.0, n[p.0])
+                        &&& n[p.0].parent == m[p.0].parent
+                        &&& n[p.0].kind == m[p.0].kind
+                        &&& n[p.0].children@ == m[p.0].children@.insert(index as int, id)
+                    },
+                }
+            },
+    ))]
+    pub(super) fn insert_with_supplied_id(
+        &mut self,
+        roots: &mut Vec<NodeId>,
+        id: NodeId,
+        parent: Option<NodeId>,
+        index: usize,
+        kind: K,
+    ) -> bool {
+        if !self.register_node(Node {
+            id,
+            parent,
+            kind,
+            children: Vec::new(),
+        }) {
+            return false;
+        }
+        match parent {
+            Some(p) => self.get_mut(p).expect("parent exists").children.insert(index, id),
+            None => roots.insert(index, id),
+        }
+        true
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(id =>
+        requires
+            old(self).indexed(), old(self).next_id < u64::MAX,
+            parent.is_some() ==> old(self).nodes@.contains_key(parent.unwrap().0),
+        ensures
+            final(self).indexed(), id.0 == old(self).next_id,
+            final(self).next_id == old(self).next_id + 1,
+            !old(self).nodes@.contains_key(id.0),
+            ({
+                let m = old(self).nodes@;
+                let n = final(self).nodes@;
+                let added = m.insert(id.0, n[id.0]);
+                &&& n[id.0].parent == parent
+                &&& n[id.0].kind == kind
+                &&& n[id.0].children@.len() == 0
+                &&& match parent {
+                    None => n == added && final(roots)@ == old(roots)@.push(id),
+                    Some(p) => {
+                        &&& final(roots)@ == old(roots)@
+                        &&& n == added.insert(p.0, n[p.0])
+                        &&& n[p.0].parent == m[p.0].parent
+                        &&& n[p.0].kind == m[p.0].kind
+                        &&& n[p.0].children@ == m[p.0].children@.push(id)
+                    },
+                }
+            }),
+    ))]
+    pub(super) fn append_copy(
+        &mut self,
+        roots: &mut Vec<NodeId>,
+        parent: Option<NodeId>,
+        kind: K,
+    ) -> NodeId {
+        let id = self.allocate_node(parent, kind);
+        match parent {
+            Some(p) => self.get_mut(p).unwrap().children.push(id),
+            None => roots.push(id),
+        }
+        id
+    }
 }
