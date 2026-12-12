@@ -257,10 +257,44 @@ use crate::trace::{single_replace, replacement_fits, replaced, write_preserves};
 
 impl Document {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires sound(*old(self)), single_replace(edits@), replacement_fits(*old(self), edits@[0]),
+        ensures replaced(*old(self), *final(self), edits@[0], r), sound(*final(self)),
+    ))]
+    fn replace_one<H: super::wrap::EditHandler>(
+        &mut self,
+        mut edits: Vec<crate::Edit>,
+    ) -> Result<Vec<crate::remap::Change>, H::Error> {
+        // Replacing a leaf validates the target before its single write.
+        let mut changes = Vec::new();
+        let crate::Edit::ReplaceNodeText { node, text } = edits.pop().unwrap() else {
+            unreachable!()
+        };
+        if let Err(error) = super::text::replace(&mut self.arena, node, text, &mut changes) {
+            return Err(H::replace_error(error));
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let m = old(self).arena.nodes@;
+            let n = self.arena.nodes@;
+            let value = crate::text::field(n[node.0].kind).unwrap();
+            assert forall|d: Map<u64, nat>| #[trigger] forest(m, d) implies forest(n, d) by {
+                write_preserves(m, d, self.blocks@, node, value);
+            }
+            let d = choose|d: Map<u64, nat>| #[trigger] forest(m, d);
+            write_preserves(m, d, self.blocks@, node, value);
+            crate::placement_invariant::after_write(m, n, d, node, value);
+        }
+        Ok(changes)
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires
             sound(*old(self)),
-            if selection.is_none() && single_replace(edits@) {
-                replacement_fits(*old(self), edits@[0])
+            if single_replace(edits@) {
+                match selection {
+                    None => replacement_fits(*old(self), edits@[0]),
+                    Some(span) => crate::trace::local_edit(*old(self), edits@[0], *span),
+                }
             } else {
                 &&& forall|i: int| 0 <= i < edits.len() ==> only_wrap(#[trigger] edits@[i])
                 &&& old(self).arena.next_id + budget(edits@, edits.len() as int) <= u64::MAX
@@ -271,12 +305,29 @@ impl Document {
             },
         ensures
             match selection {
-                Some(span) => *final(span) == *span && (r.is_ok() ==>
-                    valid_span(*old(self), *span) && valid_span(*final(self), *final(span))),
+                Some(span) => {
+                    &&& r.is_ok() ==> valid_span(*old(self), *span) && valid_span(*final(self), *final(span))
+                    &&& (r.is_err() || !single_replace(edits@)) ==> *final(span) == *span
+                    &&& final(span).anchor.block == span.anchor.block
+                    &&& final(span).focus.block == span.focus.block
+                    &&& final(span).anchor.affinity == span.anchor.affinity
+                    &&& final(span).focus.affinity == span.focus.affinity
+                    &&& r.is_ok() ==> crate::commit::mapped(r.unwrap()@, *span, Ok(*final(span)))
+                },
                 None => true,
             },
-            if selection.is_none() && single_replace(edits@) {
-                replaced(*old(self), *final(self), edits@[0], r) && sound(*final(self))
+            if single_replace(edits@) {
+                &&& sound(*final(self))
+                &&& match selection {
+                    None => replaced(*old(self), *final(self), edits@[0], r),
+                    Some(span) => {
+                        &&& r.is_ok() == valid_span(*old(self), *span)
+                        &&& r.is_err() ==> *final(self) == *old(self)
+                        &&& r.is_ok() ==> exists|copy: Document| same_nodes(*old(self), copy)
+                            && copy.blocks@ == old(self).blocks@ && copy.arena.next_id == old(self).arena.next_id
+                            && #[trigger] replaced(copy, *final(self), edits@[0], r)
+                    },
+                }
             } else {
                 &&& (match selection {
                     Some(span) => valid_span(*old(self), *span),
@@ -292,7 +343,7 @@ impl Document {
     ))]
     pub(crate) fn apply_edits<H: super::wrap::EditHandler>(
         &mut self,
-        mut edits: Vec<crate::Edit>,
+        edits: Vec<crate::Edit>,
         selection: Option<&mut crate::BlockSpan>,
     ) -> Result<Vec<crate::remap::Change>, H::Error> {
         if let Some(span) = &selection {
@@ -301,27 +352,34 @@ impl Document {
             if let Err(error) = span.validate(self) {
                 return Err(H::position_error(error));
             }
-        } else if edits.len() == 1 && matches!(&edits[0], crate::Edit::ReplaceNodeText { .. }) {
-            // Replacing a leaf validates the target before its single write.
-            let mut changes = Vec::new();
-            let crate::Edit::ReplaceNodeText { node, text } = edits.pop().unwrap() else {
-                unreachable!()
+        }
+        if edits.len() == 1 && matches!(&edits[0], crate::Edit::ReplaceNodeText { .. }) {
+            let Some(span) = selection else {
+                return self.replace_one::<H>(edits);
             };
-            if let Err(error) = super::text::replace(&mut self.arena, node, text, &mut changes) {
-                return Err(H::replace_error(error));
-            }
+            let mut staged = self.staged_copy();
+            #[cfg(verus_keep_ghost)]
+            proof_decl! { let ghost before = staged; }
             #[cfg(verus_keep_ghost)]
             proof! {
-                let m = old(self).arena.nodes@;
-                let n = self.arena.nodes@;
-                let value = crate::text::field(n[node.0].kind).unwrap();
-                assert forall|d: Map<u64, nat>| #[trigger] forest(m, d) implies forest(n, d) by {
-                    write_preserves(m, d, self.blocks@, node, value);
-                }
-                let d = choose|d: Map<u64, nat>| #[trigger] forest(m, d);
-                write_preserves(m, d, self.blocks@, node, value);
-                crate::placement_invariant::after_write(m, n, d, node, value);
+                crate::trace::copy_local(*self, staged, edits@[0], *span);
+                crate::trace::local_fits(staged, edits@[0], *span);
             }
+            let changes = staged.replace_one::<H>(edits)?;
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                crate::trace::selected_endpoint::<H::Error>(before, staged, edits@[0], *span, span.anchor, changes);
+                crate::trace::selected_endpoint::<H::Error>(before, staged, edits@[0], *span, span.focus, changes);
+                span_bounds(staged, *span);
+                assert(exists|copy: Document| same_nodes(*self, copy)
+                    && copy.blocks@ == self.blocks@ && copy.arena.next_id == self.arena.next_id
+                    && #[trigger] replaced::<H::Error>(copy, staged, edits@[0], Ok(changes)));
+            }
+            if let Err(id) = crate::commit::commit(self, Some(span), staged, changes.as_slice()) {
+                return Err(H::position_error(PositionError::NoCursorPosition(id)));
+            }
+            #[cfg(verus_keep_ghost)]
+            proof! { span_bounds(*self, *span); }
             return Ok(changes);
         }
         let (staged, changes) = self.stage_edits::<H>(edits)?;

@@ -274,6 +274,57 @@ mod tests {
     }
 
     #[test]
+    fn selected_replacement_matches_preview_and_rejects_invalid_endpoints() {
+        let (mut visible, mut hidden) = (None, None);
+        let image = kind::Image { url: "cat.png".into(), title: None };
+        let original = document([
+            paragraph([
+                strong([text("a😀b").capture(&mut visible)]),
+                inline(image, [text("cat").capture(&mut hidden)]),
+            ]),
+            paragraph([text("next")]),
+        ])
+        .unwrap();
+        let block = original.blocks()[0];
+        let mut positions = vec![pos(original.blocks()[1], 2)];
+        for offset in 0..=4 {
+            for affinity in [Affinity::Upstream, Affinity::Downstream] {
+                positions.push(TextBlockPosition { block, offset, affinity });
+            }
+        }
+        for node in [visible.unwrap(), hidden.unwrap()] {
+            for value in ["", "a😀b", "a猫猫b"] {
+                let replace = || Transaction::new([Edit::ReplaceNodeText { node, text: value.into() }]);
+                let (preview, expected) = replace().stage(&original).unwrap();
+                for &anchor in &positions {
+                    for &focus in &positions {
+                        let mut doc = original.clone();
+                        let before = BlockSpan::new(anchor, focus);
+                        let mut selection = before;
+                        let changes = replace().apply(&mut doc, Some(&mut selection)).unwrap();
+                        assert_eq!(doc, preview);
+                        assert_eq!(selection, expected.map_selection(before).unwrap());
+                        assert_eq!(selection, changes.map_selection(before).unwrap());
+                        selection.validate(&doc).unwrap();
+                        if Some(node) == hidden {
+                            assert_eq!(selection, before);
+                        }
+                    }
+                }
+                let mut doc = original.clone();
+                let invalid = BlockSpan::new(pos(block, 2), pos(block, 5));
+                let mut selection = invalid;
+                assert!(matches!(
+                    replace().apply(&mut doc, Some(&mut selection)),
+                    Err(EditError::Position(PositionError::OffsetOutOfBounds { offset: 5, len: 4 }))
+                ));
+                assert_eq!(doc, original);
+                assert_eq!(selection, invalid);
+            }
+        }
+    }
+
+    #[test]
     fn wrapping_between_insertions_preserves_both_cursor_changes() {
         let mut doc = document([paragraph([text("ab")])]).unwrap();
         let block = doc.blocks()[0];
