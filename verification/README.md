@@ -159,6 +159,17 @@ in batches that may fail. No assumption that the batches succeed is necessary.
 The theorem applies to any prefix, including an empty sequence. The earlier
 per-call theorem remains available for sequences exceeding these bounds.
 
+For the same prepared sequence, `from_initial` also proves that each batch
+whose wrap targets are eligible in the initial document succeeds, even after
+an earlier rejection. Each wrap must refer to a paragraph or heading, and
+each existing-list target must refer to a list. These kinds and IDs survive
+every supported batch. When all batches meet this condition, `all_succeed`
+proves that every call succeeds and the final next ID advances by exactly
+the total planned wrap cost. This sufficient condition does not require
+predicting the IDs of lists created later. Calls referring to such lists
+can still be covered by the general preservation theorem. A regression test
+reuses a paragraph and an existing list after a move and a rejected batch.
+
 The `tracked_batch` theorem composes the production staging loop with
 `commit_tracked`. It requires an initial staging invariant, preservation
 by each successful edit, and a finalizer that returns a valid change trace

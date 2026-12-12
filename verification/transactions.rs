@@ -3,7 +3,7 @@
 use crate::{BlockSpan, Document, Edit, NodeId, TextBlockPosition,
     remap::{Change, admissible, prefix, mappable}, trace::{replacement_block, single_replace},
     validation::span_bounds, wrap::{EditHandler, sound},
-    wrapping::{budget, in_bounds}};
+    mixed::targets, wrapping::{budget, in_bounds, only_wrap, eligible}};
 use vstd::prelude::*;
 
 verus! {
@@ -40,6 +40,20 @@ spec fn carries(a: State, b: State, cs: Log) -> bool {
     &&& crate::mixed::maps(a.0, b.0, cs)
 }
 
+spec fn eligible_wraps(doc: Document, es: Seq<Edit>) -> bool {
+    forall|i: int| 0 <= i < es.len() && only_wrap(#[trigger] es[i]) ==> eligible(doc, es[i])
+}
+
+proof fn retain_wraps(a: Document, b: Document, es: Seq<Edit>)
+    requires targets(a, b), eligible_wraps(a, es),
+    ensures eligible_wraps(b, es),
+{
+    assert forall|i: int| 0 <= i < es.len() && only_wrap(#[trigger] es[i]) implies
+        eligible(b, es[i]) by {
+        assert(eligible(a, es[i]));
+    }
+}
+
 proof fn unchanged(doc: Document, amount: nat)
     ensures crate::initial::effect(doc, doc, amount),
 {}
@@ -50,6 +64,7 @@ fn invoke<H: EditHandler>(s: State, edits: Vec<Edit>) -> (out: (State, Outcome<H
     requires ready(s), supported::<H>(s.0, edits@),
     ensures
         carries(s, out.0, records(out.1)), out.1.is_err() ==> out.0 == s,
+        eligible_wraps(s.0, edits@) ==> out.1.is_ok(),
         crate::initial::sufficient(s.0, edits@) ==> {
             &&& crate::initial::effect(s.0, out.0.0, crate::initial::remaining(edits@, 0))
             &&& out.0.0.arena.next_id == s.0.arena.next_id + used(edits@, out.1)
@@ -57,6 +72,8 @@ fn invoke<H: EditHandler>(s: State, edits: Vec<Edit>) -> (out: (State, Outcome<H
 {
     // Use the verified transaction contract without unfolding tree internals.
     hide(sound);
+    hide(eligible);
+    hide(only_wrap);
     hide(crate::initial::effect);
     hide(crate::initial::sufficient);
     hide(crate::initial::remaining);
@@ -257,20 +274,69 @@ proof fn from_initial<H: EditHandler>(
         forall|i: int| 0 <= i < edits.len() ==>
             invoke::<H>.ensures((states[i], edits[i]), (states[i+1], #[trigger] results[i])),
     ensures
-        prepared(states[n].0, edits, n),
+        prepared(states[n].0, edits, n), targets(states[0].0, states[n].0),
+        forall|j: int| 0 <= j < n && eligible_wraps(states[0].0, edits[j]@)
+            ==> (#[trigger] results[j]).is_ok(),
         states[n].0.arena.next_id == states[0].0.arena.next_id + consumed(edits, results, n),
         carries(states[0], states[n], combined(results, n)),
         forall|i: int| 0 <= i < n && (#[trigger] results[i]).is_err() ==> states[i+1] == states[i],
     decreases n,
 {
+    hide(eligible_wraps);
+    hide(supported);
+    hide(sufficient);
     if n > 0 {
         let i = n-1;
         from_initial::<H>(states, edits, results, i);
         next_call::<H>(states[i].0, edits, i);
         assert(invoke::<H>.requires((states[i], edits[i])));
         assert(invoke::<H>.ensures((states[i], edits[i]), (states[i+1], results[i])));
+        assert(targets(states[i].0, states[n].0));
+        if eligible_wraps(states[0].0, edits[i]@) {
+            retain_wraps(states[0].0, states[i].0, edits[i]@);
+            assert(results[i].is_ok());
+        }
         carry_budget(states[i].0, states[n].0, edits, i);
         compose(states[0], states[i], states[n], combined(results, i), records(results[i]));
     }
+}
+}
+
+verus! {
+proof fn all_consumed<X>(edits: Batches, results: Seq<Outcome<X>>, n: int)
+    requires 0 <= n <= edits.len(), results.len() == edits.len(),
+        forall|i: int| 0 <= i < n ==> (#[trigger] results[i]).is_ok(),
+    ensures consumed(edits, results, n) + ids(edits, n) == ids(edits, 0),
+    decreases n,
+{
+    if n > 0 {
+        all_consumed(edits, results, n-1);
+        assert(results[n-1].is_ok());
+    }
+}
+
+// No eligibility check on an intermediate document is needed when every
+// requested block and existing list is already eligible in the first tree.
+proof fn all_succeed<H: EditHandler>(
+    states: Seq<State>, edits: Batches, results: Seq<Outcome<H::Error>>,
+)
+    requires
+        states.len() == edits.len()+1, results.len() == edits.len(),
+        ready(states[0]), prepared(states[0].0, edits, 0),
+        forall|i: int| 0 <= i < edits.len() ==> eligible_wraps(states[0].0, #[trigger] edits[i]@),
+        forall|i: int| 0 <= i < edits.len() ==>
+            invoke::<H>.ensures((states[i], edits[i]), (states[i+1], #[trigger] results[i])),
+    ensures
+        forall|i: int| 0 <= i < edits.len() ==> (#[trigger] results[i]).is_ok(),
+        states.last().0.arena.next_id == states[0].0.arena.next_id + ids(edits, 0),
+        carries(states[0], states.last(), combined(results, edits.len() as int)),
+{
+    hide(eligible_wraps);
+    let n = edits.len() as int;
+    from_initial::<H>(states, edits, results, n);
+    assert forall|i: int| 0 <= i < n implies (#[trigger] results[i]).is_ok() by {
+        assert(eligible_wraps(states[0].0, edits[i]@));
+    }
+    all_consumed(edits, results, n);
 }
 }

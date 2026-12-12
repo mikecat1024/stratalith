@@ -223,7 +223,7 @@ pub(crate) proof fn discharge<H: EditHandler>(doc: Document, es: Seq<Edit>)
 
 verus! {
 pub(crate) open spec fn effect(a: Document, b: Document, amount: nat) -> bool {
-    stable(a, b) && growth(a, b, amount)
+    stable(a, b) && growth(a, b, amount) && crate::mixed::targets(a, b)
 }
 
 proof fn chain(a: Document, b: Document, c: Document, first: nat, second: nat)
@@ -248,9 +248,11 @@ pub(crate) proof fn selected_write<E>(
     ensures effect(doc, after, charge(edit)),
 {
     assert(stable(doc, copy));
+    assert(crate::mixed::targets(doc, copy));
     copied_widths(doc, copy);
     written_widths(copy, after, edit, changes@);
     assert(stable(copy, after));
+    assert(crate::mixed::targets(copy, after));
     chain(doc, copy, after, 0, charge(edit));
 }
 }

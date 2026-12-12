@@ -428,6 +428,49 @@ mod tests {
     }
 
     #[test]
+    fn initial_list_and_block_remain_usable_after_moves_and_rejection() {
+        let mut leaf = None;
+        let mut doc = document([
+            paragraph([text("a").capture(&mut leaf)]),
+            block(
+                kind::List { kind: kind::ListKind::Bullet, tight: true },
+                [block(kind::ListItem, [paragraph([text("first")])])],
+            ),
+        ])
+        .unwrap();
+        let (paragraph, list) = (doc.blocks()[0], doc.blocks()[1]);
+        let node = leaf.unwrap();
+        let append = || Edit::WrapInList {
+            block: paragraph,
+            list: crate::ListTarget::Existing(list),
+        };
+        let mut span = caret(pos(paragraph, 1));
+        for (i, value) in ["a猫", "a猫😀"].into_iter().enumerate() {
+            Transaction::new([
+                Edit::WrapInQuote(paragraph),
+                Edit::ReplaceNodeText { node, text: value.into() },
+                append(),
+            ])
+            .apply(&mut doc, Some(&mut span))
+            .unwrap();
+            assert_eq!(doc.node(list).unwrap().children().len(), i + 2);
+            let item = *doc.node(list).unwrap().children().last().unwrap();
+            assert_eq!(doc.node(item).unwrap().children(), &[paragraph]);
+            assert_eq!(span, caret(pos(paragraph, i + 2)));
+
+            let before = doc.clone();
+            let rejected = Transaction::new([
+                append(),
+                Edit::WrapInQuote(list),
+            ])
+            .apply(&mut doc, Some(&mut span));
+            assert!(matches!(rejected, Err(EditError::IncompatibleBlockContents)));
+            assert_eq!(doc, before);
+            assert_eq!(span, caret(pos(paragraph, i + 2)));
+        }
+    }
+
+    #[test]
     fn mixed_batch_keeps_each_replacement_and_rolls_back_on_late_failure() {
         let (mut left, mut right) = (None, None);
         let original = document([
