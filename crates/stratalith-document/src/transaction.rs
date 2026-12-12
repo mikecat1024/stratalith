@@ -706,6 +706,42 @@ mod tests {
         }
     }
 
+    #[test]
+    fn staged_code_delete_uses_inserted_text_and_rolls_back_late_errors() {
+        let original = document([
+            block(kind::CodeBlock { language: None, code: "ab".into() }, []),
+            paragraph([text("other")]),
+        ]).unwrap();
+        let block = original.blocks()[0];
+        let other = original.blocks()[1];
+        let before = caret(pos(block, 2));
+        for end in [2, 3] {
+            let mut doc = original.clone();
+            let mut selection = before;
+            let result = Transaction::new([
+                Edit::InsertText { at: pos(block, 1), text: "猫😀".into() },
+                Edit::WrapInQuote(other),
+                Edit::Delete(BlockSpan::new(pos(block, 4), pos(block, 2))),
+                Edit::Delete(BlockSpan::new(pos(block, 1), pos(block, end))),
+                Edit::InsertHardBreak(pos(block, 1)),
+            ]).apply(&mut doc, Some(&mut selection));
+            if end == 2 {
+                let changes = result.unwrap();
+                assert_eq!(doc.text_content(block).as_deref(), Some("a\n"));
+                assert_eq!(selection, caret(pos(block, 2)));
+                assert_eq!(selection, changes.map_selection(before).unwrap());
+                assert_eq!(changes.0.len(), 4);
+            } else {
+                assert!(matches!(result, Err(EditError::Position(
+                    PositionError::OffsetOutOfBounds { offset: 3, len: 2 }
+                ))));
+                assert_eq!(doc, original);
+                assert_eq!(selection, before);
+                assert_eq!(doc.unissued_node_ids().next(), original.unissued_node_ids().next());
+            }
+        }
+    }
+
     fn caret(at: TextBlockPosition) -> BlockSpan {
         BlockSpan::caret(at)
     }

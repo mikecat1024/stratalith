@@ -302,7 +302,7 @@ impl super::tree::Staged {
             r.is_ok() == (if only_wrap(edit) {
                 crate::wrapping::eligible(self.document, edit)
             } else {
-                crate::typing::insertion(edit).is_none() || crate::mixed::can_type(self.document, edit)
+                crate::mixed::offsets_valid(self.document, edit)
             }),
             r.is_ok() ==> {
                 let next = r.unwrap();
@@ -319,6 +319,8 @@ impl super::tree::Staged {
                     &&& crate::wrapping::unchanged(self.document.arena.nodes@, next.document.arena.nodes@)
                     &&& forall|p: crate::TextBlockPosition| #[trigger] in_bounds(self.document, p)
                         ==> in_bounds(next.document, p)
+                } else if let crate::Edit::Delete(span) = edit {
+                    crate::mixed::deleted(self.document, next.document, span, delta)
                 } else if crate::mixed::can_type(self.document, edit) {
                     crate::mixed::typed(self.document, next.document, edit, delta)
                 } else {
@@ -346,6 +348,21 @@ impl super::tree::Staged {
                 proof! {
                     crate::mixed::logged_write(before, self.document, node, text,
                         prior, self.changes@);
+                }
+                return Ok(self);
+            }
+            crate::Edit::Delete(span) => {
+                match self.document.delete_code(span, &mut self.changes) {
+                    Ok(true) => {
+                        #[cfg(verus_keep_ghost)]
+                        proof! {
+                            let tail = self.changes@.skip(prior.len() as int);
+                            assert(prior + tail =~= self.changes@);
+                            assert(crate::mixed::deleted(before, self.document, span, tail));
+                        }
+                    }
+                    Ok(false) => H::other(&mut self.document, crate::Edit::Delete(span), &mut self.changes)?,
+                    Err(error) => return Err(H::position_error(error)),
                 }
                 return Ok(self);
             }

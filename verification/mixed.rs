@@ -15,10 +15,46 @@ pub(crate) open spec fn can_type(doc: Document, edit: Edit) -> bool {
     }
 }
 
+pub(crate) open spec fn code_range(doc: Document, span: crate::BlockSpan) -> bool {
+    span.anchor.block == span.focus.block && crate::typing::code(doc, span.anchor)
+}
+
+pub(crate) open spec fn offsets_valid(doc: Document, edit: Edit) -> bool {
+    if let Edit::Delete(span) = edit {
+        let len = crate::cursor::node_width(doc.arena.nodes@[span.anchor.block.0].kind);
+        code_range(doc, span) && span.anchor.offset <= len && span.focus.offset <= len
+    } else {
+        crate::typing::insertion(edit).is_none() || can_type(doc, edit)
+    }
+}
+
+pub(crate) open spec fn deleted(a: Document, b: Document, span: crate::BlockSpan, delta: Seq<Change>) -> bool {
+    let block = span.anchor.block;
+    let x = span.anchor.offset;
+    let y = span.focus.offset;
+    let start = if x <= y { x } else { y };
+    let end = if x <= y { y } else { x };
+    let m = a.arena.nodes@;
+    let n = b.arena.nodes@;
+    let s = crate::text::field(m[block.0].kind).unwrap()@;
+    let v = crate::text::field(n[block.0].kind);
+    &&& offsets_valid(a, Edit::Delete(span))
+    &&& b.blocks@ == a.blocks@
+    &&& if start == end {
+        a == b && delta.len() == 0
+    } else {
+        &&& v.is_some() && v.unwrap()@ == s.take(start as int) + s.skip(end as int)
+        &&& n == m.insert(block.0, crate::text::written(m[block.0], v.unwrap()))
+        &&& delta =~= seq![Change::Delete { block, start, end }]
+    }
+}
+
 pub(crate) open spec fn accepts(doc: Document, edit: Edit) -> bool {
-    only_wrap(edit) || available(doc, edit) || match crate::typing::insertion(edit) {
-        Some((at, _)) => crate::typing::target(doc, edit, at).is_some(),
-        None => false,
+    if let Edit::Delete(span) = edit { code_range(doc, span) } else {
+        only_wrap(edit) || available(doc, edit) || match crate::typing::insertion(edit) {
+            Some((at, _)) => crate::typing::target(doc, edit, at).is_some(),
+            None => false,
+        }
     }
 }
 
@@ -163,7 +199,7 @@ pub(crate) open spec fn offsets_ok<H: EditHandler>(doc: Document, es: Seq<Edit>)
         #[trigger] staged_prefix(start, es, Staged::apply::<H>, states) && origin(doc, start)
         && states.len()-1 < es.len() ==> {
             let edit = es[states.len()-1];
-            crate::typing::insertion(edit).is_some() ==> can_type(states.last().document, edit)
+            offsets_valid(states.last().document, edit)
         }
 }
 
@@ -340,7 +376,7 @@ pub(crate) proof fn code_conditions<H: EditHandler>(doc: Document, es: Seq<Edit>
         && states.len()-1 < es.len() implies {
             let edit = es[states.len()-1];
             &&& accepts(states.last().document, edit)
-            &&& code_fits(doc, es) && crate::typing::insertion(edit).is_some() ==> can_type(states.last().document, edit)
+            &&& code_fits(doc, es) ==> offsets_valid(states.last().document, edit)
         } by {
         let i = states.len()-1;
         if let Some((at, _)) = crate::typing::insertion(es[i]) {

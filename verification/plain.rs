@@ -131,7 +131,7 @@ pub(crate) proof fn conditions<H: EditHandler>(doc: Document, es: Seq<Edit>)
         && states.len()-1 < es.len() implies {
             let e = es[states.len()-1];
             &&& mixed::accepts(states.last().document, e)
-            &&& valid(doc, es) ==> mixed::can_type(states.last().document, e)
+            &&& valid(doc, es) ==> mixed::offsets_valid(states.last().document, e)
         } by {
         let i = states.len()-1;
         if let Some((at, _)) = insertion(es[i]) {

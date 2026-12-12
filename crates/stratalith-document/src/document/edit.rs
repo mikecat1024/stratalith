@@ -749,9 +749,6 @@ impl Document {
         selection: BlockSpan,
         cursor_position_changes: &mut Vec<Change>,
     ) -> Result<(), EditError> {
-        if self.delete_code(selection, cursor_position_changes)? {
-            return Ok(());
-        }
         let [start, end] = selection.ordered_endpoints(self)?;
         if start.block == end.block {
             if start.offset != end.offset {
@@ -896,7 +893,9 @@ impl Document {
         ) {
             return Err(EditError::IncompatibleBlockContents);
         }
-        self.delete_selection(target, changes)?;
+        if !self.delete_code(target, changes)? {
+            self.delete_selection(target, changes)?;
+        }
         // A cut can leave a list with just an empty paragraph. Replace that
         // list when pasting another list, so a cut and paste restores its depth.
         if let [pasted] = fragment.blocks()
