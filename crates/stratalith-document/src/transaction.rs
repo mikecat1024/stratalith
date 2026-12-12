@@ -1,43 +1,9 @@
-use crate::{Change, BlockSpan, Document, NodeId, PositionError, TextBlockPosition};
+use crate::{BlockSpan, Document, NodeId, PositionError, TextBlockPosition};
 
 pub use crate::command::{Edit, ListTarget, SplitPlacement};
 
-/// Apply a group of document changes atomically.
-///
-/// For example, a Markdown shortcut can delete a leading `# ` and turn the
-/// paragraph into a heading in the same transaction (see [`Edit`]).
-///
-/// The selection is expressed in the original document and mapped on success.
-///
-/// ```
-/// use stratalith_document::kind;
-/// use stratalith_document::builder::{document, paragraph};
-/// use stratalith_document::{
-///     Affinity, BeforeEditPosition, TextBlockPosition, Edit, NodeKind, BlockSpan, Transaction,
-/// };
-///
-/// let mut doc = document([paragraph([])])?;
-/// let at = TextBlockPosition { block: doc.blocks()[0], offset: 0, affinity: Affinity::Downstream };
-/// let before = BeforeEditPosition::from(at);
-/// let tx = Transaction::new([Edit::InsertText { at, text: "c😀".into() }]);
-/// let mut selection = BlockSpan::caret(at);
-///
-/// let changes = tx.apply(&mut doc, Some(&mut selection))?;
-/// let mapped: TextBlockPosition = changes.get_position_after_edits(before)?.into();
-///
-/// let children = doc.node(at.block).unwrap().children();
-/// assert_eq!(children.len(), 1);
-/// assert_eq!(
-///     doc.node(children[0]).unwrap().kind(),
-///     &NodeKind::Text(kind::Text("c😀".into())),
-/// );
-/// assert_eq!(selection.focus().offset, 2);
-/// assert_eq!(mapped.offset, 2);
-/// # Ok::<(), Box<dyn std::error::Error>>(())
-/// ```
-pub struct Transaction {
-    edits: Vec<Edit>,
-}
+mod dispatch;
+pub use dispatch::{ChangeSet, Transaction};
 
 impl Transaction {
     pub fn new(edits: impl IntoIterator<Item = Edit>) -> Self {
@@ -80,7 +46,7 @@ impl Transaction {
         document: &mut Document,
         selection: Option<&mut BlockSpan>,
     ) -> Result<ChangeSet, EditError> {
-        document.apply_edits::<crate::document::DocumentEdits>(self.edits, selection).map(ChangeSet)
+        self.apply_with::<crate::document::DocumentEdits>(document, selection)
     }
 
     /// Preview a command on an independent tree. Inspect the proposed document
@@ -99,10 +65,7 @@ impl Transaction {
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     pub fn stage(self, document: &Document) -> Result<(Document, ChangeSet), EditError> {
-        // Apply to an independent tree so a failed edit leaves the source intact.
-        let (document, changes) =
-            document.stage_edits::<crate::document::DocumentEdits>(self.edits)?;
-        Ok((document, ChangeSet(changes)))
+        self.stage_with::<crate::document::DocumentEdits>(document)
     }
 }
 
@@ -126,16 +89,7 @@ impl From<AfterEditPosition> for TextBlockPosition {
     }
 }
 
-/// Carry selections or saved caret positions forward after a transaction.
-/// Use [`Self::map_selection`] for another selection in the original document,
-/// or [`Self::get_position_after_edits`] for a single saved position.
-pub struct ChangeSet(Vec<Change>);
-
 impl ChangeSet {
-    pub fn changes(&self) -> &[Change] {
-        &self.0
-    }
-
     /// Map both endpoints through the changes in order. Removing the last
     /// available text block leaves no destination for a saved position.
     ///

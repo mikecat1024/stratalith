@@ -671,8 +671,24 @@ prefix and prove that the finalized records implement the required block-size
 transitions for batches that include commands beyond replacement and wrapping.
 The application proof excludes
 other edit sequences and selected replacements outside the target and width
-conditions above. It leaves the public
-`ChangeSet` wrapper and the translation into `EditError` outside the proof.
+conditions above.
+
+The production [transaction dispatch](../crates/stratalith-document/src/transaction/dispatch.rs)
+is shared with Verus. For a sound document, a `code_batch` and sufficient
+ID space, `Transaction::stage_with` succeeds exactly when offsets and
+wrap targets are valid. `Transaction::apply_with` additionally checks
+the supplied selection. Its contract requires a checkable selection if
+present and excludes a lone replacement without a selection. On rejection
+it preserves the document and any supplied selection. On success it proves
+selection mapping and validity. Both paths establish `code_result`,
+`exact_result` and the exact next ID for successful results. The public
+`ChangeSet::changes` accessor exposes the same ordered records.
+
+The public `apply` and `stage` methods select `DocumentEdits` and delegate
+to these generic methods. The concrete handler binding, translation into
+`EditError`, iterator collection in `Transaction::new` and public mapping
+adapters remain outside this proof. The lower-level direct write proof
+still covers its own untracked replacement cases.
 A regression test compares direct and staged replacement results and position
 mapping across both affinities on nested Unicode text. Another compares
 selected replacements with preview results for visible and hidden text,

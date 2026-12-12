@@ -70,6 +70,8 @@ use remap::{Affinity, TextBlockPosition};
 mod utf16;
 mod trace;
 mod transactions;
+#[path = "../crates/stratalith-document/src/transaction/dispatch.rs"]
+mod dispatch;
 mod mixed;
 mod replacement;
 mod plain;

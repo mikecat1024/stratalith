@@ -1,0 +1,145 @@
+use crate::{BlockSpan, Document, Edit, remap::Change};
+#[cfg(not(verus_keep_ghost))]
+use crate::document::EditHandler;
+#[cfg(verus_keep_ghost)]
+use crate::{
+    mixed::{batch_targets, code_batch, code_fits, code_result, exact_result},
+    trace::single_replace,
+    validation::{checkable, valid_span},
+    wrap::{EditHandler, sound},
+    wrapping::budget,
+};
+#[cfg(verus_keep_ghost)]
+use vstd::prelude::*;
+
+/// Apply a group of document changes atomically.
+///
+/// For example, a Markdown shortcut can delete a leading `# ` and turn the
+/// paragraph into a heading in the same transaction (see [`Edit`]).
+///
+/// The selection is expressed in the original document and mapped on success.
+///
+/// ```
+/// use stratalith_document::kind;
+/// use stratalith_document::builder::{document, paragraph};
+/// use stratalith_document::{
+///     Affinity, BeforeEditPosition, TextBlockPosition, Edit, NodeKind, BlockSpan, Transaction,
+/// };
+///
+/// let mut doc = document([paragraph([])])?;
+/// let at = TextBlockPosition { block: doc.blocks()[0], offset: 0, affinity: Affinity::Downstream };
+/// let before = BeforeEditPosition::from(at);
+/// let tx = Transaction::new([Edit::InsertText { at, text: "c😀".into() }]);
+/// let mut selection = BlockSpan::caret(at);
+///
+/// let changes = tx.apply(&mut doc, Some(&mut selection))?;
+/// let mapped: TextBlockPosition = changes.get_position_after_edits(before)?.into();
+///
+/// let children = doc.node(at.block).unwrap().children();
+/// assert_eq!(children.len(), 1);
+/// assert_eq!(
+///     doc.node(children[0]).unwrap().kind(),
+///     &NodeKind::Text(kind::Text("c😀".into())),
+/// );
+/// assert_eq!(selection.focus().offset, 2);
+/// assert_eq!(mapped.offset, 2);
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+#[cfg_attr(verus_keep_ghost, vstd::prelude::verus_verify)]
+pub struct Transaction {
+    pub(super) edits: Vec<Edit>,
+}
+
+/// Carry selections or saved caret positions forward after a transaction.
+/// Use [`Self::map_selection`] for another selection in the original document,
+/// or [`Self::get_position_after_edits`] for a single saved position.
+#[cfg_attr(verus_keep_ghost, vstd::prelude::verus_verify)]
+pub struct ChangeSet(pub(super) Vec<Change>);
+
+impl ChangeSet {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r@ == self.records()))]
+    pub fn changes(&self) -> &[Change] {
+        self.0.as_slice()
+    }
+}
+
+impl Transaction {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires sound(*old(document)), code_batch(*old(document), self.edits@),
+            old(document).arena.next_id + budget(self.edits@, self.edits.len() as int) <= u64::MAX,
+            match selection {
+                Some(span) => checkable(*old(document), *span),
+                None => !single_replace(self.edits@),
+            },
+        ensures
+            r.is_ok() == (code_fits(*old(document), self.edits@)
+                && batch_targets(*old(document), self.edits@)
+                && match selection {
+                    Some(span) => valid_span(*old(document), *span),
+                    None => true,
+                }),
+            r.is_err() ==> *final(document) == *old(document),
+            r.is_ok() ==> sound(*final(document))
+                && final(document).arena.next_id == old(document).arena.next_id
+                    + budget(self.edits@, self.edits.len() as int)
+                && code_result(*old(document), *final(document), self.edits@)
+                && exact_result(*old(document), *final(document), self.edits@, r.unwrap().records()),
+            match selection {
+                Some(span) => {
+                    &&& r.is_err() ==> *final(span) == *span
+                    &&& r.is_ok() ==> valid_span(*old(document), *span)
+                        && valid_span(*final(document), *final(span))
+                        && crate::commit::mapped(r.unwrap().records(), *span, Ok(*final(span)))
+                },
+                None => true,
+            },
+    ))]
+    pub(super) fn apply_with<H: EditHandler>(
+        self,
+        document: &mut Document,
+        selection: Option<&mut BlockSpan>,
+    ) -> Result<ChangeSet, H::Error> {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            if single_replace(self.edits@) {
+                crate::mixed::single_target(*document, self.edits@);
+            }
+        }
+        let changes = document.apply_edits::<H>(self.edits, selection)?;
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            if single_replace(self.edits@) {
+                crate::mixed::single_widths::<H::Error>(*old(document), *document, self.edits@, Ok(changes));
+            }
+        }
+        Ok(ChangeSet(changes))
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires sound(*document), code_batch(*document, self.edits@),
+            document.arena.next_id + budget(self.edits@, self.edits.len() as int) <= u64::MAX,
+        ensures
+            r.is_ok() == (code_fits(*document, self.edits@) && batch_targets(*document, self.edits@)),
+            r.is_ok() ==> sound(r.unwrap().0)
+                && r.unwrap().0.arena.next_id == document.arena.next_id
+                    + budget(self.edits@, self.edits.len() as int)
+                && code_result(*document, r.unwrap().0, self.edits@)
+                && exact_result(*document, r.unwrap().0, self.edits@, r.unwrap().1.records()),
+    ))]
+    pub(super) fn stage_with<H: EditHandler>(
+        self,
+        document: &Document,
+    ) -> Result<(Document, ChangeSet), H::Error> {
+        let (staged, changes) = document.stage_edits::<H>(self.edits)?;
+        Ok((staged, ChangeSet(changes)))
+    }
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+impl ChangeSet {
+    pub closed spec fn records(&self) -> Seq<Change> {
+        self.0@
+    }
+}
+}

@@ -11,6 +11,7 @@ mod edit;
 pub(crate) use edit::DocumentEdits;
 mod placement;
 mod wrap;
+pub(crate) use wrap::EditHandler;
 pub use placement::DocumentError;
 use placement::validate_insertion_index;
 mod extract;
