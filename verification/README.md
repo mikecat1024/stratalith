@@ -898,8 +898,13 @@ finite sequence of attempts, allowing repeated IDs and failed attempts.
 It models callback success as an input and checks the scalar limit.
 Each accepted ID maps back to its unique record position. Consequently
 `replay_insertions` can invoke `chunk_sequence` without a distinct-ID
-premise on the attempts. The proof still requires the comparison laws
-for OperationId. It does not verify its derived ordering,
+premise on the attempts. The [operation order proof](operation_order.rs)
+establishes the BTreeMap comparison laws for `OperationId`. The production
+comparator looks for the first differing writer byte, then compares the
+sequence and operation numbers. Induction over the remaining writer bytes
+establishes transitivity, reversal and agreement with equality. A Rust
+test compares this order to the original tuple of fields across all 16
+byte positions. The proof does not cover the separate sibling order,
 the actual edit callback, record cloning or
 the enclosing log method. A Rust test checks that retrying a rejected
 ID sees the unchanged revision and can commit. Another test replays

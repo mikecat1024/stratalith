@@ -1,15 +1,73 @@
+use std::cmp::Ordering;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
 /// An operation within one writer's numbered update. The writer UUID is
 /// unique to a tab or process that issues updates.
 #[cfg_attr(verus_keep_ghost, vstd::prelude::verus_verify)]
-#[derive(Clone, Copy, Debug, Hash, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Copy, Debug, Hash, Eq, PartialEq)]
 #[cfg_attr(verus_keep_ghost, derive(vstd::prelude::Structural))]
 pub struct OperationId {
     pub writer: [u8; 16],
     pub sequence: u64,
     pub operation: u32,
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+pub open spec fn compare(a: OperationId, b: OperationId, i: int) -> Ordering
+    decreases 16 - i,
+{
+    if i >= 16 {
+        if a.sequence < b.sequence { Ordering::Less }
+        else if a.sequence > b.sequence { Ordering::Greater }
+        else if a.operation < b.operation { Ordering::Less }
+        else if a.operation > b.operation { Ordering::Greater }
+        else { Ordering::Equal }
+    } else if a.writer[i] < b.writer[i] { Ordering::Less }
+    else if a.writer[i] > b.writer[i] { Ordering::Greater }
+    else { compare(a, b, i+1) }
+}
+
+impl vstd::std_specs::cmp::OrdSpecImpl for OperationId {
+    open spec fn obeys_cmp_spec() -> bool { true }
+    open spec fn cmp_spec(&self, other: &Self) -> Ordering { compare(*self, *other, 0) }
+}
+
+impl vstd::std_specs::cmp::PartialOrdSpecImpl for OperationId {
+    open spec fn obeys_partial_cmp_spec() -> bool { true }
+    open spec fn partial_cmp_spec(&self, other: &Self) -> Option<Ordering> {
+        Some(compare(*self, *other, 0))
+    }
+}
+}
+
+#[cfg_attr(verus_keep_ghost, vstd::prelude::verus_verify)]
+impl Ord for OperationId {
+    fn cmp(&self, other: &Self) -> Ordering {
+        let mut i = 0;
+        #[cfg_attr(verus_keep_ghost, verus_spec(
+            invariant i <= 16, compare(*self, *other, 0) == compare(*self, *other, i as int),
+            decreases 16 - i,
+        ))]
+        while i < 16 {
+            match self.writer[i].cmp(&other.writer[i]) {
+                Ordering::Equal => i += 1,
+                result => return result,
+            }
+        }
+        match self.sequence.cmp(&other.sequence) {
+            Ordering::Equal => self.operation.cmp(&other.operation),
+            result => result,
+        }
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, vstd::prelude::verus_verify)]
+impl PartialOrd for OperationId {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
 }
 
 /// Identifies a Unicode scalar, ordered by insertion ID and then zero-based scalar index.
@@ -376,6 +434,29 @@ impl vstd::std_specs::cmp::PartialEqSpecImpl for TextOperation {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn operation_order_matches_field_order_at_every_writer_byte() {
+        let mut ids = Vec::new();
+        for i in 0..16 {
+            for value in [0, 1, 127, 128, 255] {
+                let mut writer = [0; 16];
+                writer[i] = value;
+                for (sequence, operation) in [(0, 0), (0, u32::MAX), (u64::MAX, 0)] {
+                    ids.push(OperationId { writer, sequence, operation });
+                }
+            }
+        }
+        let fields = |id: &OperationId| (id.writer, id.sequence, id.operation);
+        for a in &ids {
+            for b in &ids {
+                let expected = fields(a).cmp(&fields(b));
+                assert_eq!(a.cmp(b), expected);
+                assert_eq!(a.partial_cmp(b), Some(expected));
+                assert_eq!(a == b, expected.is_eq());
+            }
+        }
+    }
 
     #[test]
     fn split_matches_utf8_boundaries_at_every_interior_id() {
