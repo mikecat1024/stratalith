@@ -1293,15 +1293,31 @@ mod tests {
             Edit::InsertHardBreak(pos(id, 2)),
             Edit::Delete(BlockSpan::new(pos(id, 3), pos(id, 1))),
         ];
-        let cuts = [0, 1, 3, 3, 4, 5];
+        let (final_doc, flat) = Transaction::new(edits()).stage(&original).unwrap();
+        let mut consumed = 0;
         let mut replay: Vec<_> = "a猫b".chars().collect();
         for (i, edit) in edits().into_iter().enumerate() {
             let mut doc = original.clone();
             let mut selection = caret(pos(id, 0));
             let changes = Transaction::new(edits().into_iter().take(i + 1))
                 .apply(&mut doc, Some(&mut selection)).unwrap();
-            assert_eq!(changes.changes().len(), cuts[i + 1]);
-            for record in &changes.changes()[cuts[i]..] {
+            let count = match &edit {
+                Edit::InsertText { text, .. } => usize::from(!text.is_empty()),
+                Edit::InsertHardBreak(_) => 1,
+                Edit::Delete(span) => usize::from(span.anchor().offset != span.focus().offset),
+                Edit::ReplaceNodeText { text, .. } => {
+                    let target: Vec<_> = text.chars().collect();
+                    let prefix = replay.iter().zip(&target).take_while(|(a, b)| a == b).count();
+                    let suffix = replay[prefix..].iter().rev().zip(target[prefix..].iter().rev())
+                        .take_while(|(a, b)| a == b).count();
+                    usize::from(replay.len() > prefix + suffix)
+                        + usize::from(target.len() > prefix + suffix)
+                }
+                _ => panic!("unexpected edit"),
+            };
+            let next = consumed + count;
+            assert_eq!(changes.changes().len(), next);
+            for record in &flat.changes()[consumed..next] {
                 match *record {
                     crate::Change::Delete { start, end, .. } => {
                         replay.drain(start..end);
@@ -1320,8 +1336,11 @@ mod tests {
                     _ => panic!("unexpected code record"),
                 }
             }
+            consumed = next;
             assert_eq!(replay.iter().collect::<String>(), doc.text_content(id).unwrap());
         }
+        assert_eq!(consumed, flat.changes().len());
+        assert_eq!(final_doc.text_content(id).as_deref(), Some("ab"));
         assert_eq!(replay, ['a', 'b']);
     }
 

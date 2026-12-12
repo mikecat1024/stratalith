@@ -297,6 +297,13 @@ spec fn from_input(s: Seq<char>, e: Edit, cs: Seq<Change>) -> Seq<char> {
     }
 }
 
+spec fn record_count(s: Seq<char>, e: Edit) -> nat {
+    match e {
+        Edit::ReplaceNodeText { node, text } => log(node, s, text@).len(),
+        _ => crate::mixed::code_delta(e).len(),
+    }
+}
+
 proof fn replay_input<H: crate::wrap::EditHandler>(a: Staged, b: Staged, e: Edit, id: NodeId)
     requires crate::wrap::sound(a.document), direct_edit(a.document, e, id),
         Staged::apply::<H>.ensures((a, e), Ok(b)),
@@ -304,6 +311,7 @@ proof fn replay_input<H: crate::wrap::EditHandler>(a: Staged, b: Staged, e: Edit
         let cs = b.changes@.skip(a.changes@.len() as int);
         &&& b.changes@ == a.changes@ + cs
         &&& cs.len() <= 2
+        &&& cs.len() == record_count(crate::plain::content(a.document, id), e)
         &&& from_input(crate::plain::content(a.document, id), e, cs)
             == crate::plain::content(b.document, id)
     }),
@@ -325,6 +333,7 @@ proof fn replay_input<H: crate::wrap::EditHandler>(a: Staged, b: Staged, e: Edit
             assert(replay(s, seq![], cs, 1) == replay(s, t, cs, 1)) by { reveal_with_fuel(replay, 2); }
         }
     } else if let Edit::ReplaceNodeText { text, .. } = e {
+        code_write(a.document, b.document, id, text, cs);
         replay_code_write(a.document, b.document, id, text, cs);
     }
 }
@@ -373,6 +382,87 @@ proof fn replay_prefix<H: crate::wrap::EditHandler>(
         let log = deltas(xs);
         assert(log[n-1] == b.changes@.skip(a.changes@.len() as int));
         assert((start.changes@ + flatten(log, n-1)) + log[n-1] =~= start.changes@ + flatten(log, n));
+    }
+}
+}
+
+verus! {
+// Consume the flat record stream using only the text reconstructed so far
+// and the next edit. The second result is the next unread record index.
+spec fn read_flat(s: Seq<char>, es: Seq<Edit>, cs: Seq<Change>, n: int) -> (Seq<char>, int)
+    decreases n,
+{
+    if n <= 0 { (s, 0int) } else {
+        let (prior, pos) = read_flat(s, es, cs, n-1);
+        let next = pos + record_count(prior, es[n-1]);
+        (from_input(prior, es[n-1], cs.subrange(pos, next)), next)
+    }
+}
+
+proof fn flat_parts(initial: Seq<Change>, a: Seq<Change>, b: Seq<Change>,
+    delta: Seq<Change>, tail: Seq<Change>)
+    requires initial.len() <= a.len(), b == a + delta, initial + a.skip(initial.len() as int) == a,
+    ensures ({
+        let stream = b.skip(initial.len() as int) + tail;
+        let pos = a.len() - initial.len();
+        &&& stream == a.skip(initial.len() as int) + (delta + tail)
+        &&& pos + delta.len() + tail.len() == stream.len()
+        &&& stream.subrange(pos, pos + delta.len()) == delta
+        &&& initial + stream.take(pos + delta.len()) == b
+    }),
+{
+    let stream = b.skip(initial.len() as int) + tail;
+    let pos = a.len() - initial.len();
+    assert(stream =~= a.skip(initial.len() as int) + (delta + tail));
+    assert(stream.subrange(pos, pos + delta.len()) =~= delta);
+    assert(initial + stream.take(pos + delta.len()) =~= b);
+}
+
+proof fn replay_flat<H: crate::wrap::EditHandler>(
+    start: Staged, xs: Seq<Staged>, es: Seq<Edit>, id: NodeId, n: int, tail: Seq<Change>,
+)
+    requires crate::stage::prefix(start, es, Staged::apply::<H>, xs), 0 <= n < xs.len(),
+        crate::wrap::sound(start.document),
+        forall|i: int| 0 <= i < n ==> direct_edit(xs[i].document, #[trigger] es[i], id),
+    ensures ({
+        let stream = xs[n].changes@.skip(start.changes@.len() as int) + tail;
+        let text = crate::plain::content(start.document, id);
+        &&& forall|i: int| 0 <= i <= n ==> {
+            let result = #[trigger] read_flat(text, es, stream, i);
+            &&& result.0 == crate::plain::content(xs[i].document, id)
+            &&& 0 <= result.1 <= stream.len()
+            &&& start.changes@ + stream.take(result.1) == xs[i].changes@
+        }
+        &&& read_flat(text, es, stream, n).1 + tail.len() == stream.len()
+    }),
+    decreases n,
+{
+    hide(direct_edit);
+    hide(from_input);
+    hide(record_count);
+    hide(crate::plain::content);
+    let base = start.changes@.len() as int;
+    let stream = xs[n].changes@.skip(base) + tail;
+    let text = crate::plain::content(start.document, id);
+    if n == 0 {
+        assert(start.changes@ + stream.take(0) =~= start.changes@);
+        assert(read_flat(text, es, stream, 0) == (text, 0int));
+    } else {
+        let a = xs[n-1];
+        let b = xs[n];
+        let delta = b.changes@.skip(a.changes@.len() as int);
+        replay_prefix::<H>(start, xs, es, id, n-1);
+        assert(Staged::apply::<H>.ensures((a, es[n-1]), Ok(b)));
+        replay_input::<H>(a, b, es[n-1], id);
+        replay_flat::<H>(start, xs, es, id, n-1, delta + tail);
+        assert(a.changes@.skip(base) =~= flatten(deltas(xs), n-1));
+        flat_parts(start.changes@, a.changes@, b.changes@, delta, tail);
+        let prior = read_flat(text, es, stream, n-1);
+        assert(prior.1 + delta.len() + tail.len() == stream.len());
+        let next = prior.1 + delta.len();
+        assert(stream.subrange(prior.1, next) == delta);
+        assert(start.changes@ + stream.take(next) == b.changes@);
+        assert(read_flat(text, es, stream, n) == (crate::plain::content(b.document, id), next));
     }
 }
 }

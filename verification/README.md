@@ -329,13 +329,23 @@ Typing supplies the whole insertion, hard breaks supply a newline, and a
 replacement supplies only the slice addressed by its insertion record.
 Deletion needs no input characters. Concatenating all groups gives exactly
 the records appended to the starting log, at most two per edit.
-The grouping uses the log lengths at staged boundaries. The theorem does
-not infer those boundaries from a flat log or require the enclosing
-transaction to commit.
+This grouped formulation uses log lengths at staged boundaries.
+
+Under the same conditions, `replacement::replay_flat` removes the need to
+supply group boundaries. Its specification `read_flat` takes the original
+text, edits and a flat stream of appended records. It infers each record
+count from the next edit and the reconstructed text so far. For a
+replacement this uses the maximal matching prefix and nonoverlapping
+suffix. At every edit boundary, the text agrees with the staged document
+and the consumed stream prefix matches exactly the appended records.
+Any extra trailing records remain unread. This is a proof about successful
+staged steps, without a requirement that the enclosing transaction commit.
+It does not validate arbitrary or corrupted record streams.
 
 The Rust test `replay_code_batch_prefixes_without_reading_intermediate_text`
 checks each prefix of a batch with typing, replacement, an empty deletion,
-a hard break and reversed deletion using explicit record boundaries.
+a hard break and reversed deletion. It infers the boundaries from the
+inputs and replays the single flat log returned by staging the full batch.
 
 `transactions::record_origin` associates each position in the cumulative
 production log with a unique successful transaction and an edit within it.
