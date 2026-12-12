@@ -2235,3 +2235,26 @@ proof fn record_origin<H: EditHandler>(
     (i, j)
 }
 }
+
+verus! {
+// Read the actual outcome at any boundary, including the fast path for
+// single replacements and rollback after a failed staged operation.
+proof fn replay_transaction<H: EditHandler>(
+    xs: Seq<State>, edits: Batches, rx: Seq<Outcome<H::Error>>, i: int,
+)
+    requires code_run::<H>(xs, edits, rx), 0 <= i < edits.len(),
+    ensures
+        rx[i].is_ok() ==> crate::replacement::committed(
+            xs[i].0, xs[i+1].0, edits[i]@, records(rx[i])),
+        rx[i].is_err() ==> xs[i+1] == xs[i] && records(rx[i]) == seq![],
+{
+    hide(planned);
+    hide(code_batch);
+    hide(crate::mixed::code_result);
+    hide(crate::mixed::code_history);
+    hide(predicted);
+    predict_sequence::<H>(xs, edits, rx, i);
+    predict_call(xs[i].0, predicted(xs[0].0, edits, i), edits[i]@);
+    assert(invoke::<H>.ensures((xs[i], edits[i]), (xs[i+1], rx[i])));
+}
+}

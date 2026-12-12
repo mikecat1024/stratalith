@@ -1300,7 +1300,20 @@ mod tests {
             Edit::Delete(BlockSpan::new(pos(other, 0), pos(other, 1))),
             Edit::Delete(BlockSpan::new(pos(id, 3), pos(id, 1))),
         ];
-        let (final_doc, flat) = Transaction::new(edits()).stage(&original).unwrap();
+        let (staged, staged_log) = Transaction::new(edits()).stage(&original).unwrap();
+        let mut final_doc = original.clone();
+        let initial = BlockSpan::new(pos(id, 2), pos(other, 1));
+        let mut tracked = initial;
+        let rejected = Transaction::new(edits().into_iter().chain([Edit::InsertHardBreak(pos(id, 3))]));
+        assert!(rejected.apply(&mut final_doc, Some(&mut tracked)).is_err());
+        assert_eq!(final_doc, original);
+        assert_eq!(tracked, initial);
+
+        let flat = Transaction::new(edits()).apply(&mut final_doc, Some(&mut tracked)).unwrap();
+        assert_eq!(final_doc, staged);
+        assert_eq!(flat.changes().len(), staged_log.changes().len());
+        assert_eq!(staged_log.map_selection(initial).unwrap(), tracked);
+        assert_eq!(flat.map_selection(initial).unwrap(), tracked);
         let mut consumed = 0;
         let mut texts = std::collections::HashMap::from([
             (id, "a猫b".chars().collect::<Vec<_>>()),

@@ -900,7 +900,8 @@ pub(crate) open spec fn code_result(a: Document, b: Document, es: Seq<Edit>) -> 
 }
 
 pub(crate) open spec fn exact_result(a: Document, b: Document, es: Seq<Edit>, log: Seq<Change>) -> bool {
-    forall|id: NodeId, v: Texts| code_node(a, id) && seed(a, es, v) && #[trigger] tracked(a, id, v)
+    &&& crate::replacement::committed(a, b, es, log)
+    &&& forall|id: NodeId, v: Texts| code_node(a, id) && seed(a, es, v) && #[trigger] tracked(a, id, v)
         ==> tracked(b, id, code_history(v, es, es.len() as int).0)
             && log == code_history(v, es, es.len() as int).1
 }
@@ -916,6 +917,7 @@ pub(crate) proof fn completed_code<H: EditHandler>(
     hide(width_from);
     hide(origin);
     hide(typed);
+    crate::replacement::commit_staged::<H>(doc, start, states, es);
     shape_prefix::<H>(doc, start, states, es, es.len() as int);
     successful_targets::<H>(doc, start, states, es);
     assert forall|j: int| 0 <= j < es.len() implies
@@ -990,6 +992,7 @@ pub(crate) proof fn single_widths<E: std::fmt::Debug>(
         reveal_with_fuel(width_from, 2);
         assert(code_node(a, node));
         assert(copy.arena.nodes@.contains_key(node.0));
+        crate::replacement::commit_single(a, copy, b, es, result.unwrap()@);
         crate::replacement::code_write(copy, b, node, text, result.unwrap()@);
         assert(same_shape(a, copy));
         compose_shape(a, copy, b);

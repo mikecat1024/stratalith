@@ -682,3 +682,55 @@ proof fn replay_boundaries<H: crate::wrap::EditHandler>(
     }
 }
 }
+
+verus! {
+#[verifier::opaque]
+pub(crate) closed spec fn committed(a: Document, b: Document, es: Seq<Edit>, cs: Seq<Change>) -> bool {
+    let result = read_blocks(initial_texts(a), es, cs, es.len() as int);
+    &&& result.1 == cs.len()
+    &&& forall|id: NodeId| #[trigger] code_node(a, id) ==>
+        result.0.contains_key(id) && result.0[id] == content(b, id)
+}
+
+pub(crate) proof fn commit_staged<H: crate::wrap::EditHandler>(
+    doc: Document, start: Staged, xs: Seq<Staged>, es: Seq<Edit>,
+)
+    requires code_batch(doc, es), origin(doc, start),
+        crate::stage::prefix(start, es, Staged::apply::<H>, xs), xs.len() == es.len()+1,
+    ensures committed(doc, xs.last().document, es, xs.last().changes@),
+{
+    reveal(committed);
+    replay_blocks::<H>(doc, start, xs, es, es.len() as int, seq![]);
+    assert(xs.last().changes@ + seq![] =~= xs.last().changes@);
+}
+
+pub(crate) proof fn commit_single(
+    a: Document, copy: Document, b: Document, es: Seq<Edit>, cs: Seq<Change>,
+)
+    requires code_batch(a, es), crate::trace::single_replace(es),
+        crate::wrap::sound(copy), crate::tree::same_nodes(a, copy),
+        crate::trace::write_result(copy, b, es[0], Some(cs)),
+    ensures committed(a, b, es, cs),
+{
+    reveal(committed);
+    reveal_with_fuel(read_blocks, 2);
+    reveal_with_fuel(crate::mixed::width_from, 2);
+    let v = initial_texts(a);
+    if let Edit::ReplaceNodeText { node, text } = es[0] {
+        assert(code_node(a, node));
+        assert(copy.arena.nodes@.contains_key(node.0));
+        assert(v[node] == content(copy, node));
+        code_write(copy, b, node, text, cs);
+        replay_code_write(copy, b, node, text, cs);
+        assert(cs.subrange(0, cs.len() as int) =~= cs);
+        assert(record_count(v[node], es[0]) == cs.len());
+        assert(from_input(v[node], es[0], cs) == text@);
+        let result = read_blocks(v, es, cs, 1);
+        assert(result.0 == v.insert(node, text@));
+        assert forall|id: NodeId| #[trigger] code_node(a, id) implies
+            result.0.contains_key(id) && result.0[id] == content(b, id) by {
+            assert(copy.arena.nodes@.contains_key(id.0));
+        }
+    }
+}
+}

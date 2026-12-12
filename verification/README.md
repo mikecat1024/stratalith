@@ -352,11 +352,23 @@ boundary. Its consumed records equal the staged log at that boundary.
 Wrapping consumes no records. The specification reconstructs code text
 only. It does not reconstruct tree links or handle failed steps.
 
+`mixed::exact_result` includes `replacement::committed`. Replay consumes
+the entire returned log and agrees with the resulting text of every
+initial code block. `commit_staged` proves this for completed batches and
+`commit_single` handles the separate single-replacement path with a
+tracked selection. For any transaction in a planned `code_run`,
+`transactions::replay_transaction` obtains this guarantee on success.
+On rejection the document and selection are unchanged and there are no
+committed records. Replay here uses each transaction's starting document
+and its own returned log.
+
 The Rust test `replay_code_batch_prefixes_without_reading_intermediate_text`
 checks two code blocks after each step of a batch with typing, replacements,
 an empty deletion, a hard break, forward and reversed deletion, and quote
 and list wrapping. It infers the boundaries from the inputs and replays
-the single flat log returned by staging the full batch.
+the flat log returned by applying the full batch after a rejected attempt.
+It also compares the committed document and selection with the staged
+result and its selection mapping.
 
 `transactions::record_origin` associates each position in the cumulative
 production log with a unique successful transaction and an edit within it.
