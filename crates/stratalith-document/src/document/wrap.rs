@@ -278,3 +278,36 @@ impl Document {
         Ok(())
     }
 }
+
+#[cfg(verus_keep_ghost)]
+use crate::wrapping::{clean, cost, only_wrap, in_bounds};
+
+impl super::tree::Staged {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires clean(self), only_wrap(edit),
+            self.document.arena.next_id + cost(edit) <= u64::MAX,
+        ensures
+            r.is_ok() == crate::wrapping::eligible(self.document, edit),
+            r.is_ok() ==> {
+                let next = r.unwrap();
+                &&& crate::wrapping::retained_kinds(self.document, next.document)
+                &&& clean(next)
+                &&& next.document.arena.next_id == self.document.arena.next_id + cost(edit)
+                &&& forall|p: crate::TextBlockPosition| #[trigger] in_bounds(self.document, p)
+                    ==> in_bounds(next.document, p)
+            },
+    ))]
+    pub(super) fn apply_wrap(mut self, edit: crate::Edit) -> Result<Self, MoveError> {
+        self.removed_blocks.prepare(&self.document, &edit, &mut self.changes);
+        #[cfg(verus_keep_ghost)]
+        proof_decl! { let ghost before = self.document; }
+        match edit {
+            crate::Edit::WrapInQuote(block) => self.document.wrap_block(block, None)?,
+            crate::Edit::WrapInList { block, list } => self.document.wrap_block(block, Some(list))?,
+            _ => return Err(MoveError::Incompatible),
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! { crate::wrapping::preserve_positions(before, self.document); }
+        Ok(self)
+    }
+}

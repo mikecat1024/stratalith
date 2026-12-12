@@ -113,20 +113,9 @@ impl Transaction {
     pub fn stage(self, document: &Document) -> Result<(Document, ChangeSet), EditError> {
         // Apply to an independent tree so a failed edit leaves the source intact.
         let initial = document.begin_stage();
-        crate::stage::run(initial, self.edits, Staged::apply, Staged::finish)
-    }
-}
-
-impl Staged {
-    fn apply(mut self, edit: Edit) -> Result<Self, EditError> {
-        self.removed_blocks.prepare(&self.document, &edit, &mut self.changes);
-        self.document.apply(edit, &mut self.changes)?;
-        Ok(self)
-    }
-
-    fn finish(mut self) -> (Document, ChangeSet) {
-        self.removed_blocks.finalize(&mut self.changes, &self.document);
-        (self.document, ChangeSet(self.changes))
+        let (document, changes) =
+            crate::stage::run(initial, self.edits, Staged::apply, Staged::finish)?;
+        Ok((document, ChangeSet(changes)))
     }
 }
 
@@ -289,6 +278,29 @@ mod tests {
         assert_eq!(doc.node(items[0]).unwrap().children(), &[a]);
         assert_eq!(doc.node(items[1]).unwrap().children(), &[b]);
         assert_eq!(selection, original);
+    }
+
+    #[test]
+    fn invalid_list_after_quote_leaves_selection_tree_and_next_id_intact() {
+        let mut doc = document([paragraph([text("猫😀")])]).unwrap();
+        let mut control = doc.clone();
+        let block = doc.blocks()[0];
+        let original = BlockSpan::new(pos(block, 2), pos(block, 1));
+        let mut selection = original;
+        let result = Transaction::new([
+            Edit::WrapInQuote(block),
+            Edit::WrapInList { block, list: crate::ListTarget::Existing(block) },
+        ])
+        .apply(&mut doc, Some(&mut selection));
+        assert!(matches!(result, Err(EditError::IncompatibleBlockContents)));
+        assert_eq!(selection, original);
+        assert_eq!(doc, control);
+        assert_eq!(doc.blocks(), &[block]);
+
+        for tree in [&mut doc, &mut control] {
+            Transaction::new([Edit::WrapInQuote(block)]).apply(tree, None).unwrap();
+        }
+        assert_eq!(doc.blocks(), control.blocks());
     }
 
     #[test]

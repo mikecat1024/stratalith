@@ -154,3 +154,16 @@ impl Document {
         }
     }
 }
+
+impl Staged {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires self.removed_blocks.valid(), roots_match(self.document.arena.nodes@, self.document.blocks@),
+            self.removed_blocks.snapshots@.len() > 0 ==> super::removals::readable(self.document.arena),
+        ensures r.0 == self.document,
+            super::removals::finalized(self.document, self.removed_blocks, self.changes@, r.1@),
+    ))]
+    pub(crate) fn finish(mut self) -> (Document, Vec<crate::remap::Change>) {
+        self.removed_blocks.finalize(&mut self.changes, &self.document);
+        (self.document, self.changes)
+    }
+}

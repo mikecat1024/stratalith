@@ -149,43 +149,137 @@ proof fn chain(docs: Seq<Document>, i: int, p: TextBlockPosition)
     }
 }
 
+}
+
+use crate::{Edit, tree::Staged, stage::{prefix, completed}};
+
+verus! {
+pub(crate) open spec fn clean(s: Staged) -> bool {
+    sound(s.document) && s.changes@.len() == 0 && s.removed_blocks.bounded(0)
+        && s.removed_blocks.snapshots@.len() == 0
+}
+
+pub(crate) open spec fn only_wrap(e: Edit) -> bool {
+    e is WrapInQuote || e is WrapInList
+}
+
+pub(crate) open spec fn retained_kinds(a: Document, b: Document) -> bool {
+    let m = a.arena.nodes@;
+    let n = b.arena.nodes@;
+    forall|k: u64| #[trigger] m.contains_key(k) ==> n.contains_key(k) && n[k].kind == m[k].kind
+}
+
+pub(crate) open spec fn eligible(doc: Document, e: Edit) -> bool {
+    let m = doc.arena.nodes@;
+    let block = match e {
+        Edit::WrapInQuote(b) => b,
+        Edit::WrapInList { block, .. } => block,
+        _ => arbitrary(),
+    };
+    &&& m.contains_key(block.0)
+    &&& crate::wrap::inline_block(m[block.0].kind)
+    &&& match e {
+        Edit::WrapInList { list: ListTarget::Existing(l), .. } =>
+            m.contains_key(l.0) && m[l.0].kind is List,
+        _ => true,
+    }
+}
+
+pub(crate) open spec fn cost(e: Edit) -> nat {
+    if matches!(e, Edit::WrapInList { list: ListTarget::New(_), .. }) { 2 } else { 1 }
+}
+
+spec fn budget(es: Seq<Edit>, i: int) -> nat
+    decreases i,
+{
+    if i <= 0 { 0 } else { budget(es, i-1) + cost(es[i-1]) }
+}
+
+proof fn monotone(es: Seq<Edit>, i: int, j: int)
+    requires 0 <= i <= j <= es.len(),
+    ensures budget(es, i) <= budget(es, j),
+    decreases j,
+{
+    if i < j { monotone(es, i, j-1); }
+}
+
+proof fn path(start: Staged, es: Seq<Edit>, states: Seq<Staged>, i: int)
+    requires clean(start), prefix(start, es, Staged::apply_wrap, states),
+        0 <= i < states.len(),
+        forall|j: int| 0 <= j < es.len() ==> only_wrap(#[trigger] es[j]),
+        start.document.arena.next_id + budget(es, es.len() as int) <= u64::MAX,
+    ensures clean(states[i]), retained_kinds(start.document, states[i].document),
+        states[i].document.arena.next_id == start.document.arena.next_id + budget(es, i),
+        forall|p: TextBlockPosition| #[trigger] in_bounds(start.document, p)
+            ==> in_bounds(states[i].document, p),
+    decreases i,
+{
+    if i > 0 {
+        path(start, es, states, i-1);
+        monotone(es, i, es.len() as int);
+        let apply = Staged::apply_wrap;
+        assert(apply.requires((states[i-1], es[i-1])));
+        assert(apply.ensures((states[i-1], es[i-1]), Ok(states[i])));
+    }
+}
+
 fn wrap_and_commit(
-    doc: &mut Document, selection: &mut BlockSpan,
-    block: NodeId, target: Option<ListTarget>,
+    doc: &mut Document, selection: &mut BlockSpan, edits: Vec<Edit>,
 ) -> (success: bool)
     requires
         sound(*old(doc)),
-        old(doc).arena.next_id + (if matches!(target, Some(ListTarget::New(_))) { 2int } else { 1int }) <= u64::MAX,
+        forall|i: int| 0 <= i < edits.len() ==> only_wrap(#[trigger] edits@[i]),
+        old(doc).arena.next_id + budget(edits@, edits.len() as int) <= u64::MAX,
         in_bounds(*old(doc), old(selection).anchor), in_bounds(*old(doc), old(selection).focus),
     ensures
         *final(selection) == *old(selection),
         in_bounds(*final(doc), final(selection).anchor), in_bounds(*final(doc), final(selection).focus),
+        (forall|i: int| 0 <= i < edits.len() ==> eligible(*old(doc), #[trigger] edits@[i])) ==> success,
         !success ==> *final(doc) == *old(doc),
-        success ==> sound(*final(doc)),
+        success ==> sound(*final(doc)) && final(doc).arena.next_id ==
+            old(doc).arena.next_id + budget(edits@, edits.len() as int),
 {
-    let crate::tree::Staged { document: mut staged, mut changes, mut removed_blocks } = doc.begin_stage();
-    let edit = match target {
-        None => crate::Edit::WrapInQuote(block),
-        Some(list) => crate::Edit::WrapInList { block, list },
-    };
-    removed_blocks.prepare(&staged, &edit, &mut changes);
-    let target = match edit {
-        crate::Edit::WrapInList { list, .. } => Some(list),
-        _ => None,
-    };
-    let ghost initial = staged;
-    if staged.wrap_block(block, target).is_err() {
-        return false;
-    }
+    let initial = doc.begin_stage();
+    let apply = Staged::apply_wrap;
+    let finish = Staged::finish;
     proof {
-        preserve_positions(initial, staged);
-        assert(in_bounds(initial, selection.anchor));
-        assert(in_bounds(initial, selection.focus));
+        assert forall|states: Seq<Staged>| #[trigger] prefix(initial, edits@, apply, states) implies
+            if states.len() - 1 < edits.len() {
+                apply.requires((states.last(), edits@[states.len() - 1]))
+            } else { finish.requires((states.last(),)) } by {
+            let i = states.len()-1;
+            path(initial, edits@, states, i);
+            if i < edits.len() {
+                monotone(edits@, i+1, edits.len() as int);
+                assert(budget(edits@, i+1) == budget(edits@, i) + cost(edits@[i]));
+            }
+        }
+    }
+    let output = crate::stage::run(initial, edits, apply, finish);
+    let Ok((staged, changes)) = output else {
+        proof {
+            let states = choose|states: Seq<Staged>| #[trigger] completed(initial, edits@, apply, finish, states, output);
+            let i = states.len()-1;
+            path(initial, edits@, states, i);
+            monotone(edits@, i+1, edits.len() as int);
+            assert(budget(edits@, i+1) == budget(edits@, i) + cost(edits@[i]));
+            assert(apply.requires((states.last(), edits@[i])));
+            assert(!eligible(states.last().document, edits@[i]));
+            assert(retained_kinds(*doc, initial.document));
+            assert(!eligible(*doc, edits@[i]));
+        }
+        return false
+    };
+    proof {
+        let states = choose|states: Seq<Staged>| #[trigger] completed(initial, edits@, apply, finish, states, output);
+        path(initial, edits@, states, states.len()-1);
+        assert(finish.ensures((states.last(),), (staged, changes)));
+        assert(changes@.len() == 0);
+        assert(in_bounds(initial.document, selection.anchor));
+        assert(in_bounds(initial.document, selection.focus));
         assert(in_bounds(staged, selection.anchor));
         assert(in_bounds(staged, selection.focus));
     }
-    removed_blocks.finalize(&mut changes, &staged);
-    proof { assert(changes@.len() == 0); }
     let result = crate::commit::commit(doc, Some(selection), staged, changes.as_slice());
     proof { assert(result.is_ok()); }
     true

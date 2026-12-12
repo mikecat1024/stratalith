@@ -15,6 +15,17 @@ fn move_error(error: super::relocate::MoveError) -> EditError {
     }
 }
 
+impl super::Staged {
+    pub(crate) fn apply(mut self, edit: Edit) -> Result<Self, EditError> {
+        if matches!(edit, Edit::WrapInQuote(_) | Edit::WrapInList { .. }) {
+            return self.apply_wrap(edit).map_err(move_error);
+        }
+        self.removed_blocks.prepare(&self.document, &edit, &mut self.changes);
+        self.document.apply(edit, &mut self.changes)?;
+        Ok(self)
+    }
+}
+
 impl Document {
     /// Appends the records used to remap cursor positions to a buffer shared by
     /// all edits in the transaction, avoiding a temporary vector for each edit.
