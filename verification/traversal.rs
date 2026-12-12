@@ -323,6 +323,16 @@ pub(crate) proof fn remaining_bound<K>(
     prefix_frontier(m, d, root, visits, stacks, choices, visits.len() as int);
     assert(visits.take(visits.len() as int) =~= visits);
     let pending = stacks.last();
+    frontier_bound(m, d, root, visits, pending);
+}
+
+pub(crate) proof fn frontier_bound<K>(
+    m: Map<u64, Node<K>>, d: Map<u64, nat>, root: NodeId, visits: Ids, pending: Ids,
+)
+    requires frontier(m, d, root, visits, pending),
+    ensures visits.len() <= m.dom().len(),
+        pending.len() > 0 ==> visits.len() < m.dom().len(),
+{
     let nodes = if pending.len() > 0 { visits.push(pending.last()) } else { visits };
     if pending.len() > 0 {
         assert(pending.contains(pending.last()));

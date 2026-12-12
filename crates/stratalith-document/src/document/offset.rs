@@ -194,12 +194,23 @@ impl Document {
             crate::forest::roots_match(final(self).arena.nodes@, final(self).blocks@),
             exists|d: Map<u64, nat>| #[trigger] crate::forest::forest(final(self).arena.nodes@, d),
             r ==> crate::forest::subtree_cut(old(self).arena.nodes@, final(self).arena.nodes@, id),
+            r ==> forall|block: NodeId| #[trigger] final(self).arena.nodes@.contains_key(block.0) ==>
+                cursor::subtree_width(old(self).arena.nodes@, block)
+                    == cursor::subtree_width(final(self).arena.nodes@, block)
+                        + if cursor::lookup(old(self).arena.nodes@, block, Some(id)).is_some() {
+                            cursor::subtree_width(old(self).arena.nodes@, id)
+                        } else { 0nat },
             !r ==> final(self).arena.nodes@ == old(self).arena.nodes@
                 && final(self).blocks@ == old(self).blocks@ && final(changes)@ == old(changes)@,
             final(changes)@.take(old(changes)@.len() as int) == old(changes)@,
             old(changes)@.len() <= final(changes)@.len() <= old(changes)@.len() + 1,
             forall|d: Map<u64, nat>| #[trigger] crate::forest::forest(old(self).arena.nodes@, d)
-                ==> final(changes)@ == deletion_log(old(self).arena.nodes@, d, id, old(changes)@),
+                ==> final(changes)@ == deletion_log(old(self).arena.nodes@, d, id, old(changes)@)
+                    && match location(old(self).arena.nodes@, d, id) {
+                        Some(at) => at.offset + cursor::subtree_width(old(self).arena.nodes@, id)
+                            <= cursor::subtree_width(old(self).arena.nodes@, at.block) <= usize::MAX,
+                        None => true,
+                    },
     ))]
     pub(super) fn remove_with_changes(&mut self, id: NodeId, changes: &mut Vec<Change>) -> bool {
         #[cfg(verus_keep_ghost)]
@@ -222,6 +233,24 @@ impl Document {
         }
         #[cfg(verus_keep_ghost)]
         proof! { assert(changes@.take(old(changes)@.len() as int) =~= old(changes)@); }
-        super::prune::remove_subtree(&mut self.arena, &mut self.blocks, id)
+        let removed = super::prune::remove_subtree(&mut self.arena, &mut self.blocks, id);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            if removed {
+                let m = old(self).arena.nodes@;
+                let n = self.arena.nodes@;
+                let d = choose|d: Map<u64, nat>| #[trigger] measurable(m, d, id);
+                let e = choose|e: Map<u64, nat>| #[trigger] crate::forest::forest(n, e);
+                assert(crate::cut_width::ordered(m, n, id));
+                assert forall|block: NodeId| #[trigger] n.contains_key(block.0) implies
+                    cursor::subtree_width(m, block) == cursor::subtree_width(n, block)
+                        + if cursor::lookup(m, block, Some(id)).is_some() {
+                            cursor::subtree_width(m, id)
+                        } else { 0nat } by {
+                    crate::cut_width::after_cut(m, n, d, e, block, id);
+                }
+            }
+        }
+        removed
     }
 }

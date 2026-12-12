@@ -230,6 +230,10 @@ use crate::forest::{children, edge, forest, roots_match, subtree_cut};
         final(arena).indexed(), final(arena).next_id == old(arena).next_id,
         !r ==> final(arena).nodes@ == old(arena).nodes@ && final(roots)@ == old(roots)@,
         r ==> subtree_cut(old(arena).nodes@, final(arena).nodes@, root),
+        r ==> forall|p: NodeId| #[trigger] final(arena).nodes@.contains_key(p.0)
+            && old(arena).nodes@[root.0].parent == Some(p) ==>
+            final(arena).nodes@[p.0].kind == old(arena).nodes@[p.0].kind
+            && unlinked(old(arena).nodes@[p.0].children@, final(arena).nodes@[p.0].children@, root),
         roots_match(final(arena).nodes@, final(roots)@),
         exists|d: Map<u64, nat>| #[trigger] forest(final(arena).nodes@, d),
 ))]
