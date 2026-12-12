@@ -186,9 +186,10 @@ Each prefix also preserves the tree shape and next ID. The proof of
 `plain_compose` checks that later transactions cannot gain new direct
 insertion targets by changing a node kind. Thus nodes outside the initial
 set of direct leaves retain their values throughout the sequence.
-For two runs from the same document and selection with the same batches,
-`direct_runs` proves agreement at any prefix on the entire tree, node
-values, next ID, selection, combined records and each acceptance decision.
+For two runs from the same document with the same batches and independently
+valid selections, `direct_runs` proves agreement at any prefix on the
+entire tree, node values, next ID, combined records and each transaction's
+acceptance decision and records. Both selections follow the same log.
 The runs may use different handlers satisfying the verified contracts.
 This does not compare error payloads or prove equivalence of platform ABIs.
 
@@ -317,10 +318,14 @@ It exercises the production transaction path and does not cover the
 command dispatch or history management of `EditorEngine`.
 
 The executable verification harness `runner_pair` calls `execute_plan`
-twice with equal initial states and identical batches. Either input
-contract suffices. The handlers may differ. The returned selections,
-next IDs, roots, node IDs, parent links, child order and node values
-agree. For code plans, `runner_code` establishes uniqueness at any
+twice with the same initial document and identical batches. Either input
+contract suffices. The handlers and valid tracked selections may differ.
+The next IDs, roots, node IDs, parent links, child order and node values
+agree. Both selections follow the same predicted log. Equal starting
+selections yield equal final selections, and exchanging anchor and focus
+exchanges their final positions. This keeps positions embedded in the
+edits fixed. Commands generated from different selections may themselves
+differ and are outside this comparison. For code plans, `runner_code` establishes uniqueness at any
 predicted boundary by comparing original code contents from replay and
 identifying the allocating edit for each fresh node. For insertion plans,
 the comparison uses the preserved tree and predicted leaf contents.

@@ -2845,7 +2845,7 @@ proof fn direct_runs<H: EditHandler, G: EditHandler>(
     requires
         xs.len() == edits.len()+1, ys.len() == xs.len(),
         rx.len() == edits.len(), ry.len() == edits.len(),
-        0 <= n <= edits.len(), ready(xs[0]), xs[0] == ys[0],
+        0 <= n <= edits.len(), ready(xs[0]), ready(ys[0]), xs[0].0 == ys[0].0,
         forall|i: int| 0 <= i < edits.len() ==>
             direct_inputs(xs[0].0, texts(xs[0].0, edits, i), #[trigger] edits[i]@),
         forall|i: int| 0 <= i < edits.len() ==>
@@ -2853,21 +2853,34 @@ proof fn direct_runs<H: EditHandler, G: EditHandler>(
         forall|i: int| 0 <= i < edits.len() ==>
             invoke::<G>.ensures((ys[i], edits[i]), (ys[i+1], #[trigger] ry[i])),
     ensures
-        combined(rx, n) == combined(ry, n), xs[n].1 == ys[n].1,
+        combined(rx, n) == combined(ry, n),
+        carries(xs[0], xs[n], combined(rx, n)), carries(ys[0], ys[n], combined(rx, n)),
+        xs[0].1 == ys[0].1 ==> xs[n].1 == ys[n].1,
         xs[n].0.arena.next_id == ys[n].0.arena.next_id,
         crate::mixed::same_shape(xs[n].0, ys[n].0),
         forall|k: u64| #[trigger] xs[n].0.arena.nodes@.contains_key(k) ==>
             equal_payload(xs[n].0, ys[n].0, k),
-        forall|i: int| 0 <= i < n ==> (#[trigger] rx[i]).is_ok() == ry[i].is_ok(),
+        forall|i: int| 0 <= i < n ==> (#[trigger] rx[i]).is_ok() == ry[i].is_ok()
+            && records(rx[i]) == records(ry[i]),
 {
     hide(direct_inputs);
     hide(accepts_text);
     hide(texts);
-    hide(combined);
+    hide(predicted_log);
     hide(plain::frame);
     hide(reflects);
     plain_sequence::<H>(xs, edits, rx, n);
     plain_sequence::<G>(ys, edits, ry, n);
+    assert forall|i: int| 0 <= i < n implies (#[trigger] rx[i]).is_ok() == ry[i].is_ok()
+        && records(rx[i]) == records(ry[i]) by {
+        plain_sequence::<H>(xs, edits, rx, i);
+        plain_sequence::<G>(ys, edits, ry, i);
+        plain_sequence::<H>(xs, edits, rx, i+1);
+        plain_sequence::<G>(ys, edits, ry, i+1);
+        let prior = combined(rx, i);
+        assert(prior + records(rx[i]) == prior + records(ry[i]));
+        compare_tail(prior, records(rx[i]), records(ry[i]));
+    }
     direct_plain_agreement(xs[0].0, xs[n].0, ys[n].0, texts(xs[0].0, edits, n));
 }
 
@@ -2937,17 +2950,25 @@ fn direct_batch_preview<H: EditHandler>(
 }
 
 verus! {
-spec fn equivalent_output(a: State, b: State) -> bool {
-    &&& a.1 == b.1
+spec fn equivalent_documents(a: State, b: State) -> bool {
     &&& a.0.arena.next_id == b.0.arena.next_id
     &&& crate::mixed::same_shape(a.0, b.0)
     &&& forall|k: u64| #[trigger] a.0.arena.nodes@.contains_key(k) ==> equal_payload(a.0, b.0, k)
 }
 
-proof fn runner_code(initial: State, edits: Batches, n: int, x: State, y: State)
-    requires plan(initial, edits), 0 <= n <= edits.len(),
-        predicted_state(initial, edits, n, x), predicted_state(initial, edits, n, y),
-    ensures equivalent_output(x, y),
+spec fn runner_log(initial: State, edits: Batches) -> Log {
+    let n = edits.len() as int;
+    if insertion_plan(initial, edits) {
+        predicted_log(initial.0, edits, n)
+    } else {
+        predicted_history(initial.0, edits, n).1
+    }
+}
+
+proof fn runner_code(initial: State, other: State, edits: Batches, n: int, x: State, y: State)
+    requires initial.0 == other.0, plan(initial, edits), 0 <= n <= edits.len(),
+        predicted_state(initial, edits, n, x), predicted_state(other, edits, n, y),
+    ensures equivalent_documents(x, y),
 {
     hide(predicted_history);
     hide(predicted_ids);
@@ -2982,9 +3003,15 @@ proof fn runner_code(initial: State, edits: Batches, n: int, x: State, y: State)
 fn runner_pair<H: EditHandler, G: EditHandler>(
     initial: State, other: State, first: Vec<Vec<Edit>>, second: Vec<Vec<Edit>>,
 ) -> (out: (State, State))
-    requires initial == other, first@ == second@,
+    requires initial.0 == other.0, ready(other), first@ == second@,
         plan(initial, first@) || insertion_plan(initial, first@),
-    ensures equivalent_output(out.0, out.1),
+    ensures equivalent_documents(out.0, out.1),
+        runner_log(initial, first@) == runner_log(other, second@),
+        carries(initial, out.0, runner_log(initial, first@)),
+        carries(other, out.1, runner_log(initial, first@)),
+        initial.1 == other.1 ==> out.0.1 == out.1.1,
+        initial.1.anchor == other.1.focus ==> out.0.1.anchor == out.1.1.focus,
+        initial.1.focus == other.1.anchor ==> out.0.1.focus == out.1.1.anchor,
 {
     let a = execute_plan::<H>(initial, first);
     let b = execute_plan::<G>(other, second);
@@ -2992,7 +3019,7 @@ fn runner_pair<H: EditHandler, G: EditHandler>(
         if insertion_plan(initial, first@) {
             direct_plain_agreement(initial.0, a.0, b.0, texts(initial.0, first@, first@.len() as int));
         } else {
-            runner_code(initial, first@, first@.len() as int, a, b);
+            runner_code(initial, other, first@, first@.len() as int, a, b);
         }
     }
     (a, b)
