@@ -1002,6 +1002,13 @@ mod tests {
         Transaction::new([
             Edit::WrapInQuote(a), create(), Edit::InsertHardBreak(pos(code, 1)), append(ids[1]),
         ]).apply(&mut doc, Some(&mut selection)).unwrap();
+        assert!(doc.node(ids[0]).unwrap().is_kind(kind::BlockQuote));
+        assert_eq!(
+            doc.node(ids[1]).unwrap().kind(),
+            &NodeKind::List(kind::List { kind: kind::ListKind::Bullet, tight: true }),
+        );
+        assert!(doc.node(ids[2]).unwrap().is_kind(kind::ListItem));
+        assert!(doc.node(ids[3]).unwrap().is_kind(kind::ListItem));
         assert_eq!(doc.blocks(), &[ids[0], code]);
         assert_eq!(doc.node(ids[0]).unwrap().children(), &[ids[1]]);
         assert_eq!(doc.node(ids[1]).unwrap().children(), &[ids[2], ids[3]]);

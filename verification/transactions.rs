@@ -2058,3 +2058,66 @@ proof fn issued_by<H: EditHandler>(
     i
 }
 }
+
+verus! {
+spec fn issues(es: Seq<Edit>, j: int, offset: int) -> bool {
+    budget(es, j) <= offset < budget(es, j) + crate::wrapping::cost(es[j])
+}
+
+proof fn unique_edit(es: Seq<Edit>, offset: int) -> (j: int)
+    requires 0 <= offset < budget(es, es.len() as int),
+    ensures 0 <= j < es.len(), issues(es, j, offset), only_wrap(es[j]),
+        forall|t: int| 0 <= t < es.len() ==> (#[trigger] issues(es, t, offset) == (t == j)),
+{
+    let j = crate::mixed::allocation_index(es, es.len() as int, offset);
+    assert(budget(es, j+1) == budget(es, j) + crate::wrapping::cost(es[j]));
+    assert forall|t: int| 0 <= t < es.len() implies
+        (#[trigger] issues(es, t, offset) == (t == j)) by {
+        if t < j {
+            crate::wrapping::monotone(es, t+1, j);
+            assert(budget(es, t+1) == budget(es, t) + crate::wrapping::cost(es[t]));
+        } else if j < t {
+            crate::wrapping::monotone(es, j+1, t);
+        }
+    }
+    j
+}
+
+// A new list and its first item belong to the same edit. Their offsets
+// within that edit distinguish the two nodes.
+proof fn issued_edit<H: EditHandler>(
+    xs: Seq<State>, edits: Batches, rx: Seq<Outcome<H::Error>>, start: int, n: int, k: u64,
+) -> (origin: (int, int))
+    requires code_run::<H>(xs, edits, rx), 0 <= start <= n <= edits.len(),
+        !xs[start].0.arena.nodes@.contains_key(k), xs[n].0.arena.nodes@.contains_key(k),
+    ensures ({
+        let (i, j) = origin;
+        let es = edits[i]@;
+        let base = xs[i].0.arena.next_id;
+        &&& start <= i < n && rx[i].is_ok()
+        &&& forall|b: int| 0 <= b <= edits.len() ==>
+            (#[trigger] xs[b].0.arena.nodes@.contains_key(k) == (i < b))
+        &&& 0 <= j < es.len() && only_wrap(es[j])
+        &&& issues(es, j, k - base)
+        &&& forall|t: int| 0 <= t < es.len() ==> (#[trigger] issues(es, t, k - base) == (t == j))
+        &&& crate::mixed::created(xs[n].0, es[j], base + budget(es, j))
+    }),
+{
+    hide(code_run);
+    hide(succeeds);
+    hide(predicted_ids);
+    hide(crate::mixed::created);
+    hide(issues);
+    let i = issued_by::<H>(xs, edits, rx, start, n, k);
+    let es = edits[i]@;
+    run_summary::<H>(xs, edits, rx, i);
+    run_summary::<H>(xs, edits, rx, i+1);
+    prediction_step(xs[0].0, edits, i);
+    let base = xs[i].0.arena.next_id;
+    assert(succeeds(xs[0].0, edits, i));
+    assert(xs[i+1].0.arena.next_id == base + budget(es, es.len() as int));
+    let j = unique_edit(es, k - base);
+    run_wrapper::<H>(xs, edits, rx, n, i, j);
+    (i, j)
+}
+}

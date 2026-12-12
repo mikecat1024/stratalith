@@ -390,6 +390,14 @@ the interval. The ID is absent at every boundary up to and including the
 start of that transaction and present at every subsequent boundary in
 the run. This uniqueness concerns committed states only.
 
+`transactions::issued_edit` identifies the unique edit within that
+transaction whose ID range contains the new ID. It also proves that
+the nodes allocated by that edit have the predicted kinds at the later
+boundary. A text edit has an empty ID range. The Rust test
+`same_batch_list_target_must_already_be_a_list` checks a quote, a new
+list and its first item, then a hard break and another list item in a
+single successful batch following three rejected attempts.
+
 For a successful code batch, `transactions::wrapper_ids` also predicts the
 kind at each new ID at every later transaction boundary. The first ID for
 an edit is the initial next ID plus the cost of prior committed batches
