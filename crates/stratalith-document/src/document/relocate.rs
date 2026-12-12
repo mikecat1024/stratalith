@@ -150,3 +150,161 @@ impl<K> Store<Node<K>> {
         i
     }
 }
+
+#[cfg(verus_keep_ghost)]
+use crate::forest::{forest, roots_match, under, edge, stable_under, sibling_membership};
+
+impl crate::Document {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires self.arena.indexed(), self.arena.nodes@.contains_key(start.0),
+            exists|d: Map<u64, nat>| #[trigger] forest(self.arena.nodes@, d),
+        ensures forall|d: Map<u64, nat>| #[trigger] forest(self.arena.nodes@, d) ==>
+            r == under(self.arena.nodes@, root, start, d[start.0]),
+    ))]
+    fn below_or_equal(&self, start: NodeId, root: NodeId) -> bool {
+        let mut id = start;
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost m = self.arena.nodes@;
+            let ghost rank = choose|d: Map<u64, nat>| #[trigger] forest(m, d);
+        }
+        #[cfg_attr(verus_keep_ghost, verus_spec(
+            invariant
+                self.arena.indexed(), self.arena.nodes@ == m, forest(m, rank), m.contains_key(id.0),
+                forall|d: Map<u64, nat>| #[trigger] forest(m, d) ==>
+                    under(m, root, start, d[start.0]) == under(m, root, id, d[id.0]),
+            decreases rank[id.0],
+        ))]
+        while id != root {
+            let node = self.arena.get(id).expect("ancestor is live");
+            let Some(parent) = node.parent else { return false };
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert(edge(m, parent.0, id, rank));
+                assert forall|d: Map<u64, nat>| #[trigger] forest(m, d) implies
+                    under(m, root, start, d[start.0]) == under(m, root, parent, d[parent.0]) by {
+                    assert(edge(m, parent.0, id, d));
+                    stable_under(m, d, root, parent, (d[id.0] - 1) as nat);
+                }
+            }
+            id = parent;
+        }
+        true
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, vstd::prelude::verus_verify)]
+pub(super) enum MoveError {
+    Missing(NodeId),
+    Incompatible,
+}
+
+impl crate::Document {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            old(self).arena.indexed(), roots_match(old(self).arena.nodes@, old(self).blocks@),
+            exists|d: Map<u64, nat>| #[trigger] forest(old(self).arena.nodes@, d),
+        ensures
+            final(self).arena.indexed(), final(self).arena.next_id == old(self).arena.next_id,
+            roots_match(final(self).arena.nodes@, final(self).blocks@),
+            exists|d: Map<u64, nat>| #[trigger] forest(final(self).arena.nodes@, d),
+            crate::placement_invariant::valid(old(self).arena.nodes@)
+                ==> crate::placement_invariant::valid(final(self).arena.nodes@),
+            forall|d: Map<u64, nat>| #[trigger] forest(old(self).arena.nodes@, d) ==> {
+                let m = old(self).arena.nodes@;
+                r == if !m.contains_key(block.0) { Err(MoveError::Missing(block)) }
+                    else if !m.contains_key(parent.0) { Err(MoveError::Missing(parent)) }
+                    else if !crate::kind::block_kind(m[block.0].kind)
+                        || !crate::kind::accepts_child(m[parent.0].kind, m[block.0].kind)
+                        || under(m, block, parent, d[parent.0]) { Err(MoveError::Incompatible) }
+                    else { Ok(()) }
+            },
+            r.is_err() ==> final(self).arena.nodes@ == old(self).arena.nodes@
+                && final(self).blocks@ == old(self).blocks@,
+            r.is_ok() ==> {
+                let m = old(self).arena.nodes@;
+                let n = final(self).arena.nodes@;
+                let i = m[parent.0].children@.len() - if m[block.0].parent == Some(parent) { 1int } else { 0int };
+                &&& moved(m, old(self).blocks@, n, final(self).blocks@, block, Some(parent), i as usize)
+                &&& n[parent.0].children@.len() == i + 1
+                &&& n[parent.0].children@.last() == block
+            },
+    ))]
+    pub(super) fn append_block(&mut self, parent: NodeId, block: NodeId) -> Result<(), MoveError> {
+        let Some(node) = self.arena.get(block) else { return Err(MoveError::Missing(block)) };
+        let Some(container) = self.arena.get(parent) else { return Err(MoveError::Missing(parent)) };
+        if !node.kind.is_block()
+            || !container.kind.accepts(&node.kind)
+            || self.below_or_equal(parent, block)
+        {
+            return Err(MoveError::Incompatible);
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost m = self.arena.nodes@;
+            let ghost prior = self.blocks@;
+            let ghost d = choose|d: Map<u64, nat>| #[trigger] forest(m, d);
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let from = m[block.0].parent;
+            sibling_membership(m, prior, d, from, block);
+            if let Some(p) = from { assert(edge(m, p.0, block, d)); }
+            assert(!under(m, block, parent, d[parent.0]));
+        }
+        let index = if node.parent == Some(parent) {
+            container.children.len() - 1
+        } else {
+            container.children.len()
+        };
+        self.arena.relocate(&mut self.blocks, block, Some(parent), index);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let n = self.arena.nodes@;
+            let to = Some(parent);
+            crate::forest::after_relocation(m, prior, n, self.blocks@, d, block, to, index);
+            if crate::placement_invariant::valid(m) {
+                assert(crate::placement_invariant::compatible(m, d, block, to));
+                crate::placement_invariant::relocated(m, prior, n, self.blocks@, d, block, to, index);
+            }
+            let before = siblings(m, prior, to);
+            let after = siblings(n, self.blocks@, to);
+            let from = m[block.0].parent;
+            assert(spliced(before, after, to, from, to, block, index));
+            let mid = choose|mid: Seq<NodeId>| #[trigger] splice(before, mid, after, to, from, to, block, index);
+            assert(mid.len() == index);
+            assert(after[index as int] == block);
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::MoveError;
+    use crate::{builder::{block, document, paragraph}, kind};
+
+    #[test]
+    fn append_rejects_cycles_and_moves_an_existing_child_to_the_end() {
+        let mut doc = document([block(kind::BlockQuote, [
+            paragraph([]),
+            block(kind::BlockQuote, [paragraph([])]),
+        ])])
+        .unwrap();
+        let outer = doc.blocks()[0];
+        let first = doc.node(outer).unwrap().children()[0];
+        let inner = doc.node(outer).unwrap().children()[1];
+
+        assert!(matches!(doc.append_block(inner, outer), Err(MoveError::Incompatible)));
+        assert!(matches!(doc.append_block(outer, outer), Err(MoveError::Incompatible)));
+        assert_eq!(doc.blocks(), &[outer]);
+        assert_eq!(doc.node(outer).unwrap().children(), &[first, inner]);
+
+        assert!(doc.append_block(outer, first).is_ok());
+        assert_eq!(doc.node(outer).unwrap().children(), &[inner, first]);
+        assert!(doc.append_block(inner, first).is_ok());
+        assert_eq!(doc.node(outer).unwrap().children(), &[inner]);
+        assert_eq!(doc.node(inner).unwrap().children().last(), Some(&first));
+        assert_eq!(doc.node(first).unwrap().parent(), Some(inner));
+    }
+}

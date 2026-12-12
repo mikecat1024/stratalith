@@ -970,21 +970,11 @@ impl Document {
     }
 
     fn append_existing_block(&mut self, parent: NodeId, block: NodeId) -> Result<(), EditError> {
-        let node = self.node(block).ok_or(PositionError::NodeNotFound(block))?;
-        let container = self
-            .node(parent)
-            .ok_or(PositionError::NodeNotFound(parent))?;
-        if !node.kind.is_block()
-            || !container.kind.accepts(&node.kind)
-            || self
-                .find_ancestor_or_self(parent, |node| node.id() == block)
-                .is_ok()
-        {
-            return Err(EditError::IncompatibleBlockContents);
-        }
-        let index = container.children.len() - usize::from(node.parent == Some(parent));
-        self.relocate(block, Some(parent), index);
-        Ok(())
+        use super::relocate::MoveError;
+        self.append_block(parent, block).map_err(|err| match err {
+            MoveError::Missing(id) => PositionError::NodeNotFound(id).into(),
+            MoveError::Incompatible => EditError::IncompatibleBlockContents,
+        })
     }
 
     fn sibling_block(&mut self, anchor: NodeId, after: bool, kind: BlockKind) -> NodeId {
