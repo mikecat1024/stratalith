@@ -378,6 +378,81 @@ proof fn code_prefix<H: EditHandler>(
     }
 }
 
+pub(crate) open spec fn code_splice(s: Seq<char>, block: NodeId, e: Edit) -> Seq<char> {
+    if let Some((at, input)) = crate::typing::insertion(e) {
+        if at.block == block && input.len() > 0 {
+            s.take(at.offset as int) + input + s.skip(at.offset as int)
+        } else { s }
+    } else if let Edit::Delete(span) = e {
+        let x = span.anchor.offset as int;
+        let y = span.focus.offset as int;
+        if span.anchor.block != block || x == y { s }
+        else if x < y { s.take(x) + s.skip(y) }
+        else { s.take(y) + s.skip(x) }
+    } else { s }
+}
+
+pub(crate) open spec fn code_delta(e: Edit) -> Seq<Change> {
+    if let Some((at, input)) = crate::typing::insertion(e) {
+        if input.len() == 0 { seq![] }
+        else { seq![Change::Insert { block: at.block, offset: at.offset, len: input.len() as usize }] }
+    } else if let Edit::Delete(span) = e {
+        let block = span.anchor.block;
+        let x = span.anchor.offset;
+        let y = span.focus.offset;
+        if x == y { seq![] }
+        else if x < y { seq![Change::Delete { block, start: x, end: y }] }
+        else { seq![Change::Delete { block, start: y, end: x }] }
+    } else { seq![] }
+}
+
+pub(crate) open spec fn code_history(s: Seq<char>, block: NodeId, es: Seq<Edit>, n: int)
+    -> (Seq<char>, Seq<Change>)
+    decreases n,
+{
+    if n <= 0 { (s, seq![]) } else {
+        let (prior, log) = code_history(s, block, es, n-1);
+        (code_splice(prior, block, es[n-1]), log + code_delta(es[n-1]))
+    }
+}
+
+pub(crate) proof fn exact_prefix<H: EditHandler>(
+    doc: Document, start: Staged, states: Seq<Staged>, es: Seq<Edit>, i: int, block: NodeId,
+)
+    requires code_batch(doc, es), origin(doc, start), code_node(doc, block),
+        staged_prefix(start, es, Staged::apply::<H>, states), 0 <= i < states.len(),
+        forall|j: int| 0 <= j < i ==> !(#[trigger] es[j] is ReplaceNodeText),
+    ensures (crate::plain::content(states[i].document, block), states[i].changes@)
+        == code_history(crate::plain::content(doc, block), block, es, i),
+    decreases i,
+{
+    code_prefix::<H>(doc, start, states, es, i, block);
+    if i == 0 {
+        assert(start.changes@ =~= Seq::<Change>::empty());
+    } else {
+        exact_prefix::<H>(doc, start, states, es, i-1, block);
+        code_prefix::<H>(doc, start, states, es, i-1, block);
+        let a = states[i-1];
+        let b = states[i];
+        let e = es[i-1];
+        let d = b.changes@.skip(a.changes@.len() as int);
+        assert(Staged::apply::<H>.ensures((a, e), Ok(b)));
+        if let Some((at, input)) = crate::typing::insertion(e) {
+            code_prefix::<H>(doc, start, states, es, i-1, at.block);
+            assert(typed(a.document, b.document, e, d));
+        } else if let Edit::Delete(span) = e {
+            assert(deleted(a.document, b.document, span, d));
+        } else {
+            assert(only_wrap(e));
+            assert(crate::wrapping::retained_kinds(a.document, b.document));
+        }
+        assert(d =~= code_delta(e));
+        assert(b.changes@ =~= a.changes@ + d);
+        assert(crate::plain::content(b.document, block)
+            == code_splice(crate::plain::content(a.document, block), block, e));
+    }
+}
+
 proof fn code_replacement(doc: Document, node: NodeId, text: String)
     requires sound(doc), code_node(doc, node), text@.len() <= usize::MAX,
         crate::cursor::node_width(doc.arena.nodes@[node.0].kind) <= usize::MAX,

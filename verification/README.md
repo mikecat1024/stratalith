@@ -222,6 +222,15 @@ width of its block immediately before that edit. Both deletion endpoints
 must satisfy the same bound on their shared block. A lone replacement uses the
 separate direct path described above.
 
+For every successful prefix of the production `Staged::apply` calls in a
+code batch, `mixed::exact_prefix` proves the exact Unicode scalar sequence
+of each initial code block and the complete ordered change log, provided
+the prefix contains no whole-field replacement. `code_history` folds the
+input edits in order. It splices text only in the selected block and logs
+changes across all blocks. Empty insertions, collapsed deletions and wraps
+add no records. A later failure can discard this staged state. This result
+does not yet predict the committed text and log across multiple transactions.
+
 For any finite sequence of these batches with a tracked selection,
 `transactions::code_transactions` gives the exact scalar width of each
 initial code block after every prefix. Starting at its original width,
