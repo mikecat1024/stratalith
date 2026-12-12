@@ -772,7 +772,9 @@ The production `partial` guard accepts an ordered, in-bounds range
 exactly when its length is less than the original scalar count. Empty
 bodies and whole-body replacements fail this guard. Given the matching
 code block body, `splice_preview` compares the production `direct_splice`
-request with staging for the same input. The actual replica
+request with staging for the same input. The comparison harness clones
+one input for staging and passes the original to the direct request.
+The production dispatch still executes only the selected path. The actual replica
 [`TextSplice`](../crates/stratalith-replica/src/text/splice.rs) carries
 the ordered half-open range and unmodified input. Applying that splice
 to the original scalar sequence yields the staged contents, including
@@ -855,7 +857,11 @@ It requires a valid replica index whose visible length matches the block.
 The caller harness `splice_from_runs` discharges both conditions using
 `materialize` and `build_index`. It relates every index entry to its
 input run key and cumulative visible scalar count, and proves the staged
-block content, anchor and expanded deletion range together. It requires
+block content, anchor and expanded deletion range together. It also
+preserves the staged document shape and next node ID. The staged caret
+is collapsed at the start offset plus the inserted scalar count, with
+upstream affinity on insertion and the start affinity on deletion alone.
+It requires
 aligned runs, representable run IDs and equality between the rendered
 input and the initial editor block. For ordered offsets within that
 text, the proof derives both cursor bounds from the scalar count and

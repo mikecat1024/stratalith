@@ -61,6 +61,7 @@ proof fn unchanged(doc: Document, amount: nat)
 
 // Package the two mutable outputs so a sequence can refer to each call's
 // actual postcondition, including the original error or returned log.
+#[verifier::rlimit(30)]
 fn invoke<H: EditHandler>(s: State, edits: Vec<Edit>) -> (out: (State, Outcome<H::Error>))
     requires ready(s), supported::<H>(s.0, edits@),
     ensures
@@ -413,6 +414,7 @@ spec fn committed_width<X>(initial: nat, id: NodeId, batches: Batches, results: 
     }
 }
 
+#[verifier::rlimit(30)]
 proof fn code_transactions<H: EditHandler>(
     states: Seq<State>, edits: Batches, results: Seq<Outcome<H::Error>>, n: int, id: NodeId,
 )
@@ -3278,15 +3280,26 @@ fn typing_run<H: EditHandler>(initial: State, inputs: Vec<String>) -> (out: Stat
 }
 
 verus! {
+#[verifier::opaque]
+spec fn splice_result(doc: Document, start: TextBlockPosition, text: String, staged: State) -> bool {
+    &&& crate::mixed::same_shape(doc, staged.0)
+    &&& staged.0.arena.next_id == doc.arena.next_id
+    &&& code_node(staged.0, start.block)
+    &&& staged.1.anchor == staged.1.focus
+    &&& staged.1.focus.block == start.block
+    &&& staged.1.focus.offset == start.offset + text@.len()
+    &&& staged.1.focus.affinity == (if text@.len() > 0 { crate::Affinity::Upstream } else { start.affinity })
+}
+
 // Compare the replica request with staging before any replica mutation.
 fn splice_preview<H: EditHandler>(
     doc: &Document, start: TextBlockPosition, last: TextBlockPosition,
-    body: &str, text: String, staged_text: String,
+    body: &str, text: String,
 ) -> (out: (State, Option<(crate::splice::TextSplice, TextBlockPosition)>))
     requires sound(*doc), code_node(*doc, start.block), start.block == last.block,
         start.offset <= last.offset, in_bounds(*doc, start), in_bounds(*doc, last),
-        body@ == plain::content(*doc, start.block), text@ == staged_text@,
-    ensures ready(out.0),
+        body@ == plain::content(*doc, start.block),
+    ensures ready(out.0), splice_result(*doc, start, text, out.0),
         out.1.is_some() == (last.offset - start.offset < body@.len()),
         out.1.is_some() ==> ({
             let (splice, caret) = out.1.unwrap();
@@ -3300,10 +3313,11 @@ fn splice_preview<H: EditHandler>(
         }),
 {
     proof {
+        reveal(splice_result);
         let d = choose|d: Map<u64, nat>| #[trigger] crate::forest::forest(doc.arena.nodes@, d);
         crate::typing::direct_width(*doc, Edit::InsertHardBreak(start), start, start.block, d);
     }
-    let staged = replacement_caret::<H>(doc, start, last, staged_text);
+    let staged = replacement_caret::<H>(doc, start, last, text.clone());
     if crate::command_replacement::partial(body, start.offset, last.offset) {
         let request = crate::command_replacement::direct_splice(start, last, text);
         (staged, Some(request))
@@ -3317,28 +3331,29 @@ verus! {
 // The editor passes this range and input to the current replica revision.
 fn splice_request<H: EditHandler>(
     doc: &Document, start: TextBlockPosition, last: TextBlockPosition,
-    body: &str, text: String, staged_text: String, order: &[(crate::element::ElementId, usize)],
+    body: &str, text: String, order: &[(crate::element::ElementId, usize)],
 ) -> (out: (State, crate::element::TextEdit))
     requires sound(*doc), code_node(*doc, start.block), start.block == last.block,
         start.offset <= last.offset <= body@.len(), in_bounds(*doc, start), in_bounds(*doc, last),
-        body@ == plain::content(*doc, start.block), text@ == staged_text@,
+        body@ == plain::content(*doc, start.block),
         last.offset - start.offset < body@.len(),
         crate::visible::indexed(order@), crate::visible::length(order@) == body@.len(),
-    ensures ready(out.0), match out.1 {
-        crate::element::TextEdit::Replace { insert_after, deletes, text: inserted } => {
-            &&& inserted@ == text@
-            &&& plain::content(out.0.0, start.block) ==
-                body@.take(start.offset as int) + inserted@ + body@.skip(last.offset as int)
-            &&& insert_after.is_some() == (start.offset > 0)
-            &&& insert_after.is_some() ==> crate::visible::represents(
-                order@, start.offset - 1, insert_after.unwrap())
-            &&& crate::visible::slice(order@, start.offset as int, last.offset as int,
-                crate::element::expand(deletes@))
+    ensures ready(out.0), splice_result(*doc, start, text, out.0),
+        match out.1 {
+            crate::element::TextEdit::Replace { insert_after, deletes, text: inserted } => {
+                &&& inserted@ == text@
+                &&& plain::content(out.0.0, start.block) ==
+                    body@.take(start.offset as int) + inserted@ + body@.skip(last.offset as int)
+                &&& insert_after.is_some() == (start.offset > 0)
+                &&& insert_after.is_some() ==> crate::visible::represents(
+                    order@, start.offset - 1, insert_after.unwrap())
+                &&& crate::visible::slice(order@, start.offset as int, last.offset as int,
+                    crate::element::expand(deletes@))
+            },
+            _ => false,
         },
-        _ => false,
-    },
 {
-    let (preview, request) = splice_preview::<H>(doc, start, last, body, text, staged_text);
+    let (preview, request) = splice_preview::<H>(doc, start, last, body, text);
     let (splice, _) = request.unwrap();
     let edit = crate::visible::head_replace(order, splice.range, splice.insert).unwrap();
     (preview, edit)
@@ -3349,18 +3364,18 @@ verus! {
 // Build the current index and rendered body from aligned replica runs.
 fn splice_from_runs<H: EditHandler>(
     doc: &Document, start: TextBlockPosition, last: TextBlockPosition,
-    text: String, staged_text: String,
+    text: String,
     runs: &[(crate::element::ElementId, usize, bool)], parts: Vec<(bool, &str)>,
 ) -> (out: (State, crate::element::TextEdit, Vec<(crate::element::ElementId, usize)>))
     requires sound(*doc), code_node(*doc, start.block), start.block == last.block,
         start.offset <= last.offset <= plain::content(*doc, start.block).len(),
-        text@ == staged_text@,
         crate::visible::rendered(parts@, parts.len() as int) == plain::content(*doc, start.block),
         last.offset - start.offset < plain::content(*doc, start.block).len(),
         crate::visible_index::aligned(runs@, parts@),
         forall|j: int| 0 <= j < runs.len() ==>
             crate::visible_index::bounded((#[trigger] runs@[j]).0, runs@[j].1),
-    ensures ready(out.0), crate::visible::indexed(out.2@),
+    ensures ready(out.0), splice_result(*doc, start, text, out.0),
+        crate::visible::indexed(out.2@),
         crate::visible::length(out.2@) == plain::content(*doc, start.block).len(),
         out.2.len() == runs.len(),
         forall|j: int| 0 <= j < runs.len() ==> (#[trigger] out.2@[j]).0 == runs@[j].0
@@ -3392,7 +3407,7 @@ fn splice_from_runs<H: EditHandler>(
         assert(in_bounds(*doc, start) && in_bounds(*doc, last));
     }
     let (preview, edit) = splice_request::<H>(
-        doc, start, last, body.as_str(), text, staged_text, &order,
+        doc, start, last, body.as_str(), text, &order,
     );
     (preview, edit, order)
 }
