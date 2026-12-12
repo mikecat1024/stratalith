@@ -70,6 +70,27 @@ pub(super) fn containing(entry: Option<(ElementId, usize)>, id: ElementId) -> Op
     if contains(key, len, id) { Some(key) } else { None }
 }
 
+// A valid predecessor can still refer to a different insertion or a gap.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires btree_map_wf(runs), crate::run_map::layout(runs@), crate::mark_bounds::search(read),
+    ensures r == crate::registration::covered(runs@, id),
+))]
+pub(super) fn covers<F: Fn(&BTreeMap<ElementId, Run>, ElementId) -> Option<(ElementId, usize)>>(
+    runs: &BTreeMap<ElementId, Run>, id: ElementId, read: F,
+) -> bool {
+    let entry = read(runs, id);
+    let found = containing(entry, id);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(read.requires((runs, id)));
+        assert(read.ensures((runs, id), entry));
+        assert(crate::attachment::candidate(runs@, id, entry));
+        if crate::registration::covered(runs@, id) { crate::attachment::locate(runs@, id, entry); }
+        if let Some(k) = found { assert(crate::run_map::owner(runs@, k, id)); }
+    }
+    found.is_some()
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires valid(old(left).first, *old(left)), holds(old(left).first, old(left).len, cut),
         old(left).first.character < cut.character,

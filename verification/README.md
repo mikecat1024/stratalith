@@ -1048,8 +1048,9 @@ every step. The final forest covers exactly the scalar IDs of the selected
 records, with their original text and timestamps. The proof also derives
 reachability of every key after replay. It does not execute deletion or
 visibility updates, so all deletion sets in this replay remain empty.
-The full validation callback, concrete range iterator and convergence
-of the entire tree across different delivery orders remain open.
+The validation proof below covers the replacement checks separately.
+The concrete range iterator and convergence of the entire tree across
+different delivery orders remain open.
 
 For an interior split, `split_children` moves the original child list
 to the right run in order and leaves the right ID as the only child of
@@ -1139,6 +1140,72 @@ The string read from the incremental index equals the initial rendering
 followed by all active inputs in order. This comparison starts with
 admitted records. It does not cover validation, changes to the undo map
 between insertions or arbitrary interleavings with other replacements.
+
+The production [replacement validator](../crates/stratalith-replica/src/text/admission.rs)
+is shared by preflight and application. It returns the effective insertion
+anchor, dropping it when the input is empty. The first failure determines
+the error. The scalar bound takes priority, then the effective anchor,
+then deletion spans in order. A reversed span fails at its first ID.
+Otherwise the validator checks the first endpoint and then the last.
+An absent ID from the operation itself or a known operation is invalid.
+An absent ID from any other insertion is a missing dependency. Presence
+includes hidden IDs.
+
+The [validation harness](admission_check.rs) supplies the production
+`run::covers` and `record_index::lookup` calls to the validator. It
+requires a well-formed run map with a valid layout, a valid history
+index and the predecessor contract on each query, including misses.
+It proves the exact decision and error, and characterizes success by the
+size bound, anchor coverage and ordered spans with covered endpoints.
+When the [history and map agree](admission_lookup.rs) on all scalar IDs,
+checking both endpoints of an ordered span is [equivalent to checking
+every ID](admission_spans.rs) in its expansion. The intermediate IDs
+belong to the same insertion, even if it has since been split or hidden.
+
+The [prepared request](admission_prepared.rs) proof rebuilds the current
+index and prepares a replacement for an arbitrary pair of offsets.
+Preparation succeeds exactly for ordered ranges inside the visible text.
+Every expanded deletion ID and any preceding anchor exist in that forest.
+Passing this request to validation succeeds exactly when the input has
+at most 2^32 scalars. This direction needs no history agreement or fresh
+operation ID. This reference check is separate from the log's duplicate
+and conflict decisions. The proof requires a valid forest,
+well-formed run and undo maps, a representable visible length and the
+same lookup contracts as above.
+
+The [record check](admission_record.rs) uses `apply_new` to distinguish
+a duplicate from conflicting reuse of an ID. Only a fresh ID reaches
+the validator. For an individual [tail attempt](admission_tail.rs),
+rejection, duplicate delivery and conflict leave the run map, roots,
+cached order, records and record index unchanged. A successful new
+operation must be a nonempty tail insertion without deletions and its
+visible count must fit in `usize`. The proof derives freshness from the
+history, performs the production incremental update and commits the
+record. The [log invariant](admission_log.rs) preserves the mapping from
+IDs to record positions, earlier insertion of every effective anchor,
+and exact coverage of inserted scalars.
+
+The [replay proof](admission_replay.rs) starts with an empty log, forest
+and index and allows any finite sequence of replacement attempts,
+including failed attempts, retries, duplicates and conflicts. An
+[independent prediction](admission_plan.rs) uses earlier accepted records
+to check references, including all expanded deletion IDs. Each new
+replacement this prediction accepts must insert nonempty text at the
+current tree end with no deletions. It may follow an invisible insertion.
+Given a fixed well-formed undo map, the predecessor contract and a final
+visible count that fits in `usize`, the committed records and the text read
+from the actual incremental index agree with the prediction. There is no
+input flag for validation success. The harness borrows records and calls
+the production validation, mutation and history helpers in sequence.
+It does not verify record cloning, revision handles, the enclosing
+`OperationLog::try_record` method, successful general replacements or
+undo-map writes interleaved with the attempts.
+
+Rust tests exercise failure order for multiple bad references, a reversed
+span, missing operations, self-references and known operations with no
+text. They check unchanged history and revision after failure, a retry
+with the same ID after a hidden multi-chunk insertion, and deletion with
+an ignored anchor but a checked final endpoint.
 
 The [lookup proof](replica_lookup.rs) gives each visible scalar ID a
 unique position and each visible position a unique ID. After a full

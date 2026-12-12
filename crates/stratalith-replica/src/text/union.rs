@@ -32,7 +32,7 @@ impl UnionString {
     }
 
     pub(super) fn contains(&self, id: ElementId) -> bool {
-        self.containing(id).is_some()
+        run::covers(&self.runs, id, predecessor)
     }
 
     pub(super) fn replace(

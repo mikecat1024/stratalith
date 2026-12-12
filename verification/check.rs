@@ -253,3 +253,14 @@ mod tail_site;
 mod tail_history;
 mod tail_request;
 mod tail_query;
+#[path = "../crates/stratalith-replica/src/text/admission.rs"]
+mod admission;
+mod admission_lookup;
+mod admission_check;
+mod admission_spans;
+mod admission_record;
+mod admission_log;
+mod admission_prepared;
+mod admission_tail;
+mod admission_plan;
+mod admission_replay;

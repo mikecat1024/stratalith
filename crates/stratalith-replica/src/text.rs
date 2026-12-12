@@ -3,6 +3,7 @@
 //! Replicas order concurrent siblings by logical timestamp and element identity.
 //! The local run storage and visible-offset index can be rebuilt without changing those IDs.
 
+mod admission;
 mod attach;
 mod cut;
 mod deletion;
@@ -16,6 +17,7 @@ mod tail;
 mod union;
 mod visible;
 mod visibility;
+pub use admission::ApplyError;
 pub use element::{ElementId, ElementSpan, OperationId, TextEdit, TextOperation};
 pub use revision::TextRevision;
 pub use splice::TextSplice;
@@ -26,16 +28,6 @@ use std::ops::Range;
 use crate::undo::UndoneGroups;
 use stratalith_history::{ApplyOutcome, OperationLog, RecordError, RevisionId};
 use union::UnionString;
-
-#[derive(Debug, Eq, PartialEq)]
-pub enum ApplyError {
-    /// Retry after the referenced operation has arrived.
-    MissingDependency(OperationId),
-    /// The referenced operation cannot supply this element.
-    InvalidElement(ElementId),
-    ConflictingOperation(OperationId),
-    TooManyCharacters,
-}
 
 impl fmt::Display for ApplyError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -161,6 +153,7 @@ impl TextReplica {
         };
         self.state
             .validate_replace(id, *insert_after, deletes, text, &self.history)
+            .map(|_| ())
     }
     /// Resolves a half-open range of currently visible Unicode scalars.
     /// Returns `None` for a reversed or out-of-bounds range.
@@ -305,34 +298,9 @@ impl TextState {
         deletes: &[ElementSpan],
         text: &str,
         prior: &OperationLog<OperationId, TextOperation>,
-    ) -> Result<(), ApplyError> {
-        if !element::fits(text.chars().count()) {
-            return Err(ApplyError::TooManyCharacters);
-        }
-        let validate = |id: ElementId| {
-            if self.union.contains(id) {
-                return Ok(());
-            }
-            if id.insertion == operation || prior.get(&id.insertion).is_some() {
-                return Err(ApplyError::InvalidElement(id));
-            }
-            Err(ApplyError::MissingDependency(id.insertion))
-        };
-        let after = after.filter(|_| !text.is_empty());
-        if let Some(id) = after {
-            validate(id)?;
-        }
-        for span in deletes {
-            if span.last < span.first.character {
-                return Err(ApplyError::InvalidElement(span.first));
-            }
-            validate(span.first)?;
-            validate(ElementId {
-                character: span.last,
-                ..span.first
-            })?;
-        }
-        Ok(())
+    ) -> Result<Option<ElementId>, ApplyError> {
+        admission::replace(operation, after, deletes, text,
+            |id| self.union.contains(id), |id| prior.get(&id).is_some())
     }
 
     fn replace(
@@ -343,8 +311,7 @@ impl TextState {
         text: &str,
         prior: &OperationLog<OperationId, TextOperation>,
     ) -> Result<(), ApplyError> {
-        self.validate_replace(operation.id, after, deletes, text, prior)?;
-        let after = after.filter(|_| !text.is_empty());
+        let after = self.validate_replace(operation.id, after, deletes, text, prior)?;
         self.union
             .replace(operation, after, deletes, text, &self.undone_groups);
         Ok(())
@@ -740,6 +707,69 @@ mod tests {
 
             assert!(edit.is_none());
         }
+    }
+
+    #[test]
+    fn validation_and_apply_report_the_first_bad_reference_without_reserving_the_id() {
+        use ApplyError::{InvalidElement, MissingDependency};
+
+        let text = "文🌱".repeat(513);
+        let (mut replica, seed) = seeded(&text);
+        let hide = op(1, 1, 2, set_undone(seed.id, true));
+        replica.apply(&hide).unwrap();
+        let revision = replica.head_revision();
+        let history = replica.operations().to_vec();
+        let id = |character| ElementId { insertion: seed.id, character };
+        let span = |first, last| ElementSpan { first, last };
+        let attempt = |anchor, deletes| op(2, 1, 3, TextEdit::Replace {
+            insert_after: Some(anchor), deletes, text: "猫".into(),
+        });
+        let anchor = id(1024);
+        let retry = attempt(anchor, vec![]);
+        let own = ElementId { insertion: retry.id, character: 0 };
+        let absent = ElementId { insertion: OperationId { writer: [3; 16], ..seed.id }, character: 7 };
+        let non_insert = ElementId { insertion: hide.id, character: 0 };
+        for (after, deletes, error) in [
+            (absent, vec![span(id(3), 2)], MissingDependency(absent.insertion)),
+            (own, vec![span(absent, 7)], InvalidElement(own)),
+            (anchor, vec![span(absent, 6)], InvalidElement(absent)),
+            (anchor, vec![span(absent, 7), span(id(3), 2)], MissingDependency(absent.insertion)),
+            (anchor, vec![span(own, 0)], InvalidElement(own)),
+            (anchor, vec![span(non_insert, 0)], InvalidElement(non_insert)),
+            (anchor, vec![span(id(1023), 1026), span(absent, 7)], InvalidElement(id(1026))),
+        ] {
+            let request = attempt(after, deletes);
+            assert_eq!(replica.validate_replace(request.id, &request.edit).unwrap_err(), error);
+            assert_eq!(replica.apply(&request).unwrap_err(), error);
+            assert_eq!(replica.head_revision(), revision);
+            assert_eq!(replica.operations(), history);
+            assert_eq!(replica.text(), "");
+            assert_eq!(replica.visible_range_of(own), None);
+            assert_eq!(replica.visible_range_of(anchor), Some(0..0));
+        }
+        assert_eq!(replica.validate_replace(retry.id, &retry.edit), Ok(()));
+        assert_eq!(replica.apply(&retry), Ok(ApplyOutcome::Applied));
+        assert_eq!(replica.text(), "猫");
+        replica.apply(&op(1, 2, 4, set_undone(seed.id, false))).unwrap();
+        assert_eq!(replica.text(), format!("{}文猫🌱", "文🌱".repeat(512)));
+    }
+
+    #[test]
+    fn empty_input_ignores_an_invalid_anchor_but_still_checks_the_span() {
+        let (mut replica, seed) = seeded("猫🌱");
+        let id = |character| ElementId { insertion: seed.id, character };
+        let cut = |last| op(1, 1, 2, TextEdit::Replace {
+            insert_after: Some(id(u32::MAX)),
+            deletes: vec![ElementSpan { first: id(0), last }],
+            text: String::new(),
+        });
+        let bad = cut(2);
+        assert_eq!(replica.validate_replace(bad.id, &bad.edit), Err(ApplyError::InvalidElement(id(2))));
+        assert_eq!(replica.apply(&bad), Err(ApplyError::InvalidElement(id(2))));
+        let valid = cut(0);
+        assert_eq!(replica.validate_replace(valid.id, &valid.edit), Ok(()));
+        assert_eq!(replica.apply(&valid), Ok(ApplyOutcome::Applied));
+        assert_eq!(replica.text(), "🌱");
     }
 
     #[test]
