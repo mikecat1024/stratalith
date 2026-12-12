@@ -32,34 +32,12 @@ impl Document {
                 ) {
                     return Err(super::DocumentError::NodeUnavailable(id).into());
                 }
-                if let Ok(at) = self.offset_in_text_block(id)
-                    && at.block != id
-                    && let Ok(leaf) = CursorKind::try_from(self.live(id).kind())
-                {
-                    let len = usize::from(leaf.cursor_len());
-                    if len > 0 {
-                        cursor_position_changes.push(Change::Insert {
-                            block: at.block,
-                            offset: at.offset,
-                            len,
-                        });
-                    }
-                }
+                self.record_inserted_node(id, cursor_position_changes);
             }
             Edit::RemoveNode(id) => {
-                if let Ok(at) = self.offset_in_text_block(id)
-                    && at.block != id
-                {
-                    let len = self.subtree_cursor_len(id);
-                    if len > 0 {
-                        cursor_position_changes.push(Change::Delete {
-                            block: at.block,
-                            start: at.offset,
-                            end: at.offset + len,
-                        });
-                    }
+                if !self.remove_with_changes(id, cursor_position_changes) {
+                    return Err(super::DocumentError::NodeNotFound(id).into());
                 }
-                self.remove_node(id)?;
             }
             Edit::InsertText { at, text } => {
                 let point = at.to_node_position(self)?;
@@ -1061,6 +1039,42 @@ mod tests {
     use crate::builder::{document, inline, paragraph, text};
     use crate::kind;
     use crate::{Affinity, Change, Edit, EditError, PositionError, TextBlockPosition};
+
+    #[test]
+    fn inline_subtree_removal_preserves_the_insert_and_counts_an_image_once() {
+        let mut group = None;
+        let image = kind::Image { url: "cat.png".into(), title: None };
+        let mut doc = document([paragraph([
+            text("A"),
+            inline(kind::Strong, [
+                text("猫😀"),
+                inline(image, [text("hidden description")]),
+            ]).capture(&mut group),
+            text("B"),
+        ])])
+        .unwrap();
+        let block = doc.blocks()[0];
+        let group = group.unwrap();
+        let id = doc.unissued_node_ids().next().unwrap();
+        let mut changes = Vec::new();
+        doc.apply(Edit::InsertNode {
+            id,
+            parent: Some(block),
+            index: 0,
+            kind: kind::Text("😀".into()).into(),
+        }, &mut changes).unwrap();
+        doc.apply(Edit::RemoveNode(group), &mut changes).unwrap();
+        assert!(doc.apply(Edit::RemoveNode(group), &mut changes).is_err());
+
+        assert!(matches!(
+            changes.as_slice(),
+            [
+                Change::Insert { block: a, offset: 0, len: 1 },
+                Change::Delete { block: b, start: 2, end: 5 },
+            ] if *a == block && *b == block
+        ));
+        assert_eq!(doc.text_content(block).as_deref(), Some("😀AB"));
+    }
 
     #[test]
     fn replacing_image_description_preserves_cursor_positions() {

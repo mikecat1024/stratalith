@@ -174,6 +174,37 @@ pub(super) open spec fn before_target(
 pub(super) open spec fn subtree_width(m: Map<u64, Node<NodeKind>>, root: NodeId) -> nat {
     pending_width(m, seq![root], m.dom().len())
 }
+
+// A subtree consumes a prefix of the remaining cursor walk. The outer
+// traversal bounds the number of steps even when earlier nodes used fuel.
+proof fn prefix_width(
+    m: Map<u64, Node<NodeKind>>, d: Map<u64, nat>, root: NodeId,
+    seen: Seq<NodeId>, stacks: Seq<Seq<NodeId>>, choices: Seq<bool>,
+    rest: Seq<NodeId>, local: Seq<NodeId>, fuel: nat,
+)
+    requires
+        crate::forest::forest(m, d), m.contains_key(root.0),
+        follows(m, root, seen, stacks, choices), stacks.last() == rest + local,
+    ensures
+        pending_width(m, local, fuel) <= pending_width(m, stacks.last(),
+            (m.dom().len() - seen.len()) as nat),
+    decreases fuel,
+{
+    if local.len() > 0 && fuel > 0 {
+        let stack = stacks.last();
+        assert(stack.last() == local.last());
+        top_live(m, d, root, seen, stacks, choices);
+        let expand = !atomic(m[stack.last().0].kind);
+        let next = advance(m, stack, expand);
+        let tail = advance(m, local, expand);
+        assert(stack.drop_last() =~= rest + local.drop_last());
+        assert(next =~= rest + tail);
+        extend(m, root, seen, stacks, choices, next, expand);
+        prefix_width(m, d, root, seen.push(stack.last()), stacks.push(next),
+            choices.push(expand), rest, tail, (fuel - 1) as nat);
+    }
+}
+
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -199,7 +230,8 @@ pub(super) fn length(arena: &Store<Node<NodeKind>>, root: NodeId) -> usize {
         r.1 == lookup(arena.nodes@, root, target).is_some(),
         r.1 ==> target.is_some() && lookup(arena.nodes@, root, target) == Some(r.0 as nat)
             && arena.nodes@.contains_key(target.unwrap().0)
-            && r.0 + node_width(arena.nodes@[target.unwrap().0].kind) <= subtree_width(arena.nodes@, root),
+            && r.0 + node_width(arena.nodes@[target.unwrap().0].kind) <= subtree_width(arena.nodes@, root)
+            && r.0 + subtree_width(arena.nodes@, target.unwrap()) <= subtree_width(arena.nodes@, root),
         r.1 ==> exists|seen: Seq<NodeId>, stacks: Seq<Seq<NodeId>>, choices: Seq<bool>|
             #[trigger] before_target(arena.nodes@, root, target.unwrap(), r.0, seen, stacks, choices),
         !r.1 ==> r.0 == subtree_width(arena.nodes@, root),
@@ -248,6 +280,9 @@ pub(super) fn scan(
                 proof! {
                     crate::traversal::unique(m, d, root, seen, stacks, choices);
                     assert(before_target(m, root, id, total, seen, stacks, choices));
+                    assert(stacks.last() =~= stacks.last().drop_last() + seq![id]);
+                    prefix_width(m, d, root, seen, stacks, choices,
+                        stacks.last().drop_last(), seq![id], m.dom().len());
                 }
                 return (total, true);
             }

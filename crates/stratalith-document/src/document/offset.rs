@@ -29,6 +29,8 @@ pub(super) open spec fn hit(
             && r.unwrap().affinity == Affinity::Downstream
             && r.unwrap().offset == cursor::lookup(arena.nodes@, block, Some(id)).unwrap()
             && r.unwrap().offset + cursor::node_width(arena.nodes@[id.0].kind)
+                <= cursor::subtree_width(arena.nodes@, block)
+            && r.unwrap().offset + cursor::subtree_width(arena.nodes@, id)
                 <= cursor::subtree_width(arena.nodes@, block),
 ))]
 pub(super) fn position(
@@ -103,6 +105,9 @@ pub(super) open spec fn location(
             ==> r.unwrap() == location(arena.nodes@, d, id),
         r.is_ok() && r.unwrap().is_some() ==> r.unwrap().unwrap().offset
             + cursor::node_width(arena.nodes@[id.0].kind) <= usize::MAX,
+        r.is_ok() && r.unwrap().is_some() ==> r.unwrap().unwrap().offset
+            + cursor::subtree_width(arena.nodes@, id)
+                <= cursor::subtree_width(arena.nodes@, r.unwrap().unwrap().block) <= usize::MAX,
 ))]
 pub(super) fn locate(
     arena: &Store<Node<NodeKind>>,
@@ -120,4 +125,103 @@ pub(super) fn locate(
         return Ok(None);
     };
     Ok(position(arena, block, id))
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+pub(super) open spec fn insertion_log(
+    m: Map<u64, Node<NodeKind>>, d: Map<u64, nat>, id: NodeId, prior: Seq<crate::remap::Change>,
+) -> Seq<crate::remap::Change> {
+    let len = cursor::node_width(m[id.0].kind);
+    match location(m, d, id) {
+        Some(at) if at.block != id && len > 0 => prior.push(crate::remap::Change::Insert {
+            block: at.block, offset: at.offset, len: len as usize,
+        }),
+        _ => prior,
+    }
+}
+
+pub(super) open spec fn deletion_log(
+    m: Map<u64, Node<NodeKind>>, d: Map<u64, nat>, id: NodeId, prior: Seq<crate::remap::Change>,
+) -> Seq<crate::remap::Change> {
+    let len = cursor::subtree_width(m, id);
+    match location(m, d, id) {
+        Some(at) if at.block != id && len > 0 => prior.push(crate::remap::Change::Delete {
+            block: at.block, start: at.offset, end: (at.offset + len) as usize,
+        }),
+        _ => prior,
+    }
+}
+
+}
+
+use crate::{Document, remap::Change};
+
+impl Document {
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        requires
+            self.arena.indexed(), self.arena.nodes@.contains_key(id.0),
+            exists|d: Map<u64, nat>| #[trigger] measurable(self.arena.nodes@, d, id),
+        ensures
+            final(changes)@.take(old(changes)@.len() as int) == old(changes)@,
+            old(changes)@.len() <= final(changes)@.len() <= old(changes)@.len() + 1,
+            forall|d: Map<u64, nat>| #[trigger] crate::forest::forest(self.arena.nodes@, d)
+                ==> final(changes)@ == insertion_log(self.arena.nodes@, d, id, old(changes)@),
+    ))]
+    pub(super) fn record_inserted_node(&self, id: NodeId, changes: &mut Vec<Change>) {
+        if let Ok(Some(at)) = locate(&self.arena, id) {
+            if at.block != id {
+                let node = self.arena.get(id).expect("located node is live");
+                if let Some(leaf) = cursor::from_node(node) {
+                    let len = crate::kind::measure(&leaf.kind);
+                    if len > 0 {
+                        changes.push(Change::Insert { block: at.block, offset: at.offset, len });
+                    }
+                }
+            }
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! { assert(changes@.take(old(changes)@.len() as int) =~= old(changes)@); }
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            old(self).arena.indexed(), crate::forest::roots_match(old(self).arena.nodes@, old(self).blocks@),
+            exists|d: Map<u64, nat>| #[trigger] measurable(old(self).arena.nodes@, d, id),
+        ensures
+            r == old(self).arena.nodes@.contains_key(id.0),
+            final(self).arena.indexed(), final(self).arena.next_id == old(self).arena.next_id,
+            crate::forest::roots_match(final(self).arena.nodes@, final(self).blocks@),
+            exists|d: Map<u64, nat>| #[trigger] crate::forest::forest(final(self).arena.nodes@, d),
+            r ==> crate::forest::subtree_cut(old(self).arena.nodes@, final(self).arena.nodes@, id),
+            !r ==> final(self).arena.nodes@ == old(self).arena.nodes@
+                && final(self).blocks@ == old(self).blocks@ && final(changes)@ == old(changes)@,
+            final(changes)@.take(old(changes)@.len() as int) == old(changes)@,
+            old(changes)@.len() <= final(changes)@.len() <= old(changes)@.len() + 1,
+            forall|d: Map<u64, nat>| #[trigger] crate::forest::forest(old(self).arena.nodes@, d)
+                ==> final(changes)@ == deletion_log(old(self).arena.nodes@, d, id, old(changes)@),
+    ))]
+    pub(super) fn remove_with_changes(&mut self, id: NodeId, changes: &mut Vec<Change>) -> bool {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let d = choose|d: Map<u64, nat>| #[trigger] measurable(self.arena.nodes@, d, id);
+            assert(measurable(self.arena.nodes@, d, id));
+            assert(crate::forest::forest(self.arena.nodes@, d));
+        }
+        if let Ok(Some(at)) = locate(&self.arena, id) {
+            if at.block != id {
+                let len = cursor::length(&self.arena, id);
+                if len > 0 {
+                    changes.push(Change::Delete {
+                        block: at.block,
+                        start: at.offset,
+                        end: at.offset + len,
+                    });
+                }
+            }
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! { assert(changes@.take(old(changes)@.len() as int) =~= old(changes)@); }
+        super::prune::remove_subtree(&mut self.arena, &mut self.blocks, id)
+    }
 }
