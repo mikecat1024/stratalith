@@ -228,9 +228,9 @@ proof fn rendered_scalar<K>(runs: Runs<K>, parts: Seq<(bool, &str)>, i: int, loc
 
 pub(super) fn materialize(runs: &[(ElementId, usize, bool)], parts: Vec<(bool, &str)>)
     -> (out: (Vec<(ElementId, usize)>, String))
-    requires aligned(runs@, parts@), count(runs@, runs.len() as int) <= usize::MAX,
+    requires aligned(runs@, parts@),
         forall|j: int| 0 <= j < runs.len() ==> bounded((#[trigger] runs@[j]).0, runs@[j].1),
-    ensures length(out.0@) == out.1@.len(), crate::visible::indexed(out.0@),
+    ensures length(out.0@) == out.1@.len() <= usize::MAX, crate::visible::indexed(out.0@),
         out.0.len() == runs.len(),
         forall|j: int| 0 <= j < runs.len() ==> (#[trigger] out.0@[j]).0 == runs@[j].0
             && out.0@[j].1 == count(runs@, j+1),
@@ -238,16 +238,19 @@ pub(super) fn materialize(runs: &[(ElementId, usize, bool)], parts: Vec<(bool, &
         forall|i: int, local: int| 0 <= i < runs.len() && runs@[i].2 && 0 <= local < runs@[i].1
             ==> out.1@[count(runs@, i) + local] == (#[trigger] parts@[i].1@[local]),
 {
-    let order = build_index(runs);
     let n = parts.len();
     let text = crate::visible::render(parts.into_iter(), n);
+    let bytes = text.as_str().as_bytes().len();
     proof {
+        crate::typing::scalar_bound(text@);
+        assert(text@.len() <= bytes);
         rendered_count(runs@, parts@, n as int);
         assert forall|i: int, local: int| 0 <= i < runs.len() && runs@[i].2 && 0 <= local < runs@[i].1
             implies text@[count(runs@, i) + local] == (#[trigger] parts@[i].1@[local]) by {
             rendered_scalar(runs@, parts@, i, local, n as int);
         }
     }
+    let order = build_index(runs);
     (order, text)
 }
 }

@@ -804,7 +804,11 @@ size bound remain inputs to this argument.
 visible strings in iterator order. Its contract requires a finite iterator
 satisfying Verus's iterator laws and an exact item count. For aligned
 inputs, `materialize` proves that the index total equals the number of
-Unicode scalars in the resulting string. Each visible run's scalar at
+Unicode scalars in the resulting string. The harness renders first.
+On successful return the scalar count is bounded by the UTF-8 byte
+length of the string, discharging the index builder's size condition.
+This does not prove allocation success or a size bound for an independent
+index build before rendering. Each visible run's scalar at
 local offset k appears at the sum of preceding visible lengths plus k.
 The harness instantiates the iterator with a vector. The concrete map
 over the replica tree and its correspondence with the index traversal
@@ -852,8 +856,10 @@ The caller harness `splice_from_runs` discharges both conditions using
 `materialize` and `build_index`. It relates every index entry to its
 input run key and cumulative visible scalar count, and proves the staged
 block content, anchor and expanded deletion range together. It requires
-aligned runs, representable run IDs, a visible total fitting in `usize`
-and equality between the rendered input and the initial editor block.
+aligned runs, representable run IDs and equality between the rendered
+input and the initial editor block. For ordered offsets within that
+text, the proof derives both cursor bounds from the scalar count and
+the single-step traversal of the atomic code block.
 The proof does not establish synchronization, the run map and tree
 traversal producing those keys, historical revision traversal or the
 subsequent replica mutation.

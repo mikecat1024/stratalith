@@ -7,7 +7,7 @@ use vstd::{prelude::*, utf8::*};
 
 #[cfg(verus_keep_ghost)]
 verus! {
-proof fn scalar_bound(s: Seq<char>)
+pub(crate) proof fn scalar_bound(s: Seq<char>)
     ensures s.len() <= encode_utf8(s).len(),
     decreases s.len(),
 {

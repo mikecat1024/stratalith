@@ -3354,12 +3354,10 @@ fn splice_from_runs<H: EditHandler>(
 ) -> (out: (State, crate::element::TextEdit, Vec<(crate::element::ElementId, usize)>))
     requires sound(*doc), code_node(*doc, start.block), start.block == last.block,
         start.offset <= last.offset <= plain::content(*doc, start.block).len(),
-        in_bounds(*doc, start), in_bounds(*doc, last),
         text@ == staged_text@,
         crate::visible::rendered(parts@, parts.len() as int) == plain::content(*doc, start.block),
         last.offset - start.offset < plain::content(*doc, start.block).len(),
         crate::visible_index::aligned(runs@, parts@),
-        crate::visible_index::count(runs@, runs.len() as int) <= usize::MAX,
         forall|j: int| 0 <= j < runs.len() ==>
             crate::visible_index::bounded((#[trigger] runs@[j]).0, runs@[j].1),
     ensures ready(out.0), crate::visible::indexed(out.2@),
@@ -3383,6 +3381,16 @@ fn splice_from_runs<H: EditHandler>(
         },
 {
     let (order, body) = crate::visible_index::materialize(runs, parts);
+    proof {
+        let m = doc.arena.nodes@;
+        let node = start.block;
+        let d = choose|d: Map<u64, nat>| #[trigger] crate::forest::forest(m, d);
+        assert(m.dom().len() > 0);
+        assert(crate::traversal::advance(m, seq![node], false) =~= Seq::<NodeId>::empty());
+        reveal_with_fuel(crate::cursor::pending_width, 2);
+        assert(crate::cursor::subtree_width(m, node) == body@.len());
+        assert(in_bounds(*doc, start) && in_bounds(*doc, last));
+    }
     let (preview, edit) = splice_request::<H>(
         doc, start, last, body.as_str(), text, staged_text, &order,
     );
