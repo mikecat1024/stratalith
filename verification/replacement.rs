@@ -737,6 +737,18 @@ pub(crate) proof fn commit_single(
 
 verus! {
 // A committed wrap can allocate a quote, list or item, never a code block.
+proof fn created_container(b: Document, edit: Edit, base: int, id: NodeId)
+    requires crate::mixed::created(b, edit, base),
+        base <= id.0 < base + crate::wrapping::cost(edit),
+    ensures !code_node(b, id),
+{
+    match edit {
+        Edit::WrapInQuote(_) => {},
+        Edit::WrapInList { .. } => {},
+        _ => { assert(false); },
+    }
+}
+
 proof fn code_domain(a: Document, b: Document, es: Seq<Edit>, id: NodeId)
     requires crate::mixed::code_result(a, b, es),
         b.arena.next_id == a.arena.next_id + crate::wrapping::budget(es, es.len() as int),
@@ -744,17 +756,15 @@ proof fn code_domain(a: Document, b: Document, es: Seq<Edit>, id: NodeId)
 {
     hide(crate::order::batch);
     hide(crate::mixed::parent_batch);
+    hide(crate::mixed::batch_targets);
+    hide(crate::mixed::created);
+    hide(crate::mixed::same_shape);
     if a.arena.nodes@.contains_key(id.0) {
         assert(crate::mixed::kept(a, b, id.0));
     } else if code_node(b, id) {
         let j = crate::mixed::allocation_index(es, es.len() as int, id.0 - a.arena.next_id);
         let base = a.arena.next_id + crate::wrapping::budget(es, j);
-        assert(crate::mixed::created(b, es[j], base));
-        match es[j] {
-            Edit::WrapInQuote(_) => {},
-            Edit::WrapInList { .. } => {},
-            _ => { assert(false); },
-        }
+        created_container(b, es[j], base, id);
     }
 }
 

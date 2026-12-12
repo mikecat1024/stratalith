@@ -2,16 +2,12 @@
 //! and one set of deletion marks. Splitting preserves the implicit predecessor
 //! links between consecutive scalars, including their concurrent sibling order.
 
-use super::{ElementId, ElementSpan, OperationId, UndoneGroups, attach, element, run, visible};
+use super::{ElementId, ElementSpan, OperationId, UndoneGroups, attach, element, reindex, run, visible};
 use std::collections::BTreeMap;
 
 pub(super) use super::run::Run;
 
 impl Run {
-    pub(super) fn visible(&self, active: impl Fn(&OperationId) -> bool) -> bool {
-        active(&self.first.insertion) && !self.deletions.iter().any(active)
-    }
-
     pub(super) fn id_at(&self, offset: usize) -> ElementId {
         element::at(self.first, offset)
     }
@@ -32,8 +28,7 @@ impl UnionString {
     }
 
     fn containing(&self, id: ElementId) -> Option<ElementId> {
-        let (key, len) = self.predecessor(id)?;
-        run::contains(key, len, id).then_some(key)
+        run::containing(self.predecessor(id), id)
     }
 
     pub(super) fn contains(&self, id: ElementId) -> bool {
@@ -114,14 +109,7 @@ impl UnionString {
     }
 
     pub(super) fn index(&mut self, undone: &UndoneGroups<OperationId, (u64, OperationId)>) {
-        self.order.clear();
-        let mut pending = self.roots.clone();
-        while let Some(key) = pending.pop() {
-            let run = &self.runs[&key];
-            let shown = run.visible(|id| !undone.is_undone(id));
-            visible::append(&mut self.order, key, run.len, shown);
-            element::schedule(&mut pending, &run.children);
-        }
+        reindex::head(&self.runs, &self.roots, &mut self.order, undone);
     }
 
     pub(super) fn ordered(&self) -> impl ExactSizeIterator<Item = &Run> {
@@ -142,13 +130,7 @@ impl UnionString {
 
     pub(super) fn visible_range_of(&self, id: ElementId) -> Option<std::ops::Range<usize>> {
         let key = self.containing(id)?;
-        let index = self.order.iter().position(|&(k, _)| k == key).unwrap();
-        let start = index.checked_sub(1).map_or(0, |i| self.order[i].1);
-        if self.order[index].1 == start {
-            return Some(start..start);
-        }
-        let offset = start + (id.character - key.character) as usize;
-        Some(offset..offset + 1)
+        Some(visible::range_of(&self.order, key, id))
     }
 
     pub(super) fn head_spans(&self, range: std::ops::Range<usize>) -> Option<Vec<ElementSpan>> {
@@ -160,6 +142,51 @@ impl UnionString {
 mod tests {
     use super::*;
     use std::collections::BTreeSet;
+
+    #[test]
+    fn reindex_keeps_visible_children_under_overlapping_deletions() {
+        let op = |sequence| OperationId { writer: [1; 16], sequence, operation: 0 };
+        let id = |sequence, character| ElementId { insertion: op(sequence), character };
+        let [a, parent, z] = [0, 1, 2].map(|i| id(1, i));
+        let [sprout, b] = [0, 1].map(|i| id(2, i));
+        let mut union = UnionString::default();
+        let mut undone = UndoneGroups::default();
+        union.insert(op(1), 1, None, "a文z");
+        union.insert(op(2), 2, Some(parent), "🌱b");
+        union.index(&undone);
+        union.delete(op(3), &ElementSpan { first: a, last: 1 });
+        union.delete(op(4), &ElementSpan { first: parent, last: 2 });
+
+        let mut check = |undone: &_, [x, y, child, end]: [usize; 4], expected: &[ElementId]| {
+            union.index(undone);
+            assert_eq!(union.order, [(a, x), (parent, y), (sprout, child), (z, end)]);
+            assert_eq!(union.visible_len(), expected.len());
+            for (i, &scalar) in expected.iter().enumerate() {
+                assert_eq!(union.visible_at(i), Some(scalar));
+            }
+            assert_eq!(union.visible_at(expected.len()), None);
+            let mut start = 0;
+            for scalar in [a, parent, sprout, b, z] {
+                let end = start + usize::from(expected.contains(&scalar));
+                assert_eq!(union.visible_range_of(scalar), Some(start..end));
+                start = end;
+            }
+            assert_eq!(union.visible_range_of(id(1, 3)), None);
+            assert_eq!(union.visible_range_of(id(99, 0)), None);
+        };
+        check(&undone, [0, 0, 2, 2], &[sprout, b]);
+        for (time, target, undo, ends, visible) in [
+            (5, 3, true, [1, 1, 3, 3], &[a, sprout, b][..]),
+            (6, 4, true, [1, 2, 4, 5], &[a, parent, sprout, b, z]),
+            (7, 3, false, [0, 0, 2, 3], &[sprout, b, z]),
+            (8, 2, true, [0, 0, 0, 1], &[z]),
+            (9, 4, false, [0, 0, 0, 0], &[]),
+            (10, 2, false, [0, 0, 2, 2], &[sprout, b]),
+        ] {
+            undone.set_undone(op(target), (time, op(time)), undo).unwrap();
+            check(&undone, ends, visible);
+        }
+    }
 
     #[test]
     fn root_and_interior_insertions_keep_every_run_reachable_once() {

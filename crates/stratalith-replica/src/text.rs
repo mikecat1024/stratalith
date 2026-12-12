@@ -5,12 +5,14 @@
 
 mod attach;
 mod element;
+mod reindex;
 mod revision;
 mod run;
 mod sibling;
 mod splice;
 mod union;
 mod visible;
+mod visibility;
 pub use element::{ElementId, ElementSpan, OperationId, TextEdit, TextOperation};
 pub use revision::TextRevision;
 pub use splice::TextSplice;

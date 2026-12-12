@@ -248,6 +248,41 @@ pub(super) fn visible_at(order: &[(ElementId, usize)], offset: usize) -> Option<
     Some(super::element::at(order[i].0, offset - start))
 }
 
+// A hidden run contributes an empty range at its traversal position.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires indexed(order@), id.insertion == key.insertion, id.character >= key.character,
+        exists|i: int| 0 <= i < order.len() && (#[trigger] order@[i]).0 == key,
+        forall|i: int| 0 <= i < order.len() && (#[trigger] order@[i]).0 == key
+            && order@[i].1 != begin(order@, i)
+            ==> id.character - key.character < order@[i].1 - begin(order@, i),
+    ensures exists|i: int| 0 <= i < order.len() && (#[trigger] order@[i]).0 == key && {
+        let start = begin(order@, i);
+        if order@[i].1 == start { r.start == start && r.end == start }
+        else { r.start == start + id.character - key.character && r.end == r.start + 1 }
+    },
+))]
+pub(super) fn range_of(
+    order: &[(ElementId, usize)], key: ElementId, id: ElementId,
+) -> std::ops::Range<usize> {
+    let mut index = 0;
+    let mut start = 0;
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant
+            start == begin(order@, index as int),
+            exists|i: int| index <= i < order.len() && (#[trigger] order@[i]).0 == key,
+        decreases order.len() - index,
+    ))]
+    while order[index].0 != key {
+        start = order[index].1;
+        index += 1;
+    }
+    if order[index].1 == start {
+        return start..start;
+    }
+    let offset = start + (id.character - key.character) as usize;
+    offset..offset + 1
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires indexed(order@),
     ensures r.is_some() == (range.start <= range.end <= length(order@)),

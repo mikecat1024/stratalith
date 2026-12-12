@@ -799,8 +799,9 @@ its key and stores the sum of visible lengths through that entry. This
 establishes the ordering required by `locate`. For every offset below
 the total, lookup selects a visible run and an in-range local position
 whose global offset is the requested one. Out-of-range lookup returns
-`None`. The tree traversal, run lengths, visibility decisions and total
-size bound remain inputs to this argument.
+`None`. This argument takes the traversal, lengths, visibility decisions
+and size bound as inputs. The full rebuild proof below derives the first
+three from the run forest and undo state.
 
 The tail-insertion path in `UnionString::replace` uses the same
 `visible::append` helper. Given a correct prefix of any length,
@@ -1055,10 +1056,52 @@ keys and ends and preserve the original total. This local proof assumes
 the map supplies those runs. A Rust test checks actual reindexing and
 visible IDs for both visible and deleted parents with two children.
 
-Given such runs, `resolve` connects visible lookup to the insertion ID
-and exact scalar index. Connecting the forest proof to the full index
-traversal and deletion path remains open. The enclosing operation log
-and replica control flow also remain outside these proofs.
+The production [head index rebuild](../crates/stratalith-replica/src/text/reindex.rs)
+used by `UnionString::index` clears the previous index and visits every
+map key exactly once. Given a valid forest and well-formed run map, the
+[stack invariant](replica_frontier.rs) relates pending keys to roots and
+the children of visited runs. The loop follows the [depth-first order](replica_walk.rs)
+that takes the last root first and the last child first. It looks up each
+run in the map and schedules its children even if the run is hidden.
+The [cumulative ends](replica_offsets.rs) count exactly the visible Unicode
+scalars through each visited run, provided the total fits in `usize`.
+
+The [visibility check](../crates/stratalith-replica/src/text/visibility.rs)
+requires an active insertion and no active operation in the run's deletion
+set. The proof covers the actual `BTreeSet` iterator and `any` call.
+Run validity includes well-formed deletion sets. With a well-formed
+[undo map](../crates/stratalith-replica/src/undo.rs), `is_undone` returns
+the [stored flag](../crates/stratalith-crdt/src/lww_register.rs) or false
+for an absent group. The proof takes this map as input. It does not check
+group construction, `set_undone` or timestamp conflict resolution.
+
+The [lookup proof](replica_lookup.rs) gives each visible scalar ID a
+unique position and each visible position a unique ID. After a full
+rebuild, [`query`](replica_queries.rs) calls the production point lookup
+and replacement preparation. Point lookup succeeds exactly below the
+visible length. Replacement accepts exactly ordered half-open ranges
+within that length. Its expanded deletion IDs occur in visible order
+without duplicates. The preceding anchor, when present, is outside
+that sequence. The inserted text is unchanged.
+
+In the reverse direction, `inverse` uses the predecessor contract above
+and calls the run containment and range helpers used by
+`UnionString::visible_range_of`. An uncovered ID yields `None`.
+A hidden ID yields an empty range at the run's traversal position.
+A visible ID yields a one-scalar range whose start resolves back to
+that ID. A Rust regression test checks the concrete search and index
+through seven states with overlapping deletions, undo and redo, including
+visible children of a hidden parent and a fully hidden document.
+
+The [size proof](replica_capacity.rs) bounds the visible length by the
+size of any set covering the stored IDs. In `prepare_after_replay` it
+suffices for all attempted insertions together to fit in `usize` scalars,
+counting retries and rejected attempts. After the insertion-only replay
+above, every returned point, anchor and deletion ID belongs to a selected
+insertion that is active in the supplied undo map, and its scalar index
+is in bounds. This bound does not guarantee allocation success. Applying
+deletion marks during replay, updating undo state and the enclosing
+replica control flow remain outside the proof.
 
 For a valid list of inclusive deletion spans and a valid new span,
 `ElementSpan::push` preserves the exact expanded ID sequence. The result
@@ -1096,9 +1139,9 @@ aligned runs, representable run IDs and equality between the rendered
 input and the initial editor block. For ordered offsets within that
 text, the proof derives both cursor bounds from the scalar count and
 the single-step traversal of the atomic code block.
-The proof does not establish synchronization, the run map and tree
-traversal producing those keys, historical revision traversal or the
-subsequent replica mutation.
+The splice harness does not derive its aligned inputs from the concrete
+rendering iterator and rebuilt index. Synchronization, historical revision
+traversal and the subsequent replica mutation remain open.
 
 Both splice harnesses also establish that each deletion span has ordered
 endpoints. For any such span, `deletion_cuts` checks the production

@@ -183,6 +183,12 @@ mod caret;
 mod splice;
 #[path = "../crates/stratalith-replica/src/text/visible.rs"]
 mod visible;
+#[path = "../crates/stratalith-replica/src/text/visibility.rs"]
+mod visibility;
+#[path = "../crates/stratalith-crdt/src/lww_register.rs"]
+mod lww_register;
+#[path = "../crates/stratalith-replica/src/undo.rs"]
+mod undo;
 mod visible_index;
 #[path = "../crates/stratalith-replica/src/text/element.rs"]
 mod element;
@@ -200,6 +206,14 @@ mod attachment_parent;
 mod attachment_rank;
 mod attachment_values;
 mod attachment_history;
+mod replica_frontier;
+mod replica_offsets;
+mod replica_walk;
+#[path = "../crates/stratalith-replica/src/text/reindex.rs"]
+mod reindex;
+mod replica_lookup;
+mod replica_capacity;
+mod replica_queries;
 mod first_success;
 mod registration_history;
 #[path = "../crates/stratalith-replica/src/text/sibling.rs"]

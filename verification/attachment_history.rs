@@ -94,7 +94,7 @@ verus! {
 fn replay<F: Fn(&Tree, ElementId) -> Entry>(attempts: &[(&TextOperation, bool)], read: F)
     -> (out: (Tree, Vec<ElementId>, Ghost<Log>))
     requires anchored(attempts@), lookup(read),
-    ensures forest(out.0@, out.1@), selected(attempts@, attempts.len() as int, out.2@),
+    ensures btree_map_wf(&out.0), forest(out.0@, out.1@), selected(attempts@, attempts.len() as int, out.2@),
         forall|k: ElementId| #[trigger] out.0@.contains_key(k) ==> reachable(out.0@, out.1@, k),
         forall|id: ElementId| #[trigger] covered(out.0@, id) == (out.2@.contains_key(id.insertion)
             && id.character < inserted(out.2@[id.insertion]).len()),
@@ -160,5 +160,82 @@ fn replay<F: Fn(&Tree, ElementId) -> Entry>(attempts: &[(&TextOperation, bool)],
         }
     }
     (runs, roots, Ghost(log))
+}
+}
+
+use crate::reindex::current;
+use crate::replica_capacity;
+use crate::replica_lookup::at;
+use crate::replica_walk::keys;
+use crate::undo::UndoneGroups;
+use std::ops::Range;
+
+verus! {
+type Groups = UndoneGroups<OperationId, (u64, OperationId)>;
+
+spec fn confirmed(log: Log, groups: &Groups, id: ElementId) -> bool {
+    log.contains_key(id.insertion) && id.character < inserted(log[id.insertion]).len()
+        && !groups.inactive(id.insertion)
+}
+
+proof fn origin(m: Runs, roots: Seq<ElementId>, log: Log, groups: &Groups, pos: int, id: ElementId)
+    requires layout(m), at(m, keys(m, roots), current(m, groups), pos, id),
+        covered(m, id) ==> log.contains_key(id.insertion)
+            && id.character < inserted(log[id.insertion]).len(),
+    ensures confirmed(log, groups, id),
+{
+    let all = keys(m, roots);
+    let show = current(m, groups);
+    let i = choose|i: int| 0 <= i < all.len() && show(all[i]) && #[trigger] owner(m, all[i], id)
+        && pos == crate::replica_offsets::count(m, all, show, i) + id.character - all[i].character;
+    assert(covered(m, id));
+    assert(crate::run::valid(all[i], m[all[i]]));
+}
+
+// The supplied undo state controls visibility. The replay here, as above,
+// applies only the insertion part of each accepted record.
+fn prepare_after_replay<F: Fn(&Tree, ElementId) -> Entry>(
+    attempts: &[(&TextOperation, bool)], read: F, groups: &Groups,
+    offset: usize, range: Range<usize>, text: String,
+) -> (out: (Option<ElementId>, Option<TextEdit>, Ghost<Log>))
+    requires anchored(attempts@), lookup(read), groups.well_formed(),
+        replica_capacity::total(attempts@, attempts.len() as int) <= usize::MAX,
+    ensures
+        selected(attempts@, attempts.len() as int, out.2@),
+        out.0.is_some() ==> confirmed(out.2@, groups, out.0.unwrap()),
+        out.1.is_some() ==> match out.1.unwrap() {
+            TextEdit::Replace { insert_after, deletes, text: inserted_text } => {
+                let ids = crate::element::expand(deletes@);
+                &&& inserted_text == text
+                &&& insert_after.is_some() == (range.start > 0)
+                &&& insert_after.is_some() ==> confirmed(out.2@, groups, insert_after.unwrap())
+                    && !ids.contains(insert_after.unwrap())
+                &&& ids.len() == range.end - range.start && ids.no_duplicates()
+                &&& forall|i: int| 0 <= i < ids.len() ==> confirmed(out.2@, groups, #[trigger] ids[i])
+            },
+            _ => false,
+        },
+{
+    let (runs, roots, Ghost(log)) = replay(attempts, read);
+    proof {
+        replica_capacity::from_attempts(runs@, attempts@, log);
+        replica_capacity::representable(runs@, roots@, groups);
+    }
+    let (point, edit) = crate::replica_queries::query(&runs, &roots, groups, offset, range.start..range.end, text);
+    proof {
+        if let Some(id) = point {
+            origin(runs@, roots@, log, groups, offset as int, id);
+        }
+        if let Some(TextEdit::Replace { insert_after, deletes, .. }) = &edit {
+            if let Some(id) = *insert_after {
+                origin(runs@, roots@, log, groups, range.start - 1, id);
+            }
+            let ids = crate::element::expand(deletes@);
+            assert forall|i: int| 0 <= i < ids.len() implies confirmed(log, groups, #[trigger] ids[i]) by {
+                origin(runs@, roots@, log, groups, range.start + i, ids[i]);
+            }
+        }
+    }
+    (point, edit, Ghost(log))
 }
 }

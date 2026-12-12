@@ -18,19 +18,6 @@ broadcast use vstd::std_specs::btree::lemma_btree_map_get_mut_ensures_if_obeys_c
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires btree_map_wf(runs), runs@.contains_key(key), ensures *r == runs@[key],
-))]
-fn get(runs: &BTreeMap<ElementId, Run>, key: ElementId) -> &Run {
-    let entry = runs.get(&key);
-    #[cfg(verus_keep_ghost)]
-    proof! {
-        crate::element_order::order_laws();
-        lemma_btree_map_get_ensures_if_obeys_cmp_concrete_eq(runs, &key, entry);
-    }
-    entry.unwrap()
-}
-
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires btree_map_wf(runs), sorted(runs@, list@),
     ensures position(runs@, list@, new, r),
 ))]
@@ -40,7 +27,7 @@ fn search(runs: &BTreeMap<ElementId, Run>, list: &[ElementId], new: Sibling) -> 
             requires btree_map_wf(runs), runs@.contains_key(key),
             ensures n == runs@[key].timestamp,
         ))]
-        |key: ElementId| -> u64 { get(runs, key).timestamp }
+        |key: ElementId| -> u64 { run::get(runs, key).timestamp }
     };
     #[cfg(verus_keep_ghost)]
     proof! {
@@ -107,7 +94,7 @@ fn attach(
     first: ElementId, time: u64, text: &str,
 ) {
     let siblings = match parent {
-        Some(key) => get(runs, key).children.as_slice(),
+        Some(key) => run::get(runs, key).children.as_slice(),
         None => roots.as_slice(),
     };
     let pos = search(runs, siblings, (first, time));

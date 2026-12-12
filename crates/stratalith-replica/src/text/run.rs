@@ -24,6 +24,7 @@ pub(super) open spec fn holds(key: ElementId, len: usize, id: ElementId) -> bool
 pub(super) open spec fn valid(key: ElementId, run: Run) -> bool {
     run.first == key && 0 < run.len == run.text@.len()
         && key.character + run.len <= u32::MAX as int + 1
+        && btree_set_wf(&run.deletions)
 }
 
 pub(super) open spec fn divided(orig: Run, left: Run, right: Run, cut: ElementId) -> bool {
@@ -38,11 +39,35 @@ pub(super) open spec fn divided(orig: Run, left: Run, right: Run, cut: ElementId
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires btree_map_wf(runs), runs@.contains_key(key), ensures *r == runs@[key],
+))]
+pub(super) fn get(runs: &BTreeMap<ElementId, Run>, key: ElementId) -> &Run {
+    let entry = runs.get(&key);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        crate::element_order::order_laws();
+        lemma_btree_map_get_ensures_if_obeys_cmp_concrete_eq(runs, &key, entry);
+    }
+    entry.unwrap()
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures r == holds(key, len, id),
 ))]
 pub(super) fn contains(key: ElementId, len: usize, id: ElementId) -> bool {
     key.insertion == id.insertion && key.character <= id.character
         && ((id.character - key.character) as usize) < len
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == match entry {
+        Some((key, len)) => if holds(key, len, id) { Some(key) } else { None },
+        None => None,
+    },
+))]
+pub(super) fn containing(entry: Option<(ElementId, usize)>, id: ElementId) -> Option<ElementId> {
+    let (key, len) = entry?;
+    if contains(key, len, id) { Some(key) } else { None }
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
