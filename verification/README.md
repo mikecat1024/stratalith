@@ -694,9 +694,12 @@ also compares the public methods with and without a selection across
 64 pairs of sample strings.
 
 [`direct_batch_preview`](transactions.rs) extends this comparison to any
-finite `code_batch` on a sound document with sufficient ID space and at
-least one live code block. The block supplies a witness for the exact
-record sequence and need not be edited. For identical edits, application
+finite `code_batch` on a sound document with sufficient ID space. If there
+is a live code block, its history determines the record sequence. Without
+one, every edit in the batch must be a quote or list wrap. Both paths
+produce empty change logs on successful wrap-only batches, including the
+empty batch, and application preserves any supplied selection even when
+the tree changes. For identical edits, application
 succeeds exactly when staging succeeds and any supplied selection is valid
 (the selection must be checkable). Rejection leaves the document unchanged.
 On success the two paths agree on the ordered records, next ID, tree and

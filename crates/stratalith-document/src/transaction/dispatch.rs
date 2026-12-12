@@ -79,6 +79,7 @@ impl Transaction {
                     None => true,
                 }),
             r.is_err() ==> *final(document) == *old(document),
+            r.is_ok() && crate::mixed::wraps(self.edits@) ==> r.unwrap().records().len() == 0,
             r.is_ok() ==> sound(*final(document))
                 && final(document).arena.next_id == old(document).arena.next_id
                     + budget(self.edits@, self.edits.len() as int)
@@ -87,7 +88,7 @@ impl Transaction {
                 && exact_result(*old(document), *final(document), self.edits@, r.unwrap().records()),
             match selection {
                 Some(span) => {
-                    &&& r.is_err() ==> *final(span) == *span
+                    &&& (r.is_err() || crate::mixed::wraps(self.edits@)) ==> *final(span) == *span
                     &&& r.is_ok() ==> valid_span(*old(document), *span)
                         && valid_span(*final(document), *final(span))
                         && crate::commit::mapped(r.unwrap().records(), *span, Ok(*final(span)))
@@ -103,6 +104,7 @@ impl Transaction {
         #[cfg(verus_keep_ghost)]
         proof! {
             if single_replace(self.edits@) {
+                assert(!crate::mixed::wraps(self.edits@));
                 crate::mixed::single_target(*document, self.edits@);
                 let target = choose|id: crate::NodeId|
                     #[trigger] crate::trace::replacement_block(*document, self.edits@[0], id);
@@ -136,6 +138,7 @@ impl Transaction {
             document.arena.next_id + budget(self.edits@, self.edits.len() as int) <= u64::MAX,
         ensures
             r.is_ok() == (code_fits(*document, self.edits@) && batch_targets(*document, self.edits@)),
+            r.is_ok() && crate::mixed::wraps(self.edits@) ==> r.unwrap().1.records().len() == 0,
             r.is_ok() ==> sound(r.unwrap().0)
                 && r.unwrap().0.arena.next_id == document.arena.next_id
                     + budget(self.edits@, self.edits.len() as int)

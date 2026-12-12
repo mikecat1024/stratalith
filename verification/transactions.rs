@@ -2627,10 +2627,11 @@ fn execute_plan<H: EditHandler>(initial: State, edits: Vec<Vec<Edit>>) -> (out: 
 }
 
 verus! {
-proof fn direct_agreement(doc: Document, a: Document, b: Document, es: Seq<Edit>, x: Log, y: Log, witness: NodeId)
-    requires sound(a), sound(b), code_node(doc, witness), code_batch(doc, es),
+proof fn direct_agreement(doc: Document, a: Document, b: Document, es: Seq<Edit>, x: Log, y: Log)
+    requires sound(a), sound(b), code_batch(doc, es),
         crate::mixed::code_result(doc, a, es), crate::mixed::code_result(doc, b, es),
         crate::mixed::exact_result(doc, a, es, x), crate::mixed::exact_result(doc, b, es, y),
+        crate::mixed::wraps(es) ==> x.len() == 0 && y.len() == 0,
         a.arena.next_id == b.arena.next_id,
         a.arena.next_id == doc.arena.next_id + budget(es, es.len() as int),
     ensures same_document(a, b), x == y,
@@ -2643,7 +2644,24 @@ proof fn direct_agreement(doc: Document, a: Document, b: Document, es: Seq<Edit>
     compare_shape(a, b);
     let v = IMap::new(|id: NodeId| code_node(doc, id), |id: NodeId| crate::plain::content(doc, id));
     assert(crate::mixed::seed(doc, es, v));
-    assert(crate::mixed::tracked(doc, witness, v));
+    if exists|id: NodeId| code_node(doc, id) {
+        let witness = choose|id: NodeId| code_node(doc, id);
+        assert(crate::mixed::tracked(doc, witness, v));
+    } else {
+        assert forall|j: int| 0 <= j < es.len() implies only_wrap(#[trigger] es[j]) by {
+            if let Some((at, _)) = insertion(es[j]) {
+                assert(!code_node(doc, at.block));
+            } else {
+                match es[j] {
+                    Edit::ReplaceNodeText { node, .. } => { assert(!code_node(doc, node)); },
+                    Edit::Delete(span) => { assert(!code_node(doc, span.anchor.block)); },
+                    _ => {},
+                }
+            }
+        }
+        assert(crate::mixed::wraps(es));
+        assert(x =~= y);
+    }
     assert(x == y);
     assert forall|k: u64| #[trigger] a.arena.nodes@.contains_key(k) implies same_value(a, b, k) by {
         if !doc.arena.nodes@.contains_key(k) {
@@ -2676,17 +2694,16 @@ fn direct_preview<H: EditHandler>(
     let committed = apply.apply_with::<H>(&mut actual, None);
     proof {
         assert(staged.is_ok() && committed.is_ok());
-        let node = match es[0] { Edit::ReplaceNodeText { node, .. } => node, _ => arbitrary() };
         direct_agreement(doc, staged.unwrap().0, actual, es,
-            staged.unwrap().1.records(), committed.unwrap().records(), node);
+            staged.unwrap().1.records(), committed.unwrap().records());
     }
 }
 
 fn direct_batch_preview<H: EditHandler>(
     doc: Document, preview: crate::dispatch::Transaction, apply: crate::dispatch::Transaction,
-    witness: NodeId, selection: Option<&mut BlockSpan>,
+    selection: Option<&mut BlockSpan>,
 )
-    requires sound(doc), code_node(doc, witness), code_batch(doc, preview.edits@),
+    requires sound(doc), code_batch(doc, preview.edits@),
         doc.arena.next_id + budget(preview.edits@, preview.edits.len() as int) <= u64::MAX,
         preview.edits@ == apply.edits@,
         match selection {
@@ -2706,7 +2723,7 @@ fn direct_batch_preview<H: EditHandler>(
         assert(committed.is_ok() == (staged.is_ok() && valid));
         if committed.is_ok() {
             direct_agreement(doc, staged.unwrap().0, actual, es,
-                staged.unwrap().1.records(), committed.unwrap().records(), witness);
+                staged.unwrap().1.records(), committed.unwrap().records());
         } else {
             assert(actual == doc);
         }
