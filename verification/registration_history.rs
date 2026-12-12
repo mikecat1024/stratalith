@@ -136,7 +136,7 @@ pub(crate) fn replay<'a>(attempts: &[(&'a TextOperation, bool)])
                 }
             }
             let base = ElementId { insertion: op.id, character: 0 };
-            run::register(&mut runs, base, op.timestamp, text);
+            run::register(&mut runs, base, op.timestamp, text, &mut Vec::new(), None);
             record_index::commit(&mut index, &mut records, op.id, op);
             proof {
                 extend_log(before, runs@, log, *op);

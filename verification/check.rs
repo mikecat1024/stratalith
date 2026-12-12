@@ -241,3 +241,15 @@ mod mark_path;
 mod mark_order;
 mod scalar_render;
 mod head_query;
+mod tail_record;
+mod tail_walk;
+mod tail_chain;
+mod tail_render;
+mod tail_rows;
+mod tail_index;
+#[path = "../crates/stratalith-replica/src/text/tail.rs"]
+mod tail;
+mod tail_site;
+mod tail_history;
+mod tail_request;
+mod tail_query;

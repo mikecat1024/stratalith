@@ -1027,6 +1027,38 @@ mod tests {
     }
 
     #[test]
+    fn code_tail_append_and_replacement_after_undo_keep_the_caret() {
+        let input = format!("{}終", "🌱文".repeat(1024));
+        let appended = format!("猫{input}");
+        for affinity in [Affinity::Upstream, Affinity::Downstream] {
+            let code = kind::CodeBlock { language: Some("rs".into()), code: "猫".into() };
+            let doc = document([block(code, [])]).unwrap();
+            let id = doc.blocks()[0];
+            let start = TextBlockPosition { affinity, ..block_position(id, 1) };
+            let mut editor = EditorEngine::new(doc, BlockSpan::caret(start)).unwrap();
+            let check = |editor: &EditorEngine, expected: &str, affinity| {
+                let end = TextBlockPosition { affinity, ..block_position(id, expected.chars().count()) };
+                assert_eq!(editor.document().text_content(id).as_deref(), Some(expected));
+                assert_eq!(editor.view().selection_positions(), BlockSpan::caret(end));
+            };
+            let target = editor.selection();
+            editor.execute(Command::ReplaceRange { target, text: input.clone() }, target, None).unwrap();
+            check(&editor, &appended, Affinity::Upstream);
+            editor.execute(Command::Undo, editor.selection(), None).unwrap();
+            check(&editor, "猫", affinity);
+            editor.execute(Command::Redo, editor.selection(), None).unwrap();
+            check(&editor, &appended, Affinity::Upstream);
+            editor.execute(Command::Undo, editor.selection(), None).unwrap();
+
+            // The hidden insertion follows the visible end in tree order.
+            editor.execute(Command::InsertText("別".into()), editor.selection(), None).unwrap();
+            check(&editor, "猫別", Affinity::Upstream);
+            editor.execute(Command::Undo, editor.selection(), None).unwrap();
+            check(&editor, "猫", affinity);
+        }
+    }
+
+    #[test]
     fn code_replacement_tracks_direction_and_affinity_through_undo() {
         for (a, b, expected) in [(3, 1, "a界b"), (1, 3, "a界b"), (1, 1, "a界猫😀b")] {
             for affinity in [Affinity::Upstream, Affinity::Downstream] {

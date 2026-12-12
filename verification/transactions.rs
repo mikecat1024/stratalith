@@ -921,6 +921,29 @@ proof fn predict_sequence<H: EditHandler>(
     }
 }
 
+// Retain just the facts about wrapper allocation from a successful batch.
+proof fn wrapper_step<H: EditHandler>(
+    a: State, b: State, es: Vec<Edit>, result: Outcome<H::Error>, j: int,
+)
+    requires code_batch(a.0, es@), invoke::<H>.ensures((a, es), (b, result)),
+    ensures result.is_err() ==> b == a,
+        result.is_ok() ==> crate::mixed::preserves_kinds(a.0, b.0),
+        result.is_ok() && 0 <= j < es.len() ==>
+            crate::mixed::created(b.0, es@[j], a.0.arena.next_id + budget(es@, j)),
+{
+    hide(crate::mixed::created);
+    hide(crate::mixed::preserves_kinds);
+    hide(crate::mixed::exact_result);
+    hide(code_batch);
+    hide(code_fits);
+    hide(budget);
+    if result.is_ok() {
+        assert(crate::mixed::code_result(a.0, b.0, es@));
+    }
+}
+
+#[verifier::spinoff_prover]
+#[verifier::rlimit(30)]
 proof fn wrapper_ids<H: EditHandler>(
     states: Seq<State>, edits: Batches, results: Seq<Outcome<H::Error>>, n: int, batch: int, j: int,
 )
@@ -941,28 +964,34 @@ proof fn wrapper_ids<H: EditHandler>(
         states[0].0.arena.next_id + predicted_ids(states[0].0, edits, batch) + budget(edits[batch]@, j)),
     decreases n,
 {
-    hide(crate::order::order);
-    hide(crate::mixed::parents);
-    hide(sound);
+    hide(crate::mixed::created);
+    hide(crate::mixed::preserves_kinds);
+    hide(crate::mixed::code_result);
+    hide(crate::mixed::exact_result);
+    hide(crate::mixed::maps);
+    hide(crate::mixed::targets);
+    hide(ready);
+    hide(carries);
     hide(planned);
     hide(succeeds);
-    hide(wrap_blocks);
     hide(predicted_ids);
     hide(predicted);
     hide(code_batch);
-    hide(offsets_fit);
-    hide(crate::mixed::created);
-    hide(crate::mixed::exact_result);
-    let i = n-1;
+    hide(code_fits);
+    hide(budget);
+    hide(targets_present);
+    hide(matches_widths);
+    let i = n - 1;
     let doc = states[0].0;
     let es = edits[i]@;
     predict_sequence::<H>(states, edits, results, i);
-    predict_sequence::<H>(states, edits, results, n);
     predict_call(states[i].0, predicted(doc, edits, i), es);
     assert(invoke::<H>.ensures((states[i], edits[i]), (states[n], results[i])));
+    wrapper_step::<H>(states[i], states[n], edits[i], results[i], j);
     if i == batch {
-        assert(results[i].is_ok());
-        assert(crate::mixed::code_result(states[i].0, states[n].0, es));
+        predict_sequence::<H>(states, edits, results, n);
+        assert(results[i].is_ok() == succeeds(doc, edits, i));
+        assert(states[i].0.arena.next_id == doc.arena.next_id + predicted_ids(doc, edits, i));
     } else {
         wrapper_ids::<H>(states, edits, results, i, batch, j);
         if results[i].is_ok() {
@@ -1348,6 +1377,8 @@ proof fn plain_compose(a: Document, b: Document, c: Document, values: Contents)
     }
 }
 
+#[verifier::rlimit(30)]
+#[verifier::spinoff_prover]
 proof fn plain_sequence<H: EditHandler>(
     states: Seq<State>, edits: Batches, results: Seq<Outcome<H::Error>>, n: int,
 )
@@ -2558,6 +2589,7 @@ proof fn prediction_boundary<H: EditHandler>(
     }
 }
 
+#[verifier::spinoff_prover]
 proof fn prediction_run<H: EditHandler>(
     xs: Seq<State>, edits: Batches, rx: Seq<Outcome<H::Error>>,
 )
@@ -2850,6 +2882,8 @@ proof fn direct_plain_agreement(doc: Document, a: Document, b: Document, values:
     }
 }
 
+#[verifier::spinoff_prover]
+#[verifier::rlimit(30)]
 proof fn direct_runs<H: EditHandler, G: EditHandler>(
     xs: Seq<State>, ys: Seq<State>, edits: Batches,
     rx: Seq<Outcome<H::Error>>, ry: Seq<Outcome<G::Error>>, n: int,
@@ -2977,6 +3011,8 @@ spec fn runner_log(initial: State, edits: Batches) -> Log {
     }
 }
 
+#[verifier::spinoff_prover]
+#[verifier::rlimit(30)]
 proof fn runner_code(initial: State, other: State, edits: Batches, n: int, x: State, y: State)
     requires initial.0 == other.0, plan(initial, edits), 0 <= n <= edits.len(),
         predicted_state(initial, edits, n, x), predicted_state(other, edits, n, y),
@@ -3476,3 +3512,6 @@ fn direct_deletion<H: EditHandler>(
     (preview, edit.unwrap())
 }
 }
+
+#[path = "tail_editor.rs"]
+mod tail_editor;

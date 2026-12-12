@@ -118,17 +118,23 @@ pub(super) fn split(runs: &mut BTreeMap<ElementId, Run>, key: ElementId, cut: El
 
 #[cfg(verus_keep_ghost)]
 use crate::registration::{complete, extend, finish, fresh, piece, prefix};
+#[cfg(verus_keep_ghost)]
+use crate::tail_record::{self, recorded, room};
 
-// Bound scalar-to-byte scans and the bytes copied by an interior split.
+// A tail insertion can index each chunk as it is registered. Other
+// insertions rebuild the index after attaching and applying deletions.
 #[cfg_attr(verus_keep_ghost, verus_spec(
     requires base.character == 0, btree_map_wf(old(runs)), crate::run_map::layout(old(runs)@),
         fresh(old(runs)@, base.insertion), text@.len() <= u32::MAX as int + 1,
+        room(old(order)@, tail_visibility, text@.len() as int),
     ensures btree_map_wf(final(runs)),
+        recorded(old(order)@, final(order)@, base.insertion, tail_visibility, text@.len() as int, text@.len() as int),
         prefix(old(runs)@, final(runs)@, base.insertion, text@, timestamp, text@.len() as int),
         complete(final(runs)@, base.insertion, text@),
 ))]
 pub(super) fn register(
     runs: &mut BTreeMap<ElementId, Run>, base: ElementId, timestamp: u64, text: &str,
+    order: &mut Vec<(ElementId, usize)>, tail_visibility: Option<bool>,
 ) {
     let mut rest = text;
     let mut start = 0usize;
@@ -136,6 +142,7 @@ pub(super) fn register(
     let _bytes = text.as_bytes().len();
     #[cfg(verus_keep_ghost)]
     proof! {
+        tail_record::start(order@, base.insertion, tail_visibility, text@.len() as int);
         crate::typing::scalar_bound(text@);
         crate::element_order::order_laws();
         assert(prefix(old(runs)@, runs@, base.insertion, text@, timestamp, 0));
@@ -146,6 +153,8 @@ pub(super) fn register(
             obeys_cmp::<ElementId>(), obeys_cmp_concrete_eq::<ElementId>(),
             text@.len() <= usize::MAX, text@.len() <= u32::MAX as int + 1,
             start <= text@.len(), rest@ == text@.skip(start as int),
+            room(old(order)@, tail_visibility, text@.len() as int),
+            recorded(old(order)@, order@, base.insertion, tail_visibility, start as int, text@.len() as int),
             prefix(old(runs)@, runs@, base.insertion, text@, timestamp, start as int),
         decreases text@.len() - start,
     ))]
@@ -176,6 +185,16 @@ pub(super) fn register(
         proof! {
             lemma_btree_map_insert_ensures_if_obeys_cmp_concrete_eq(&prior, runs, key, value, _previous);
             assert(_previous.is_none());
+        }
+        if let Some(visible) = tail_visibility {
+            #[cfg(verus_keep_ghost)]
+            proof_decl! { let ghost previous = order@; }
+            super::visible::append(order, key, part.len, visible);
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                tail_record::append(old(order)@, previous, order@, key, visible,
+                    start as int, part.len, text@.len() as int);
+            }
         }
         start += part.len;
         rest = part.rest;

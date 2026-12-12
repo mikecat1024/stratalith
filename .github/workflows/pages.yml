@@ -14,6 +14,8 @@ on:
       - 'Cargo.lock'
       - 'crates/stratalith-wasm/**'
       - 'crates/stratalith-core/**'
+      - 'crates/stratalith-crdt/**'
+      - 'crates/stratalith-replica/**'
       - 'crates/stratalith-document/**'
       - 'crates/stratalith-history/**'
       - 'crates/stratalith-codec/**'

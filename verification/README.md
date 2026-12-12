@@ -809,19 +809,24 @@ The tail-insertion path in `UnionString::replace` uses the same
 prefix intact and produces exactly the full rebuild's keys and cumulative
 ends, including repeated ends for hidden runs. It requires the same run
 sequence, lengths and visibility decisions and a representable total.
-For current-revision requests, `head_tail_guard` connects `head_replace`
-to the production `extends_tail` decision. For any valid range, it
-accepts exactly an empty range at the visible end when the tree is empty
-or the last run is visible. This assumes nonempty runs with bounded IDs,
+For current-revision requests, `head_tail_guard` passes the anchor returned
+by `head_replace` directly to the production `extends_tail` decision.
+Given that anchor and a valid range, the guard accepts exactly an empty
+range at the visible end when the tree is empty or the last run is visible.
+For empty input, `TextState::replace` clears the anchor before calling
+`UnionString::replace`, so even an empty range at the end of a nonempty
+tree takes the rebuild path. The guard proof assumes nonempty runs with bounded IDs,
 a representable visible total and no earlier run containing the last
 scalar ID. A hidden final run therefore forces a rebuild for such requests,
 even if the entire visible text is empty. Other revisions can explicitly
-anchor to a hidden ID. The proof does not establish that the map supplies
-the correct final run or that its insertion range follows traversal order.
+anchor to a hidden ID. The proof for the actual tree and registration
+loop appears below.
 
-A Rust test compares the actual incremental index with
-a full traversal after each of three multi-chunk insertions, including
-a hidden middle insertion and an append after its final hidden ID.
+Rust tests compare the actual incremental index with a full traversal
+after each of three multi-chunk insertions, including a hidden middle
+insertion and an append after its final hidden ID. Another test checks
+both the index and rendered text after visible and hidden inputs of
+0, 1, 1,023, 1,024, 1,025, 2,048 and 2,049 Unicode scalars.
 
 For historical revisions, `TextRevision::text` calls `visible::render`,
 which appends exactly the visible strings in iterator order. Its contract requires a finite iterator
@@ -1005,7 +1010,8 @@ its last scalar, including when the anchor already ended a run or had the
 maximum index. A Rust test checks real range lookup across chunk
 boundaries, deleted anchors, out-of-range IDs and an unrelated writer.
 
-The production [insertion helper](../crates/stratalith-replica/src/text/attach.rs)
+Outside the tail path, the production
+[insertion helper](../crates/stratalith-replica/src/text/attach.rs)
 uses one predecessor search for an anchored insertion. It takes the
 candidate key and its stored length from [`predecessor`](../crates/stratalith-replica/src/text/union.rs).
 Under the range contract above, a covered anchor belongs to that entry.
@@ -1094,8 +1100,45 @@ the output contains the Unicode scalar of the corresponding ID. The
 [read harness](head_query.rs) rebuilds the index before calling `head_text`.
 It requires a valid forest, well-formed run and undo maps and a visible
 scalar count that fits in `usize`. The proof also applies to a cached
-index satisfying the same key order and cumulative counts. Establishing
-that every fast append supplies such an index remains open.
+index satisfying the same key order and cumulative counts.
+
+The production [tail path](../crates/stratalith-replica/src/text/tail.rs)
+reads the final key from that cache. Its [traversal proof](tail_walk.rs)
+shows that the last run has no children. For an empty traversal the root
+list is empty too. The path accepts precisely an empty deletion list and
+an anchor at the final scalar of that run, or no anchor for the empty
+tree. Rejection leaves the map, roots and index intact. An accepted empty
+input changes none of them. For nonempty input the path attaches directly
+to the final run or the empty root list. The [new chain](tail_chain.rs)
+follows the entire original traversal in input order, including a short
+last chunk whenever the scalar count is not divisible by 1,024.
+
+The [registration loop](../crates/stratalith-replica/src/text/run.rs)
+records each new chunk in the index as it stores it. The
+[loop invariant](tail_record.rs) covers the original prefix, the new
+chunk IDs and the end of every visible interval. The [index proof](tail_index.rs)
+combines this with [per-run counts](tail_rows.rs) to establish the same
+key order and cumulative ends as a complete traversal. The
+[rendered text](tail_render.rs) gains exactly the inserted scalars
+when the operation is active and stays unchanged when it is undone.
+This path requires a valid forest, well-formed run and undo maps, and a
+correct initial index for those maps. Accepted input requires a fresh
+insertion ID, at most 2^32 scalars and a resulting visible count that
+fits in `usize`. The tail update itself uses no range iterator.
+
+The [sequence comparison](tail_history.rs) builds the initial index with
+`reindex::head` on any such forest. It applies any finite sequence of
+nonempty insertions with distinct fresh IDs, no deletions and a fixed
+undo map. The first anchor must name the tree end as above. Each later
+anchor names the final ID of the previous insertion, even when hidden.
+The [final ID proof](tail_site.rs) establishes the next attachment site.
+Given the per-insertion bound and a representable final visible count,
+each call succeeds and preserves the forest and index. At the end the
+incremental index equals the actual rebuilt index entry for entry.
+The string read from the incremental index equals the initial rendering
+followed by all active inputs in order. This comparison starts with
+admitted records. It does not cover validation, changes to the undo map
+between insertions or arbitrary interleavings with other replacements.
 
 The [lookup proof](replica_lookup.rs) gives each visible scalar ID a
 unique position and each visible position a unique ID. After a full
@@ -1162,8 +1205,9 @@ input and the initial editor block. For ordered offsets within that
 text, the proof derives both cursor bounds from the scalar count and
 the single-step traversal of the atomic code block.
 This splice harness takes its aligned inputs separately from the current
-revision's run map. Synchronization, historical revision traversal and
-mutation for nonempty replacement text remain open.
+revision's run map. The end insertion below derives the aligned inputs
+from the actual map. Synchronization, historical revision traversal and
+general nonempty replacement remain open.
 
 Both splice harnesses also establish that each deletion span has ordered
 endpoints. For any such span, `deletion_cuts` checks the production
@@ -1242,6 +1286,24 @@ the complete ID sequence and compares the head string with a separate
 walk using the deletion and undo flags before deletion, after deletion,
 after undo and after redo.
 
+For an [insertion at the end of a code block](tail_editor.rs),
+`direct_append` starts with a sound document and a valid replica forest
+whose current text equals the block. The final run must be visible.
+The cursor offset equals the block length and either affinity is allowed.
+The run and undo maps must be well formed. The input has a fresh
+insertion ID and between one and 2^32 scalars. The proof rebuilds the
+index, renders the body and stages the editor request. It derives
+the original count from the cursor offset and the resulting count
+bound from the staged caret. The [anchor proof](tail_request.rs) checks
+the exact preceding ID and empty deletion list. The [application
+harness](tail_query.rs) passes the generated edit to the production tail
+path and reads the updated text from the incremental index. The result
+equals the staged code block for an active insertion and the original
+block for an undone one. Staging preserves the tree shape and next node
+ID and places the collapsed upstream caret just after the input.
+This comparison excludes empty blocks, hidden tree ends, admission to
+the log and propagation to other replicas.
+
 For a [partial deletion in a code block](transactions.rs),
 `direct_deletion` starts with a sound document, ordered endpoints in the
 same code block, a valid replica forest and well-formed run and undo
@@ -1265,7 +1327,11 @@ with opposite affinities through insertion, Undo and Redo. For partial
 deletion across a 1,024-scalar chunk boundary they check both selection
 directions and both start affinities. Undo restores the original range
 and text. Redo returns to the collapsed start and the shortened block.
-The history behavior here is tested, not formally verified.
+An end-insertion test appends 2,049 mixed-width scalars from each
+affinity, checks text and caret after undo and redo, then undoes again
+and types at the visible end while the old insertion remains hidden.
+It also checks the next undo. These are regression tests. The complete
+history command path remains outside the proof.
 
 The production [transaction dispatch](../crates/stratalith-document/src/transaction/dispatch.rs)
 is shared with Verus. For a sound document, a `code_batch` and sufficient

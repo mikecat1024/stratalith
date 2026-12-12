@@ -12,6 +12,7 @@ mod revision;
 mod run;
 mod sibling;
 mod splice;
+mod tail;
 mod union;
 mod visible;
 mod visibility;

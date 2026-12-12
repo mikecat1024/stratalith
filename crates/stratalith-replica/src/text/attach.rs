@@ -8,6 +8,7 @@ use crate::{
     attachment_order::{ordered, sorted},
     registration::fresh,
     run_map::layout,
+    tail_record::{recorded, room},
 };
 #[cfg(verus_keep_ghost)]
 use vstd::{prelude::*, std_specs::btree::*};
@@ -82,16 +83,19 @@ fn link(
     requires btree_map_wf(old(runs)), layout(old(runs)@), live(old(runs)@, parent),
         ordered(old(runs)@, old(roots)@), fresh(old(runs)@, first.insertion),
         first.character == 0, 0 < text@.len() <= u32::MAX as int + 1,
-    ensures btree_map_wf(final(runs)), layout(final(runs)@), ordered(final(runs)@, final(roots)@),
+        room(old(order)@, tail_visibility, text@.len() as int),
+    ensures recorded(old(order)@, final(order)@, first.insertion, tail_visibility, text@.len() as int, text@.len() as int),
+        btree_map_wf(final(runs)), layout(final(runs)@), ordered(final(runs)@, final(roots)@),
         crate::attachment_parent::placed(old(runs)@, old(roots)@)
             ==> crate::attachment_parent::placed(final(runs)@, final(roots)@),
         crate::attachment_rank::acyclic(old(runs)@) ==> crate::attachment_rank::acyclic(final(runs)@),
         exists|pos: usize| #[trigger] attached(old(runs)@, old(roots)@, final(runs)@, final(roots)@,
             parent, first, time, text@, pos),
 ))]
-fn attach(
+pub(super) fn attach(
     runs: &mut BTreeMap<ElementId, Run>, roots: &mut Vec<ElementId>, parent: Option<ElementId>,
     first: ElementId, time: u64, text: &str,
+    order: &mut Vec<(ElementId, usize)>, tail_visibility: Option<bool>,
 ) {
     let siblings = match parent {
         Some(key) => run::get(runs, key).children.as_slice(),
@@ -103,7 +107,7 @@ fn attach(
     proof_decl! { let ghost linked = runs@; }
     #[cfg(verus_keep_ghost)]
     proof! { prepare(old(runs)@, old(roots)@, linked, roots@, parent, first, pos); }
-    run::register(runs, first, time, text);
+    run::register(runs, first, time, text, order, tail_visibility);
     #[cfg(verus_keep_ghost)]
     proof! {
         let a = old(runs)@;
@@ -185,7 +189,7 @@ pub(super) fn insert(
     proof_decl! { let ghost prepared = runs@; }
     #[cfg(verus_keep_ghost)]
     proof! { assert(site(prepared, after, parent)); }
-    attach(runs, roots, parent, first, time, text);
+    attach(runs, roots, parent, first, time, text, &mut Vec::new(), None);
     #[cfg(verus_keep_ghost)]
     proof! {
         effect(prepared, old(roots)@, runs@, roots@, after, parent, first, time, text@);

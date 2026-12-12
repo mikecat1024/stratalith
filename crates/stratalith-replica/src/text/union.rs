@@ -2,7 +2,7 @@
 //! and one set of deletion marks. Splitting preserves the implicit predecessor
 //! links between consecutive scalars, including their concurrent sibling order.
 
-use super::{ElementId, ElementSpan, OperationId, UndoneGroups, attach, deletion, element, reindex, run, visible};
+use super::{ElementId, ElementSpan, OperationId, UndoneGroups, attach, deletion, element, reindex, run, tail, visible};
 use std::collections::BTreeMap;
 
 pub(super) use super::run::Run;
@@ -43,30 +43,14 @@ impl UnionString {
         text: &str,
         undone: &UndoneGroups<OperationId, (u64, OperationId)>,
     ) {
-        let tail = self.order.last().map(|(key, _)| {
-            let run = &self.runs[key];
-            (run.first, run.len)
-        });
-        self.insert(op.id, op.timestamp, after, text);
-        if element::extends_tail(tail, after, deletes) {
-            let visible = !undone.is_undone(&op.id);
-            let first = ElementId {
-                insertion: op.id,
-                character: 0,
-            };
-            let last = ElementId {
-                character: u32::MAX,
-                ..first
-            };
-            for (&key, run) in self.runs.range(first..=last) {
-                visible::append(&mut self.order, key, run.len, visible);
-            }
-        } else {
-            for span in deletes {
-                self.delete(op.id, span);
-            }
-            self.index(undone);
+        if tail::try_append(&mut self.runs, &mut self.roots, &mut self.order, undone, op, after, deletes, text) {
+            return;
         }
+        self.insert(op.id, op.timestamp, after, text);
+        for span in deletes {
+            self.delete(op.id, span);
+        }
+        self.index(undone);
     }
 
     fn insert(&mut self, id: OperationId, timestamp: u64, after: Option<ElementId>, text: &str) {
@@ -368,6 +352,41 @@ mod tests {
             assert_eq!(union.visible_len(), expected.len());
             for (offset, &scalar) in expected.iter().enumerate() {
                 assert_eq!(union.visible_at(offset), Some(scalar));
+            }
+        }
+    }
+
+    #[test]
+    fn tail_text_matches_rebuild_at_unicode_chunk_boundaries() {
+        use crate::text::{TextEdit, TextOperation};
+
+        let mut union = UnionString::default();
+        let mut undone = UndoneGroups::default();
+        let mut expected = String::new();
+        let mut after = None;
+        let mut sequence = 0;
+        for len in [0, 1, 1023, 1024, 1025, 2048, 2049] {
+            for hidden in [true, false] {
+                sequence += 1;
+                let id = OperationId { writer: [1; 16], sequence, operation: 0 };
+                let update = OperationId { writer: [2; 16], ..id };
+                undone.set_undone(id, (sequence + 1, update), hidden).unwrap();
+                let pattern = if hidden { "隠🌙" } else { "文🌱a" };
+                let text: String = pattern.chars().cycle().take(len).collect();
+                let edit = TextEdit::Replace { insert_after: after, deletes: vec![], text: text.clone() };
+                let op = TextOperation { id, timestamp: sequence, edit };
+                union.replace(&op, after, &[], &text, &undone);
+                if !hidden {
+                    expected.push_str(&text);
+                }
+                if len > 0 {
+                    after = Some(ElementId { insertion: id, character: (len - 1) as u32 });
+                }
+                let incremental = union.order.clone();
+                assert_eq!(union.head_text(), expected);
+                union.index(&undone);
+                assert_eq!(union.order, incremental);
+                assert_eq!(union.head_text(), expected);
             }
         }
     }
