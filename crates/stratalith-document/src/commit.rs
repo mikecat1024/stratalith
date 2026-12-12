@@ -101,4 +101,9 @@ impl BlockSpan {
     pub fn new(anchor: TextBlockPosition, focus: TextBlockPosition) -> Self {
         Self { anchor, focus }
     }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures endpoints(r, at, at)))]
+    pub fn caret(at: TextBlockPosition) -> Self {
+        Self::new(at, at)
+    }
 }

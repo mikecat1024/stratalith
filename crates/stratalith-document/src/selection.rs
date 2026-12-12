@@ -3,10 +3,6 @@ use crate::{Document, PositionError, TextBlockPosition};
 use crate::BlockSpan;
 
 impl BlockSpan {
-    pub fn caret(at: TextBlockPosition) -> Self {
-        Self::new(at, at)
-    }
-
     pub fn anchor(&self) -> TextBlockPosition {
         self.anchor
     }

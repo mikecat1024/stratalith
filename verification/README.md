@@ -741,9 +741,21 @@ of inserted Unicode scalars. This position is valid in the staged document.
 The resulting affinity is upstream after insertion and otherwise comes
 from the ordered start. For coincident endpoints that start is the focus.
 This describes the replacement step before any shortcut. The engine skips
-the step entirely for empty input at a caret. The verification harness
-applies the resulting affinity itself and does not cover the standard
-`From` conversions or construction of the full `EditStep`.
+the step entirely for empty input at a caret. The production
+[caret helper](../crates/stratalith-core/src/engine/caret.rs) used by
+`EditStep::stage_transaction` sets the resulting affinity and calls
+`BlockSpan::caret`. Both endpoints equal the resulting valid position.
+The standard `From` conversions and construction of the full `EditStep`
+remain outside the proof.
+
+The `typing_run` verification loop starts with two valid endpoints in one
+code block. It feeds each nonempty input string to the replacement step
+using the selection returned by the preceding step. With no inputs the
+entire state is unchanged. After any positive number of steps, the block
+contains the original prefix, the concatenated inputs in order and the
+original suffix. The caret follows those inputs with upstream affinity.
+The tree shape and next ID are preserved. This models repeated staged
+replacements before shortcuts, replica updates or history grouping.
 
 An engine regression test checks forward, backward and collapsed selections
 with opposite affinities through insertion, Undo and Redo. The history

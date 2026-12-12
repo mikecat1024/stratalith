@@ -177,3 +177,5 @@ mod order;
 
 #[path = "../crates/stratalith-core/src/engine/command/replacement.rs"]
 mod command_replacement;
+#[path = "../crates/stratalith-core/src/engine/caret.rs"]
+mod caret;

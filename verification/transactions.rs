@@ -3108,12 +3108,12 @@ fn replacement_stage<H: EditHandler>(
 verus! {
 fn replacement_selection<H: EditHandler>(
     doc: &Document, anchor: TextBlockPosition, focus: TextBlockPosition, text: String,
-) -> (out: (Document, TextBlockPosition))
+) -> (out: State)
     requires sound(*doc), code_node(*doc, anchor.block), anchor.block == focus.block,
         in_bounds(*doc, anchor), in_bounds(*doc, focus),
-    ensures sound(out.0), in_bounds(out.0, out.1), out.1.block == anchor.block,
-        out.1.offset == (if anchor.offset < focus.offset { anchor.offset } else { focus.offset }) + text@.len(),
-        out.1.affinity == (if text@.len() > 0 { crate::Affinity::Upstream }
+    ensures code_node(out.0, anchor.block), ready(out), out.1.anchor == out.1.focus, out.1.focus.block == anchor.block,
+        out.1.focus.offset == (if anchor.offset < focus.offset { anchor.offset } else { focus.offset }) + text@.len(),
+        out.1.focus.affinity == (if text@.len() > 0 { crate::Affinity::Upstream }
             else if anchor.offset < focus.offset { anchor.affinity } else { focus.affinity }),
         crate::mixed::same_shape(*doc, out.0),
         out.0.arena.next_id == doc.arena.next_id,
@@ -3148,13 +3148,13 @@ proof fn replacement_offset(start: TextBlockPosition, last: TextBlockPosition, l
 
 fn replacement_caret<H: EditHandler>(
     doc: &Document, start: TextBlockPosition, last: TextBlockPosition, text: String,
-) -> (out: (Document, TextBlockPosition))
+) -> (out: State)
     requires sound(*doc), code_node(*doc, start.block), start.block == last.block,
         start.offset <= last.offset, in_bounds(*doc, start), in_bounds(*doc, last),
     ensures crate::mixed::same_shape(*doc, out.0), out.0.arena.next_id == doc.arena.next_id,
-        sound(out.0), in_bounds(out.0, out.1), out.1.block == start.block,
-        out.1.offset == start.offset + text@.len(),
-        out.1.affinity == (if text@.len() > 0 { crate::Affinity::Upstream } else { start.affinity }),
+        code_node(out.0, start.block), ready(out), out.1.anchor == out.1.focus, out.1.focus.block == start.block,
+        out.1.focus.offset == start.offset + text@.len(),
+        out.1.focus.affinity == (if text@.len() > 0 { crate::Affinity::Upstream } else { start.affinity }),
         plain::content(out.0, start.block) == plain::content(*doc, start.block).take(start.offset as int)
             + text@ + plain::content(*doc, start.block).skip(last.offset as int),
 {
@@ -3172,6 +3172,94 @@ fn replacement_caret<H: EditHandler>(
         assert(in_bounds(after, mapped));
         replacement_offset(start, last, text@.len(), cursor);
     }
-    (after, TextBlockPosition { affinity, ..mapped })
+    (after, crate::caret::after_mapping(mapped, affinity))
+}
+}
+
+verus! {
+spec fn typed_text(inputs: Seq<String>, n: int) -> Seq<char>
+    decreases n,
+{
+    if n <= 0 { seq![] } else { typed_text(inputs, n-1) + inputs[n-1]@ }
+}
+
+spec fn typed_state(initial: State, inputs: Seq<String>, n: int, current: State) -> bool {
+    let a = initial.1.anchor;
+    let b = initial.1.focus;
+    let start = if a.offset < b.offset { a.offset as int } else { b.offset as int };
+    let last = if a.offset > b.offset { a.offset as int } else { b.offset as int };
+    let old = plain::content(initial.0, a.block);
+    let inserted = typed_text(inputs, n);
+    &&& ready(current)
+    &&& code_node(current.0, a.block)
+    &&& current.1.anchor.block == a.block && current.1.focus.block == a.block
+    &&& current.0.arena.next_id == initial.0.arena.next_id
+    &&& crate::mixed::same_shape(initial.0, current.0)
+    &&& if n == 0 { current == initial } else {
+        &&& current.1.anchor == current.1.focus
+        &&& current.1.focus.offset == start + inserted.len()
+        &&& current.1.focus.affinity == crate::Affinity::Upstream
+        &&& plain::content(current.0, a.block) == old.take(start) + inserted + old.skip(last)
+    }
+}
+
+// Each replacement uses the actual caret returned by the preceding step.
+fn typing_run<H: EditHandler>(initial: State, inputs: Vec<String>) -> (out: State)
+    requires ready(initial), code_node(initial.0, initial.1.anchor.block),
+        initial.1.anchor.block == initial.1.focus.block,
+        forall|i: int| 0 <= i < inputs.len() ==> (#[trigger] inputs@[i])@.len() > 0,
+    ensures typed_state(initial, inputs@, inputs.len() as int, out),
+{
+    proof {
+        let doc = initial.0;
+        let at = initial.1.anchor;
+        let d = choose|d: Map<u64, nat>| #[trigger] crate::forest::forest(doc.arena.nodes@, d);
+        crate::typing::direct_width(doc, Edit::InsertHardBreak(at), at, at.block, d);
+    }
+    let mut current = initial;
+    let mut iter = inputs.into_iter();
+    let ghost mut n = 0int;
+    loop
+        invariant
+            0 <= n <= inputs@.len(),
+            initial.1.anchor.offset <= plain::content(initial.0, initial.1.anchor.block).len(),
+            initial.1.focus.offset <= plain::content(initial.0, initial.1.anchor.block).len(),
+            forall|i: int| 0 <= i < inputs@.len() ==> (#[trigger] inputs@[i])@.len() > 0,
+            typed_state(initial, inputs@, n, current),
+            iter.obeys_prophetic_iter_laws(),
+            iter.remaining() == inputs@.skip(n),
+        decreases inputs@.len() - n,
+    {
+        let Some(input) = iter.next() else {
+            proof { assert(n == inputs@.len()); }
+            return current;
+        };
+        let next = replacement_selection::<H>(&current.0, current.1.anchor, current.1.focus, input);
+        proof {
+            assert(input == inputs@[n]);
+            let a = initial.1.anchor;
+            let b = initial.1.focus;
+            let start = if a.offset < b.offset { a.offset as int } else { b.offset as int };
+            let last = if a.offset > b.offset { a.offset as int } else { b.offset as int };
+            let old = plain::content(initial.0, a.block);
+            let s = plain::content(current.0, a.block);
+            assert(start <= last <= old.len());
+            assert(typed_text(inputs@, n+1) == typed_text(inputs@, n) + input@);
+            if n > 0 {
+                let x = current.1.focus.offset as int;
+                assert(s.take(x) =~= old.take(start) + typed_text(inputs@, n));
+                assert(s.skip(x) =~= old.skip(last));
+            } else {
+                assert(typed_text(inputs@, n) =~= Seq::<char>::empty());
+            }
+            assert(plain::content(next.0, a.block) =~=
+                old.take(start) + typed_text(inputs@, n+1) + old.skip(last));
+            crate::mixed::compose_shape(initial.0, current.0, next.0);
+            assert(typed_state(initial, inputs@, n+1, next));
+            assert(iter.remaining() =~= inputs@.skip(n+1));
+            n = n+1;
+        }
+        current = next;
+    }
 }
 }

@@ -1,3 +1,4 @@
+mod caret;
 mod command;
 mod error;
 mod snapshot;
@@ -431,10 +432,7 @@ impl EditStep {
     ) -> Result<EditStep, EditError> {
         let (document, changes) = transaction.stage(document)?;
         let mapped: TextBlockPosition = changes.get_position_after_edits(cursor.into())?.into();
-        let after = BlockSpan::caret(TextBlockPosition {
-            affinity: resulting_caret_affinity,
-            ..mapped
-        });
+        let after = caret::after_mapping(mapped, resulting_caret_affinity);
         Ok(EditStep {
             document,
             splice: None,
