@@ -149,73 +149,113 @@ proof fn replacement_records_to_steps(
 }
 
 fn replacement_trace(
-    location: TextBlockPosition, before: &mut String, after: String, Ghost(s): Ghost<Sizes>,
-) -> (changes: Vec<Change>)
+    location: TextBlockPosition, before: &mut String, after: String, changes: &mut Vec<Change>,
+    Ghost(s): Ghost<Sizes>,
+)
     requires
         s.contains_key(location.block),
         location.offset + old(before)@.len() <= s[location.block],
         s[location.block] - old(before)@.len() + after@.len() <= usize::MAX,
     ensures
         final(before)@ == after@,
+        old(changes)@.len() <= final(changes)@.len(),
+        final(changes)@.take(old(changes)@.len() as int) == old(changes)@,
         exists|p: usize, suffix: usize| #[trigger] replacement_steps(
-            s, location, old(before)@, final(before)@, changes@, p, suffix,
+            s, location, old(before)@, final(before)@, final(changes)@.skip(old(changes)@.len() as int), p, suffix,
         ),
 {
     hide(replacement_steps);
     hide(common_ends);
-    let mut changes = Vec::new();
+    let ghost prior = changes@;
     let ghost original = before@;
-    replace_text(Some(location), before, after, &mut changes);
+    replace_text(Some(location), before, after, changes);
     proof {
         let a = original;
         let b = before@;
         let (p, suffix) = choose|p: usize, suffix: usize|
             #[trigger] common_ends(a, b, p as int, suffix as int)
             && changes@ == replacement_records(
-                Seq::empty(), location, p, (a.len() - p) as usize,
+                prior, location, p, (a.len() - p) as usize,
                 (b.len() - p) as usize, suffix,
             );
-        replacement_records_to_steps(s, location, a, b, changes@, p, suffix);
+        let delta = replacement_records(Seq::empty(), location, p, (a.len() - p) as usize,
+            (b.len() - p) as usize, suffix);
+        assert(changes@ =~= prior + delta);
+        assert(changes@.take(prior.len() as int) =~= prior);
+        assert(changes@.skip(prior.len() as int) =~= delta);
+        replacement_records_to_steps(s, location, a, b, delta, p, suffix);
     }
-    changes
 }
 }
 
 verus! {
+spec fn extends_history(
+    history: Seq<Sizes>, changes: Seq<Change>, end: Sizes, states: Seq<Sizes>,
+) -> bool {
+    &&& states.len() == changes.len() + 1
+    &&& states.last() == end
+    &&& history.len() <= states.len()
+    &&& states.take(history.len() as int) == history
+    &&& forall|i: int| 0 <= i < changes.len() ==>
+        transition(states[i], #[trigger] changes[i], states[i+1])
+}
+
+spec fn continued(history: Seq<Sizes>, changes: Seq<Change>, end: Sizes) -> bool {
+    exists|states: Seq<Sizes>| #[trigger] extends_history(history, changes, end, states)
+}
+
 fn map_replacement(
     location: TextBlockPosition, before: &mut String, after: String,
-    cursor: TextBlockPosition, Ghost(s): Ghost<Sizes>,
+    cursor: TextBlockPosition, changes: &mut Vec<Change>, Ghost(history): Ghost<Seq<Sizes>>, Ghost(s): Ghost<Sizes>,
 ) -> (r: Result<TextBlockPosition, NodeId>)
     requires
-        inside(s, cursor),
+        history.len() == old(changes)@.len() + 1, history.last() == s,
+        inside(history[0], cursor),
+        forall|i: int| 0 <= i < old(changes)@.len() ==>
+            transition(history[i], #[trigger] old(changes)@[i], history[i+1]),
         s.contains_key(location.block),
         location.offset + old(before)@.len() <= s[location.block],
         s[location.block] - old(before)@.len() + after@.len() <= usize::MAX,
     ensures
         final(before)@ == after@,
         r.is_ok(),
+        old(changes)@.len() <= final(changes)@.len(),
+        final(changes)@.take(old(changes)@.len() as int) == old(changes)@,
+        continued(history, final(changes)@, s.insert(location.block,
+            (s[location.block] - old(before)@.len() + after@.len()) as usize)),
         inside(s.insert(location.block,
             (s[location.block] - old(before)@.len() + after@.len()) as usize), r.unwrap()),
 {
     hide(transition);
     hide(common_ends);
     let ghost original = before@;
-    let changes = replacement_trace(location, before, after, Ghost(s));
+    let ghost count = changes@.len() as int;
+    replacement_trace(location, before, after, changes, Ghost(s));
     let ghost states = {
         let (p, suffix) = choose|p: usize, suffix: usize| #[trigger] replacement_steps(
-            s, location, original, before@, changes@, p, suffix,
+            s, location, original, before@, changes@.skip(count), p, suffix,
         );
         let id = location.block;
         let mid = s.insert(id, (s[id] - original.len() + p + suffix) as usize);
         let end = s.insert(id, (s[id] - original.len() + before@.len()) as usize);
-        let path = if original.len() > p + suffix { seq![s, mid] } else { seq![s] };
+        let path = if original.len() > p + suffix { history.push(mid) } else { history };
         if before@.len() > p + suffix { path.push(end) } else { path }
     };
     proof {
         assert forall|i: int| 0 <= i < changes.len() implies
             transition(states[i], #[trigger] changes@[i], states[i+1]) by {
-            assert(i == 0 || i == 1);
+            if i < count {
+                assert(old(changes)@[i] == changes@[i]);
+                assert(states[i+1] == history[i+1]);
+            } else {
+                assert(i == count || i == count + 1);
+                assert(changes@.skip(count)[i-count] == changes@[i]);
+            }
         }
+        assert(states.take(history.len() as int) =~= history);
+        let end = s.insert(location.block, (s[location.block] - original.len() + before@.len()) as usize);
+        assert(extends_history(history, changes@, end, states));
+        assert(continued(history, changes@, end));
     }
     mapped_position(changes.as_slice(), cursor, Ghost(states))
 }
@@ -442,9 +482,86 @@ proof fn width_after_write(
     }
 }
 
+// If the changed field is never visited, every lookup sees the same stack
+// transitions and the same running offset, including unsuccessful searches.
+proof fn hidden_offsets(
+    m: Map<u64, Node<crate::NodeKind>>, n: Map<u64, Node<crate::NodeKind>>,
+    d: Map<u64, nat>, root: NodeId, seen: Seq<NodeId>,
+    target: NodeId, stack: Seq<NodeId>, fuel: nat, base: nat, query: NodeId,
+)
+    requires
+        forest(m, d), crate::traversal::frontier(m, d, root, seen, stack),
+        forall|k: u64| k != target.0 && m.contains_key(k) ==> #[trigger] n[k] == m[k],
+        n.dom() == m.dom(),
+        crate::cursor::pending_offset(m, stack, fuel, Some(target), base).is_none(),
+    ensures
+        crate::cursor::pending_offset(m, stack, fuel, Some(query), base)
+            == crate::cursor::pending_offset(n, stack, fuel, Some(query), base),
+    decreases fuel,
+{
+    hide(crate::cursor::atomic);
+    hide(crate::cursor::node_width);
+    if stack.len() > 0 && fuel > 0 {
+        let id = stack.last();
+        assert(id != target);
+        assert(stack.contains(id));
+        assert(n[id.0] == m[id.0]);
+        let kind = m[id.0].kind;
+        let expand = !crate::cursor::atomic(kind);
+        let next = crate::traversal::advance(m, stack, expand);
+        assert(next == crate::traversal::advance(n, stack, expand));
+        crate::traversal::preserve(m, d, root, seen, stack, expand);
+        hidden_offsets(m, n, d, root, seen.push(id), target, next, (fuel - 1) as nat,
+            base + crate::cursor::node_width(kind), query);
+    }
+}
+
+fn replace_hidden(
+    arena: &mut Store<Node<crate::NodeKind>>, target: NodeId,
+    text: String, changes: &mut Vec<Change>,
+    Ghost(block): Ghost<NodeId>, Ghost(d): Ghost<Map<u64, nat>>, Ghost(roots): Ghost<Seq<NodeId>>,
+)
+    requires
+        old(arena).indexed(), forest(old(arena).nodes@, d), old(arena).nodes@.contains_key(target.0),
+        roots_match(old(arena).nodes@, roots),
+        nearest(old(arena).nodes@, d, target) == Some(block), !exposed(old(arena).nodes@, d, target),
+        crate::cursor::subtree_width(old(arena).nodes@, block) <= usize::MAX,
+        crate::text::field(old(arena).nodes@[target.0].kind).is_some(),
+    ensures
+        final(changes)@ == old(changes)@,
+        final(arena).indexed(), final(arena).next_id == old(arena).next_id,
+        forest(final(arena).nodes@, d), roots_match(final(arena).nodes@, roots),
+        same_tree(old(arena).nodes@, final(arena).nodes@),
+        ({
+            let n = final(arena).nodes@;
+            let m = old(arena).nodes@;
+            let value = crate::text::field(n[target.0].kind);
+            &&& value.is_some() && value.unwrap()@ == text@
+            &&& n == m.insert(target.0, crate::text::written(m[target.0], value.unwrap()))
+            &&& crate::cursor::subtree_width(n, block) == crate::cursor::subtree_width(m, block)
+            &&& forall|q: NodeId| #[trigger] crate::cursor::lookup(n, block, Some(q))
+                == crate::cursor::lookup(m, block, Some(q))
+        }),
+{
+    let ghost m = arena.nodes@;
+    let at = resolve(arena, target, Ghost(block), Ghost(d));
+    let field = crate::text::text_mut(arena, target).unwrap();
+    replace_text(at, field, text, changes);
+    proof {
+        let value = *field;
+        write_preserves(m, d, roots, target, value);
+        let n = m.insert(target.0, crate::text::written(m[target.0], value));
+        width_after_write(m, n, d, block, target, Seq::empty(), seq![block], m.dom().len(), 0);
+        assert forall|q: NodeId| #[trigger] crate::cursor::lookup(n, block, Some(q))
+            == crate::cursor::lookup(m, block, Some(q)) by {
+            hidden_offsets(m, n, d, block, Seq::empty(), target, seq![block], m.dom().len(), 0, q);
+        }
+    }
+}
+
 fn replace_on_path(
     arena: &mut Store<Node<crate::NodeKind>>, target: NodeId,
-    text: String, cursor: TextBlockPosition,
+    text: String, cursor: TextBlockPosition, changes: &mut Vec<Change>, Ghost(history): Ghost<Seq<Sizes>>,
     Ghost(s): Ghost<Sizes>, Ghost(block): Ghost<NodeId>, Ghost(d): Ghost<Map<u64, nat>>,
     Ghost(roots): Ghost<Seq<NodeId>>,
 ) -> (r: Result<TextBlockPosition, NodeId>)
@@ -452,13 +569,20 @@ fn replace_on_path(
         old(arena).indexed(), forest(old(arena).nodes@, d), old(arena).nodes@.contains_key(target.0),
         roots_match(old(arena).nodes@, roots),
         nearest(old(arena).nodes@, d, target) == Some(block), exposed(old(arena).nodes@, d, target),
-        inside(s, cursor), s.contains_key(block),
+        history.len() == old(changes)@.len() + 1, history.last() == s,
+        inside(history[0], cursor), s.contains_key(block),
+        forall|i: int| 0 <= i < old(changes)@.len() ==>
+            transition(history[i], #[trigger] old(changes)@[i], history[i+1]),
         crate::cursor::subtree_width(old(arena).nodes@, block) == s[block],
         crate::text::field(old(arena).nodes@[target.0].kind).is_some(),
         s[block] - crate::cursor::node_width(old(arena).nodes@[target.0].kind) + text@.len() <= usize::MAX,
     ensures
+        old(changes)@.len() <= final(changes)@.len(),
+        final(changes)@.take(old(changes)@.len() as int) == old(changes)@,
         final(arena).indexed(), final(arena).next_id == old(arena).next_id,
         forest(final(arena).nodes@, d), roots_match(final(arena).nodes@, roots),
+        continued(history, final(changes)@, s.insert(block,
+            (s[block] - crate::cursor::node_width(old(arena).nodes@[target.0].kind) + text@.len()) as usize)),
         same_tree(old(arena).nodes@, final(arena).nodes@),
         ({
             let n = final(arena).nodes@;
@@ -476,7 +600,7 @@ fn replace_on_path(
     let ghost m = arena.nodes@;
     let at = resolve(arena, target, Ghost(block), Ghost(d));
     let field = crate::text::text_mut(arena, target).unwrap();
-    let result = map_replacement(at.unwrap(), field, text, cursor, Ghost(s));
+    let result = map_replacement(at.unwrap(), field, text, cursor, changes, Ghost(history), Ghost(s));
     proof {
         let value = *field;
         write_preserves(m, d, roots, target, value);

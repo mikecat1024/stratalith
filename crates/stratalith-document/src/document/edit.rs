@@ -1159,6 +1159,47 @@ mod tests {
     }
 
     #[test]
+    fn image_description_write_keeps_prior_changes_and_following_offset() {
+        let mut description = None;
+        let mut following = None;
+        let image = kind::Image {
+            url: "cat.png".into(),
+            title: None,
+        };
+        let mut doc = document([paragraph([
+            text("a"),
+            inline(image, [text("cat").capture(&mut description)]),
+            text("b").capture(&mut following),
+        ])])
+        .unwrap();
+        let block = doc.blocks()[0];
+        let mut changes = Vec::new();
+        let at = TextBlockPosition {
+            block,
+            offset: 0,
+            affinity: Affinity::Downstream,
+        };
+        doc.apply(Edit::InsertText { at, text: "猫".into() }, &mut changes)
+            .unwrap();
+        let node = description.unwrap();
+        let after_image = following.unwrap();
+        let before = doc.offset_in_text_block(after_image).unwrap();
+        assert_eq!(before.offset, 3);
+
+        for value in ["", "眠る猫🐈", "a\u{301}"] {
+            let edit = Edit::ReplaceNodeText { node, text: value.into() };
+            doc.apply(edit, &mut changes).unwrap();
+            assert_eq!(doc.text_content(node).as_deref(), Some(value));
+            assert_eq!(doc.offset_in_text_block(after_image).unwrap(), before);
+            assert_eq!(doc.subtree_cursor_len(block), 4);
+            assert!(matches!(
+                changes.as_slice(),
+                [Change::Insert { block: id, offset: 0, len: 1 }] if *id == block
+            ));
+        }
+    }
+
+    #[test]
     fn replacing_text_of_removed_node_reports_missing_node() {
         let mut doc = document([paragraph([text("old")])]).unwrap();
         let node = doc.node(doc.blocks()[0]).unwrap().children()[0];
