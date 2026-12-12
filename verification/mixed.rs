@@ -817,7 +817,7 @@ proof fn shape_prefix<H: EditHandler>(
 }
 
 // Locate the edit responsible for an ID allocated during a successful prefix.
-proof fn allocation_index(es: Seq<Edit>, i: int, offset: int) -> (j: int)
+pub(crate) proof fn allocation_index(es: Seq<Edit>, i: int, offset: int) -> (j: int)
     requires 0 <= i <= es.len(), 0 <= offset < budget(es, i),
     ensures 0 <= j < i, budget(es, j) <= offset < budget(es, j) + cost(es[j]),
     decreases i,

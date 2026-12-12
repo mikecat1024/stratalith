@@ -253,12 +253,13 @@ document and commands. It covers code block insertions, hard breaks, same-block 
 whole-field replacements interleaved with quote and list wraps. The initial
 document and tracked selection must be valid. Text operations must target
 initial code blocks. Blocks to wrap must be paragraphs or headings present
-in the initial document. An existing list target may be an initial list,
-a list created by an earlier successful transaction, or a list created by
-a preceding edit in the same batch. The
+in the initial document. An existing-list reference can name any ID.
+It resolves only to an initial list, a list created by an earlier successful
+transaction, or a list created by a preceding edit in the same batch. The
 predicted old width and new scalar count at each replacement must fit in
 `usize`. For each batch, `offsets_fit` checks insertion offsets and both deletion endpoints against the
-predicted widths after preceding edits in that batch. If any check fails,
+predicted widths after preceding edits in that batch. `succeeds` requires
+both `offsets_fit` and `known_targets`. If either check fails,
 the next batch starts with the same widths, document, selection and next ID.
 The combined log maps the original selection to the actual selection at
 every prefix.
@@ -361,8 +362,10 @@ supported code batches.
 predicted outcomes of earlier batches. Only a successful new-list edit
 adds an ID, using the allocation offset of the list itself. A rejected
 creation contributes nothing, even if a later quote uses that same ID.
-`advance_lists` proves each predicted list is live and still a list, and
-`resolve_targets` establishes the input conditions for the next call.
+`advance_lists` proves that the predicted list IDs are exactly the IDs
+of live lists. `list_source` traces each newly live list to the edit that
+allocated it. `resolve_targets` proves that the predicted reference check
+agrees with the actual batch eligibility condition.
 
 Within a batch, `mixed::earlier_list` requires a strictly earlier new-list
 edit whose predicted first ID matches the requested list. If execution
@@ -383,7 +386,11 @@ existing-list reference names either an ID not yet issued at that step or
 a list item allocated earlier in the batch. It does not identify the first
 error if other edits are invalid. The regression test
 `same_batch_list_target_must_already_be_a_list` exercises both cases.
-The multi-transaction prediction still requires valid list references.
+The multi-transaction prediction also handles invalid list references.
+An invalid reference rejects the entire batch, so the next prediction
+uses the prior widths, ordered tree, list IDs, allocator and cursor log.
+The regression test `later_batches_target_only_the_committed_list_after_id_reuse`
+checks a successful append after multiple rejections.
 
 `initial::discharge` proves support from `initial::sufficient` given the
 structural invariants and ID budget. For an initially valid selection or

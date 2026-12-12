@@ -935,6 +935,18 @@ mod tests {
         Transaction::new([Edit::WrapInQuote(a), create()])
             .apply(&mut doc, Some(&mut selection)).unwrap();
         assert!(doc.node(ids[0]).unwrap().is_kind(kind::BlockQuote));
+        let committed = doc.clone();
+        for invalid in [ids[0], ids[2], ids[4], a, code] {
+            let rejected = Transaction::new([
+                Edit::InsertHardBreak(pos(code, 1)),
+                Edit::WrapInQuote(b),
+                Edit::WrapInList { block: b, list: crate::ListTarget::Existing(invalid) },
+            ]);
+            assert!(rejected.apply(&mut doc, Some(&mut selection)).is_err());
+            assert_eq!(doc, committed);
+            assert_eq!(selection, caret(pos(code, 1)));
+            assert_eq!(doc.unissued_node_ids().next(), Some(ids[3]));
+        }
         let list = ids[1];
         let append = || Edit::WrapInList { block: b, list: crate::ListTarget::Existing(list) };
         let rejected = Transaction::new([append(), Edit::InsertHardBreak(pos(code, 2))]);
