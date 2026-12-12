@@ -1156,20 +1156,11 @@ spec fn order_matches(doc: Document, cs: Log) -> bool {
 }
 
 proof fn code_cursors<H: EditHandler>(
-    states: Seq<State>, edits: Batches, results: Seq<Outcome<H::Error>>, n: int, id: NodeId,
+    states: Seq<State>, edits: Batches, results: Seq<Outcome<H::Error>>, n: int,
 )
-    requires code_node(states[0].0, id),
-        states.len() == edits.len()+1, results.len() == edits.len(),
-        0 <= n <= edits.len(), ready(states[0]),
-        forall|i: int| 0 <= i < edits.len() ==> {
-            let es = #[trigger] edits[i]@;
-            let doc = states[0].0;
-            &&& planned(predicted(doc, edits, i), es)
-            &&& doc.arena.next_id + predicted_ids(doc, edits, i) + budget(es, es.len() as int) <= u64::MAX
-        },
-        forall|i: int| 0 <= i < edits.len() ==>
-            invoke::<H>.ensures((states[i], edits[i]), (states[i+1], #[trigger] results[i])),
-    ensures ({
+    requires code_run::<H>(states, edits, results), 0 <= n <= edits.len(),
+    ensures combined(results, n) == predicted_history(states[0].0, edits, n).1,
+        ({
         let cs = predicted_history(states[0].0, edits, n).1;
         &&& carries(states[0], states[n], cs)
         &&& order_matches(states[0].0, cs)
@@ -1179,8 +1170,8 @@ proof fn code_cursors<H: EditHandler>(
             end(cs, p).offset == scalar_offset(cs, p, cs.len() as int)
     }),
 {
-    exact_sequence::<H>(states, edits, results, n, id);
-    predict_sequence::<H>(states, edits, results, n);
+    run_history::<H>(states, edits, results, n);
+    run_summary::<H>(states, edits, results, n);
     history_records(states[0].0, edits, n);
     let cs = predicted_history(states[0].0, edits, n).1;
     assert(carries(states[0], states[n], cs));
@@ -1669,12 +1660,25 @@ proof fn compare_shape(a: Document, b: Document)
     }
 }
 
+proof fn wrap_history(v: crate::mixed::Texts, es: Seq<Edit>, n: int)
+    requires crate::mixed::wraps(es), 0 <= n <= es.len(),
+    ensures crate::mixed::code_history(v, es, n).1 == seq![],
+    decreases n,
+{
+    if n > 0 {
+        wrap_history(v, es, n-1);
+        assert(only_wrap(es[n-1]));
+        assert(crate::mixed::code_delta(es[n-1]) == seq![]);
+        assert(crate::mixed::code_history(v, es, n).1 =~= seq![]);
+    }
+}
+
 proof fn no_code_batches<H: EditHandler>(
     xs: Seq<State>, edits: Batches, rx: Seq<Outcome<H::Error>>, n: int,
 )
     requires code_run::<H>(xs, edits, rx), 0 <= n <= edits.len(),
         forall|id: NodeId| !#[trigger] code_node(xs[0].0, id),
-    ensures combined(rx, n) == seq![],
+    ensures combined(rx, n) == seq![], predicted_history(xs[0].0, edits, n).1 == seq![],
         forall|id: NodeId| !#[trigger] predicted(xs[0].0, edits, n).contains_key(id),
     decreases n,
 {
@@ -1698,28 +1702,32 @@ proof fn no_code_batches<H: EditHandler>(
             }
         }
         assert(crate::mixed::wraps(es));
+        wrap_history(predicted_history(xs[0].0, edits, i).0, es, es.len() as int);
+        assert(predicted_history(xs[0].0, edits, n).1 =~= seq![]);
         assert(invoke::<H>.ensures((xs[i], edits[i]), (xs[n], rx[i])));
         assert(records(rx[i]) =~= seq![]);
         assert(combined(rx, n) =~= seq![]);
     }
 }
 
-proof fn compare_logs<H: EditHandler, G: EditHandler>(
-    xs: Seq<State>, ys: Seq<State>, edits: Batches, rx: Seq<Outcome<H::Error>>,
-    ry: Seq<Outcome<G::Error>>, n: int,
+proof fn run_history<H: EditHandler>(
+    xs: Seq<State>, edits: Batches, rx: Seq<Outcome<H::Error>>, n: int,
 )
-    requires code_run::<H>(xs, edits, rx), code_run::<G>(ys, edits, ry),
-        xs[0].0 == ys[0].0, 0 <= n <= edits.len(),
-    ensures combined(rx, n) == combined(ry, n),
+    requires code_run::<H>(xs, edits, rx), 0 <= n <= edits.len(),
+    ensures combined(rx, n) == predicted_history(xs[0].0, edits, n).1,
+        (forall|id: NodeId| !#[trigger] code_node(xs[0].0, id)) ==> {
+            &&& xs[n].1 == xs[0].1
+            &&& forall|p: TextBlockPosition| #[trigger] in_bounds(xs[0].0, p) ==>
+                in_bounds(xs[n].0, p) && end(combined(rx, n), p) == p
+        },
 {
     hide(code_run);
     if exists|id: NodeId| code_node(xs[0].0, id) {
         let id = choose|id: NodeId| code_node(xs[0].0, id);
         run_text::<H>(xs, edits, rx, n, id);
-        run_text::<G>(ys, edits, ry, n, id);
     } else {
         no_code_batches::<H>(xs, edits, rx, n);
-        no_code_batches::<G>(ys, edits, ry, n);
+        run_summary::<H>(xs, edits, rx, n);
     }
 }
 
@@ -1752,7 +1760,8 @@ proof fn compare_runs<H: EditHandler, G: EditHandler>(
     hide(sound);
     run_summary::<H>(xs, edits, rx, n);
     run_summary::<G>(ys, edits, ry, n);
-    compare_logs::<H, G>(xs, ys, edits, rx, ry, n);
+    run_history::<H>(xs, edits, rx, n);
+    run_history::<G>(ys, edits, ry, n);
     compare_shape(xs[n].0, ys[n].0);
     assert forall|k: u64| #[trigger] xs[n].0.arena.nodes@.contains_key(k) implies
         same_value(xs[n].0, ys[n].0, k) by {
@@ -1760,8 +1769,10 @@ proof fn compare_runs<H: EditHandler, G: EditHandler>(
     }
     assert forall|i: int| 0 <= i < n implies (#[trigger] rx[i]).is_ok() == ry[i].is_ok()
         && records(rx[i]) == records(ry[i]) by {
-        compare_logs::<H, G>(xs, ys, edits, rx, ry, i);
-        compare_logs::<H, G>(xs, ys, edits, rx, ry, i+1);
+        run_history::<H>(xs, edits, rx, i);
+        run_history::<G>(ys, edits, ry, i);
+        run_history::<H>(xs, edits, rx, i+1);
+        run_history::<G>(ys, edits, ry, i+1);
         let prior = combined(rx, i);
         assert(prior + records(rx[i]) == prior + records(ry[i]));
         compare_tail(prior, records(rx[i]), records(ry[i]));

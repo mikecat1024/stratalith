@@ -1087,6 +1087,15 @@ mod tests {
         for (doc, selection) in [(&mut left, &mut x), (&mut right, &mut y)] {
             let changes = wrap().apply(doc, Some(selection)).unwrap();
             assert!(changes.changes().is_empty());
+            for (block, len) in [(a, 1), (b, 2)] {
+                for offset in 0..=len {
+                    for affinity in [Affinity::Upstream, Affinity::Downstream] {
+                        let p = TextBlockPosition { block, offset, affinity };
+                        assert_eq!(changes.map_position(p).unwrap(), p);
+                        caret(p).validate(doc).unwrap();
+                    }
+                }
+            }
             let before = doc.clone();
             let rejected = Transaction::new([
                 Edit::WrapInQuote(a),

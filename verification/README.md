@@ -287,9 +287,14 @@ document and input batches. It tests offsets against predicted widths before
 appending a batch's records. A rejected batch contributes no changes, even
 when some of its staged edits succeeded.
 
-`transactions::code_cursors` uses the same hypotheses and the predicted log
-to compute both selection endpoints and the mapped offset of every valid
-initial cursor. `scalar_offset` uses mathematical integers. A deletion
+`transactions::run_history` proves the predicted log equals the cumulative
+production log under the same planning and capacity conditions, including
+documents with no initial code block. In that case every valid initial
+cursor remains valid at its original block, offset and affinity, and the
+tracked selection stays unchanged at every transaction boundary.
+
+`transactions::code_cursors` uses this log to compute both selection
+endpoints and the mapped offset of every valid initial cursor. `scalar_offset` uses mathematical integers. A deletion
 subtracts the number of removed scalars strictly before the cursor. An
 insertion moves a cursor at the insertion point only for downstream
 affinity. Replacements apply these rules in deletion then insertion order.
@@ -320,6 +325,7 @@ checks a concrete example with Unicode replacement, rollback and wrapping.
 It also applies each run's records to the other run's initial selection.
 `wraps_without_code_preserve_independent_selections_and_emit_no_records`
 checks successful wrapping and rollback on a two-paragraph document.
+After wrapping it maps and validates every offset with both affinities.
 
 For two valid initial cursors in the same block with offsets `p <= q`,
 `cursor_order` characterizes strict reversal at every record boundary.
