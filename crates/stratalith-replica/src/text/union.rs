@@ -2,7 +2,7 @@
 //! and one set of deletion marks. Splitting preserves the implicit predecessor
 //! links between consecutive scalars, including their concurrent sibling order.
 
-use super::{ElementId, ElementSpan, OperationId, UndoneGroups, visible};
+use super::{ElementId, ElementSpan, OperationId, UndoneGroups, element, visible};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) struct Run {
@@ -20,10 +20,7 @@ impl Run {
     }
 
     pub(super) fn id_at(&self, offset: usize) -> ElementId {
-        ElementId {
-            character: self.first.character + offset as u32,
-            ..self.first
-        }
+        element::at(self.first, offset)
     }
 }
 
@@ -150,15 +147,9 @@ impl UnionString {
             let children = if tail.is_empty() {
                 vec![]
             } else {
-                vec![ElementId {
-                    character: end as u32,
-                    ..first
-                }]
+                vec![element::at(first, end)]
             };
-            let first = ElementId {
-                insertion: id,
-                character: start as u32,
-            };
+            let first = element::at(first, start);
             self.runs.insert(
                 first,
                 Run {

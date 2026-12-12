@@ -798,8 +798,20 @@ establishes the ordering required by `locate`. For every offset below
 the total, lookup selects a visible run and an in-range local position
 whose global offset is the requested one. Out-of-range lookup returns
 `None`. The tree traversal, run lengths, visibility decisions and total
-size bound remain inputs to this argument. Element ID arithmetic and
-span merging are outside the proof.
+size bound remain inputs to this argument.
+
+The replica [element ID helpers](../crates/stratalith-replica/src/text/element.rs)
+check the last zero-based scalar index and add a local offset to the
+first ID of a run. The validation guard accepts exactly the lengths up
+to 2^32 representable by the platform. For accepted lengths, `chunk`
+checks ID arithmetic for any nonempty subrange. Its exclusive end becomes
+a successor ID only if more text follows. For a run whose final index
+fits in `u32`, `split_identity` proves that both halves remain bounded
+and that indexing either half yields the original scalar ID.
+Given such runs, `resolve` connects visible lookup to the insertion ID
+and exact scalar index. These harnesses do not prove the actual UTF-8
+chunk traversal, run-map mutations, global ID uniqueness or span merging.
+
 A Rust test compares the local offsets with flattened scalar positions
 for all nonempty ranges of several small layouts.
 

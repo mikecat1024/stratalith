@@ -68,3 +68,63 @@ fn lookup<K: Copy>(runs: &[(K, usize, bool)], offset: usize) -> (r: Option<(usiz
     Some((i, offset - start))
 }
 }
+
+use crate::element::{self, ElementId, OperationId};
+
+verus! {
+spec fn bounded(first: ElementId, len: usize) -> bool {
+    first.character + len <= u32::MAX as int + 1
+}
+
+// The exclusive end can be one beyond the largest ID. It becomes an
+// element only when there is a following chunk.
+fn chunk(insertion: OperationId, total: usize, start: usize, end: usize)
+    -> (r: Option<(ElementId, Option<ElementId>)>)
+    requires start < end <= total,
+    ensures r.is_some() == (total as int <= u32::MAX as int + 1),
+        r.is_some() ==> ({
+            let (first, next) = r.unwrap();
+            &&& first.insertion == insertion && first.character == start
+            &&& bounded(first, (end - start) as usize)
+            &&& next.is_some() == (end < total)
+            &&& next.is_some() ==> next.unwrap().insertion == insertion && next.unwrap().character == end
+        }),
+{
+    if !element::fits(total) { return None; }
+    let base = ElementId { insertion, character: 0 };
+    let next = if end < total { Some(element::at(base, end)) } else { None };
+    Some((element::at(base, start), next))
+}
+
+fn split_identity(first: ElementId, len: usize, cut: usize, offset: usize)
+    requires bounded(first, len), 0 < cut < len, offset < len,
+{
+    let right = element::at(first, cut);
+    proof {
+        assert(bounded(first, cut));
+        assert(bounded(right, (len - cut) as usize));
+    }
+    let original = element::at(first, offset);
+    let split = if offset < cut {
+        element::at(first, offset)
+    } else {
+        element::at(right, offset - cut)
+    };
+    proof { assert(split == original); }
+}
+
+fn resolve(runs: &[(ElementId, usize, bool)], offset: usize) -> (r: Option<ElementId>)
+    requires count(runs@, runs.len() as int) <= usize::MAX,
+        forall|j: int| 0 <= j < runs.len() ==> bounded((#[trigger] runs@[j]).0, runs@[j].1),
+    ensures r.is_some() == (offset < count(runs@, runs.len() as int)),
+        r.is_some() ==> exists|i: int| 0 <= i < runs.len() && (#[trigger] runs@[i]).2
+            && count(runs@, i) <= offset < count(runs@, i+1)
+            && r.unwrap().insertion == runs@[i].0.insertion
+            && r.unwrap().character == runs@[i].0.character + (offset - count(runs@, i)),
+{
+    let (i, local) = lookup(runs, offset)?;
+    let id = element::at(runs[i].0, local);
+    proof { assert(offset < count(runs@, i+1)); }
+    Some(id)
+}
+}

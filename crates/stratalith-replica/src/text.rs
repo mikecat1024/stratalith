@@ -3,10 +3,12 @@
 //! Replicas order concurrent siblings by logical timestamp and element identity.
 //! The local run storage and visible-offset index can be rebuilt without changing those IDs.
 
+mod element;
 mod revision;
 mod splice;
 mod union;
 mod visible;
+pub use element::{ElementId, OperationId};
 pub use revision::TextRevision;
 pub use splice::TextSplice;
 
@@ -16,22 +18,6 @@ use std::ops::Range;
 use crate::undo::UndoneGroups;
 use stratalith_history::{ApplyOutcome, OperationLog, RecordError, RevisionId};
 use union::UnionString;
-
-/// An operation within one writer's numbered update. The writer UUID is
-/// unique to a tab or process that issues updates.
-#[derive(Clone, Copy, Debug, Hash, Eq, Ord, PartialEq, PartialOrd)]
-pub struct OperationId {
-    pub writer: [u8; 16],
-    pub sequence: u64,
-    pub operation: u32,
-}
-
-/// Identifies a Unicode scalar, ordered by insertion ID and then zero-based scalar index.
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
-pub struct ElementId {
-    pub insertion: OperationId,
-    pub character: u32,
-}
 
 impl ElementId {
     // At equal Lamport timestamps, siblings are ordered by
@@ -370,7 +356,7 @@ impl TextState {
         text: &str,
         prior: &OperationLog<OperationId, TextOperation>,
     ) -> Result<(), ApplyError> {
-        if text.chars().count().saturating_sub(1) > u32::MAX as usize {
+        if !element::fits(text.chars().count()) {
             return Err(ApplyError::TooManyCharacters);
         }
         let validate = |id: ElementId| {
