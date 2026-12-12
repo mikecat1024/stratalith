@@ -517,20 +517,13 @@ proof fn ancestor_rank<K>(
 // a list item instead inserts immediately before that parent.
 fn lift_child<K>(
     arena: &mut Store<Node<K>>, roots: &mut Vec<NodeId>, child: NodeId,
-    parent_index: usize, after: bool, Ghost(d): Ghost<Map<u64, nat>>,
+    after: bool, Ghost(d): Ghost<Map<u64, nat>>,
 )
     requires
         old(arena).indexed(), forest(old(arena).nodes@, d),
         roots_match(old(arena).nodes@, old(roots)@),
         old(arena).nodes@.contains_key(child.0),
         old(arena).nodes@[child.0].parent.is_some(),
-        ({
-            let m = old(arena).nodes@;
-            let p = m[child.0].parent.unwrap();
-            let list = siblings(m, old(roots)@, m[p.0].parent);
-            &&& parent_index < list.len() <= usize::MAX
-            &&& list[parent_index as int] == p
-        }),
     ensures
         final(arena).indexed(), roots_match(final(arena).nodes@, final(roots)@),
         exists|rank: Map<u64, nat>| #[trigger] forest(final(arena).nodes@, rank),
@@ -540,7 +533,8 @@ fn lift_child<K>(
             &&& final(arena).nodes@[child.0].parent == m[p.0].parent
             &&& siblings(final(arena).nodes@, final(roots)@, m[p.0].parent)
                 == siblings(m, old(roots)@, m[p.0].parent).insert(
-                    parent_index + (if after { 1int } else { 0int }), child)
+                    siblings(m, old(roots)@, m[p.0].parent).index_of_first(p).unwrap()
+                        + (if after { 1int } else { 0int }), child)
         }),
 {
     let ghost m = arena.nodes@;
@@ -557,6 +551,8 @@ fn lift_child<K>(
         }
         assert(to != Some(parent));
     }
+    proof { sibling_membership(m, prior, d, to, parent); }
+    let parent_index = arena.index_of(roots.as_slice(), parent);
     let index = if after { parent_index + 1 } else { parent_index };
     relocate(arena, roots, child, to, index, Ghost(d));
     proof {
@@ -565,6 +561,109 @@ fn lift_child<K>(
         let before = siblings(m, prior, to);
         let result = siblings(n, roots@, to);
         assert(spliced(before, result, to, Some(parent), to, child, index));
+    }
+}
+}
+
+verus! {
+// Structural step after nested_list has selected or created a destination
+// under a sibling. The two subtrees may have different ranks.
+fn indent_into_sibling<K>(
+    arena: &mut Store<Node<K>>, roots: &mut Vec<NodeId>, item: NodeId, nested: NodeId,
+    Ghost(d): Ghost<Map<u64, nat>>,
+)
+    requires
+        old(arena).indexed(), forest(old(arena).nodes@, d),
+        roots_match(old(arena).nodes@, old(roots)@),
+        old(arena).nodes@.contains_key(item.0), old(arena).nodes@.contains_key(nested.0),
+        ({
+            let m = old(arena).nodes@;
+            let sibling = m[nested.0].parent;
+            &&& sibling.is_some()
+            &&& sibling.unwrap() != item
+            &&& m[item.0].parent.is_some()
+            &&& m[sibling.unwrap().0].parent == m[item.0].parent
+        }),
+    ensures
+        final(arena).indexed(), roots_match(final(arena).nodes@, final(roots)@),
+        forest(final(arena).nodes@, rerank(old(arena).nodes@, d, item, Some(nested))),
+        final(arena).nodes@[item.0].parent == Some(nested),
+        final(arena).nodes@[nested.0].children@ ==
+            old(arena).nodes@[nested.0].children@.push(item),
+{
+    let ghost m = arena.nodes@;
+    let ghost prior = roots@;
+    proof {
+        let sibling = m[nested.0].parent.unwrap();
+        let list = m[item.0].parent.unwrap();
+        assert(edge(m, sibling.0, nested, d));
+        assert(edge(m, list.0, sibling, d));
+        assert(edge(m, list.0, item, d));
+        assert(nested != item) by {
+            if nested == item { assert(sibling == list); }
+        }
+        if under(m, item, nested, d[nested.0]) {
+            let f = (d[nested.0] - 1) as nat;
+            assert(under(m, item, sibling, f));
+            assert(under(m, item, list, (f - 1) as nat));
+            ancestor_rank(m, d, item, list, (f - 1) as nat);
+        }
+    }
+    let index = arena.get(nested).unwrap().children.len();
+    relocate(arena, roots, item, Some(nested), index, Ghost(d));
+    proof {
+        let n = arena.nodes@;
+        let before = siblings(m, prior, Some(nested));
+        let result = siblings(n, roots@, Some(nested));
+        assert(spliced(before, result, Some(nested), m[item.0].parent, Some(nested), item, index));
+        assert(before.insert(index as int, item) =~= before.push(item));
+    }
+}
+
+// Structural step after the suffix transfers in outdent_item. The item
+// leaves its list and follows the containing item in the outer list.
+fn outdent_after_container<K>(
+    arena: &mut Store<Node<K>>, roots: &mut Vec<NodeId>, item: NodeId,
+    container: NodeId, outer: NodeId, Ghost(d): Ghost<Map<u64, nat>>,
+)
+    requires
+        old(arena).indexed(), forest(old(arena).nodes@, d),
+        roots_match(old(arena).nodes@, old(roots)@),
+        old(arena).nodes@.contains_key(item.0),
+        ({
+            let m = old(arena).nodes@;
+            &&& m[item.0].parent.is_some()
+            &&& m[m[item.0].parent.unwrap().0].parent == Some(container)
+            &&& m[container.0].parent == Some(outer)
+        }),
+    ensures
+        final(arena).indexed(), roots_match(final(arena).nodes@, final(roots)@),
+        forest(final(arena).nodes@, rerank(old(arena).nodes@, d, item, Some(outer))),
+        final(arena).nodes@[item.0].parent == Some(outer),
+        ({
+            let before = old(arena).nodes@[outer.0].children@;
+            final(arena).nodes@[outer.0].children@ ==
+                before.insert(before.index_of_first(container).unwrap() + 1, item)
+        }),
+{
+    let ghost m = arena.nodes@;
+    let ghost prior = roots@;
+    proof {
+        let list = m[item.0].parent.unwrap();
+        assert(edge(m, list.0, item, d));
+        assert(edge(m, container.0, list, d));
+        assert(edge(m, outer.0, container, d));
+        if under(m, item, outer, d[outer.0]) {
+            ancestor_rank(m, d, item, outer, d[outer.0]);
+        }
+        sibling_membership(m, prior, d, Some(outer), container);
+    }
+    let index = arena.index_of(roots.as_slice(), container) + 1;
+    relocate(arena, roots, item, Some(outer), index, Ghost(d));
+    proof {
+        let n = arena.nodes@;
+        assert(spliced(siblings(m, prior, Some(outer)), siblings(n, roots@, Some(outer)),
+            Some(outer), m[item.0].parent, Some(outer), item, index));
     }
 }
 }

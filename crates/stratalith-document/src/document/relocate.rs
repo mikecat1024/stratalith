@@ -113,3 +113,40 @@ impl<K> Store<Node<K>> {
         }
     }
 }
+
+impl<K> Store<Node<K>> {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            self.indexed(), self.nodes@.contains_key(id.0),
+            siblings(self.nodes@, roots@, self.nodes@[id.0].parent).contains(id),
+        ensures ({
+            let list = siblings(self.nodes@, roots@, self.nodes@[id.0].parent);
+            &&& r < list.len() <= usize::MAX
+            &&& list[r as int] == id
+            &&& list.index_of_first(id) == Some(r as int)
+        }),
+    ))]
+    pub(super) fn index_of(&self, roots: &[NodeId], id: NodeId) -> usize {
+        let parent = self.get(id).expect("live node").parent;
+        let list = match parent {
+            None => roots,
+            Some(p) => self.get(p).expect("live parent").children.as_slice(),
+        };
+        #[cfg(verus_keep_ghost)]
+        proof! { list@.index_of_first_ensures(id); }
+        let mut i = 0usize;
+        #[cfg_attr(verus_keep_ghost, verus_spec(
+            invariant
+                list@ == siblings(self.nodes@, roots@, self.nodes@[id.0].parent),
+                list@.index_of_first(id).is_some(),
+                i <= list@.index_of_first(id).unwrap() < list.len(),
+                list@[list@.index_of_first(id).unwrap()] == id,
+                forall|j: int| 0 <= j < list@.index_of_first(id).unwrap() ==> #[trigger] list@[j] != id,
+            decreases list.len() - i,
+        ))]
+        while list[i] != id {
+            i += 1;
+        }
+        i
+    }
+}

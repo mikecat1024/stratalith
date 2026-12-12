@@ -717,7 +717,7 @@ impl Document {
             .copied()
             .ok_or(EditError::CannotMoveListItem(item))?;
         let nested = self.nested_list(previous, list);
-        self.move_item(item, list, nested, self.live(nested).children.len());
+        self.relocate(item, Some(nested), self.live(nested).children.len());
         if let Some(index) = self
             .live(item)
             .children
@@ -750,7 +750,7 @@ impl Document {
             self.move_suffix(list, tail, nested);
         }
         self.move_suffix(parent_item, self.index_of(list) + 1, item);
-        self.move_item(item, list, outer, self.index_of(parent_item) + 1);
+        self.relocate(item, Some(outer), self.index_of(parent_item) + 1);
         if self.live(list).children.is_empty() {
             self.remove_node(list).expect("the empty list is live");
         }
@@ -811,13 +811,6 @@ impl Document {
             kind::List { kind, tight }.into(),
         )
         .expect("a list item accepts a list")
-    }
-
-    fn move_item(&mut self, item: NodeId, from: NodeId, to: NodeId, index: usize) {
-        let old_index = self.index_of(item);
-        self.live_mut(from).children.remove(old_index);
-        self.live_mut(item).parent = Some(to);
-        self.live_mut(to).children.insert(index, item);
     }
 
     fn lift_from_quote(&mut self, block: NodeId) -> Result<(), EditError> {
@@ -1132,10 +1125,7 @@ impl Document {
     }
 
     fn index_of(&self, id: NodeId) -> usize {
-        self.siblings(self.live(id).parent)
-            .iter()
-            .position(|&child| child == id)
-            .unwrap()
+        self.arena.index_of(&self.blocks, id)
     }
 
     fn surrounding_siblings(&self, id: NodeId) -> (&[NodeId], &[NodeId]) {
