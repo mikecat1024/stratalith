@@ -304,6 +304,22 @@ The Rust test `code_replacement_records_reconstruct_text_from_inserted_slices`
 replays 64 input pairs, including empty strings, overlapping repeated
 characters, emoji, a combining mark and a line break.
 
+`replacement::replay_staged` uses the postcondition of a successful
+production `Staged::apply` call on a sound document. It isolates the
+new records after any earlier staged records. It covers code block
+replacement, same-code-block deletion, hard breaks in code and direct
+text insertion in code or a block with a single text or inline code leaf.
+Insertion requires the resulting scalar length to fit in `usize`.
+Replacement retains the size conditions above. Each record fits the
+intermediate text. Replaying the new records with inserted slices from
+the resulting text recovers that text and yields its exact scalar count.
+For typing, `replay_typed` also proves that the slice at the insertion
+offset equals the input, including a newline for a hard break. The Rust
+test `replay_direct_edits_from_each_record_and_its_input` uses the edit
+input to check replay, including empty edits and a reversed deletion.
+This is a single staged step and does not assert that the enclosing
+transaction commits.
+
 `transactions::record_origin` associates each position in the cumulative
 production log with a unique successful transaction and an edit within it.
 The transaction and edit prefix lengths stay at or below the position

@@ -1242,6 +1242,44 @@ mod tests {
         }
     }
 
+    #[test]
+    fn replay_direct_edits_from_each_record_and_its_input() {
+        let mut doc = document([
+            block(kind::CodeBlock { language: None, code: "a猫😀".into() }, []),
+            paragraph([text("abc")]),
+            paragraph([inline(kind::Code("abc".into()), [])]),
+        ]).unwrap();
+        let [code, p, inline] = *doc.blocks() else { panic!() };
+        let mut selection = caret(pos(code, 1));
+        for (id, edit, input) in [
+            (code, Edit::InsertText { at: pos(code, 1), text: "e\u{301}".into() }, "e\u{301}"),
+            (code, Edit::InsertHardBreak(pos(code, 3)), "\n"),
+            (code, Edit::Delete(BlockSpan::new(pos(code, 5), pos(code, 1))), ""),
+            (code, Edit::Delete(caret(pos(code, 1))), ""),
+            (code, Edit::InsertText { at: pos(code, 0), text: "".into() }, ""),
+            (p, Edit::InsertText { at: pos(p, 1), text: "猫".into() }, "猫"),
+            (inline, Edit::InsertText { at: pos(inline, 1), text: "😀".into() }, "😀"),
+        ] {
+            let mut replay: Vec<_> = doc.text_content(id).unwrap().chars().collect();
+            let changes = Transaction::new([edit]).apply(&mut doc, Some(&mut selection)).unwrap();
+            match changes.changes() {
+                [] => assert!(input.is_empty()),
+                [crate::Change::Insert { block, offset, len }] => {
+                    assert_eq!(*block, id);
+                    assert_eq!(*len, input.chars().count());
+                    replay.splice(*offset..*offset, input.chars());
+                }
+                [crate::Change::Delete { block, start, end }] => {
+                    assert_eq!(*block, id);
+                    assert!(start < end);
+                    replay.drain(*start..*end);
+                }
+                _ => panic!("unexpected direct edit records"),
+            }
+            assert_eq!(replay.into_iter().collect::<String>(), doc.text_content(id).unwrap());
+        }
+    }
+
     fn caret(at: TextBlockPosition) -> BlockSpan {
         BlockSpan::caret(at)
     }

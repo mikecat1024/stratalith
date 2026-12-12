@@ -193,3 +193,88 @@ proof fn count_prefix(a: Seq<char>, b: Seq<char>, id: NodeId, cs: Seq<Change>, n
     }
 }
 }
+
+verus! {
+spec fn recovers(a: Seq<char>, b: Seq<char>, id: NodeId, cs: Seq<Change>) -> bool {
+    &&& replay(a, b, cs, cs.len() as int) == b
+    &&& count(a.len(), cs, cs.len() as int) == b.len()
+    &&& forall|i: int| 0 <= i < cs.len() ==> fits(replay(a, b, cs, i), b, id, #[trigger] cs[i])
+}
+
+proof fn replay_typed(a: Document, b: Document, e: Edit, cs: Seq<Change>,
+    at: TextBlockPosition, input: Seq<char>)
+    requires crate::mixed::typed(a, b, e, cs), crate::typing::insertion(e) == Some((at, input)),
+        crate::plain::plain(a, at.block),
+        crate::plain::content(a, at.block).len() + input.len() <= usize::MAX,
+    ensures cs.len() <= 1,
+        recovers(crate::plain::content(a, at.block), crate::plain::content(b, at.block), at.block, cs),
+        crate::plain::content(b, at.block).subrange(at.offset as int, at.offset + input.len()) == input,
+{
+    let id = at.block;
+    let s = crate::plain::content(a, id);
+    let t = crate::plain::content(b, id);
+    let leaf = crate::plain::leaf(a, id);
+    assert(crate::typing::target(a, e, at) == Some(leaf));
+    assert(at.offset <= s.len());
+    if input.len() > 0 {
+        assert(crate::plain::leaf(b, id) == leaf);
+        assert(t == s.take(at.offset as int) + input + s.skip(at.offset as int));
+        assert(fits(s, t, id, cs[0]));
+    }
+    assert(t.subrange(at.offset as int, at.offset + input.len()) =~= input);
+    reveal_with_fuel(replay, 2);
+    reveal_with_fuel(count, 2);
+}
+
+proof fn replay_deleted(a: Document, b: Document, span: crate::BlockSpan, cs: Seq<Change>)
+    requires crate::mixed::deleted(a, b, span, cs),
+    ensures cs.len() <= 1, recovers(crate::plain::content(a, span.anchor.block),
+        crate::plain::content(b, span.anchor.block), span.anchor.block, cs),
+{
+    let id = span.anchor.block;
+    let s = crate::plain::content(a, id);
+    let t = crate::plain::content(b, id);
+    reveal_with_fuel(replay, 2);
+    reveal_with_fuel(count, 2);
+    if span.anchor.offset != span.focus.offset {
+        assert(crate::mixed::code_node(b, id));
+        assert(fits(s, t, id, cs[0]));
+        assert(replay(s, t, cs, 1) == t);
+    }
+}
+
+spec fn direct_edit(a: Document, e: Edit, id: NodeId) -> bool {
+    match crate::typing::insertion(e) {
+        Some((at, input)) => at.block == id && crate::plain::plain(a, id)
+            && crate::plain::content(a, id).len() + input.len() <= usize::MAX,
+        None => match e {
+            Edit::Delete(span) => span.anchor.block == id,
+            Edit::ReplaceNodeText { node, text } => node == id && crate::mixed::code_node(a, id)
+                && crate::plain::content(a, id).len() <= usize::MAX && text@.len() <= usize::MAX,
+            _ => false,
+        },
+    }
+}
+
+proof fn replay_staged<H: crate::wrap::EditHandler>(
+    a: crate::tree::Staged, b: crate::tree::Staged, e: Edit, id: NodeId,
+)
+    requires crate::wrap::sound(a.document), direct_edit(a.document, e, id),
+        crate::tree::Staged::apply::<H>.ensures((a, e), Ok(b)),
+    ensures ({
+        let cs = b.changes@.skip(a.changes@.len() as int);
+        &&& b.changes@ == a.changes@ + cs
+        &&& cs.len() <= 2
+        &&& recovers(crate::plain::content(a.document, id), crate::plain::content(b.document, id), id, cs)
+    }),
+{
+    let cs = b.changes@.skip(a.changes@.len() as int);
+    if let Some((at, input)) = crate::typing::insertion(e) {
+        replay_typed(a.document, b.document, e, cs, at, input);
+    } else if let Edit::Delete(span) = e {
+        replay_deleted(a.document, b.document, span, cs);
+    } else if let Edit::ReplaceNodeText { text, .. } = e {
+        replay_code_write(a.document, b.document, id, text, cs);
+    }
+}
+}
