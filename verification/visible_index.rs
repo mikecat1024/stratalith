@@ -131,6 +131,7 @@ fn resolve(runs: &[(ElementId, usize, bool)], offset: usize) -> (r: Option<Eleme
 
 verus! {
 // Compare the anchor and any deleted scalar with independent point lookup.
+#[verifier::rlimit(30)]
 fn deletion(
     runs: &[(ElementId, usize, bool)], range: std::ops::Range<usize>, offset: usize, text: String,
 ) -> (out: Option<Vec<element::ElementSpan>>)
@@ -178,5 +179,59 @@ fn deletion(
         }
     }
     Some(spans)
+}
+}
+
+verus! {
+spec fn aligned<K>(runs: Runs<K>, parts: Seq<(bool, &str)>) -> bool {
+    runs.len() == parts.len() && forall|i: int| 0 <= i < runs.len() ==>
+        (#[trigger] parts[i]).0 == runs[i].2 && parts[i].1@.len() == runs[i].1
+}
+
+proof fn rendered_count<K>(runs: Runs<K>, parts: Seq<(bool, &str)>, n: int)
+    requires aligned(runs, parts), 0 <= n <= runs.len(),
+    ensures crate::visible::rendered(parts, n).len() == count(runs, n),
+    decreases n,
+{
+    if n > 0 {
+        rendered_count(runs, parts, n-1);
+        assert(parts[n-1].0 == runs[n-1].2);
+    }
+}
+
+proof fn rendered_scalar<K>(runs: Runs<K>, parts: Seq<(bool, &str)>, i: int, local: int, n: int)
+    requires aligned(runs, parts), 0 <= i < n <= runs.len(),
+        runs[i].2, 0 <= local < runs[i].1,
+    ensures crate::visible::rendered(parts, n)[count(runs, i) + local] == parts[i].1@[local],
+    decreases n,
+{
+    rendered_count(runs, parts, n-1);
+    assert(parts[i].0);
+    if i < n-1 {
+        monotone(runs, i+1, n-1);
+        assert(count(runs, i+1) == count(runs, i) + runs[i].1);
+        rendered_scalar(runs, parts, i, local, n-1);
+    }
+}
+
+fn materialize<K: Copy>(runs: &[(K, usize, bool)], parts: Vec<(bool, &str)>)
+    -> (out: (Vec<(K, usize)>, String))
+    requires aligned(runs@, parts@), count(runs@, runs.len() as int) <= usize::MAX,
+    ensures length(out.0@) == out.1@.len(), sorted(out.0@),
+        out.1@ == crate::visible::rendered(parts@, parts.len() as int),
+        forall|i: int, local: int| 0 <= i < runs.len() && runs@[i].2 && 0 <= local < runs@[i].1
+            ==> out.1@[count(runs@, i) + local] == (#[trigger] parts@[i].1@[local]),
+{
+    let order = build(runs);
+    let n = parts.len();
+    let text = crate::visible::render(parts.into_iter(), n);
+    proof {
+        rendered_count(runs@, parts@, n as int);
+        assert forall|i: int, local: int| 0 <= i < runs.len() && runs@[i].2 && 0 <= local < runs@[i].1
+            implies text@[count(runs@, i) + local] == (#[trigger] parts@[i].1@[local]) by {
+            rendered_scalar(runs@, parts@, i, local, n as int);
+        }
+    }
+    (order, text)
 }
 }

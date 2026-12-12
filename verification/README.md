@@ -800,6 +800,18 @@ whose global offset is the requested one. Out-of-range lookup returns
 `None`. The tree traversal, run lengths, visibility decisions and total
 size bound remain inputs to this argument.
 
+`TextRevision::text` calls `visible::render`, which appends exactly the
+visible strings in iterator order. Its contract requires a finite iterator
+satisfying Verus's iterator laws and an exact item count. For aligned
+inputs, `materialize` proves that the index total equals the number of
+Unicode scalars in the resulting string. Each visible run's scalar at
+local offset k appears at the sum of preceding visible lengths plus k.
+The harness instantiates the iterator with a vector. The concrete map
+over the replica tree and its correspondence with the index traversal
+remain unverified. Alignment requires matching visibility decisions and
+scalar lengths in the same order. A historical revision may have different
+visibility decisions from the head index.
+
 The replica [element ID helpers](../crates/stratalith-replica/src/text/element.rs)
 check the last zero-based scalar index and add a local offset to the
 first ID of a run. The validation guard accepts exactly the lengths up

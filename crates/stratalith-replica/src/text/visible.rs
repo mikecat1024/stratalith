@@ -273,8 +273,73 @@ pub(super) fn head_replace(
     Some(TextEdit::Replace { insert_after, deletes, text })
 }
 
+#[cfg(verus_keep_ghost)]
+use vstd::std_specs::iter::IteratorSpec;
+
+#[cfg(verus_keep_ghost)]
+verus! {
+pub(super) open spec fn rendered(parts: Seq<(bool, &str)>, n: int) -> Seq<char>
+    decreases n,
+{
+    if n <= 0 { seq![] } else {
+        let prior = rendered(parts, n-1);
+        if parts[n-1].0 { prior + parts[n-1].1@ } else { prior }
+    }
+}
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires parts.obeys_prophetic_iter_laws(), parts.remaining().len() == _count,
+    ensures r@ == rendered(parts.remaining(), parts.remaining().len() as int),
+))]
+pub(super) fn render<'a, I: Iterator<Item = (bool, &'a str)>>(parts: I, _count: usize) -> String {
+    let mut iter = parts;
+    let mut text = String::new();
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost all = parts.remaining();
+        let ghost mut n = 0int;
+    }
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant
+            all == parts.remaining(), iter.obeys_prophetic_iter_laws(), 0 <= n <= all.len(), all.len() == _count,
+            iter.remaining() == all.skip(n), text@ == rendered(all, n),
+        decreases _count - n,
+    ))]
+    loop {
+        let Some((shown, body)) = iter.next() else {
+            #[cfg(verus_keep_ghost)]
+            proof! { assert(n == _count); }
+            return text;
+        };
+        if shown {
+            text.push_str(body);
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert((shown, body) == all[n]);
+            assert(iter.remaining() =~= all.skip(n+1));
+            n = n+1;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn rendered_scalars_match_visible_index() {
+        let parts = [(false, "😀"), (true, "á"), (false, "xy"), (true, "文🌱")];
+        for n in 0..=parts.len() {
+            let mut order = Vec::new();
+            for (i, &(shown, body)) in parts[..n].iter().enumerate() {
+                append(&mut order, i, body.chars().count(), shown);
+            }
+            let text = super::render(parts[..n].iter().copied(), n);
+            assert_eq!(text, ["", "", "á", "á", "á文🌱"][n]);
+            assert_eq!(total(&order), text.chars().count());
+        }
+    }
+
     use super::{ElementId, ElementSpan, TextEdit, append, head_replace, locate, push_overlap, total};
     use crate::text::OperationId;
 

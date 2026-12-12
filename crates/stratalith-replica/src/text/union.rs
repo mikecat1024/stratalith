@@ -190,7 +190,7 @@ impl UnionString {
         }
     }
 
-    pub(super) fn ordered(&self) -> impl Iterator<Item = &Run> {
+    pub(super) fn ordered(&self) -> impl ExactSizeIterator<Item = &Run> {
         self.order.iter().map(|(key, _)| &self.runs[key])
     }
 

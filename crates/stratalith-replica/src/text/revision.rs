@@ -64,7 +64,12 @@ impl<'a> TextRevision<'a> {
     /// assert_eq!(text, "");
     /// ```
     pub fn text(&self) -> String {
-        self.visible().map(|run| run.text.as_str()).collect()
+        let runs = self.state.union.ordered();
+        let count = runs.len();
+        super::visible::render(
+            runs.map(|run| (self.is_visible(run), run.text.as_str())),
+            count,
+        )
     }
 
     /// Prepares a compact edit against this revision. Only scalars visible in
