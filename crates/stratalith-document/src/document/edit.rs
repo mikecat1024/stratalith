@@ -22,10 +22,7 @@ impl Document {
                 index,
                 kind,
             } => {
-                self.validate_node_placement(parent, index, &kind)?;
-                if !self.insert_with_changes(id, parent, index, kind, cursor_position_changes) {
-                    return Err(super::DocumentError::NodeUnavailable(id).into());
-                }
+                self.insert_with_changes(id, parent, index, kind, cursor_position_changes)?;
             }
             Edit::RemoveNode(id) => {
                 if !self.remove_with_changes(id, cursor_position_changes) {

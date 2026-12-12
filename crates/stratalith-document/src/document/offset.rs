@@ -263,17 +263,14 @@ impl Document {
 #[cfg(verus_keep_ghost)]
 use crate::forest::{forest, roots_match, preserve_child, preserve_root};
 
+use super::placement::DocumentError;
+
 impl Document {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires
-            old(self).arena.indexed(), id.0 < u64::MAX,
+            old(self).arena.indexed(),
             roots_match(old(self).arena.nodes@, old(self).blocks@),
             exists|d: Map<u64, nat>| #[trigger] forest(old(self).arena.nodes@, d),
-            match parent {
-                None => index <= old(self).blocks@.len(),
-                Some(p) => old(self).arena.nodes@.contains_key(p.0)
-                    && index <= old(self).arena.nodes@[p.0].children@.len(),
-            },
             cursor::node_width(kind) <= usize::MAX,
             forall|d: Map<u64, nat>| #[trigger] forest(old(self).arena.nodes@, d) ==>
                 match parent {
@@ -285,10 +282,17 @@ impl Document {
                     None => true,
                 },
         ensures
-            r == (id.0 <= old(self).arena.next_id && !old(self).arena.nodes@.contains_key(id.0)),
+            forall|d: Map<u64, nat>| #[trigger] forest(old(self).arena.nodes@, d) ==>
+                r == match super::placement::placement(*old(self), d, parent, index, kind) {
+                    Err(err) => Err(err),
+                    Ok(()) => if id.0 < u64::MAX && id.0 <= old(self).arena.next_id
+                        && !old(self).arena.nodes@.contains_key(id.0) {
+                        Ok(())
+                    } else { Err(DocumentError::NodeUnavailable(id)) },
+                },
             final(self).arena.indexed(), roots_match(final(self).arena.nodes@, final(self).blocks@),
             exists|d: Map<u64, nat>| #[trigger] forest(final(self).arena.nodes@, d),
-            !r ==> final(self).arena.nodes@ == old(self).arena.nodes@
+            r.is_err() ==> final(self).arena.nodes@ == old(self).arena.nodes@
                 && final(self).arena.next_id == old(self).arena.next_id
                 && final(self).blocks@ == old(self).blocks@ && final(changes)@ == old(changes)@,
             final(changes)@.len() > old(changes)@.len() ==> match final(changes)@.last() {
@@ -299,11 +303,11 @@ impl Document {
                         == cursor::subtree_width(old(self).arena.nodes@, block) + len,
                 _ => false,
             },
-            r ==> final(self).arena.nodes@.contains_key(id.0)
+            r.is_ok() ==> final(self).arena.nodes@.contains_key(id.0)
                 && final(self).arena.nodes@[id.0].kind == kind
                 && final(self).arena.nodes@[id.0].parent == parent
                 && final(self).arena.nodes@[id.0].children@.len() == 0,
-            r ==> forall|b: NodeId| #[trigger] old(self).arena.nodes@.contains_key(b.0) ==>
+            r.is_ok() ==> forall|b: NodeId| #[trigger] old(self).arena.nodes@.contains_key(b.0) ==>
                 cursor::subtree_width(final(self).arena.nodes@, b)
                     == cursor::subtree_width(old(self).arena.nodes@, b)
                         + if cursor::lookup(final(self).arena.nodes@, b, Some(id)).is_some() {
@@ -311,7 +315,7 @@ impl Document {
                         } else { 0nat },
             final(changes)@.take(old(changes)@.len() as int) == old(changes)@,
             old(changes)@.len() <= final(changes)@.len() <= old(changes)@.len() + 1,
-            r ==> forall|d: Map<u64, nat>| #[trigger] forest(final(self).arena.nodes@, d)
+            r.is_ok() ==> forall|d: Map<u64, nat>| #[trigger] forest(final(self).arena.nodes@, d)
                 ==> final(changes)@ == insertion_log(final(self).arena.nodes@, d, id, old(changes)@),
     ))]
     pub(super) fn insert_with_changes(
@@ -321,11 +325,15 @@ impl Document {
         index: usize,
         kind: NodeKind,
         changes: &mut Vec<Change>,
-    ) -> bool {
+    ) -> Result<(), DocumentError> {
+        #[cfg(verus_keep_ghost)]
+        proof! { assert(changes@.take(changes@.len() as int) =~= changes@); }
+        self.validate_node_placement(parent, index, &kind)?;
+        if id.0 == u64::MAX {
+            return Err(DocumentError::NodeUnavailable(id));
+        }
         if !self.arena.insert_with_supplied_id(&mut self.blocks, id, parent, index, kind) {
-            #[cfg(verus_keep_ghost)]
-            proof! { assert(changes@.take(changes@.len() as int) =~= changes@); }
-            return false;
+            return Err(DocumentError::NodeUnavailable(id));
         }
         #[cfg(verus_keep_ghost)]
         proof! {
@@ -362,6 +370,6 @@ impl Document {
                 if b != id { assert(old(self).arena.nodes@.contains_key(b.0)); }
             }
         }
-        true
+        Ok(())
     }
 }

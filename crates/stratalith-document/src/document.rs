@@ -8,6 +8,9 @@ mod join;
 mod walk;
 mod store;
 mod edit;
+mod placement;
+pub use placement::DocumentError;
+use placement::validate_insertion_index;
 mod extract;
 mod navigation;
 mod cursor;
@@ -97,35 +100,6 @@ impl Document {
         Ok(self.arena.allocate_child(parent, index, kind))
     }
 
-    fn validate_node_placement(
-        &self,
-        parent: Option<NodeId>,
-        index: usize,
-        kind: &NodeKind,
-    ) -> Result<(), DocumentError> {
-        let Some(parent) = parent else {
-            if kind.is_top_level() {
-                return validate_insertion_index(index, self.blocks.len());
-            }
-            return Err(if kind.is_block() {
-                DocumentError::ListItemNeedsList
-            } else {
-                DocumentError::ExpectedRootBlock
-            });
-        };
-        let node = self
-            .node(parent)
-            .ok_or(DocumentError::NodeNotFound(parent))?;
-        if !node.kind.can_have_children() {
-            return Err(DocumentError::CannotHaveChildren(parent));
-        }
-        let ancestors = std::iter::successors(Some(node), |n| n.parent.map(|id| self.live(id)));
-        if !kind.can_be_placed_under(ancestors.map(Node::kind)) {
-            return Err(DocumentError::InvalidChild { parent });
-        }
-        validate_insertion_index(index, node.children.len())
-    }
-
     /// Removes a node and all its descendants, without reusing their IDs.
     pub(crate) fn remove_node(&mut self, id: NodeId) -> Result<(), DocumentError> {
         if prune::remove_subtree(&mut self.arena, &mut self.blocks, id) {
@@ -179,13 +153,6 @@ impl Document {
     }
 }
 
-fn validate_insertion_index(index: usize, len: usize) -> Result<(), DocumentError> {
-    if index > len {
-        return Err(DocumentError::InvalidIndex { index, len });
-    }
-    Ok(())
-}
-
 impl Node {
     pub fn id(&self) -> NodeId {
         self.id
@@ -222,18 +189,6 @@ impl Node {
     pub fn children(&self) -> &[NodeId] {
         &self.children
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DocumentError {
-    InvalidIndex { index: usize, len: usize },
-    NodeNotFound(NodeId),
-    NoMatchingAncestor(NodeId),
-    CannotHaveChildren(NodeId),
-    InvalidChild { parent: NodeId },
-    ListItemNeedsList,
-    ExpectedRootBlock,
-    NodeUnavailable(NodeId),
 }
 
 impl std::fmt::Display for DocumentError {

@@ -186,6 +186,25 @@ pub open spec fn block_kind(kind: NodeKind) -> bool {
             | NodeKind::Heading(_) | NodeKind::CodeBlock(_))
 }
 
+pub(crate) open spec fn children_of(k: NodeKind) -> Option<Children> {
+    match k {
+        NodeKind::Paragraph(_) | NodeKind::Heading(_) | NodeKind::Strong(_)
+        | NodeKind::Emphasis(_) | NodeKind::Link(_) | NodeKind::Image(_) => Some(Children::Inlines),
+        NodeKind::BlockQuote(_) | NodeKind::ListItem(_) => Some(Children::Blocks),
+        NodeKind::List(_) => Some(Children::ListItems),
+        _ => None,
+    }
+}
+
+pub(crate) open spec fn accepts_child(parent: NodeKind, child: NodeKind) -> bool {
+    match children_of(parent) {
+        Some(Children::Blocks) => block_kind(child) && !(child is ListItem),
+        Some(Children::ListItems) => child is ListItem,
+        Some(Children::Inlines) => !block_kind(child),
+        None => false,
+    }
+}
+
 pub(crate) open spec fn units(kind: CursorKind) -> nat {
     match kind {
         CursorKind::Text(t) => t.0@.len(),
@@ -218,7 +237,8 @@ impl From<CursorLen> for usize {
     }
 }
 
-enum Children {
+#[cfg_attr(verus_keep_ghost, vstd::prelude::verus_verify)]
+pub(crate) enum Children {
     Blocks,
     ListItems,
     Inlines,
@@ -241,6 +261,7 @@ impl NodeKind {
         self.belongs_to_blocks()
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r == (block_kind(*self) && !matches!(self, Self::ListItem(_)))))]
     pub(crate) fn is_top_level(&self) -> bool {
         self.belongs_to_top_level()
     }
@@ -303,6 +324,7 @@ impl NodeKind {
     }
 
     /// Checks the immediate parent-child relationship, without ancestor constraints.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r == (accepts_child(*self, *child))))]
     pub(super) fn accepts(&self, child: &Self) -> bool {
         match self.allowed_children() {
             Some(Children::Blocks) => child.is_block() && !matches!(child, Self::ListItem(_)),
@@ -312,10 +334,12 @@ impl NodeKind {
         }
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r == (children_of(*self).is_some())))]
     pub(super) fn can_have_children(&self) -> bool {
         self.allowed_children().is_some()
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r == (children_of(*self))))]
     fn allowed_children(&self) -> Option<Children> {
         match self {
             Self::Paragraph(_)
