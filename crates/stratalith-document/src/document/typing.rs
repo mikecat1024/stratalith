@@ -87,7 +87,7 @@ pub(super) open spec fn target(doc: Document, edit: Edit, at: TextBlockPosition)
     let m = doc.arena.nodes@;
     let id = at.block.0;
     if code(doc, at) { Some(at.block) }
-    else if edit is InsertText && m.contains_key(id) && m[id].kind is Paragraph
+    else if edit is InsertText && m.contains_key(id) && crate::wrap::inline_block(m[id].kind)
         && m[id].children@.len() == 1 {
         let leaf = m[id].children@[0];
         if m.contains_key(leaf.0) && m[leaf.0].kind is Text { Some(leaf) } else { None }
@@ -125,7 +125,7 @@ pub(super) proof fn direct_width(doc: Document, edit: Edit, at: TextBlockPositio
 
 impl Document {
     // Neither direct code nor a sole plain text child needs sibling merging.
-    // Paragraph hard breaks still go through inline splitting.
+    // Paragraph and heading hard breaks still go through inline splitting.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires crate::wrap::sound(*old(self)),
         ensures
@@ -150,6 +150,8 @@ impl Document {
                         &&& r == Ok(true)
                         &&& v.is_some() && v.unwrap()@ == s.take(at.offset as int) + input + s.skip(at.offset as int)
                         &&& n == m.insert(id, text::written(m[id], v.unwrap()))
+                        &&& crate::wrap::inline_block(m[at.block.0].kind)
+                            ==> n[at.block.0] == m[at.block.0]
                         &&& final(changes)@ == old(changes)@.push(Change::Insert {
                             block: at.block, offset: at.offset, len: input.len() as usize,
                         })
@@ -175,7 +177,10 @@ impl Document {
         let Some(node) = self.arena.get(at.block) else { return Ok(false) };
         let (leaf, len) = match &node.kind {
             NodeKind::CodeBlock(block) => (at.block, block.code.chars().count()),
-            NodeKind::Paragraph(_) if matches!(edit, Edit::InsertText { .. }) && node.children.len() == 1 => {
+            NodeKind::Paragraph(_) | NodeKind::Heading(_) => {
+                if !matches!(edit, Edit::InsertText { .. }) || node.children.len() != 1 {
+                    return Ok(false);
+                }
                 let id = node.children[0];
                 let Some(child) = self.arena.get(id) else { return Ok(false) };
                 let NodeKind::Text(t) = &child.kind else { return Ok(false) };

@@ -452,6 +452,32 @@ mod tests {
         }
     }
 
+    #[test]
+    fn heading_typing_preserves_level_and_leaf_across_a_quote_wrap() {
+        use kind::HeadingLevel::{H1, H2, H3, H4, H5, H6};
+
+        for level in [H1, H2, H3, H4, H5, H6] {
+            let mut leaf = None;
+            let mut doc = document([crate::builder::text_block(
+                kind::Heading { level },
+                [text("a😀").capture(&mut leaf)],
+            )]).unwrap();
+            let id = doc.blocks()[0];
+            let before = caret(pos(id, 1));
+            let mut selection = before;
+            let changes = Transaction::new([
+                Edit::InsertText { at: pos(id, 1), text: "猫".into() },
+                Edit::WrapInQuote(id),
+                Edit::InsertText { at: pos(id, 2), text: "b".into() },
+            ]).apply(&mut doc, Some(&mut selection)).unwrap();
+            assert!(doc.node(id).unwrap().is_kind(kind::Heading { level }));
+            let NodeKind::Text(t) = doc.node(leaf.unwrap()).unwrap().kind() else { panic!() };
+            assert_eq!(t.0, "a猫b😀");
+            assert_eq!(selection, caret(pos(id, 3)));
+            assert_eq!(changes.map_selection(before).unwrap(), selection);
+        }
+    }
+
     fn caret(at: TextBlockPosition) -> BlockSpan {
         BlockSpan::caret(at)
     }
