@@ -190,14 +190,11 @@ impl UnionString {
 
     pub(super) fn index(&mut self, undone: &UndoneGroups<OperationId, (u64, OperationId)>) {
         self.order.clear();
-        let mut end = 0;
         let mut pending = self.roots.clone();
         while let Some(key) = pending.pop() {
             let run = &self.runs[&key];
-            if run.visible(|id| !undone.is_undone(id)) {
-                end += run.len;
-            }
-            self.order.push((key, end));
+            let shown = run.visible(|id| !undone.is_undone(id));
+            visible::append(&mut self.order, key, run.len, shown);
             pending.extend(&run.children);
         }
     }
@@ -207,7 +204,7 @@ impl UnionString {
     }
 
     pub(super) fn visible_len(&self) -> usize {
-        self.order.last().map_or(0, |(_, end)| *end)
+        visible::total(&self.order)
     }
 
     pub(super) fn visible_at(&self, offset: usize) -> Option<ElementId> {

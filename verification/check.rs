@@ -183,3 +183,4 @@ mod caret;
 mod splice;
 #[path = "../crates/stratalith-replica/src/text/visible.rs"]
 mod visible;
+mod visible_index;

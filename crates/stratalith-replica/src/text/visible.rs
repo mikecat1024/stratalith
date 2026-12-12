@@ -15,6 +15,42 @@ pub(super) open spec fn length<K>(order: Seq<(K, usize)>) -> usize {
 }
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r == length(order@)))]
+pub(super) fn total<K>(order: &[(K, usize)]) -> usize {
+    match order.last() {
+        Some(entry) => entry.1,
+        None => 0,
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(
+    requires sorted(old(order)@),
+        visible ==> length(old(order)@) + len <= usize::MAX,
+    ensures sorted(final(order)@),
+        final(order)@ == old(order)@.push((key,
+            (length(old(order)@) + if visible { len as int } else { 0int }) as usize)),
+        length(final(order)@) == length(old(order)@) + if visible { len as int } else { 0int },
+))]
+pub(super) fn append<K>(order: &mut Vec<(K, usize)>, key: K, len: usize, visible: bool) {
+    let mut end = total(order);
+    if visible {
+        end += len;
+    }
+    order.push((key, end));
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert forall|i: int, j: int| 0 <= i <= j < order.len() implies
+            #[trigger] order@[i].1 <= #[trigger] order@[j].1 by {
+            if i < old(order)@.len() {
+                assert(old(order)@[i].1 <= old(order)@.last().1);
+                if j < old(order)@.len() {
+                    assert(old(order)@[i].1 <= old(order)@[j].1);
+                }
+            }
+        }
+    }
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires sorted(order@),
     ensures r.is_some() == (offset < length(order@)),
@@ -67,7 +103,7 @@ pub(super) fn overlap(left: usize, right: usize, start: usize, end: usize) -> (u
 
 #[cfg(test)]
 mod tests {
-    use super::{locate, overlap};
+    use super::{append, locate, overlap, total};
 
     #[test]
     fn repeated_ends_and_all_partial_ranges_match_flattened_scalars() {
@@ -76,7 +112,9 @@ mod tests {
             let mut flat = Vec::new();
             for (key, len) in lengths.into_iter().enumerate() {
                 flat.extend((0..len).map(|local| (key, local)));
-                order.push((key, flat.len()));
+                // Zero visible length represents a hidden, nonempty run.
+                append(&mut order, key, len.max(1), len != 0);
+                assert_eq!(total(&order), flat.len());
             }
             for left in 0..=flat.len() {
                 let found = locate(&order, left);

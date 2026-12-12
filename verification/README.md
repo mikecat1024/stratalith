@@ -787,9 +787,19 @@ cumulative visible scalar counts, `locate` succeeds exactly below the
 total length and returns the first run ending strictly after the offset,
 together with its visible start. Repeated ends from hidden runs are
 skipped. For intersecting nonempty half-open ranges, `overlap` computes
-the exact inclusive local endpoints within the run. The proof does not
-yet establish the cumulative counts from the replica tree, verify the
-whole traversal or cover element ID arithmetic and span merging.
+the exact inclusive local endpoints within the run.
+
+`UnionString::index` uses `visible::append` for each visited run.
+The [index verification loop](visible_index.rs) calls the same helper
+on any finite sequence of keys, scalar lengths and visibility decisions
+whose visible total fits in `usize`. It proves that each entry retains
+its key and stores the sum of visible lengths through that entry. This
+establishes the ordering required by `locate`. For every offset below
+the total, lookup selects a visible run and an in-range local position
+whose global offset is the requested one. Out-of-range lookup returns
+`None`. The tree traversal, run lengths, visibility decisions and total
+size bound remain inputs to this argument. Element ID arithmetic and
+span merging are outside the proof.
 A Rust test compares the local offsets with flattened scalar positions
 for all nonempty ranges of several small layouts.
 
