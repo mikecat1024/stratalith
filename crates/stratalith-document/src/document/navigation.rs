@@ -156,10 +156,6 @@ impl Document {
 }
 
 impl<'doc> TextBlock<'doc> {
-    // One Unicode scalar per cursor unit, including a placeholder for each image or inline HTML node.
-    pub(super) fn text_in_cursor_units(&self) -> String {
-        cursor::snapshot(&self.document.arena, self.node.id())
-    }
     /// Returns [`PositionError::NodeNotFound`] for a missing node, or
     /// [`PositionError::NotTextBlock`] for a node other than a paragraph, heading, or code block.
     ///
@@ -268,7 +264,7 @@ mod tests {
         ])])
         .unwrap();
         let block = super::TextBlock::new(&doc, doc.blocks()[0]).unwrap();
-        let snapshot = block.text_in_cursor_units();
+        let snapshot = super::cursor::snapshot(&doc.arena, doc.blocks()[0]);
         assert_eq!(snapshot, "猫😀\ne\u{301}\n\u{fffc}\u{fffc}");
         assert_eq!(snapshot.chars().count(), block.cursor_len());
     }

@@ -275,11 +275,7 @@ impl Document {
         if !self.node(root).is_some_and(|n| n.kind().is_block()) {
             return;
         }
-        for n in self.walk_with(vec![root], super::WalkStep::Descend) {
-            if let Ok(block) = TextBlock::new(self, n.id()) {
-                removed.remember(n.id(), change_index_at_removal, || block.text_in_cursor_units());
-            }
-        }
+        removed.capture_subtree(&self.arena, root, change_index_at_removal);
     }
 
     pub(crate) fn finalize_position_changes_for_removed_blocks(

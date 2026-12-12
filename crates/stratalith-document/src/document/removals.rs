@@ -69,20 +69,20 @@ impl Pending {
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(
-        requires old(self).valid(), snapshot.requires(()),
+        requires old(self).valid(), readable(*arena), live_block(arena.nodes@, id),
         ensures
             final(self).valid(),
             if old(self).starts@.contains_key(id.0) {
                 final(self).starts@ == old(self).starts@ && final(self).snapshots@ == old(self).snapshots@
             } else {
                 &&& final(self).starts@ == old(self).starts@.insert(id.0, index)
-                &&& snapshot.ensures((), final(self).snapshots@.last().1)
+                &&& restored_text(arena.nodes@, id, final(self).snapshots@.last().1)
                 &&& final(self).snapshots@ == old(self).snapshots@.push((id, final(self).snapshots@.last().1))
             },
     ))]
-    pub(super) fn remember<F: Fn() -> String>(&mut self, id: NodeId, index: usize, snapshot: F) {
+    fn remember(&mut self, id: NodeId, index: usize, arena: &Store<Node<NodeKind>>) {
         if !self.contains(id) {
-            self.capture(id, index, snapshot());
+            self.capture(id, index, cursor::snapshot(arena, id));
         }
     }
 
@@ -478,5 +478,131 @@ impl Pending {
         }
         // Replaying inserts into a restored block would move its old caret twice.
         self.finish(changes, fallback(arena, roots), arena);
+    }
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+pub(super) open spec fn captured(
+    m: Map<u64, Node<NodeKind>>, initial: Pending, current: Pending,
+    seen: Seq<NodeId>, index: usize,
+) -> bool {
+    &&& forall|id: NodeId| #[trigger] current.starts@.contains_key(id.0) ==
+        (initial.starts@.contains_key(id.0) || (seen.contains(id) && live_block(m, id)))
+    &&& forall|k: u64| #[trigger] current.starts@.contains_key(k) ==>
+        current.starts@[k] == if initial.starts@.contains_key(k) { initial.starts@[k] } else { index }
+    &&& initial.snapshots@.len() <= current.snapshots@.len()
+    &&& forall|i: int| 0 <= i < current.snapshots@.len() ==> {
+        let entry = #[trigger] current.snapshots@[i];
+        if i < initial.snapshots@.len() { entry == initial.snapshots@[i] }
+        else { restored_text(m, entry.0, entry.1) }
+    }
+}
+}
+
+impl Pending {
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        requires old(self).valid(), readable(*arena), arena.nodes@.contains_key(root.0),
+        ensures
+            final(self).valid(),
+            exists|seen: Seq<NodeId>, stacks: Seq<Seq<NodeId>>, choices: Seq<bool>| {
+                &&& #[trigger] follows(arena.nodes@, root, seen, stacks, choices)
+                &&& stacks.last().len() == 0 && seen.no_duplicates()
+                &&& forall|i: int| 0 <= i < seen.len() ==> #[trigger] choices[i]
+                &&& forall|x: NodeId| #[trigger] seen.contains(x) == (x == root ||
+                    exists|i: int| 0 <= i < seen.len() && #[trigger] choices[i]
+                        && crate::forest::children(arena.nodes@, seen[i].0).contains(x))
+                &&& captured(arena.nodes@, *old(self), *final(self), seen, index)
+            },
+    ))]
+    pub(super) fn capture_subtree(
+        &mut self,
+        arena: &Store<Node<NodeKind>>,
+        root: NodeId,
+        index: usize,
+    ) {
+        let mut stack = Vec::new();
+        stack.push(root);
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost m = arena.nodes@;
+            let ghost d = choose|d: Map<u64, nat>| #[trigger] forest(m, d);
+            let ghost mut seen = Seq::<NodeId>::empty();
+            let ghost mut stacks = seq![stack@];
+            let ghost mut choices = Seq::<bool>::empty();
+        }
+        #[cfg_attr(verus_keep_ghost, verus_spec(
+            invariant
+                self.valid(), readable(*arena), arena.nodes@ == m, forest(m, d), m.contains_key(root.0),
+                follows(m, root, seen, stacks, choices), stacks.last() == stack@,
+                forall|i: int| 0 <= i < seen.len() ==> #[trigger] choices[i],
+                captured(m, *old(self), *self, seen, index),
+            decreases m.dom().len() - seen.len(),
+        ))]
+        while !stack.is_empty() {
+            #[cfg(verus_keep_ghost)]
+            proof! { top_live(m, d, root, seen, stacks, choices); }
+            let node = walk::pop_live(arena, &mut stack).expect("nonempty removal stack");
+            walk::descend(&mut stack, &node.children);
+            #[cfg(verus_keep_ghost)]
+            proof_decl! { let ghost prior = *self; }
+            if node.kind.is_text_block() {
+                self.remember(node.id, index, arena);
+            }
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                let id = node.id;
+                assert(stack@ == advance(m, stacks.last(), true));
+                extend(m, root, seen, stacks, choices, stack@, true);
+                assert forall|x: NodeId| #[trigger] self.starts@.contains_key(x.0) ==
+                    (old(self).starts@.contains_key(x.0) || (seen.push(id).contains(x) && live_block(m, x))) by {
+                    assert(prior.starts@.contains_key(x.0) ==
+                        (old(self).starts@.contains_key(x.0) || (seen.contains(x) && live_block(m, x))));
+                    assert(seen.push(id).contains(x) == (seen.contains(x) || x == id)) by {
+                        if seen.push(id).contains(x) {
+                            let j = seen.push(id).index_of(x);
+                            if j < seen.len() { assert(seen[j] == x); }
+                        } else if seen.contains(x) {
+                            assert(seen.push(id)[seen.index_of(x)] == x);
+                        } else if x == id { assert(seen.push(id)[seen.len() as int] == x); }
+                    }
+                }
+                assert(captured(m, *old(self), *self, seen.push(id), index));
+                seen = seen.push(id);
+                stacks = stacks.push(stack@);
+                choices = choices.push(true);
+            }
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! { crate::traversal::coverage(m, d, root, seen, stacks, choices); }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::builder::{block, document, paragraph, text};
+    use crate::kind;
+
+    #[test]
+    fn overlapping_captures_keep_first_cutoffs_and_exclude_siblings() {
+        let (mut first, mut second) = (None, None);
+        let doc = document([
+            block(kind::BlockQuote, [
+                paragraph([text("猫")]).capture(&mut first),
+                block(kind::BlockQuote, [paragraph([text("😀")]).capture(&mut second)]),
+            ]),
+            paragraph([text("outside")]),
+        ])
+        .unwrap();
+        let (a, b) = (first.unwrap(), second.unwrap());
+        let mut pending = super::empty();
+        pending.capture_subtree(&doc.arena, b, 2);
+        pending.capture_subtree(&doc.arena, doc.blocks()[0], 5);
+        pending.capture_subtree(&doc.arena, doc.blocks()[0], 7);
+
+        assert_eq!(pending.snapshots, vec![(b, "😀".to_owned()), (a, "猫".to_owned())]);
+        assert_eq!(pending.starts.len(), 2);
+        assert_eq!(pending.starts[&b.0], 2);
+        assert_eq!(pending.starts[&a.0], 5);
     }
 }
