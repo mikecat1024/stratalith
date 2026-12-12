@@ -283,13 +283,16 @@ mod tests {
                 inline(image, [text("cat").capture(&mut hidden)]),
             ]),
             paragraph([text("next")]),
+            paragraph([text("終😀点!")]),
         ])
         .unwrap();
         let block = original.blocks()[0];
-        let mut positions = vec![pos(original.blocks()[1], 2)];
-        for offset in 0..=4 {
-            for affinity in [Affinity::Upstream, Affinity::Downstream] {
-                positions.push(TextBlockPosition { block, offset, affinity });
+        let mut positions = Vec::new();
+        for &block in original.blocks() {
+            for offset in 0..=4 {
+                for affinity in [Affinity::Upstream, Affinity::Downstream] {
+                    positions.push(TextBlockPosition { block, offset, affinity });
+                }
             }
         }
         for node in [visible.unwrap(), hidden.unwrap()] {
@@ -306,8 +309,11 @@ mod tests {
                         assert_eq!(selection, expected.map_selection(before).unwrap());
                         assert_eq!(selection, changes.map_selection(before).unwrap());
                         selection.validate(&doc).unwrap();
-                        if Some(node) == hidden {
-                            assert_eq!(selection, before);
+                        if Some(node) == hidden || anchor.block != block {
+                            assert_eq!(selection.anchor(), anchor);
+                        }
+                        if Some(node) == hidden || focus.block != block {
+                            assert_eq!(selection.focus(), focus);
                         }
                     }
                 }

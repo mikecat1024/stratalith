@@ -101,6 +101,7 @@ impl Document {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires sound(*self),
         ensures sound(r), r.blocks@ == self.blocks@, same_nodes(*self, r),
+            wrapping::unchanged(self.arena.nodes@, r.arena.nodes@),
             r.arena.next_id == self.arena.next_id,
             forall|p: crate::TextBlockPosition| #[trigger] wrapping::in_bounds(*self, p)
                 ==> wrapping::in_bounds(r, p),
@@ -293,7 +294,8 @@ impl Document {
             if single_replace(edits@) {
                 match selection {
                     None => replacement_fits(*old(self), edits@[0]),
-                    Some(span) => crate::trace::local_edit(*old(self), edits@[0], *span),
+                    Some(_) => exists|block: NodeId|
+                        #[trigger] crate::trace::replacement_block(*old(self), edits@[0], block),
                 }
             } else {
                 &&& forall|i: int| 0 <= i < edits.len() ==> only_wrap(#[trigger] edits@[i])
@@ -318,6 +320,10 @@ impl Document {
             },
             if single_replace(edits@) {
                 &&& sound(*final(self))
+                &&& r.is_ok() && (exists|block: NodeId|
+                    #[trigger] crate::trace::replacement_block(*old(self), edits@[0], block))
+                    ==> forall|p: crate::TextBlockPosition| #[trigger] in_bounds(*old(self), p)
+                        ==> crate::trace::mapped_replacement(*old(self), *final(self), edits@[0], r.unwrap()@, p)
                 &&& match selection {
                     None => replaced(*old(self), *final(self), edits@[0], r),
                     Some(span) => {
@@ -355,21 +361,38 @@ impl Document {
         }
         if edits.len() == 1 && matches!(&edits[0], crate::Edit::ReplaceNodeText { .. }) {
             let Some(span) = selection else {
-                return self.replace_one::<H>(edits);
+                let result = self.replace_one::<H>(edits);
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    if let Ok(changes) = &result {
+                        if exists|block: NodeId| #[trigger] crate::trace::replacement_block(*old(self), edits@[0], block) {
+                            let target = choose|block: NodeId|
+                                #[trigger] crate::trace::replacement_block(*old(self), edits@[0], block);
+                            crate::trace::replacement_log::<H::Error>(*old(self), *old(self), *self,
+                                edits@[0], target, *changes);
+                        }
+                    }
+                }
+                return result;
             };
             let mut staged = self.staged_copy();
             #[cfg(verus_keep_ghost)]
-            proof_decl! { let ghost before = staged; }
+            proof_decl! {
+                let ghost before = staged;
+                let ghost target = choose|block: NodeId|
+                    #[trigger] crate::trace::replacement_block(*self, edits@[0], block);
+            }
             #[cfg(verus_keep_ghost)]
             proof! {
-                crate::trace::copy_local(*self, staged, edits@[0], *span);
-                crate::trace::local_fits(staged, edits@[0], *span);
+                crate::trace::copy_block(*self, staged, edits@[0], target);
+                crate::trace::block_fits(staged, edits@[0], target);
             }
             let changes = staged.replace_one::<H>(edits)?;
             #[cfg(verus_keep_ghost)]
             proof! {
-                crate::trace::selected_endpoint::<H::Error>(before, staged, edits@[0], *span, span.anchor, changes);
-                crate::trace::selected_endpoint::<H::Error>(before, staged, edits@[0], *span, span.focus, changes);
+                crate::trace::replacement_log::<H::Error>(*self, before, staged, edits@[0], target, changes);
+                assert(in_bounds(*self, span.anchor));
+                assert(in_bounds(*self, span.focus));
                 span_bounds(staged, *span);
                 assert(exists|copy: Document| same_nodes(*self, copy)
                     && copy.blocks@ == self.blocks@ && copy.arena.next_id == self.arena.next_id

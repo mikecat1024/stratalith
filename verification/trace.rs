@@ -1106,10 +1106,10 @@ proof fn hit_bound(
     }
 }
 
-pub(crate) open spec fn local_edit(doc: Document, e: Edit, span: BlockSpan) -> bool {
+pub(crate) open spec fn replacement_block(doc: Document, e: Edit, block: NodeId) -> bool {
     let m = doc.arena.nodes@;
-    let block = span.anchor.block;
-    &&& span.focus.block == block
+    &&& m.contains_key(block.0) && crate::ancestor::is_block(m[block.0].kind)
+    &&& subtree_width(m, block) <= usize::MAX
     &&& match e {
         Edit::ReplaceNodeText { node, text } => {
             &&& m.contains_key(node.0)
@@ -1121,12 +1121,11 @@ pub(crate) open spec fn local_edit(doc: Document, e: Edit, span: BlockSpan) -> b
     }
 }
 
-pub(crate) proof fn local_fits(doc: Document, e: Edit, span: BlockSpan)
-    requires local_edit(doc, e, span), in_bounds(doc, span.anchor),
+pub(crate) proof fn block_fits(doc: Document, e: Edit, block: NodeId)
+    requires replacement_block(doc, e, block),
     ensures replacement_fits(doc, e),
 {
     let m = doc.arena.nodes@;
-    let block = span.anchor.block;
     if let Edit::ReplaceNodeText { node, text } = e {
         let d = choose|d: Map<u64, nat>| #[trigger] forest(m, d) && nearest(m, d, node) == Some(block);
         hit_bound(m, seq![block], m.dom().len(), node, 0);
@@ -1185,21 +1184,82 @@ proof fn replacement_affinity(
     reveal_with_fuel(prefix, 3);
 }
 
-pub(crate) proof fn selected_endpoint<E>(
-    before: Document, after: Document, e: Edit, span: BlockSpan, p: TextBlockPosition, cs: Vec<Change>,
+// Cursor walks rooted at a text block expand only inline descendants.
+// Every pending node therefore has the same nearest text block.
+proof fn other_walk(
+    m: Map<u64, Node<crate::NodeKind>>, d: Map<u64, nat>, block: NodeId, node: NodeId,
+    stack: Seq<NodeId>, fuel: nat, base: nat,
 )
-    requires local_edit(before, e, span), replaced::<E>(before, after, e, Ok(cs)),
-        in_bounds(before, p), p.block == span.anchor.block,
+    requires
+        forest(m, d), crate::placement_invariant::valid(m),
+        nearest(m, d, node) != Some(block),
+        forall|x: NodeId| #[trigger] stack.contains(x) ==> m.contains_key(x.0)
+            && nearest(m, d, x) == Some(block) && crate::wrapping::content(m[x.0].kind),
+    ensures pending_offset(m, stack, fuel, Some(node), base).is_none(),
+    decreases fuel,
+{
+    if stack.len() > 0 && fuel > 0 {
+        let id = stack.last();
+        assert(stack.contains(id));
+        let kind = m[id.0].kind;
+        let next = crate::traversal::advance(m, stack, !crate::cursor::atomic(kind));
+        assert forall|x: NodeId| #[trigger] next.contains(x) implies m.contains_key(x.0)
+            && nearest(m, d, x) == Some(block) && crate::wrapping::content(m[x.0].kind) by {
+            let i = next.index_of(x);
+            if i < stack.len() - 1 {
+                assert(stack[i] == x);
+                assert(stack.contains(x));
+            } else {
+                assert(children(m, id.0)[next.len()-1-i] == x);
+                assert(children(m, id.0).contains(x));
+                assert(crate::forest::edge(m, id.0, x, d));
+                assert(crate::placement_invariant::allowed(m, d, Some(id), m[x.0].kind));
+                assert(!crate::kind::block_kind(m[x.0].kind));
+            }
+        }
+        other_walk(m, d, block, node, next, (fuel-1) as nat, base + node_width(kind));
+    }
+}
+
+proof fn other_records(p: TextBlockPosition, at: TextBlockPosition,
+    a: Seq<char>, b: Seq<char>, cs: Seq<Change>)
+    requires p.block != at.block, at.offset + a.len() <= usize::MAX,
+        crate::text::recorded(Some(at), a, b, seq![], cs),
+    ensures admissible(cs, p), mappable(cs, p), prefix(cs, p, cs.len() as int) == p,
+{
+    let (start, suffix) = choose|start: usize, suffix: usize|
+        #[trigger] common_ends(a, b, start as int, suffix as int)
+        && cs == replacement_records(seq![], at, start,
+            (a.len() - start) as usize, (b.len() - start) as usize, suffix);
+    assert(cs.len() <= 2);
+    assert forall|i: int| 0 <= i < cs.len() implies
+        #[trigger] valid(p, cs[i]) && step(p, cs[i]) == (p.block, p.offset as int)
+        && affinity(p, cs[i]) == p.affinity by {
+        assert(i == 0 || i == 1);
+    }
+    reveal_with_fuel(prefix, 3);
+    assert forall|i: int| 0 <= i < cs.len() implies #[trigger] valid(prefix(cs, p, i), cs[i]) by {
+        assert(prefix(cs, p, i) == p);
+    }
+}
+
+pub(crate) proof fn selected_endpoint<E>(
+    before: Document, after: Document, e: Edit, target: NodeId, p: TextBlockPosition, cs: Vec<Change>,
+)
+    requires crate::wrap::sound(before), replacement_block(before, e, target), replaced::<E>(before, after, e, Ok(cs)),
+        in_bounds(before, p),
     ensures admissible(cs@, p), mappable(cs@, p),
         in_bounds(after, prefix(cs@, p, cs.len() as int)),
         prefix(cs@, p, cs.len() as int).block == p.block,
         prefix(cs@, p, cs.len() as int).affinity == p.affinity,
+        p.block != target ==> prefix(cs@, p, cs.len() as int) == p
+            && subtree_width(before.arena.nodes@, p.block) == subtree_width(after.arena.nodes@, p.block),
 {
     let m = before.arena.nodes@;
     let n = after.arena.nodes@;
     let block = p.block;
     if let Edit::ReplaceNodeText { node, text } = e {
-        let d = choose|d: Map<u64, nat>| #[trigger] forest(m, d) && nearest(m, d, node) == Some(block);
+        let d = choose|d: Map<u64, nat>| #[trigger] forest(m, d) && nearest(m, d, node) == Some(target);
         let a = crate::text::field(m[node.0].kind).unwrap()@;
         let loc = crate::offset::location(m, d, node);
         assert(crate::text::recorded(loc, a, text@, seq![], cs@));
@@ -1207,9 +1267,19 @@ pub(crate) proof fn selected_endpoint<E>(
         assert(crate::ancestor::is_block(n[block.0].kind));
         assert(node_width(n[node.0].kind) == text@.len());
         width_after_write(m, n, d, block, node, seq![], seq![block], m.dom().len(), 0);
+        if block != target {
+            assert forall|x: NodeId| #[trigger] seq![block].contains(x) implies x == block by {
+                assert(seq![block][seq![block].index_of(x)] == block);
+            }
+            other_walk(m, d, block, node, seq![block], m.dom().len(), 0);
+        }
         if let Some(at) = loc {
-            hit_bound(m, seq![block], m.dom().len(), node, 0);
-            endpoint_after_records(p, at, a, text@, cs@, subtree_width(m, block) as usize);
+            hit_bound(m, seq![target], m.dom().len(), node, 0);
+            if block == target {
+                endpoint_after_records(p, at, a, text@, cs@, subtree_width(m, block) as usize);
+            } else {
+                other_records(p, at, a, text@, cs@);
+            }
         } else {
             assert(cs@.len() == 0);
         }
@@ -1236,24 +1306,55 @@ proof fn copy_nearest(
     }
 }
 
-pub(crate) proof fn copy_local(a: Document, b: Document, edit: Edit, span: BlockSpan)
+pub(crate) proof fn copy_block(a: Document, b: Document, edit: Edit, block: NodeId)
     requires crate::wrap::sound(a), crate::wrap::sound(b), crate::tree::same_nodes(a, b),
-        local_edit(a, edit, span), in_bounds(a, span.anchor),
-    ensures local_edit(b, edit, span),
+        crate::wrapping::unchanged(a.arena.nodes@, b.arena.nodes@), replacement_block(a, edit, block),
+    ensures replacement_block(b, edit, block),
 {
     let m = a.arena.nodes@;
     let n = b.arena.nodes@;
-    let block = span.anchor.block;
     if let Edit::ReplaceNodeText { node, .. } = edit {
         let d = choose|d: Map<u64, nat>| #[trigger] forest(m, d) && nearest(m, d, node) == Some(block);
         let e = choose|e: Map<u64, nat>| #[trigger] forest(n, e);
         copy_nearest(a, b, d, e, node);
         assert(n.contains_key(node.0));
-        assert forall|k: u64| #[trigger] m.contains_key(k) && crate::wrapping::content(m[k].kind) implies
-            n.contains_key(k) && n[k].kind == m[k].kind && n[k].children@ == m[k].children@ by {
-            assert(n.contains_key(k));
-        }
         crate::wrapping::widths(m, n, d, e, block);
+    }
+}
+}
+
+verus! {
+// A returned change set can also be applied to positions outside the
+// selection that initiated the edit.
+pub(crate) open spec fn mapped_replacement(
+    before: Document, after: Document, edit: Edit, cs: Seq<Change>, p: TextBlockPosition,
+) -> bool {
+    let end = prefix(cs, p, cs.len() as int);
+    &&& admissible(cs, p) && mappable(cs, p)
+    &&& in_bounds(after, end) && end.block == p.block && end.affinity == p.affinity
+    &&& !replacement_block(before, edit, p.block) ==> end == p
+        && subtree_width(before.arena.nodes@, p.block) == subtree_width(after.arena.nodes@, p.block)
+}
+
+pub(crate) proof fn replacement_log<E>(
+    doc: Document, copy: Document, after: Document, edit: Edit, target: NodeId, cs: Vec<Change>,
+)
+    requires
+        crate::wrap::sound(doc), crate::wrap::sound(copy),
+        crate::wrapping::unchanged(doc.arena.nodes@, copy.arena.nodes@),
+        replacement_block(doc, edit, target), replacement_block(copy, edit, target),
+        replaced::<E>(copy, after, edit, Ok(cs)),
+    ensures forall|p: TextBlockPosition| #[trigger] in_bounds(doc, p) ==>
+        mapped_replacement(doc, after, edit, cs@, p),
+{
+    let m = doc.arena.nodes@;
+    let n = copy.arena.nodes@;
+    let d = choose|d: Map<u64, nat>| #[trigger] forest(m, d);
+    let e = choose|e: Map<u64, nat>| #[trigger] forest(n, e);
+    assert forall|p: TextBlockPosition| #[trigger] in_bounds(doc, p) implies
+        mapped_replacement(doc, after, edit, cs@, p) by {
+        crate::wrapping::widths(m, n, d, e, p.block);
+        selected_endpoint::<E>(copy, after, edit, target, p, cs);
     }
 }
 }
