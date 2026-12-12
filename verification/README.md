@@ -314,6 +314,11 @@ successful batches only. Each batch must have room for all its wraps during
 staging, even if an insertion or deletion will fail. The next batch can use all IDs
 released by rollback. The proof establishes the exact next ID at every
 prefix without using the runtime results to compute the prediction.
+At the same boundaries, `mixed::allocated` gives the exact set of live
+node IDs. An ID is live if and only if it was initially live or lies in
+the half-open interval from the initial next ID to the predicted next ID.
+Gaps below the initial next ID remain gaps. A failed transaction leaves
+no staged nodes in the committed document.
 
 `initial::discharge` proves support from `initial::sufficient` given the
 structural invariants and ID budget. For an initially valid selection or

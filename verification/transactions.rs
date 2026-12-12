@@ -537,6 +537,7 @@ proof fn predict_sequence<H: EditHandler>(
     ensures
         carries(states[0], states[n], combined(results, n)),
         crate::mixed::preserves_kinds(states[0].0, states[n].0),
+        crate::mixed::allocated(states[0].0, states[n].0),
         predicted_ids(states[0].0, edits, n) == 0 ==> crate::mixed::same_shape(states[0].0, states[n].0),
         targets(states[0].0, states[n].0),
         states[n].0.arena.next_id == states[0].0.arena.next_id + predicted_ids(states[0].0, edits, n),
@@ -575,6 +576,7 @@ proof fn predict_sequence<H: EditHandler>(
         assert(results[i].is_ok() == offsets_fit(w, es));
         assert(targets(states[i].0, states[n].0));
         crate::mixed::compose_kinds(states[0].0, states[i].0, states[n].0);
+        crate::mixed::compose_allocated(states[0].0, states[i].0, states[n].0);
         if predicted_ids(states[0].0, edits, n) == 0 {
             crate::mixed::compose_shape(states[0].0, states[i].0, states[n].0);
         }

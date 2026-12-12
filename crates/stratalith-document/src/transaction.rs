@@ -308,6 +308,11 @@ mod tests {
             if end == 3 {
                 let changes = result.unwrap();
                 assert_eq!(doc.unissued_node_ids().next(), Some(ids[3]));
+                assert_eq!(doc.blocks()[1], ids[0]);
+                assert_eq!(doc.node(ids[0]).unwrap().children(), &[ids[1]]);
+                assert_eq!(doc.node(ids[1]).unwrap().children(), &[ids[2]]);
+                assert_eq!(doc.node(ids[2]).unwrap().children(), &[second]);
+                assert!(doc.node(ids[3]).is_none());
                 assert_eq!(doc.text_content(id).as_deref(), Some("a😀\n猫"));
                 assert_eq!(selection, caret(pos(id, 4)));
                 assert_eq!(changes.map_selection(before).unwrap(), selection);
@@ -319,10 +324,12 @@ mod tests {
                 assert_eq!(doc, original);
                 assert_eq!(selection, before);
                 assert_eq!(doc.unissued_node_ids().next(), Some(ids[0]));
+                assert!(ids.iter().all(|id| doc.node(*id).is_none()));
                 Transaction::new([Edit::WrapInQuote(second)])
                     .apply(&mut doc, Some(&mut selection)).unwrap();
                 assert_eq!(doc.blocks()[1], ids[0]);
                 assert_eq!(doc.unissued_node_ids().next(), Some(ids[1]));
+                assert!(ids[1..].iter().all(|id| doc.node(*id).is_none()));
             }
         }
     }

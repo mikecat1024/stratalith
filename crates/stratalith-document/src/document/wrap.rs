@@ -123,6 +123,8 @@ impl Document {
             sound(*final(self)), r.is_ok(),
             crate::wrapping::unchanged(old(self).arena.nodes@, final(self).arena.nodes@),
             final(self).arena.next_id == old(self).arena.next_id + 1,
+            final(self).arena.nodes@.dom() == old(self).arena.nodes@.dom().insert(old(self).arena.next_id),
+            r.unwrap().0 == old(self).arena.next_id,
             rules::retained(old(self).arena.nodes@, final(self).arena.nodes@),
             final(self).arena.nodes@.contains_key(r.unwrap().0),
             final(self).arena.nodes@[r.unwrap().0].kind == kind,
@@ -160,6 +162,8 @@ impl Document {
             r.is_ok() ==> {
                 let n = final(self).arena.nodes@;
                 &&& final(self).arena.next_id == old(self).arena.next_id + 1
+                &&& n.dom() == old(self).arena.nodes@.dom().insert(old(self).arena.next_id)
+                &&& r.unwrap().0 == old(self).arena.next_id
                 &&& rules::retained(old(self).arena.nodes@, n)
                 &&& n.contains_key(r.unwrap().0)
                 &&& n[r.unwrap().0].kind is ListItem
@@ -200,6 +204,7 @@ impl Document {
                 let m = old(self).arena.nodes@;
                 let n = final(self).arena.nodes@;
                 let p = n[block.0].parent.unwrap();
+                &&& crate::mixed::allocated(*old(self), *final(self))
                 &&& final(self).arena.next_id == old(self).arena.next_id
                     + (if matches!(target, Some(ListTarget::New(_))) { 2int } else { 1int })
                 &&& forall|k: u64| #[trigger] m.contains_key(k) ==> n.contains_key(k)
@@ -271,6 +276,17 @@ impl Document {
             let d = choose|d: Map<u64, nat>| #[trigger] forest(before, d);
             crate::wrapping::after_append(before, n, d, prior, self.blocks@, block, parent, 0);
             crate::wrapping::compose(old(self).arena.nodes@, before, n);
+            assert forall|k: u64| #[trigger] n.contains_key(k) ==
+                (old(self).arena.nodes@.contains_key(k)
+                    || old(self).arena.next_id <= k < self.arena.next_id) by {
+                assert(n.contains_key(k) == before.contains_key(k));
+                if matches!(target, Some(ListTarget::New(_))) {
+                    assert(before.dom() == old(self).arena.nodes@.dom().insert(old(self).arena.next_id)
+                        .insert((old(self).arena.next_id + 1) as u64));
+                } else {
+                    assert(before.dom() == old(self).arena.nodes@.dom().insert(old(self).arena.next_id));
+                }
+            }
             assert(n[block.0].parent == Some(parent));
             assert(n[parent.0].children@ =~= seq![block]);
             assert(n[parent.0].parent == before[parent.0].parent);
@@ -314,6 +330,7 @@ impl super::tree::Staged {
                 &&& next.changes@ == self.changes@ + delta
                 &&& maps(self.document, next.document, delta)
                 &&& if only_wrap(edit) {
+                    &&& crate::mixed::allocated(self.document, next.document)
                     &&& next.changes@ == self.changes@
                     &&& crate::wrapping::retained_kinds(self.document, next.document)
                     &&& crate::wrapping::unchanged(self.document.arena.nodes@, next.document.arena.nodes@)
