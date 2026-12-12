@@ -254,3 +254,50 @@ pub(super) fn materialize(runs: &[(ElementId, usize, bool)], parts: Vec<(bool, &
     (order, text)
 }
 }
+
+verus! {
+// Once a split has completed, no run straddles the split point.
+spec fn separated(key: ElementId, len: usize, cut: ElementId) -> bool {
+    key.insertion != cut.insertion || cut.character <= key.character
+        || key.character + len <= cut.character
+}
+
+// Membership of a run key in the inclusive interval used by UnionString::delete.
+// Both endpoints belong to one insertion, so other insertions cannot be selected.
+spec fn selected(key: ElementId, first: ElementId, last: ElementId) -> bool {
+    key.insertion == first.insertion && first.character <= key.character <= last.character
+}
+
+fn deletion_cuts(span: &element::ElementSpan, key: ElementId, len: usize, local: usize)
+    -> (out: (ElementId, Option<ElementId>))
+    requires span.first.character <= span.last, bounded(key, len), local < len,
+    ensures out.0.insertion == span.first.insertion, out.0.character == span.last,
+        out.1.is_none() == (span.last == u32::MAX),
+        out.1.is_some() ==> out.1.unwrap().insertion == span.first.insertion
+            && out.1.unwrap().character == span.last + 1,
+        separated(key, len, span.first) && (out.1.is_some() ==> separated(key, len, out.1.unwrap()))
+            ==> (selected(key, span.first, out.0) == element::ids(*span).contains(ElementId {
+                insertion: key.insertion, character: (key.character + local) as u32,
+            })),
+{
+    let last = span.last_id();
+    let next = element::successor(last);
+    let id = element::at(key, local);
+    proof {
+        let ids = element::ids(*span);
+        if separated(key, len, span.first) && (next.is_some() ==> separated(key, len, next.unwrap())) {
+            if selected(key, span.first, last) {
+                let i = id.character - span.first.character;
+                assert(0 <= i < ids.len());
+                assert(ids[i] == id);
+                assert(ids.contains(id));
+            } else if ids.contains(id) {
+                let i = choose|i: int| 0 <= i < ids.len() && ids[i] == id;
+                assert(span.first.character <= id.character <= span.last);
+                assert(false);
+            }
+        }
+    }
+    (last, next)
+}
+}

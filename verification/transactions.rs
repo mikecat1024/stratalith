@@ -3347,6 +3347,7 @@ fn splice_request<H: EditHandler>(
                 &&& insert_after.is_some() == (start.offset > 0)
                 &&& insert_after.is_some() ==> crate::visible::represents(
                     order@, start.offset - 1, insert_after.unwrap())
+                &&& crate::element::valid(deletes@)
                 &&& crate::visible::slice(order@, start.offset as int, last.offset as int,
                     crate::element::expand(deletes@))
             },
@@ -3389,6 +3390,7 @@ fn splice_from_runs<H: EditHandler>(
                 &&& insert_after.is_some() == (start.offset > 0)
                 &&& insert_after.is_some() ==> crate::visible::represents(
                     out.2@, start.offset - 1, insert_after.unwrap())
+                &&& crate::element::valid(deletes@)
                 &&& crate::visible::slice(out.2@, start.offset as int, last.offset as int,
                     crate::element::expand(deletes@))
             },

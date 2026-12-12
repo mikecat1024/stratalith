@@ -75,7 +75,24 @@ proof fn join(left: ElementSpan, right: ElementSpan)
 }
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r.is_some() == (id.character < u32::MAX),
+        r.is_some() ==> r.unwrap().insertion == id.insertion
+            && r.unwrap().character == id.character + 1,
+))]
+pub(super) fn successor(id: ElementId) -> Option<ElementId> {
+    let character = id.character.checked_add(1)?;
+    Some(ElementId { character, ..id })
+}
+
 impl ElementSpan {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures r.insertion == self.first.insertion, r.character == self.last,
+    ))]
+    pub(super) fn last_id(&self) -> ElementId {
+        ElementId { character: self.last, ..self.first }
+    }
+
     #[cfg_attr(verus_keep_ghost, verus_spec(
         requires valid(old(spans)@), first.character <= last,
         ensures valid(final(spans)@),

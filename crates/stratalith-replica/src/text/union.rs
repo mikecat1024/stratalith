@@ -67,8 +67,8 @@ impl UnionString {
     }
 
     fn split_after(&mut self, id: ElementId) {
-        if let Some(character) = id.character.checked_add(1) {
-            self.split_at(ElementId { character, ..id });
+        if let Some(next) = element::successor(id) {
+            self.split_at(next);
         }
     }
 
@@ -169,10 +169,7 @@ impl UnionString {
     fn delete(&mut self, operation: OperationId, span: &ElementSpan) {
         let first = span.first;
         self.split_at(first);
-        let last = ElementId {
-            character: span.last,
-            ..first
-        };
+        let last = span.last_id();
         self.split_after(last);
         for (_, run) in self.runs.range_mut(first..=last) {
             run.deletions.insert(operation);
@@ -219,5 +216,46 @@ impl UnionString {
 
     pub(super) fn head_spans(&self, range: std::ops::Range<usize>) -> Option<Vec<ElementSpan>> {
         visible::head_spans(&self.order, range)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn delete_marks_only_the_inclusive_span_at_the_id_limit() {
+        let operation = |sequence| OperationId { writer: [0; 16], sequence, operation: 0 };
+        let id = |sequence, character| ElementId { insertion: operation(sequence), character };
+        for end in [u32::MAX - 1, u32::MAX] {
+            let mut union = UnionString::default();
+            for sequence in 0..3 {
+                let first = id(sequence, u32::MAX - 3);
+                union.runs.insert(first, Run {
+                    first,
+                    text: "a文🌱z".into(),
+                    len: 4,
+                    deletions: BTreeSet::new(),
+                    timestamp: 0,
+                    children: Vec::new(),
+                });
+            }
+            let first = id(1, u32::MAX - 2);
+            union.delete(operation(3), &ElementSpan { first, last: end });
+            let mut marked = String::new();
+            for run in union.runs.values() {
+                assert_eq!(run.len, run.text.chars().count());
+                let deleted = run.deletions.contains(&operation(3));
+                for i in 0..run.len {
+                    let scalar = run.id_at(i);
+                    assert_eq!(deleted, scalar.insertion == first.insertion
+                        && (first.character..=end).contains(&scalar.character));
+                }
+                if deleted {
+                    marked.push_str(&run.text);
+                }
+            }
+            assert_eq!(marked, if end == u32::MAX { "文🌱z" } else { "文🌱" });
+        }
     }
 }

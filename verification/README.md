@@ -870,6 +870,18 @@ The proof does not establish synchronization, the run map and tree
 traversal producing those keys, historical revision traversal or the
 subsequent replica mutation.
 
+Both splice harnesses also establish that each deletion span has ordered
+endpoints. For any such span, `deletion_cuts` checks the production
+`last_id` and `successor` used by `UnionString::delete`. There is no
+successor at `u32::MAX`. Given a bounded run that crosses neither split
+point, its key lies in the inclusive ID interval exactly when an arbitrary
+scalar in the run belongs to the expanded span. This excludes other
+insertions. The proof models interval membership by insertion equality
+and character bounds. The derived Rust ordering, BTreeMap traversal,
+actual splitting and mark insertion remain unverified. A Rust test
+exercises those operations on multibyte text at the ID limit, including
+neighboring insertions with the same character indices.
+
 A Rust test checks the anchor and expanded production spans against
 flattened scalar positions for several small layouts. It also checks empty ranges,
 reversed ranges and out-of-bounds ends.
