@@ -112,15 +112,7 @@ impl<'a> TextRevision<'a> {
             if start < range.start && range.start <= end {
                 after = Some(run.id_at(range.start - start - 1));
             }
-            let from = range.start.max(start);
-            let to = range.end.min(end);
-            if from < to {
-                ElementSpan::push(
-                    &mut spans,
-                    run.id_at(from - start),
-                    run.id_at(to - start - 1).character,
-                );
-            }
+            super::visible::push_overlap(&mut spans, run.first, start, end, &range);
             start = end;
         }
         (start >= range.end).then_some((after, spans))

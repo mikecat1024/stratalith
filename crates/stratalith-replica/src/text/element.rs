@@ -5,6 +5,7 @@ use vstd::prelude::*;
 /// unique to a tab or process that issues updates.
 #[cfg_attr(verus_keep_ghost, vstd::prelude::verus_verify)]
 #[derive(Clone, Copy, Debug, Hash, Eq, Ord, PartialEq, PartialOrd)]
+#[cfg_attr(verus_keep_ghost, derive(vstd::prelude::Structural))]
 pub struct OperationId {
     pub writer: [u8; 16],
     pub sequence: u64,
@@ -35,6 +36,68 @@ pub(super) fn at(first: ElementId, offset: usize) -> ElementId {
     ElementId {
         character: first.character + offset as u32,
         ..first
+    }
+}
+
+/// Inclusive scalar interval in one insertion. Concurrent inserts inside
+/// this interval keep their own identity and are not part of a deletion.
+#[cfg_attr(verus_keep_ghost, vstd::prelude::verus_verify)]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ElementSpan {
+    pub first: ElementId,
+    pub last: u32,
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+pub(super) open spec fn ids(span: ElementSpan) -> Seq<ElementId> {
+    Seq::new((span.last - span.first.character + 1) as nat, |i: int| ElementId {
+        insertion: span.first.insertion, character: (span.first.character + i) as u32,
+    })
+}
+
+pub(super) open spec fn expand(spans: Seq<ElementSpan>) -> Seq<ElementId>
+    decreases spans.len(),
+{
+    if spans.len() == 0 { seq![] } else { expand(spans.drop_last()) + ids(spans.last()) }
+}
+
+pub(super) open spec fn valid(spans: Seq<ElementSpan>) -> bool {
+    forall|i: int| 0 <= i < spans.len() ==> (#[trigger] spans[i]).first.character <= spans[i].last
+}
+
+proof fn join(left: ElementSpan, right: ElementSpan)
+    requires left.first.character <= left.last, right.first.character <= right.last,
+        left.first.insertion == right.first.insertion, left.last + 1 == right.first.character,
+    ensures ids(ElementSpan { first: left.first, last: right.last }) == ids(left) + ids(right),
+{
+    assert(ids(ElementSpan { first: left.first, last: right.last }) =~= ids(left) + ids(right));
+}
+}
+
+impl ElementSpan {
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        requires valid(old(spans)@), first.character <= last,
+        ensures valid(final(spans)@),
+            expand(final(spans)@) == expand(old(spans)@) + ids(ElementSpan { first, last }),
+    ))]
+    pub(super) fn push(spans: &mut Vec<Self>, first: ElementId, last: u32) {
+        if let Some(prev) = spans.last_mut() {
+            if prev.first.insertion == first.insertion && prev.last.checked_add(1) == Some(first.character) {
+                #[cfg(verus_keep_ghost)]
+                proof! { join(*prev, Self { first, last }); }
+                prev.last = last;
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    assert(spans@.drop_last() =~= old(spans)@.drop_last());
+                    assert(expand(spans@) =~= expand(old(spans)@) + ids(Self { first, last }));
+                }
+                return;
+            }
+        }
+        spans.push(Self { first, last });
+        #[cfg(verus_keep_ghost)]
+        proof! { assert(spans@.drop_last() =~= old(spans)@); }
     }
 }
 

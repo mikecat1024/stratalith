@@ -810,7 +810,17 @@ fits in `u32`, `split_identity` proves that both halves remain bounded
 and that indexing either half yields the original scalar ID.
 Given such runs, `resolve` connects visible lookup to the insertion ID
 and exact scalar index. These harnesses do not prove the actual UTF-8
-chunk traversal, run-map mutations, global ID uniqueness or span merging.
+chunk traversal, run-map mutations or global ID uniqueness.
+
+For a valid list of inclusive deletion spans and a valid new span,
+`ElementSpan::push` preserves the exact expanded ID sequence. The result
+expands to the old sequence followed by the incoming IDs, including
+their insertion identities and order. Combining adjacent spans therefore
+cannot include a gap or a concurrent insertion. Both current and past
+revision targeting use `visible::push_overlap`. For a bounded run and
+an ordered deletion range it appends exactly the IDs in their intersection,
+leaving the sequence unchanged for empty intersections. These are
+per-run results. The full revision traversal remains outside the proof.
 
 A Rust test compares the local offsets with flattened scalar positions
 for all nonempty ranges of several small layouts.

@@ -230,8 +230,7 @@ impl UnionString {
             }
             if end > start {
                 let run = &self.runs[&key];
-                let (first, last) = visible::overlap(range.start, range.end, start, end);
-                ElementSpan::push(&mut spans, run.id_at(first), run.id_at(last).character);
+                visible::push_overlap(&mut spans, run.first, start, end, &range);
             }
             start = end;
         }

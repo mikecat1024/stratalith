@@ -1,5 +1,6 @@
 // Each entry stores the cumulative visible length through that run.
 // Hidden runs repeat the preceding end, so an exact match must be skipped.
+use super::element::{ElementId, ElementSpan};
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
@@ -101,9 +102,65 @@ pub(super) fn overlap(left: usize, right: usize, start: usize, end: usize) -> (u
     (first, limit - 1)
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(
+    requires super::element::valid(old(spans)@), start <= end, range.start <= range.end,
+        first.character + (end - start) <= u32::MAX as int + 1,
+    ensures super::element::valid(final(spans)@),
+        ({
+            let lo = if range.start > start { range.start } else { start };
+            let hi = if range.end < end { range.end } else { end };
+            let prior = super::element::expand(old(spans)@);
+            let result = super::element::expand(final(spans)@);
+            if lo < hi {
+                result == prior + Seq::new((hi - lo) as nat, |i: int| ElementId {
+                    insertion: first.insertion, character: (first.character + (lo - start) + i) as u32,
+                })
+            } else { result == prior }
+        }),
+))]
+pub(super) fn push_overlap(
+    spans: &mut Vec<ElementSpan>,
+    first: ElementId,
+    start: usize,
+    end: usize,
+    range: &std::ops::Range<usize>,
+) {
+    if range.start >= end || start >= range.end || start == end || range.start == range.end {
+        return;
+    }
+    let (from, to) = overlap(range.start, range.end, start, end);
+    let left = super::element::at(first, from);
+    let right = super::element::at(first, to);
+    ElementSpan::push(spans, left, right.character);
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{append, locate, overlap, total};
+    use super::{ElementId, ElementSpan, append, locate, overlap, push_overlap, total};
+    use crate::text::OperationId;
+
+    #[test]
+    fn deletion_merges_only_adjacent_ids_from_the_same_insertion() {
+        let id = |sequence, character| ElementId {
+            insertion: OperationId { writer: [1; 16], sequence, operation: 0 },
+            character,
+        };
+        let mut spans = Vec::new();
+        let range = 1..9;
+        push_overlap(&mut spans, id(1, 0), 0, 3, &range);
+        push_overlap(&mut spans, id(1, 3), 3, 5, &range);
+        push_overlap(&mut spans, id(1, 5), 5, 5, &range);
+        push_overlap(&mut spans, id(1, 6), 5, 7, &range);
+        push_overlap(&mut spans, id(2, 8), 7, 11, &range);
+        assert_eq!(spans, [
+            ElementSpan { first: id(1, 1), last: 4 },
+            ElementSpan { first: id(1, 6), last: 7 },
+            ElementSpan { first: id(2, 8), last: 9 },
+        ]);
+        push_overlap(&mut spans, id(2, 10), 7, 11, &(8..8));
+        assert_eq!(spans.last().unwrap().last, 9);
+        assert_eq!(spans.len(), 3);
+    }
 
     #[test]
     fn repeated_ends_and_all_partial_ranges_match_flattened_scalars() {

@@ -8,7 +8,7 @@ mod revision;
 mod splice;
 mod union;
 mod visible;
-pub use element::{ElementId, OperationId};
+pub use element::{ElementId, ElementSpan, OperationId};
 pub use revision::TextRevision;
 pub use splice::TextSplice;
 
@@ -30,27 +30,6 @@ impl ElementId {
             self.insertion.operation,
             self.insertion.sequence,
         )
-    }
-}
-
-/// Inclusive scalar interval in one insertion. Concurrent inserts inside
-/// this interval keep their own identity and are not part of a deletion.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ElementSpan {
-    pub first: ElementId,
-    pub last: u32,
-}
-
-impl ElementSpan {
-    fn push(spans: &mut Vec<Self>, first: ElementId, last: u32) {
-        if let Some(prev) = spans.last_mut()
-            && prev.first.insertion == first.insertion
-            && prev.last.checked_add(1) == Some(first.character)
-        {
-            prev.last = last;
-        } else {
-            spans.push(Self { first, last });
-        }
     }
 }
 
