@@ -1,37 +1,12 @@
 use super::{Document, NodeId, TextBlock};
+use crate::coordinates::{byte_offset, cut};
 use crate::kind;
+use crate::remap::record_position_changes_for_text_replacement;
 use crate::{
     Affinity, BlockKind, BlockSpan, Change, CursorKind, Edit, EditError, InlineFormat, InlineKind,
     NodeKind, PositionError, TextBlockPosition,
 };
 use std::collections::{HashMap, HashSet};
-
-use crate::coordinates::{byte_offset, cut};
-
-fn record_position_changes_for_text_replacement(
-    location: crate::TextBlockPosition,
-    old: &str,
-    text: &str,
-    cursor_position_changes: &mut Vec<Change>,
-) {
-    let prefix = old
-        .chars()
-        .zip(text.chars())
-        .take_while(|(a, b)| a == b)
-        .count();
-    let removed = old.chars().count() - prefix;
-    let inserted = text.chars().count() - prefix;
-    let suffix = old
-        .chars()
-        .rev()
-        .zip(text.chars().rev())
-        .take(removed.min(inserted))
-        .take_while(|(a, b)| a == b)
-        .count();
-    crate::remap::record_replacement(
-        location, prefix, removed, inserted, suffix, cursor_position_changes,
-    );
-}
 
 impl Document {
     /// Appends the records used to remap cursor positions to a buffer shared by
@@ -1191,7 +1166,9 @@ impl Document {
 #[cfg(test)]
 mod tests {
     use crate::builder::{document, inline, paragraph, text};
-    use crate::kind;
+    use crate::coordinates::{byte_offset, cut};
+use crate::kind;
+use crate::remap::record_position_changes_for_text_replacement;
     use crate::{Affinity, Change, Edit, EditError, PositionError, TextBlockPosition};
 
     #[test]

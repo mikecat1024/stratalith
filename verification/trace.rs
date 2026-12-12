@@ -104,39 +104,97 @@ fn mapped_position(cs: &[Change], p: TextBlockPosition, Ghost(states): Ghost<Seq
 verus! {
 // Connect the records emitted by a single text replacement to the same
 // length transitions used by the arbitrary-trace theorem.
+spec fn replacement_steps(
+    s: Sizes, location: TextBlockPosition, a: Seq<char>, b: Seq<char>,
+    changes: Seq<Change>, p: usize, suffix: usize,
+) -> bool {
+    let id = location.block;
+    let removed = a.len() - p - suffix;
+    let inserted = b.len() - p - suffix;
+    let mid = s.insert(id, (s[id] - removed) as usize);
+    let end = s.insert(id, (s[id] - a.len() + b.len()) as usize);
+    let n: int = if removed > 0 { 1 } else { 0 };
+    &&& common_ends(a, b, p as int, suffix as int)
+    &&& a.take(p as int) + b.subrange(p as int, b.len() - suffix) + a.skip(a.len() - suffix) == b
+    &&& changes.len() == n + (if inserted > 0 { 1int } else { 0int })
+    &&& if removed > 0 { transition(s, changes[0], mid) } else { s == mid }
+    &&& if inserted > 0 { transition(mid, changes[n], end) } else { mid == end }
+}
+
 fn replacement_trace(
-    location: TextBlockPosition, prefix_len: usize, removed: usize, inserted: usize,
-    suffix: usize, Ghost(s): Ghost<Sizes>,
+    location: TextBlockPosition, before: &str, after: &str, Ghost(s): Ghost<Sizes>,
 ) -> (changes: Vec<Change>)
     requires
         s.contains_key(location.block),
-        suffix <= removed, suffix <= inserted,
-        location.offset + prefix_len + removed <= s[location.block],
-        s[location.block] - removed + inserted <= usize::MAX,
+        location.offset + before@.len() <= s[location.block],
+        s[location.block] - before@.len() + after@.len() <= usize::MAX,
     ensures
-        ({
-            let b = location.block;
-            let mid = s.insert(b, (s[b] - removed + suffix) as usize);
-            let end = s.insert(b, (s[b] - removed + inserted) as usize);
-            let n: int = if removed > suffix { 1 } else { 0 };
-            &&& changes@.len() == n + (if inserted > suffix { 1int } else { 0int })
-            &&& if removed > suffix { transition(s, changes@[0], mid) } else { s == mid }
-            &&& if inserted > suffix { transition(mid, changes@[n], end) } else { mid == end }
-        }),
+        exists|p: usize, suffix: usize| #[trigger] replacement_steps(
+            s, location, before@, after@, changes@, p, suffix,
+        ),
 {
     let mut changes = Vec::new();
-    record_replacement(location, prefix_len, removed, inserted, suffix, &mut changes);
+    record_position_changes_for_text_replacement(location, before, after, &mut changes);
     proof {
-        let b = location.block;
-        let mid = s.insert(b, (s[b] - removed + suffix) as usize);
-        let end = s.insert(b, (s[b] - removed + inserted) as usize);
-        if removed == suffix {
-            assert(s =~= mid);
+        let a = before@;
+        let b = after@;
+        let (p, suffix) = choose|p: usize, suffix: usize|
+            #[trigger] common_ends(a, b, p as int, suffix as int)
+            && changes@ == replacement_records(
+                Seq::empty(), location, p, (a.len() - p) as usize,
+                (b.len() - p) as usize, suffix,
+            );
+        let id = location.block;
+        let removed = a.len() - p - suffix;
+        let inserted = b.len() - p - suffix;
+        let mid = s.insert(id, (s[id] - removed) as usize);
+        let end = s.insert(id, (s[id] - a.len() + b.len()) as usize);
+        if removed == 0 { assert(s =~= mid); }
+        if inserted > 0 {
+            assert(mid.insert(id, (mid[id] + inserted) as usize) =~= end);
         }
-        if inserted > suffix {
-            assert(mid.insert(b, (mid[b] + (inserted - suffix)) as usize) =~= end);
-        }
+        assert(b.take(p as int) + b.subrange(p as int, b.len() - suffix)
+            + b.skip(b.len() - suffix) =~= b);
+        assert(replacement_steps(s, location, a, b, changes@, p, suffix));
     }
     changes
+}
+}
+
+verus! {
+fn map_replacement(
+    location: TextBlockPosition, before: &str, after: &str,
+    cursor: TextBlockPosition, Ghost(s): Ghost<Sizes>,
+) -> (r: Result<TextBlockPosition, NodeId>)
+    requires
+        inside(s, cursor),
+        s.contains_key(location.block),
+        location.offset + before@.len() <= s[location.block],
+        s[location.block] - before@.len() + after@.len() <= usize::MAX,
+    ensures
+        r.is_ok(),
+        inside(s.insert(location.block,
+            (s[location.block] - before@.len() + after@.len()) as usize), r.unwrap()),
+{
+    hide(transition);
+    hide(common_ends);
+    let changes = replacement_trace(location, before, after, Ghost(s));
+    let ghost states = {
+        let (p, suffix) = choose|p: usize, suffix: usize| #[trigger] replacement_steps(
+            s, location, before@, after@, changes@, p, suffix,
+        );
+        let id = location.block;
+        let mid = s.insert(id, (s[id] - before@.len() + p + suffix) as usize);
+        let end = s.insert(id, (s[id] - before@.len() + after@.len()) as usize);
+        let path = if before@.len() > p + suffix { seq![s, mid] } else { seq![s] };
+        if after@.len() > p + suffix { path.push(end) } else { path }
+    };
+    proof {
+        assert forall|i: int| 0 <= i < changes.len() implies
+            transition(states[i], #[trigger] changes@[i], states[i+1]) by {
+            assert(i == 0 || i == 1);
+        }
+    }
+    mapped_position(changes.as_slice(), cursor, Ghost(states))
 }
 }

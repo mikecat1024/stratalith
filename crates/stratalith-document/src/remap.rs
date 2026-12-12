@@ -244,20 +244,9 @@ pub(crate) fn apply(changes: &[Change], initial: TextBlockPosition) -> Result<Te
         location.offset + prefix + removed <= usize::MAX,
         location.offset + prefix + inserted <= usize::MAX,
     ensures
-        final(cursor_position_changes)@ == {
-            let start = (location.offset + prefix) as usize;
-            let prior = old(cursor_position_changes)@;
-            let deleted = if removed > suffix {
-                prior.push(Change::Delete {
-                    block: location.block, start, end: (start + removed - suffix) as usize,
-                })
-            } else { prior };
-            if inserted > suffix {
-                deleted.push(Change::Insert {
-                    block: location.block, offset: start, len: (inserted - suffix) as usize,
-                })
-            } else { deleted }
-        },
+        final(cursor_position_changes)@ == replacement_records(
+            old(cursor_position_changes)@, location, prefix, removed, inserted, suffix,
+        ),
 ))]
 pub(crate) fn record_replacement(
     location: TextBlockPosition,
@@ -282,4 +271,116 @@ pub(crate) fn record_replacement(
             len: inserted - suffix,
         });
     }
+}
+
+#[cfg(verus_keep_ghost)]
+use vstd::std_specs::iter::IteratorSpec;
+
+#[cfg(verus_keep_ghost)]
+verus! {
+pub(crate) open spec fn replacement_records(
+    prior: Seq<Change>, location: TextBlockPosition, prefix: usize,
+    removed: usize, inserted: usize, suffix: usize,
+) -> Seq<Change> {
+    let start = (location.offset + prefix) as usize;
+    let deleted = if removed > suffix {
+        prior.push(Change::Delete {
+            block: location.block, start, end: (start + removed - suffix) as usize,
+        })
+    } else { prior };
+    if inserted > suffix {
+        deleted.push(Change::Insert {
+            block: location.block, offset: start, len: (inserted - suffix) as usize,
+        })
+    } else { deleted }
+}
+
+pub(crate) open spec fn common_ends(a: Seq<char>, b: Seq<char>, p: int, s: int) -> bool {
+    &&& 0 <= p && 0 <= s
+    &&& p + s <= a.len() && p + s <= b.len()
+    &&& a.take(p) == b.take(p)
+    &&& a.skip(a.len() - s) == b.skip(b.len() - s)
+    &&& p == a.len() || p == b.len() || a[p] != b[p]
+    &&& p + s == a.len() || p + s == b.len() || a[a.len() - s - 1] != b[b.len() - s - 1]
+}
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires m == a@.len(), n == b@.len(),
+    ensures common_ends(a@, b@, r.0 as int, r.1 as int),
+))]
+fn matching_ends(a: &str, b: &str, m: usize, n: usize) -> (usize, usize) {
+    let mut left = a.chars();
+    let mut right = b.chars();
+    let mut p = 0usize;
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant
+            m == a@.len(), n == b@.len(), p <= m, p <= n,
+            a@.take(p as int) == b@.take(p as int),
+        invariant_except_break
+            left.remaining() == a@.skip(p as int),
+            right.remaining() == b@.skip(p as int),
+        ensures p == m || p == n || a@[p as int] != b@[p as int],
+        decreases m - p,
+    ))]
+    while p < m && p < n {
+        if left.next() != right.next() {
+            break;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! { assert(a@.take(p + 1) =~= b@.take(p + 1)); }
+        p += 1;
+    }
+    let mut left = a.chars();
+    let mut right = b.chars();
+    let mut s = 0usize;
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant
+            m == a@.len(), n == b@.len(), p + s <= m, p + s <= n,
+            a@.skip(m - s) == b@.skip(n - s),
+        invariant_except_break
+            left.remaining() == a@.take(m - s),
+            right.remaining() == b@.take(n - s),
+        ensures p + s == m || p + s == n || a@[m-s-1] != b@[n-s-1],
+        decreases m - s,
+    ))]
+    while s < m - p && s < n - p {
+        if left.next_back() != right.next_back() {
+            break;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(a@[m-s-1] == b@[n-s-1]);
+            assert forall|i: int| 0 <= i <= s implies #[trigger] a@.skip(m-s-1)[i] == b@.skip(n-s-1)[i] by {
+                if i > 0 { assert(a@.skip(m-s)[i-1] == b@.skip(n-s)[i-1]); }
+            }
+            assert(a@.skip(m-s-1) =~= b@.skip(n-s-1));
+        }
+        s += 1;
+    }
+    (p, s)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(
+    requires
+        location.offset + before@.len() <= usize::MAX,
+        location.offset + after@.len() <= usize::MAX,
+    ensures
+        exists|p: usize, s: usize|
+            #[trigger] common_ends(before@, after@, p as int, s as int)
+            && final(changes)@ == replacement_records(
+                old(changes)@, location, p,
+                (before@.len() - p) as usize, (after@.len() - p) as usize, s,
+            ),
+))]
+pub(crate) fn record_position_changes_for_text_replacement(
+    location: TextBlockPosition,
+    before: &str,
+    after: &str,
+    changes: &mut Vec<Change>,
+) {
+    let m = before.chars().count();
+    let n = after.chars().count();
+    let (p, s) = matching_ends(before, after, m, n);
+    record_replacement(location, p, m - p, n - p, s, changes);
 }
