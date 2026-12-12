@@ -265,7 +265,13 @@ every node in the initial document is still present under its original ID.
 Code blocks retain their language, including the absence of a language.
 All other original nodes retain their entire `NodeKind` value, including
 inline text. This property permits wraps to allocate new containers and
-change links. It does not assert that all parent and child links are fixed.
+change links.
+
+When `predicted_ids` is zero, `predict_sequence` also guarantees
+`mixed::same_shape` between the initial document and the current document.
+The root sequence, set of live IDs, node IDs, parent links and ordered child
+sequences all agree. This includes prefixes with failed batches that staged
+wraps, provided no wrap committed. The next unused ID is unchanged as well.
 
 Under the same hypotheses, `transactions::exact_sequence` predicts each
 initial code block's full text and the ordered change log across all blocks

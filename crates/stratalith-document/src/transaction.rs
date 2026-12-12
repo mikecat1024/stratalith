@@ -832,6 +832,40 @@ mod tests {
         assert_eq!(selection, BlockSpan::new(pos(id, 2), up(1)));
     }
 
+    #[test]
+    fn nested_code_edits_keep_the_tree_after_a_rejected_wrap() {
+        let mut doc = document([
+            block(kind::BlockQuote, [
+                paragraph([text("before")]),
+                block(kind::CodeBlock { language: None, code: "a猫b".into() }, []),
+                paragraph([text("after")]),
+            ]),
+            paragraph([text("outside")]),
+        ]).unwrap();
+        let roots = doc.blocks().to_vec();
+        let quote = roots[0];
+        let children = doc.node(quote).unwrap().children().to_vec();
+        let code = children[1];
+        let next = doc.unissued_node_ids().next();
+        let mut selection = caret(pos(code, 1));
+        Transaction::new([Edit::ReplaceNodeText { node: code, text: "a😀b".into() }])
+            .apply(&mut doc, Some(&mut selection)).unwrap();
+        let rejected = Transaction::new([Edit::WrapInQuote(roots[1]), Edit::InsertHardBreak(pos(code, 4))]);
+        assert!(matches!(rejected.apply(&mut doc, Some(&mut selection)),
+            Err(EditError::Position(PositionError::OffsetOutOfBounds { offset: 4, len: 3 }))));
+        Transaction::new([
+            Edit::Delete(BlockSpan::new(pos(code, 1), pos(code, 2))),
+            Edit::InsertHardBreak(pos(code, 1)),
+        ]).apply(&mut doc, Some(&mut selection)).unwrap();
+        assert_eq!(doc.text_content(code).as_deref(), Some("a\nb"));
+        assert_eq!(doc.blocks(), roots);
+        assert_eq!(doc.node(quote).unwrap().children(), children);
+        for id in children {
+            assert_eq!(doc.node(id).unwrap().parent(), Some(quote));
+        }
+        assert_eq!(doc.unissued_node_ids().next(), next);
+    }
+
     fn caret(at: TextBlockPosition) -> BlockSpan {
         BlockSpan::caret(at)
     }

@@ -589,8 +589,63 @@ proof fn kinds_prefix<H: EditHandler>(
     }
 }
 
+pub(crate) open spec fn same_shape(a: Document, b: Document) -> bool {
+    a.blocks@ == b.blocks@ && crate::trace::same_tree(a.arena.nodes@, b.arena.nodes@)
+}
+
+pub(crate) proof fn compose_shape(a: Document, b: Document, c: Document)
+    requires same_shape(a, b), same_shape(b, c),
+    ensures same_shape(a, c),
+{
+    assert forall|k: u64| #[trigger] a.arena.nodes@.contains_key(k) implies {
+        let x = a.arena.nodes@[k];
+        let z = c.arena.nodes@[k];
+        &&& x.id == z.id
+        &&& x.parent == z.parent
+        &&& x.children@ == z.children@
+    } by {
+        assert(b.arena.nodes@.contains_key(k));
+    }
+}
+
+proof fn shape_prefix<H: EditHandler>(
+    doc: Document, start: Staged, states: Seq<Staged>, es: Seq<Edit>, i: int,
+)
+    requires origin(doc, start), staged_prefix(start, es, Staged::apply::<H>, states),
+        0 <= i < states.len(), budget(es, i) == 0,
+    ensures same_shape(doc, states[i].document),
+    decreases i,
+{
+    if i == 0 {
+        assert(crate::tree::same_nodes(doc, start.document));
+    } else {
+        let a = states[i-1];
+        let b = states[i];
+        let e = es[i-1];
+        assert(cost(e) == 0);
+        assert(!only_wrap(e));
+        shape_prefix::<H>(doc, start, states, es, i-1);
+        assert(Staged::apply::<H>.ensures((a, e), Ok(b)));
+        let d = b.changes@.skip(a.changes@.len() as int);
+        if let Some((at, _)) = crate::typing::insertion(e) {
+            assert(typed(a.document, b.document, e, d));
+            let k = crate::typing::target(a.document, e, at).unwrap().0;
+            assert(a.document.arena.nodes@.contains_key(k));
+        } else if let Edit::Delete(span) = e {
+            assert(deleted(a.document, b.document, span, d));
+            assert(a.document.arena.nodes@.contains_key(span.anchor.block.0));
+        } else {
+            assert(crate::trace::write_result(a.document, b.document, e, Some(d)));
+        }
+        assert(a.document.arena.nodes@.dom() =~= b.document.arena.nodes@.dom());
+        assert(same_shape(a.document, b.document));
+        compose_shape(doc, a.document, b.document);
+    }
+}
+
 pub(crate) open spec fn code_result(a: Document, b: Document, es: Seq<Edit>) -> bool {
-    preserves_kinds(a, b) && forall|id: NodeId| #[trigger] code_node(a, id) ==> code_node(b, id)
+    (budget(es, es.len() as int) == 0 ==> same_shape(a, b)) && preserves_kinds(a, b)
+        && forall|id: NodeId| #[trigger] code_node(a, id) ==> code_node(b, id)
         && crate::cursor::node_width(b.arena.nodes@[id.0].kind) == code_width(a, es, es.len() as int, id)
 }
 
@@ -611,6 +666,9 @@ pub(crate) proof fn completed_code<H: EditHandler>(
     hide(width_from);
     hide(origin);
     hide(typed);
+    if budget(es, es.len() as int) == 0 {
+        shape_prefix::<H>(doc, start, states, es, es.len() as int);
+    }
     assert forall|k: u64| #[trigger] doc.arena.nodes@.contains_key(k) implies
         kept(doc, states.last().document, k) by {
         kinds_prefix::<H>(doc, start, states, es, es.len() as int, k);
@@ -665,12 +723,14 @@ pub(crate) proof fn single_widths<E: std::fmt::Debug>(
     a: Document, b: Document, es: Seq<Edit>, result: Result<Vec<Change>, E>,
 )
     requires code_batch(a, es), crate::trace::single_replace(es), result.is_ok(),
-        exists|copy: Document| sound(copy) && crate::tree::same_nodes(a, copy) && copy.arena.next_id == a.arena.next_id
+        exists|copy: Document| sound(copy) && crate::tree::same_nodes(a, copy)
+            && copy.blocks@ == a.blocks@ && copy.arena.next_id == a.arena.next_id
             && #[trigger] crate::trace::replaced(copy, b, es[0], result),
     ensures exact_result(a, b, es, result.unwrap()@), code_result(a, b, es), code_fits(a, es), targets(a, b),
         b.arena.next_id == a.arena.next_id, budget(es, es.len() as int) == 0,
 {
-    let copy = choose|copy: Document| sound(copy) && crate::tree::same_nodes(a, copy) && copy.arena.next_id == a.arena.next_id
+    let copy = choose|copy: Document| sound(copy) && crate::tree::same_nodes(a, copy)
+            && copy.blocks@ == a.blocks@ && copy.arena.next_id == a.arena.next_id
         && #[trigger] crate::trace::replaced(copy, b, es[0], result);
     if let Edit::ReplaceNodeText { node, text } = es[0] {
         reveal_with_fuel(budget, 2);
@@ -678,6 +738,8 @@ pub(crate) proof fn single_widths<E: std::fmt::Debug>(
         assert(code_node(a, node));
         assert(copy.arena.nodes@.contains_key(node.0));
         crate::replacement::code_write(copy, b, node, text, result.unwrap()@);
+        assert(same_shape(a, copy));
+        compose_shape(a, copy, b);
         assert forall|k: u64| #[trigger] a.arena.nodes@.contains_key(k) implies kept(a, b, k) by {
             assert(copy.arena.nodes@.contains_key(k));
         }
