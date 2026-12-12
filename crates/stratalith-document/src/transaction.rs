@@ -575,6 +575,39 @@ mod tests {
         assert_eq!(selection, BlockSpan::new(pos(a, 3), pos(b, 2)));
     }
 
+    #[test]
+    fn mixed_typing_retains_code_language_and_discards_a_rejected_newline() {
+        let mut doc = document([
+            paragraph([text("a")]),
+            block(kind::CodeBlock { language: Some("rs".into()), code: "😀".into() }, []),
+        ]).unwrap();
+        let p = doc.blocks()[0];
+        let c = doc.blocks()[1];
+        let mut selection = BlockSpan::new(pos(p, 1), pos(c, 1));
+        Transaction::new([
+            Edit::InsertText { at: pos(p, 0), text: "猫".into() },
+            Edit::InsertHardBreak(pos(c, 1)),
+        ]).apply(&mut doc, Some(&mut selection)).unwrap();
+        let before = doc.clone();
+        let rejected = Transaction::new([
+            Edit::InsertHardBreak(pos(c, 0)),
+            Edit::InsertText { at: pos(p, 3), text: "!".into() },
+        ]);
+        assert!(rejected.apply(&mut doc, Some(&mut selection)).is_err());
+        assert_eq!(doc, before);
+        assert_eq!(selection, BlockSpan::new(pos(p, 2), pos(c, 2)));
+        Transaction::new([
+            Edit::InsertText { at: pos(c, 2), text: "界".into() },
+            Edit::InsertText { at: pos(p, 1), text: "x".into() },
+        ]).apply(&mut doc, Some(&mut selection)).unwrap();
+        assert!(doc.node(c).unwrap().is_kind(kind::CodeBlock {
+            language: Some("rs".into()),
+            code: "😀\n界".into(),
+        }));
+        assert_eq!(doc.text_content(p).as_deref(), Some("猫xa"));
+        assert_eq!(selection, BlockSpan::new(pos(p, 3), pos(c, 3)));
+    }
+
     fn caret(at: TextBlockPosition) -> BlockSpan {
         BlockSpan::caret(at)
     }

@@ -27,7 +27,7 @@ the annotations or any Verus dependency. Keep executable logic unconditional.
 | [Transaction initialization](../crates/stratalith-document/src/document/tree.rs) | For an indexed forest with matching roots and valid placements, the production staging constructor uses the derived Clone implementation. The copy preserves root order, the next ID, the exact set of live keys and every node’s ID, parent, kind and ordered child IDs. All original in-bounds positions remain in bounds. Both the change log and deferred removal buffer start empty. |
 | [Selection validation](../crates/stratalith-document/src/document/validation.rs) | On a sound document where each referenced text block has a cursor width representable by `usize`, `BlockSpan::validate` succeeds exactly when both endpoints refer to live text blocks and their offsets are within the inclusive bounds. The scan may stop at the requested offset. A failed check reports the first invalid endpoint (anchor before focus), distinguishing a missing node, a non-text block and an excessive offset with the exact block length. |
 | [Direct text insertion](../crates/stratalith-document/src/document/typing.rs) | On a sound document, `insert_direct` splices the input at the Unicode scalar offset, preserves the language and tree, and appends exactly one matching insert record for nonempty input. Empty input at a valid offset is a no-op. Invalid offsets fail without mutation. The resulting scalar width fits in `usize` because it is bounded by the UTF-8 byte length. The new records map every valid cursor to a valid cursor in the same block with the same affinity. The verified dispatch accepts `InsertText` in code blocks and in paragraphs or headings with exactly one direct `Text` or inline `Code` child. At the downstream end of inline code the helper returns control without mutation so the existing handler can create a plain text sibling. The child starts at offset zero and accounts for the full block width. The edit retains the child ID and the complete parent node, including the heading level. Only code blocks accept `InsertHardBreak` here, inserting one LF. Other cases leave the document and log untouched for fallback handling. |
-| [Plain text batches](plain.rs) | For a batch of `InsertText` edits targeting paragraphs or headings with one direct `Text` child each, the initial tree and inputs determine the exact final Unicode scalar sequence for every such block. Successful batches preserve the parent kind, heading level and child ID. |
+| [Plain text batches](plain.rs) | For insertions into code blocks or single-text-child paragraphs and headings, including hard breaks in code blocks, the initial tree and inputs determine the exact final Unicode scalar sequence for every such block. Successful batches preserve the heading level, code language and text node ID. |
 | [Transaction application](../crates/stratalith-document/src/document/tree.rs) | The production `Document::apply_edits` used by `Transaction::apply` covers the following cases on a sound document. Batches of direct text insertions, replacements and quote/list wraps use staging with or without a selection, except for the direct path below. One `ReplaceNodeText` without a selection takes the direct path. The latter requires a representable nearest block width when present and enough offset headroom for the replacement (`text::fits`). It succeeds exactly for live text, inline code and code block targets. On success it changes only the specified field, preserves the forest, roots, placements and allocator, and emits the common-prefix/suffix replacement records at the visible position or an empty log for a hidden target. On failure the node map, roots and next ID are unchanged. |
 | [Initial conditions for a mixed batch](initial.rs) | An input-only sufficient condition establishes replacement eligibility after every successful prefix. Reparenting a text block preserves the nearest text block of its inline descendants. Writing a text field preserves the editable nodes and increases any block’s cursor width by at most the new field’s scalar count. The induction also accounts for fresh IDs consumed by wraps. |
 | [Mixed staging](mixed.rs) | The production loop accepts any finite interleaving of direct `InsertText`, code block `InsertHardBreak`, `ReplaceNodeText`, `WrapInQuote` and `WrapInList` under the conditions below. A replacement appends exactly its own records. A wrap preserves the accumulated log. Finalization leaves it intact. Applying the complete log preserves the bounds, block ID and affinity of every initially valid position. Successful batches consume two IDs per new list, one per other wrap and none per insertion or replacement. An error discards the entire staged batch. |
@@ -152,22 +152,25 @@ For a mixed batch there are two ways to establish the replacement preconditions.
 
 For a batch satisfying `plain::batch`, the production staging and application
 contracts use only the starting document and requested insertions. Each
-target paragraph or heading must have one direct `Text` child. With a valid
-selection or no selection, success is equivalent to `plain::valid`. Each
+target paragraph or heading must have one direct `Text` child. Code blocks
+store their own text and accept both `InsertText` and `InsertHardBreak`.
+A hard break inserts a single LF. With a valid selection or no selection,
+success is equivalent to `plain::valid`. Each
 offset must fit the text produced by earlier insertions into its own block,
 including for empty input. An invalid offset rolls back the entire batch.
 On success, `plain::expected` specifies the exact text by concatenating the
 prefix, input and suffix at each step. This includes untouched plain blocks.
-The proof excludes childless blocks, inline code, marks and hard breaks.
+The proof excludes childless paragraphs and headings, inline code, marks
+and hard breaks outside code blocks.
 
 For any finite sequence of such batches with a tracked selection,
 `transactions::plain_sequence` derives the result of each call from the
-original document and edits. All targets must be plain blocks in the
-initial document. The prediction keeps the exact scalar sequence for
-each block and discards the whole batch on an invalid offset. At every
-prefix the production document has those contents, the original child IDs
-and parent kinds. The combined log maps the initial selection to the current
-one. Rejected calls preserve both the document and selection.
+original document and edits. All targets must be eligible in the initial
+document. The prediction keeps the exact scalar sequence for each block and
+discards the whole batch on an invalid offset. At every prefix the production
+document has those contents. Paragraphs and headings retain their child IDs,
+headings retain their level and code blocks retain their language. The
+combined log maps the initial selection to the current one. Rejected calls preserve both the document and selection.
 
 For staged batches interleaving `InsertText`, `InsertHardBreak` and
 `ReplaceNodeText` on initially live code blocks with quote and list wraps,

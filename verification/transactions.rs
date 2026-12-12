@@ -81,6 +81,12 @@ fn invoke<H: EditHandler>(s: State, edits: Vec<Edit>) -> (out: (State, Outcome<H
         },
 {
     // Use the verified transaction contract without unfolding tree internals.
+    hide(crate::mixed::code_batch);
+    hide(crate::mixed::code_fits);
+    hide(crate::mixed::code_result);
+    hide(crate::mixed::offsets_ok);
+    hide(crate::mixed::supported);
+    hide(crate::plain::retained);
     hide(crate::plain::batch);
     hide(crate::plain::valid);
     hide(crate::plain::result);
@@ -577,8 +583,8 @@ proof fn plain_conditions(doc: Document, es: Seq<Edit>, n: int)
 type Contents = IMap<NodeId, Seq<char>>;
 
 spec fn accepts_text(values: Contents, es: Seq<Edit>) -> bool {
-    forall|i: int| 0 <= i < es.len() ==> match #[trigger] es[i] {
-        Edit::InsertText { at, .. } => values.contains_key(at.block)
+    forall|i: int| 0 <= i < es.len() ==> match insertion(#[trigger] es[i]) {
+        Some((at, _)) => values.contains_key(at.block)
             && at.offset <= plain::splice(values[at.block], at.block, es, i).len(),
         _ => false,
     }
@@ -604,7 +610,7 @@ spec fn reflects(initial: Document, doc: Document, values: Contents) -> bool {
         &&& values.contains_key(id)
         &&& plain::plain(doc, id)
         &&& plain::leaf(doc, id) == plain::leaf(initial, id)
-        &&& doc.arena.nodes@[id.0].kind == initial.arena.nodes@[id.0].kind
+        &&& plain::metadata(initial, doc, id)
         &&& plain::content(doc, id) == values[id]
     }
 }
@@ -614,12 +620,13 @@ proof fn plain_call(initial: Document, doc: Document, values: Contents, es: Seq<
     ensures plain::batch(doc, es), plain::valid(doc, es) == accepts_text(values, es),
         budget(es, es.len() as int) == 0, !single_replace(es),
 {
-    assert forall|i: int| 0 <= i < es.len() implies match #[trigger] es[i] {
-        Edit::InsertText { at, .. } => plain::plain(doc, at.block) && values.contains_key(at.block)
+    assert forall|i: int| 0 <= i < es.len() implies match insertion(#[trigger] es[i]) {
+        Some((at, _)) => plain::plain(doc, at.block) && values.contains_key(at.block)
+            && (es[i] is InsertHardBreak ==> code_node(doc, at.block))
             && plain::content(doc, at.block) == values[at.block],
         _ => false,
     } by {
-        if let Edit::InsertText { at, .. } = es[i] { assert(plain::plain(initial, at.block)); }
+        if let Some((at, _)) = insertion(es[i]) { assert(plain::plain(initial, at.block)); }
     }
     plain_conditions(doc, es, es.len() as int);
 }
@@ -665,7 +672,7 @@ proof fn plain_sequence<H: EditHandler>(
             &&& next.contains_key(id)
             &&& plain::plain(states[n].0, id)
             &&& plain::leaf(states[n].0, id) == plain::leaf(initial, id)
-            &&& states[n].0.arena.nodes@[id.0].kind == initial.arena.nodes@[id.0].kind
+            &&& plain::metadata(initial, states[n].0, id)
             &&& plain::content(states[n].0, id) == next[id]
         } by {
             assert(plain::plain(states[i].0, id));
