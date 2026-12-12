@@ -49,6 +49,9 @@ impl Document {
         edit: Edit,
         cursor_position_changes: &mut Vec<Change>,
     ) -> Result<(), EditError> {
+        if self.insert_code(&edit, cursor_position_changes)? {
+            return Ok(());
+        }
         match edit {
             Edit::InsertNode {
                 id,
@@ -64,9 +67,6 @@ impl Document {
                 }
             }
             Edit::InsertText { at, text } => {
-                if self.insert_code(at, &text, cursor_position_changes)? {
-                    return Ok(());
-                }
                 let point = at.to_node_position(self)?;
                 if text.is_empty() {
                     return Ok(());
@@ -102,9 +102,6 @@ impl Document {
                 self.replace_node_text(node, text, cursor_position_changes)?
             }
             Edit::InsertHardBreak(at) => {
-                if self.insert_code(at, "\n", cursor_position_changes)? {
-                    return Ok(());
-                }
                 let point = at.to_node_position(self)?;
                 let (parent, index) = self.split_inline_leaf(at.block, point);
                 self.insert_child(parent, index, kind::HardBreak.into())

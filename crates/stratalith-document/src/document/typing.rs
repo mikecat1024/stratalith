@@ -1,5 +1,7 @@
 use super::{Document, text, validation::PositionError};
-use crate::{NodeKind, TextBlockPosition, coordinates::byte_offset, remap::Change};
+use crate::{Edit, NodeKind, coordinates::byte_offset, remap::Change};
+#[cfg(verus_keep_ghost)]
+use crate::TextBlockPosition;
 #[cfg(verus_keep_ghost)]
 use vstd::{prelude::*, utf8::*};
 
@@ -69,6 +71,14 @@ fn insert(target: &mut String, offset: usize, len: usize, input: &str) {
 
 #[cfg(verus_keep_ghost)]
 verus! {
+pub(super) open spec fn insertion(edit: Edit) -> Option<(TextBlockPosition, Seq<char>)> {
+    match edit {
+        Edit::InsertText { at, text } => Some((at, text@)),
+        Edit::InsertHardBreak(at) => Some((at, seq!['\n'])),
+        _ => None,
+    }
+}
+
 pub(super) open spec fn code(doc: Document, at: TextBlockPosition) -> bool {
     doc.arena.nodes@.contains_key(at.block.0) && doc.arena.nodes@[at.block.0].kind is CodeBlock
 }
@@ -84,35 +94,44 @@ impl Document {
                 ==> crate::mixed::maps(*old(self), *final(self), final(changes)@.skip(old(changes)@.len() as int)),
             final(self).blocks@ == old(self).blocks@,
             final(self).arena.next_id == old(self).arena.next_id,
-            ({
-                let m = old(self).arena.nodes@;
-                let n = final(self).arena.nodes@;
-                let id = at.block.0;
-                let s = text::field(m[id].kind).unwrap()@;
-                let v = text::field(n[id].kind);
-                if !code(*old(self), at) {
-                    r == Ok(false) && *final(self) == *old(self) && final(changes)@ == old(changes)@
-                } else if at.offset > s.len() {
-                    r == Err(PositionError::OffsetOutOfBounds { offset: at.offset, len: s.len() as usize })
-                        && *final(self) == *old(self) && final(changes)@ == old(changes)@
-                } else if input@.len() == 0 {
-                    r == Ok(true) && *final(self) == *old(self) && final(changes)@ == old(changes)@
-                } else {
-                    &&& r == Ok(true)
-                    &&& v.is_some() && v.unwrap()@ == s.take(at.offset as int) + input@ + s.skip(at.offset as int)
-                    &&& n == m.insert(id, text::written(m[id], v.unwrap()))
-                    &&& final(changes)@ == old(changes)@.push(Change::Insert {
-                        block: at.block, offset: at.offset, len: input@.len() as usize,
-                    })
-                }
-            }),
+            match insertion(*edit) {
+                Some((at, input)) if code(*old(self), at) => {
+                    let m = old(self).arena.nodes@;
+                    let n = final(self).arena.nodes@;
+                    let id = at.block.0;
+                    let s = text::field(m[id].kind).unwrap()@;
+                    let v = text::field(n[id].kind);
+                    if at.offset > s.len() {
+                        r == Err(PositionError::OffsetOutOfBounds { offset: at.offset, len: s.len() as usize })
+                            && *final(self) == *old(self) && final(changes)@ == old(changes)@
+                    } else if input.len() == 0 {
+                        r == Ok(true) && *final(self) == *old(self) && final(changes)@ == old(changes)@
+                    } else {
+                        &&& r == Ok(true)
+                        &&& v.is_some() && v.unwrap()@ == s.take(at.offset as int) + input + s.skip(at.offset as int)
+                        &&& n == m.insert(id, text::written(m[id], v.unwrap()))
+                        &&& final(changes)@ == old(changes)@.push(Change::Insert {
+                            block: at.block, offset: at.offset, len: input.len() as usize,
+                        })
+                    }
+                },
+                _ => r == Ok(false) && *final(self) == *old(self) && final(changes)@ == old(changes)@,
+            },
     ))]
     pub(super) fn insert_code(
         &mut self,
-        at: TextBlockPosition,
-        input: &str,
+        edit: &Edit,
         changes: &mut Vec<Change>,
     ) -> Result<bool, PositionError> {
+        let (at, input) = match edit {
+            Edit::InsertText { at, text } => (*at, text.as_str()),
+            Edit::InsertHardBreak(at) => {
+                #[cfg(verus_keep_ghost)]
+                proof! { reveal_strlit("\n"); }
+                (*at, "\n")
+            }
+            _ => return Ok(false),
+        };
         let Some(node) = self.arena.get(at.block) else { return Ok(false) };
         let NodeKind::CodeBlock(block) = &node.kind else { return Ok(false) };
         let len = block.code.chars().count();
