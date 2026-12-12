@@ -536,6 +536,7 @@ proof fn predict_sequence<H: EditHandler>(
             invoke::<H>.ensures((states[i], edits[i]), (states[i+1], #[trigger] results[i])),
     ensures
         carries(states[0], states[n], combined(results, n)),
+        crate::mixed::preserves_kinds(states[0].0, states[n].0),
         targets(states[0].0, states[n].0),
         states[n].0.arena.next_id == states[0].0.arena.next_id + predicted_ids(states[0].0, edits, n),
         matches_widths(states[n].0, predicted(states[0].0, edits, n)),
@@ -572,6 +573,7 @@ proof fn predict_sequence<H: EditHandler>(
         assert(invoke::<H>.ensures((states[i], edits[i]), (states[n], results[i])));
         assert(results[i].is_ok() == offsets_fit(w, es));
         assert(targets(states[i].0, states[n].0));
+        crate::mixed::compose_kinds(states[0].0, states[i].0, states[n].0);
         assert(states[n].0.arena.next_id == states[i].0.arena.next_id + used(es, results[i]));
         compose(states[0], states[i], states[n], combined(results, i), records(results[i]));
         let next = predicted(states[0].0, edits, n);

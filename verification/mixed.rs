@@ -528,8 +528,69 @@ pub(crate) proof fn code_conditions<H: EditHandler>(doc: Document, es: Seq<Edit>
 }
 
 verus! {
+// Wrapping can change links and allocate containers. Only a code block's
+// text may change within the kind of a node that already existed.
+pub(crate) open spec fn kept(a: Document, b: Document, k: u64) -> bool {
+    let m = a.arena.nodes@;
+    let n = b.arena.nodes@;
+    &&& n.contains_key(k)
+    &&& match (m[k].kind, n[k].kind) {
+        (crate::NodeKind::CodeBlock(x), crate::NodeKind::CodeBlock(y)) => x.language == y.language,
+        _ => m[k].kind == n[k].kind,
+    }
+}
+
+pub(crate) open spec fn preserves_kinds(a: Document, b: Document) -> bool {
+    forall|k: u64| #[trigger] a.arena.nodes@.contains_key(k) ==> kept(a, b, k)
+}
+
+pub(crate) proof fn compose_kinds(a: Document, b: Document, c: Document)
+    requires preserves_kinds(a, b), preserves_kinds(b, c),
+    ensures preserves_kinds(a, c),
+{
+    assert forall|k: u64| #[trigger] a.arena.nodes@.contains_key(k) implies kept(a, c, k) by {
+        assert(kept(a, b, k));
+        assert(kept(b, c, k));
+    }
+}
+
+proof fn kinds_prefix<H: EditHandler>(
+    doc: Document, start: Staged, states: Seq<Staged>, es: Seq<Edit>, i: int, k: u64,
+)
+    requires code_batch(doc, es), origin(doc, start), doc.arena.nodes@.contains_key(k),
+        staged_prefix(start, es, Staged::apply::<H>, states), 0 <= i < states.len(),
+    ensures kept(doc, states[i].document, k),
+    decreases i,
+{
+    if i == 0 {
+        assert(start.document.arena.nodes@.contains_key(k));
+    } else {
+        kinds_prefix::<H>(doc, start, states, es, i-1, k);
+        let a = states[i-1];
+        let b = states[i];
+        let e = es[i-1];
+        let d = b.changes@.skip(a.changes@.len() as int);
+        assert(Staged::apply::<H>.ensures((a, e), Ok(b)));
+        if let Some((at, _)) = crate::typing::insertion(e) {
+            code_prefix::<H>(doc, start, states, es, i-1, at.block);
+            assert(typed(a.document, b.document, e, d));
+            assert(crate::typing::target(a.document, e, at) == Some(at.block));
+        } else if let Edit::Delete(span) = e {
+            code_prefix::<H>(doc, start, states, es, i-1, span.anchor.block);
+            assert(deleted(a.document, b.document, span, d));
+        } else if let Edit::ReplaceNodeText { node, .. } = e {
+            code_prefix::<H>(doc, start, states, es, i-1, node);
+            assert(crate::trace::write_result(a.document, b.document, e, Some(d)));
+        } else {
+            assert(only_wrap(e));
+            assert(crate::wrapping::retained_kinds(a.document, b.document));
+        }
+        assert(kept(a.document, b.document, k));
+    }
+}
+
 pub(crate) open spec fn code_result(a: Document, b: Document, es: Seq<Edit>) -> bool {
-    forall|id: NodeId| #[trigger] code_node(a, id) ==> code_node(b, id)
+    preserves_kinds(a, b) && forall|id: NodeId| #[trigger] code_node(a, id) ==> code_node(b, id)
         && crate::cursor::node_width(b.arena.nodes@[id.0].kind) == code_width(a, es, es.len() as int, id)
 }
 
@@ -550,6 +611,10 @@ pub(crate) proof fn completed_code<H: EditHandler>(
     hide(width_from);
     hide(origin);
     hide(typed);
+    assert forall|k: u64| #[trigger] doc.arena.nodes@.contains_key(k) implies
+        kept(doc, states.last().document, k) by {
+        kinds_prefix::<H>(doc, start, states, es, es.len() as int, k);
+    }
     assert forall|id: NodeId, v: Texts| code_node(doc, id) && seed(doc, es, v)
         && #[trigger] tracked(doc, id, v) implies
         tracked(states.last().document, id, code_history(v, es, es.len() as int).0)
@@ -613,6 +678,9 @@ pub(crate) proof fn single_widths<E: std::fmt::Debug>(
         assert(code_node(a, node));
         assert(copy.arena.nodes@.contains_key(node.0));
         crate::replacement::code_write(copy, b, node, text, result.unwrap()@);
+        assert forall|k: u64| #[trigger] a.arena.nodes@.contains_key(k) implies kept(a, b, k) by {
+            assert(copy.arena.nodes@.contains_key(k));
+        }
         assert forall|id: NodeId, v: Texts| code_node(a, id) && seed(a, es, v)
             && #[trigger] tracked(a, id, v) implies
             tracked(b, id, code_history(v, es, 1).0)

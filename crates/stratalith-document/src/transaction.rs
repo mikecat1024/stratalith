@@ -745,11 +745,12 @@ mod tests {
     #[test]
     fn code_delete_sequence_uses_the_last_committed_width() {
         let mut doc = document([
-            block(kind::CodeBlock { language: None, code: "a猫😀b".into() }, []),
+            block(kind::CodeBlock { language: Some("rust".into()), code: "a猫😀b".into() }, []),
             paragraph([text("p")]),
         ]).unwrap();
         let id = doc.blocks()[0];
         let p = doc.blocks()[1];
+        let leaf = doc.node(p).unwrap().children()[0];
         let delete = |a, b| Edit::Delete(BlockSpan::new(pos(id, a), pos(id, b)));
         let mut selection = caret(pos(id, 4));
         Transaction::new([delete(3, 1), delete(2, 2)])
@@ -768,6 +769,10 @@ mod tests {
         Transaction::new([delete(2, 0), Edit::WrapInQuote(p), Edit::InsertHardBreak(pos(id, 0))])
             .apply(&mut doc, Some(&mut selection)).unwrap();
         assert_eq!(doc.blocks()[1], next);
+        let NodeKind::CodeBlock(data) = doc.node(id).unwrap().kind() else { panic!() };
+        assert_eq!(data.language.as_deref(), Some("rust"));
+        assert_eq!(doc.node(p).unwrap().children(), &[leaf]);
+        assert!(doc.node(leaf).unwrap().is_kind(kind::Text("p".into())));
         assert_eq!(doc.text_content(id).as_deref(), Some("\n"));
         assert_eq!(selection, caret(pos(id, 1)));
     }

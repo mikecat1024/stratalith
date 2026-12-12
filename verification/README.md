@@ -260,6 +260,13 @@ the next batch starts with the same widths, document, selection and next ID.
 The combined log maps the original selection to the actual selection at
 every prefix.
 
+At every transaction boundary, `mixed::preserves_kinds` guarantees that
+every node in the initial document is still present under its original ID.
+Code blocks retain their language, including the absence of a language.
+All other original nodes retain their entire `NodeKind` value, including
+inline text. This property permits wraps to allocate new containers and
+change links. It does not assert that all parent and child links are fixed.
+
 Under the same hypotheses, `transactions::exact_sequence` predicts each
 initial code block's full text and the ordered change log across all blocks
 for every transaction prefix, including lone replacements and batches
