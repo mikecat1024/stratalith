@@ -856,6 +856,18 @@ value and absolute index, and concatenation yields the input. A Rust
 test checks real insertion and reindexing around the first two chunk
 boundaries, including an exact multiple with no trailing empty run.
 
+The harness also accumulates runs in insertion order. If existing ID
+intervals are disjoint and their insertion IDs appear in the prior log,
+a fresh insertion preserves disjointness. A nonempty successful insertion
+therefore satisfies the final-ID uniqueness premise for this sequence.
+`chunk_sequence` iterates this argument from empty for any finite slice
+of distinct operation IDs and representable strings. Every emitted run
+belongs to a supplied operation, including runs hidden by undo. This
+argument concerns ID allocation before map registration. It assumes
+fresh IDs and does not establish traversal order. A Rust test replays
+and conflicts with a hidden multi-chunk insertion, checks the revision
+is unchanged, then restores the insertion and checks every scalar ID.
+
 `UnionString::split_at` uses `element::split_text` for an interior cut.
 Given the correct scalar length and a cut ID in the same insertion,
 the production helper leaves exactly the prefix in the original string
@@ -885,7 +897,8 @@ visible IDs for both visible and deleted parents with two children.
 
 Given such runs, `resolve` connects visible lookup to the insertion ID
 and exact scalar index. These harnesses do not prove the enclosing
-map insertion loop, run-map mutations or global ID uniqueness.
+map insertion loop, operation-log checks or global ID uniqueness after
+run-map mutations.
 
 For a valid list of inclusive deletion spans and a valid new span,
 `ElementSpan::push` preserves the exact expanded ID sequence. The result

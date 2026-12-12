@@ -818,6 +818,29 @@ mod tests {
     }
 
     #[test]
+    fn replay_and_conflict_cannot_reuse_hidden_chunk_ids() {
+        let text = "猫🌱".repeat(1025);
+        let (mut replica, seed) = seeded(&text);
+        let hide = op(1, 1, 2, set_undone(seed.id, true));
+        replica.apply(&hide).unwrap();
+        let revision = replica.head_revision();
+        assert_eq!(replica.apply(&seed), Ok(ApplyOutcome::Duplicate));
+        let conflict = TextOperation {
+            edit: replace(&replica, 0..0, "other"),
+            ..seed.clone()
+        };
+        assert_eq!(replica.apply(&conflict), Err(ApplyError::ConflictingOperation(seed.id)));
+        assert_eq!(replica.head_revision(), revision);
+        assert_eq!(replica.visible_len(), 0);
+        replica.apply(&op(1, 2, 3, set_undone(seed.id, false))).unwrap();
+        assert_eq!(replica.text(), text);
+        for character in 0..2050 {
+            assert_eq!(replica.element_at(character as usize),
+                Some(ElementId { insertion: seed.id, character }));
+        }
+    }
+
+    #[test]
     fn reusing_an_operation_id_requires_the_entire_original_edit() {
         let (base, seed) = seeded("abc");
         let edit = op(1, 1, 2, replace(&base, 1..2, "猫🌱"));

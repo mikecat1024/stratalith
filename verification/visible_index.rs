@@ -454,11 +454,65 @@ fn head_tail_guard(runs: &[(ElementId, usize, bool)], start: usize, end: usize, 
 }
 
 verus! {
+spec fn disjoint_runs(runs: Runs<ElementId>) -> bool {
+    forall|i: int, j: int| 0 <= i < j < runs.len()
+        && (#[trigger] runs[i]).0.insertion == (#[trigger] runs[j]).0.insertion ==>
+        runs[i].0.character + runs[i].1 <= runs[j].0.character
+        || runs[j].0.character + runs[j].1 <= runs[i].0.character
+}
+
+spec fn before_start(runs: Runs<ElementId>, insertion: OperationId, start: int) -> bool {
+    forall|i: int| 0 <= i < runs.len() && (#[trigger] runs[i]).0.insertion == insertion ==>
+        runs[i].0.character + runs[i].1 <= start
+}
+
+proof fn extend_disjoint(runs: Runs<ElementId>, first: ElementId, len: usize, shown: bool)
+    requires disjoint_runs(runs), before_start(runs, first.insertion, first.character as int),
+    ensures disjoint_runs(runs.push((first, len, shown))),
+        before_start(runs.push((first, len, shown)), first.insertion, first.character + len),
+{
+    let next = runs.push((first, len, shown));
+    assert forall|i: int, j: int| 0 <= i < j < next.len()
+        && (#[trigger] next[i]).0.insertion == (#[trigger] next[j]).0.insertion implies
+        next[i].0.character + next[i].1 <= next[j].0.character
+        || next[j].0.character + next[j].1 <= next[i].0.character by {
+        assert(next[i] == runs[i]);
+        if j < runs.len() { assert(next[j] == runs[j]); }
+    }
+    assert forall|i: int| 0 <= i < next.len() && (#[trigger] next[i]).0.insertion == first.insertion
+        implies next[i].0.character + next[i].1 <= first.character + len by {
+        if i < runs.len() { assert(next[i] == runs[i]); }
+    }
+}
+
+proof fn tail_from_disjoint(runs: Runs<ElementId>)
+    requires disjoint_runs(runs), runs.len() > 0, runs.last().1 > 0,
+    ensures unique_tail(runs),
+{
+    let n = runs.len() - 1;
+    let (key, len, _) = runs[n];
+    assert forall|i: int| 0 <= i < n && (#[trigger] runs[i]).0.insertion == key.insertion implies
+        runs[i].0.character + runs[i].1 <= key.character + len - 1
+        || key.character + len <= runs[i].0.character by {
+        assert(runs[i].0.insertion == runs[n].0.insertion);
+    }
+}
+
 // Follow the insertion loop and compare each scalar with the original
 // text and its absolute ID before handing the chunk to the run map.
-fn insertion_chunks(insertion: OperationId, text: &str) -> (result: Option<String>)
+fn insertion_chunks(insertion: OperationId, text: &str, shown: bool,
+    runs: &mut Vec<(ElementId, usize, bool)>, prior: Ghost<Set<OperationId>>,
+) -> (result: Option<String>)
+    requires disjoint_runs(old(runs)@), !prior@.contains(insertion),
+        forall|i: int| 0 <= i < old(runs)@.len() ==> prior@.contains((#[trigger] old(runs)@[i]).0.insertion),
     ensures result.is_some() == (text@.len() <= u32::MAX as int + 1),
         result.is_some() ==> result.unwrap()@ == text@,
+        result.is_none() ==> final(runs)@ == old(runs)@,
+        final(runs)@.take(old(runs)@.len() as int) == old(runs)@,
+        disjoint_runs(final(runs)@),
+        result.is_some() && text@.len() > 0 ==> unique_tail(final(runs)@),
+        forall|i: int| 0 <= i < final(runs)@.len() ==>
+            prior@.insert(insertion).contains((#[trigger] final(runs)@[i]).0.insertion),
 {
     let total = text.chars().count();
     if !element::fits(total) { return None; }
@@ -467,8 +521,17 @@ fn insertion_chunks(insertion: OperationId, text: &str) -> (result: Option<Strin
     let mut start = 0;
     let mut joined = String::new();
     let ghost mut expected = base;
+    proof {
+        assert(before_start(runs@, insertion, 0));
+        assert(runs@.take(old(runs)@.len() as int) =~= old(runs)@);
+    }
     while !rest.is_empty()
         invariant
+            disjoint_runs(runs@), before_start(runs@, insertion, start as int),
+            old(runs)@.len() <= runs@.len(), runs@.take(old(runs)@.len() as int) == old(runs)@,
+            start > 0 ==> runs@.len() > 0 && runs@.last().1 > 0,
+            forall|i: int| 0 <= i < runs@.len() ==>
+                prior@.insert(insertion).contains((#[trigger] runs@[i]).0.insertion),
             total == text@.len() <= u32::MAX as int + 1, start <= total,
             base.insertion == insertion, base.character == 0,
             rest@ == text@.skip(start as int), joined@ == text@.take(start as int),
@@ -478,6 +541,7 @@ fn insertion_chunks(insertion: OperationId, text: &str) -> (result: Option<Strin
         let part = element::chunk(rest, base, start);
         proof {
             assert(part.first == expected);
+            extend_disjoint(runs@, part.first, part.len, shown);
             assert(bounded(part.first, part.len));
             assert forall|i: int| 0 <= i < part.len implies
                 (#[trigger] part.text@[i]) == text@[start+i]
@@ -485,12 +549,71 @@ fn insertion_chunks(insertion: OperationId, text: &str) -> (result: Option<Strin
             if part.rest@.len() > 0 { expected = part.children@[0]; }
             assert(part.rest@ =~= text@.skip(start + part.len));
         }
+        runs.push((part.first, part.len, shown));
+        proof { assert(runs@.take(old(runs)@.len() as int) =~= old(runs)@); }
         joined.push_str(part.text);
         proof { assert(joined@ =~= text@.take(start + part.len)); }
         start += part.len;
         rest = part.rest;
     }
-    proof { assert(joined@ =~= text@); }
+    proof {
+        assert(joined@ =~= text@);
+        if start > 0 { tail_from_disjoint(runs@); }
+    }
     Some(joined)
+}
+}
+
+verus! {
+// Replay any finite sequence of fresh insertion IDs, including hidden
+// insertions. The log supplies the freshness premise at each step.
+spec fn recorded(ops: Seq<(OperationId, &str, bool)>, id: OperationId) -> bool {
+    exists|i: int| 0 <= i < ops.len() && (#[trigger] ops[i]).0 == id
+}
+
+fn chunk_sequence(ops: &[(OperationId, &str, bool)]) -> (runs: Vec<(ElementId, usize, bool)>)
+    requires
+        forall|i: int| 0 <= i < ops.len() ==> (#[trigger] ops@[i]).1@.len() <= u32::MAX as int + 1,
+        forall|i: int, j: int| 0 <= i < j < ops.len() ==>
+            (#[trigger] ops@[i]).0 != (#[trigger] ops@[j]).0,
+    ensures disjoint_runs(runs@),
+        forall|k: int| 0 <= k < runs.len() ==> recorded(ops@, (#[trigger] runs@[k]).0.insertion),
+{
+    let mut runs = Vec::<(ElementId, usize, bool)>::new();
+    let mut i = 0;
+    let ghost mut prior = Set::<OperationId>::empty();
+    while i < ops.len()
+        invariant
+            i <= ops.len(), disjoint_runs(runs@),
+            forall|i: int| 0 <= i < ops.len() ==> (#[trigger] ops@[i]).1@.len() <= u32::MAX as int + 1,
+            forall|i: int, j: int| 0 <= i < j < ops.len() ==>
+                (#[trigger] ops@[i]).0 != (#[trigger] ops@[j]).0,
+            forall|k: int| 0 <= k < runs.len() ==> prior.contains((#[trigger] runs@[k]).0.insertion),
+            forall|id: OperationId| prior.contains(id) ==> exists|j: int| 0 <= j < i
+                && (#[trigger] ops@[j]).0 == id,
+        decreases ops.len() - i,
+    {
+        let (id, text, shown) = ops[i];
+        proof {
+            if prior.contains(id) {
+                let j = choose|j: int| 0 <= j < i && (#[trigger] ops@[j]).0 == id;
+                assert(ops@[j].0 != ops@[i as int].0);
+            }
+        }
+        let _joined = insertion_chunks(id, text, shown, &mut runs, Ghost(prior)).unwrap();
+        proof {
+            assert forall|x: OperationId| prior.insert(id).contains(x) implies
+                exists|j: int| 0 <= j < i+1 && (#[trigger] ops@[j]).0 == x by {
+                if x == id { assert(ops@[i as int].0 == x); }
+                else {
+                    let j = choose|j: int| 0 <= j < i && (#[trigger] ops@[j]).0 == x;
+                    assert(j < i+1);
+                }
+            }
+            prior = prior.insert(id);
+        }
+        i += 1;
+    }
+    runs
 }
 }
