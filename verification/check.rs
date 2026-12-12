@@ -17,6 +17,9 @@ mod markers;
 mod patch;
 #[path = "../crates/stratalith-document/src/remap.rs"]
 mod remap;
+#[path = "../crates/stratalith-document/src/offset.rs"]
+mod offset;
+use remap::{Affinity, TextBlockPosition};
 #[path = "../crates/stratalith-wasm/src/utf16.rs"]
 mod utf16;
 mod trace;

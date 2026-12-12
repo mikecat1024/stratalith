@@ -219,3 +219,31 @@ fn map_replacement(
     mapped_position(changes.as_slice(), cursor, Ghost(states))
 }
 }
+
+use crate::offset::{locate, offset_in_walk, width};
+use vstd::std_specs::iter::IteratorSpec;
+
+verus! {
+// The caller omits the target's own width from the traversal. The mutable
+// field supplies that width, in scalars, before and after the write.
+fn replace_in_walk<I: Iterator<Item = (NodeId, usize)>>(
+    block: NodeId, target: NodeId, visits: I, limit: usize,
+    field: &mut String, text: String, cursor: TextBlockPosition, Ghost(s): Ghost<Sizes>,
+) -> (r: Result<TextBlockPosition, NodeId>)
+    requires
+        visits.obeys_prophetic_iter_laws(),
+        visits.remaining().len() <= limit,
+        locate(visits.remaining(), target).is_some(),
+        inside(s, cursor),
+        s.contains_key(block),
+        width(visits.remaining()) + old(field)@.len() == s[block],
+        width(visits.remaining()) + text@.len() <= usize::MAX,
+    ensures
+        final(field)@ == text@,
+        r.is_ok(),
+        inside(s.insert(block, (width(visits.remaining()) + text@.len()) as usize), r.unwrap()),
+{
+    let at = offset_in_walk(block, target, visits, limit).unwrap();
+    map_replacement(at, field, text, cursor, Ghost(s))
+}
+}

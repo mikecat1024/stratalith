@@ -1,6 +1,6 @@
 use super::{Document, DocumentError, Node, NodeId, WalkStep};
 use crate::kind;
-use crate::{Affinity, CursorKind, CursorLen, NodeKind, PositionError, TextBlockPosition};
+use crate::{CursorKind, CursorLen, NodeKind, PositionError, TextBlockPosition};
 
 /// A node visited by [`TextBlock::cursor_walk`].
 pub struct CursorNode<'doc> {
@@ -133,7 +133,7 @@ impl Document {
         Some(text)
     }
 
-    /// Returns the start of the node in its text block with [`Affinity::Downstream`].
+    /// Returns the start of the node in its text block with [`crate::Affinity::Downstream`].
     /// An inline container starts before its children, even when empty. The
     /// block itself starts at zero. Images occupy one unit and their descendants
     /// have no position. Missing nodes return [`PositionError::NodeNotFound`].
@@ -167,20 +167,16 @@ impl Document {
             .find(|node| node.kind().is_text_block())
             .map(Node::id)
             .ok_or(PositionError::NoCursorPosition(id))?;
-        let mut offset = 0;
-        for visit in self.walk_with(vec![block], Walk::step) {
-            if visit.id() == id {
-                return Ok(TextBlockPosition {
-                    block,
-                    offset,
-                    affinity: Affinity::Downstream,
-                });
-            }
-            if let Walk::Node(node) = visit {
-                offset += usize::from(node.cursor_len());
-            }
-        }
-        Err(PositionError::NoCursorPosition(id))
+        let visits = self.walk_with(vec![block], Walk::step).map(|visit| {
+            let node = visit.id();
+            let width = match visit {
+                Walk::Node(cursor) if node != id => usize::from(cursor.cursor_len()),
+                _ => 0,
+            };
+            (node, width)
+        });
+        crate::offset::offset_in_walk(block, id, visits, self.arena.len())
+            .ok_or(PositionError::NoCursorPosition(id))
     }
 
     /// Searches from `start` toward the root, including `start` itself.

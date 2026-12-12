@@ -51,7 +51,6 @@ impl NodeArena {
         self.nodes.remove(&id)
     }
 
-    #[cfg(test)]
     pub(super) fn len(&self) -> usize {
         self.nodes.len()
     }
