@@ -904,12 +904,30 @@ comparator looks for the first differing writer byte, then compares the
 sequence and operation numbers. Induction over the remaining writer bytes
 establishes transitivity, reversal and agreement with equality. A Rust
 test compares this order to the original tuple of fields across all 16
-byte positions. The proof does not cover the separate sibling order,
-the actual edit callback, record cloning or
-the enclosing log method. A Rust test checks that retrying a rejected
+byte positions. The proof does not cover the actual edit callback,
+record cloning or the enclosing log method. A Rust test checks that retrying a rejected
 ID sees the unchanged revision and can commit. Another test replays
 and conflicts with a hidden multi-chunk insertion, checks the revision
 is unchanged, then restores the insertion and checks every scalar ID.
+
+The [sibling comparator and insertion search](../crates/stratalith-replica/src/text/sibling.rs)
+used by `UnionString::insert` order siblings by logical timestamp, writer
+bytes, scalar index, operation number and sequence number. The storage
+order is ascending. The traversal stack visits the last sibling first.
+The [sibling order proof](sibling_order.rs) establishes transitivity,
+asymmetry and equality of tied keys. Given a strictly ordered list and
+stable timestamp lookup, the production binary search returns the first
+position whose key does not precede the incoming key, or the list length.
+Linking a fresh ID there preserves strict order and adds exactly that ID.
+
+For a single parent, `two_deliveries` starts with empty lists and uses the
+same production search and link operations for any two finite arrival
+orders of the same distinct IDs. Given the same timestamp per ID, both
+lists end in exactly the same order. The proof assumes correct timestamp
+lookup and that both replicas identify the same siblings. Resolving the
+parent and updating the run map are outside this result. A Rust test
+covers all 120 permutations of five insertions around a split continuation,
+checking visible text and each visible scalar ID through the real map.
 
 `UnionString::split_at` uses `element::split_text` for an interior cut.
 Given the correct scalar length and a cut ID in the same insertion,

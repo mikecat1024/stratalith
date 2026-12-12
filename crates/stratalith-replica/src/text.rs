@@ -5,6 +5,7 @@
 
 mod element;
 mod revision;
+mod sibling;
 mod splice;
 mod union;
 mod visible;
@@ -18,20 +19,6 @@ use std::ops::Range;
 use crate::undo::UndoneGroups;
 use stratalith_history::{ApplyOutcome, OperationLog, RecordError, RevisionId};
 use union::UnionString;
-
-impl ElementId {
-    // At equal Lamport timestamps, siblings are ordered by
-    // writer and scalar index. The remaining fields break ties within a writer.
-    fn sibling_order(&self, timestamp: u64) -> (u64, [u8; 16], u32, u32, u64) {
-        (
-            timestamp,
-            self.insertion.writer,
-            self.character,
-            self.insertion.operation,
-            self.insertion.sequence,
-        )
-    }
-}
 
 #[derive(Debug, Eq, PartialEq)]
 pub enum ApplyError {

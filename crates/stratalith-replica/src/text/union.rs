@@ -2,7 +2,7 @@
 //! and one set of deletion marks. Splitting preserves the implicit predecessor
 //! links between consecutive scalars, including their concurrent sibling order.
 
-use super::{ElementId, ElementSpan, OperationId, UndoneGroups, element, visible};
+use super::{ElementId, ElementSpan, OperationId, UndoneGroups, element, sibling, visible};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) struct Run {
@@ -118,16 +118,12 @@ impl UnionString {
             character: 0,
         };
         let siblings = parent.map_or(&self.roots, |key| &self.runs[&key].children);
-        let order = first.sibling_order(timestamp);
-        let position = siblings.partition_point(|key| {
-            let run = &self.runs[key];
-            run.first.sibling_order(run.timestamp) < order
-        });
+        let position = sibling::position(siblings, (first, timestamp), |key| self.runs[&key].timestamp);
         let siblings = match parent {
             Some(key) => &mut self.runs.get_mut(&key).unwrap().children,
             None => &mut self.roots,
         };
-        siblings.insert(position, first);
+        sibling::link(siblings, position, first);
         // Bound scalar-to-byte scans and the bytes copied by an interior split.
         let mut rest = text;
         let mut start = 0;
@@ -206,6 +202,52 @@ impl UnionString {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sibling_order_survives_all_deliveries_around_a_split_continuation() {
+        let op = |writer, sequence, operation| {
+            let mut bytes = [0; 16];
+            bytes[15] = writer;
+            OperationId { writer: bytes, sequence, operation }
+        };
+        let seed = op(1, 1, 0);
+        let newer = op(0, 1, 0);
+        let other_writer = op(2, 1, 0);
+        let high_sequence = op(1, 3, 2);
+        let low_sequence = op(1, 2, 2);
+        let low_operation = op(1, 4, 1);
+        let id = |insertion, character| ElementId { insertion, character };
+        let expected = [
+            id(seed, 0), id(newer, 0), id(other_writer, 0), id(seed, 1),
+            id(high_sequence, 0), id(low_sequence, 0), id(low_operation, 0),
+        ];
+        let edits = [
+            (newer, 8, "N"),
+            (other_writer, 7, "W"),
+            (high_sequence, 7, "H"),
+            (low_sequence, 7, "L"),
+            (low_operation, 7, "O"),
+        ];
+        let permutations = (1..=edits.len()).product::<usize>();
+        for mut permutation in 0..permutations {
+            let mut delivery = edits;
+            for i in 1..delivery.len() {
+                delivery.swap(i, permutation % (i + 1));
+                permutation /= i + 1;
+            }
+            let mut union = UnionString::default();
+            union.insert(seed, 7, None, "a🌱");
+            for (insertion, timestamp, text) in delivery {
+                union.insert(insertion, timestamp, Some(id(seed, 0)), text);
+            }
+            union.index(&UndoneGroups::default());
+            assert_eq!(union.ordered().map(|r| r.text.as_str()).collect::<String>(), "aNW🌱HLO");
+            assert_eq!(union.visible_len(), expected.len());
+            for (offset, scalar) in expected.into_iter().enumerate() {
+                assert_eq!(union.visible_at(offset), Some(scalar), "delivery {delivery:?}");
+            }
+        }
+    }
 
     #[test]
     fn head_insert_requires_a_visible_tree_tail_for_incremental_indexing() {

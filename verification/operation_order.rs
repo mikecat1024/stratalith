@@ -4,7 +4,7 @@ use vstd::prelude::*;
 use vstd::std_specs::cmp::{OrdSpec, PartialOrdSpec, PartialEqSpec};
 use vstd::laws_cmp::*;
 verus! {
-proof fn suffix_laws(a: OperationId, b: OperationId, c: OperationId, i: int)
+pub(crate) proof fn suffix_laws(a: OperationId, b: OperationId, c: OperationId, i: int)
     requires 0 <= i <= 16,
     ensures
         (compare(a, b, i) == Ordering::Equal) == (a.sequence == b.sequence && a.operation == b.operation
@@ -23,7 +23,7 @@ proof fn suffix_laws(a: OperationId, b: OperationId, c: OperationId, i: int)
     }
 }
 
-proof fn pair(a: OperationId, b: OperationId)
+pub(crate) proof fn pair(a: OperationId, b: OperationId)
     ensures a.eq_spec(&b) == (a == b), (a.cmp_spec(&b) == Ordering::Equal) == (a == b),
         (a.cmp_spec(&b) == Ordering::Less) == (b.cmp_spec(&a) == Ordering::Greater),
 {

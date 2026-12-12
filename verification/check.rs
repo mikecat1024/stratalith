@@ -187,6 +187,9 @@ mod visible_index;
 #[path = "../crates/stratalith-replica/src/text/element.rs"]
 mod element;
 mod operation_order;
+#[path = "../crates/stratalith-replica/src/text/sibling.rs"]
+mod sibling;
+mod sibling_order;
 
 #[path = "../crates/stratalith-history/src/record_index.rs"]
 mod record_index;
