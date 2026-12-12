@@ -82,6 +82,7 @@ impl Transaction {
             r.is_ok() ==> sound(*final(document))
                 && final(document).arena.next_id == old(document).arena.next_id
                     + budget(self.edits@, self.edits.len() as int)
+                && crate::mixed::maps(*old(document), *final(document), r.unwrap().records())
                 && code_result(*old(document), *final(document), self.edits@)
                 && exact_result(*old(document), *final(document), self.edits@, r.unwrap().records()),
             match selection {
@@ -110,6 +111,9 @@ impl Transaction {
         proof! {
             if single_replace(self.edits@) {
                 crate::mixed::single_widths::<H::Error>(*old(document), *document, self.edits@, Ok(changes));
+                assert forall|p: crate::TextBlockPosition| #[trigger] crate::wrapping::in_bounds(*old(document), p)
+                    implies crate::trace::mapped_replacement(*old(document), *document, self.edits@[0], changes@, p)
+                    by {}
             }
         }
         Ok(ChangeSet(changes))
@@ -123,6 +127,7 @@ impl Transaction {
             r.is_ok() ==> sound(r.unwrap().0)
                 && r.unwrap().0.arena.next_id == document.arena.next_id
                     + budget(self.edits@, self.edits.len() as int)
+                && crate::mixed::maps(*document, r.unwrap().0, r.unwrap().1.records())
                 && code_result(*document, r.unwrap().0, self.edits@)
                 && exact_result(*document, r.unwrap().0, self.edits@, r.unwrap().1.records()),
     ))]

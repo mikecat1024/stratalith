@@ -686,9 +686,24 @@ selection mapping and validity. Both paths establish `code_result`,
 
 The public `apply` and `stage` methods select `DocumentEdits` and delegate
 to these generic methods. The concrete handler binding, translation into
-`EditError`, iterator collection in `Transaction::new` and public mapping
-adapters remain outside this proof. The lower-level direct write proof
+`EditError`, iterator collection in `Transaction::new` and the standard
+`From` conversions for saved positions remain outside this proof. The lower-level direct write proof
 still covers its own untracked replacement cases.
+
+The production [mapping methods](../crates/stratalith-document/src/transaction/mapping.rs)
+`ChangeSet::map_selection` and `get_position_after_edits` preserve the
+internal mapping result under the same arithmetic preconditions as the
+underlying remapping routines. When an endpoint loses its destination,
+the public error is `NoCursorPosition` with the stranded block ID. Anchor
+mapping precedes focus mapping. For successful calls under the dispatch
+contracts above, `mixed::maps` holds for the returned records. Given this
+property and two initially in-bounds endpoints, `map_saved` proves both
+public APIs succeed, agree on each endpoint and return positions in bounds
+in the resulting document. A Rust regression checks both affinities after
+a Unicode replacement and a hard break. Another checks the public errors
+after removing the last text block. The latter test is not a proof of
+the removal command.
+
 A regression test compares direct and staged replacement results and position
 mapping across both affinities on nested Unicode text. Another compares
 selected replacements with preview results for visible and hidden text,

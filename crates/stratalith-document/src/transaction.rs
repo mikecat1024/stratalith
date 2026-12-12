@@ -1,8 +1,10 @@
-use crate::{BlockSpan, Document, NodeId, PositionError, TextBlockPosition};
+use crate::{BlockSpan, Document, NodeId, PositionError};
 
 pub use crate::command::{Edit, ListTarget, SplitPlacement};
 
 mod dispatch;
+mod mapping;
+pub use mapping::{AfterEditPosition, BeforeEditPosition};
 pub use dispatch::{ChangeSet, Transaction};
 
 impl Transaction {
@@ -66,67 +68,6 @@ impl Transaction {
     /// ```
     pub fn stage(self, document: &Document) -> Result<(Document, ChangeSet), EditError> {
         self.stage_with::<crate::document::DocumentEdits>(document)
-    }
-}
-
-/// A position in the document before applying a change set.
-pub struct BeforeEditPosition(TextBlockPosition);
-
-impl From<TextBlockPosition> for BeforeEditPosition {
-    /// The position must be valid in the original document of the change set
-    /// it will be passed to.
-    fn from(position: TextBlockPosition) -> Self {
-        Self(position)
-    }
-}
-
-/// A position in the document after applying a change set.
-pub struct AfterEditPosition(TextBlockPosition);
-
-impl From<AfterEditPosition> for TextBlockPosition {
-    fn from(position: AfterEditPosition) -> Self {
-        position.0
-    }
-}
-
-impl ChangeSet {
-    /// Map both endpoints through the changes in order. Removing the last
-    /// available text block leaves no destination for a saved position.
-    ///
-    /// ```
-    /// use stratalith_document::{builder, Affinity, TextBlockPosition, Edit, BlockSpan, Transaction};
-    /// let doc = builder::document([builder::paragraph([])])?;
-    /// let at = TextBlockPosition { block: doc.blocks()[0], offset: 0, affinity: Affinity::Downstream };
-    /// let (_, changes) = Transaction::new([Edit::InsertText { at, text: "abc".into() }]).stage(&doc)?;
-    ///
-    /// let mapped = changes.map_selection(BlockSpan::caret(at))?;
-    ///
-    /// assert_eq!(mapped.focus().offset, 3);
-    /// # Ok::<(), Box<dyn std::error::Error>>(())
-    /// ```
-    pub fn map_selection(&self, selection: BlockSpan) -> Result<BlockSpan, PositionError> {
-        crate::commit::map_selection(&self.0, selection).map_err(PositionError::NoCursorPosition)
-    }
-
-    /// Applies the changes in order to a position from the original document.
-    /// At an insertion or split, downstream positions follow the new content.
-    ///
-    /// ```compile_fail,E0308
-    /// use stratalith_document::{AfterEditPosition, ChangeSet};
-    ///
-    /// fn remap(changes: &ChangeSet, after: AfterEditPosition) {
-    ///     changes.get_position_after_edits(after);
-    /// }
-    /// ```
-    pub fn get_position_after_edits(
-        &self,
-        before: BeforeEditPosition,
-    ) -> Result<AfterEditPosition, PositionError> {
-        self.map_position(before.0).map(AfterEditPosition)
-    }
-
-    fn map_position(&self, pos: TextBlockPosition) -> Result<TextBlockPosition, PositionError> {
-        crate::remap::apply(&self.0, pos).map_err(PositionError::NoCursorPosition)
     }
 }
 
@@ -1862,6 +1803,31 @@ mod tests {
     }
 
     #[test]
+    fn public_position_mapping_agrees_with_selection_for_both_affinities() {
+        let mut doc = document([
+            block(kind::CodeBlock { language: None, code: "a猫b".into() }, []),
+        ]).unwrap();
+        let id = doc.blocks()[0];
+        let mut tracked = caret(pos(id, 2));
+        let edits = Transaction::new([
+            Edit::ReplaceNodeText { node: id, text: "a😀界b".into() },
+            Edit::InsertHardBreak(pos(id, 1)),
+        ]);
+        let changes = edits.apply(&mut doc, Some(&mut tracked)).unwrap();
+        for offset in 0..=3 {
+            let down = pos(id, offset);
+            let up = TextBlockPosition { affinity: Affinity::Upstream, ..down };
+            let span = changes.map_selection(BlockSpan::new(down, up)).unwrap();
+            let map = |p| TextBlockPosition::from(
+                changes.get_position_after_edits(BeforeEditPosition::from(p)).unwrap()
+            );
+            assert_eq!(span, BlockSpan::new(map(down), map(up)));
+            span.validate(&doc).unwrap();
+        }
+        assert_eq!(changes.map_selection(caret(pos(id, 2))).unwrap(), tracked);
+    }
+
+    #[test]
     fn removing_the_last_text_block_without_a_selection_leaves_an_empty_document() {
         let mut doc = document([paragraph([])]).unwrap();
         let block = doc.blocks()[0];
@@ -1871,6 +1837,8 @@ mod tests {
             .apply(&mut doc, None)
             .unwrap();
         let mapped = changes.map_selection(saved);
+        let position = changes.get_position_after_edits(BeforeEditPosition::from(saved.anchor()));
+        assert!(matches!(position, Err(PositionError::NoCursorPosition(id)) if id == block));
 
         assert!(doc.blocks().is_empty());
         assert!(matches!(mapped, Err(PositionError::NoCursorPosition(id)) if id == block));

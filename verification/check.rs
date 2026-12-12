@@ -72,6 +72,9 @@ mod trace;
 mod transactions;
 #[path = "../crates/stratalith-document/src/transaction/dispatch.rs"]
 mod dispatch;
+use validation::PositionError;
+#[path = "../crates/stratalith-document/src/transaction/mapping.rs"]
+mod mapping;
 mod mixed;
 mod replacement;
 mod plain;
