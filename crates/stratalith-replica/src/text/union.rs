@@ -216,24 +216,6 @@ impl UnionString {
     }
 
     pub(super) fn head_spans(&self, range: std::ops::Range<usize>) -> Option<Vec<ElementSpan>> {
-        if range.start > range.end || range.end > self.visible_len() {
-            return None;
-        }
-        let mut spans = Vec::new();
-        if range.is_empty() {
-            return Some(spans);
-        }
-        let (index, mut start) = visible::locate(&self.order, range.start)?;
-        for &(key, end) in &self.order[index..] {
-            if start >= range.end {
-                break;
-            }
-            if end > start {
-                let run = &self.runs[&key];
-                visible::push_overlap(&mut spans, run.first, start, end, &range);
-            }
-            start = end;
-        }
-        Some(spans)
+        visible::head_spans(&self.order, range)
     }
 }

@@ -819,11 +819,21 @@ their insertion identities and order. Combining adjacent spans therefore
 cannot include a gap or a concurrent insertion. Both current and past
 revision targeting use `visible::push_overlap`. For a bounded run and
 an ordered deletion range it appends exactly the IDs in their intersection,
-leaving the sequence unchanged for empty intersections. These are
-per-run results. The full revision traversal remains outside the proof.
+leaving the sequence unchanged for empty intersections.
 
-A Rust test compares the local offsets with flattened scalar positions
-for all nonempty ranges of several small layouts.
+For the current revision, the production `visible::head_spans` loop
+accepts exactly ordered ranges ending at or before the visible length.
+Its expanded output has one ID per selected scalar, in order, even across
+hidden runs. The `deletion` harness builds the index from bounded runs
+whose visible total fits in `usize`, discharges the loop preconditions
+and compares any selected offset with independent point lookup. This
+uses the index key as the first ID of each run. The run map and tree
+traversal producing those keys, historical revision traversal and the
+subsequent mutation remain outside this proof.
+
+A Rust test expands the production spans and compares them with flattened
+scalar positions for several small layouts. It also checks empty ranges,
+reversed ranges and out-of-bounds ends.
 
 An engine regression test checks forward, backward and collapsed selections
 with opposite affinities through insertion, Undo and Redo. The history

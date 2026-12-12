@@ -134,9 +134,113 @@ pub(super) fn push_overlap(
     ElementSpan::push(spans, left, right.character);
 }
 
+#[cfg(verus_keep_ghost)]
+verus! {
+type Index = Seq<(ElementId, usize)>;
+
+pub(super) open spec fn begin(order: Index, i: int) -> int {
+    if i == 0 { 0 } else { order[i-1].1 as int }
+}
+
+pub(super) open spec fn indexed(order: Index) -> bool {
+    sorted(order) && forall|i: int| 0 <= i < order.len() ==>
+        (#[trigger] order[i]).0.character + (order[i].1 - begin(order, i)) <= u32::MAX as int + 1
+}
+
+pub(super) open spec fn represents(order: Index, pos: int, id: ElementId) -> bool {
+    exists|i: int| 0 <= i < order.len() && begin(order, i) <= pos < (#[trigger] order[i]).1
+        && id.insertion == order[i].0.insertion
+        && id.character == order[i].0.character + (pos - begin(order, i))
+}
+
+pub(super) open spec fn slice(order: Index, left: int, right: int, ids: Seq<ElementId>) -> bool {
+    ids.len() == right - left && forall|j: int| 0 <= j < ids.len() ==>
+        represents(order, left + j, #[trigger] ids[j])
+}
+
+proof fn extend_slice(order: Index, i: int, left: int, right: int, prior: Seq<ElementId>, result: Seq<ElementId>)
+    requires indexed(order), 0 <= i < order.len(), left < right, begin(order, i) < right,
+        left < order[i].1,
+        slice(order, left, if begin(order, i) > left { begin(order, i) } else { left }, prior),
+        ({
+            let lo = if left > begin(order, i) { left } else { begin(order, i) };
+            let hi = if right < order[i].1 { right } else { order[i].1 as int };
+            let first = order[i].0;
+            if lo < hi {
+                result == prior + Seq::new((hi - lo) as nat, |j: int| ElementId {
+                    insertion: first.insertion, character: (first.character + (lo - begin(order, i)) + j) as u32,
+                })
+            } else { result == prior }
+        }),
+    ensures slice(order, left, if right < order[i].1 { right } else { order[i].1 as int }, result),
+{
+    let start = begin(order, i);
+    let lo = if left > start { left } else { start };
+    let hi = if right < order[i].1 { right } else { order[i].1 as int };
+    let first = order[i].0;
+    assert(start <= order[i].1);
+    assert forall|j: int| 0 <= j < result.len() implies represents(order, left + j, #[trigger] result[j]) by {
+        if j < prior.len() {
+            assert(result[j] == prior[j]);
+        } else {
+            assert(lo < hi);
+            assert(start <= left + j < order[i].1);
+            assert(result[j].insertion == first.insertion);
+            assert(result[j].character == first.character + (left + j - start));
+        }
+    }
+}
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires indexed(order@),
+    ensures r.is_some() == (range.start <= range.end <= length(order@)),
+        r.is_some() ==> super::element::valid(r.unwrap()@)
+            && slice(order@, range.start as int, range.end as int, super::element::expand(r.unwrap()@)),
+))]
+pub(super) fn head_spans(
+    order: &[(ElementId, usize)],
+    range: std::ops::Range<usize>,
+) -> Option<Vec<ElementSpan>> {
+    if range.start > range.end || range.end > total(order) {
+        return None;
+    }
+    let mut spans = Vec::new();
+    if range.start == range.end {
+        return Some(spans);
+    }
+    let (mut i, mut start) = locate(order, range.start)?;
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant
+            indexed(order@), range.start < range.end <= length(order@),
+            i <= order.len(), start == begin(order@, i as int),
+            i < order.len() ==> range.start < order@[i as int].1,
+            super::element::valid(spans@),
+            slice(order@, range.start as int,
+                if start <= range.start { range.start as int }
+                else if start < range.end { start as int } else { range.end as int },
+                super::element::expand(spans@)),
+        decreases order.len() - i,
+    ))]
+    while start < range.end {
+        let (first, end) = order[i];
+        #[cfg(verus_keep_ghost)]
+        proof_decl! { let ghost prior = super::element::expand(spans@); }
+        push_overlap(&mut spans, first, start, end, &range);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            extend_slice(order@, i as int, range.start as int, range.end as int,
+                prior, super::element::expand(spans@));
+        }
+        start = end;
+        i += 1;
+    }
+    Some(spans)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{ElementId, ElementSpan, append, locate, overlap, push_overlap, total};
+    use super::{ElementId, ElementSpan, append, head_spans, locate, push_overlap, total};
     use crate::text::OperationId;
 
     #[test]
@@ -170,24 +274,28 @@ mod tests {
             for (key, len) in lengths.into_iter().enumerate() {
                 flat.extend((0..len).map(|local| (key, local)));
                 // Zero visible length represents a hidden, nonempty run.
-                append(&mut order, key, len.max(1), len != 0);
+                let first = ElementId {
+                    insertion: OperationId { writer: [0; 16], sequence: key as u64, operation: 0 },
+                    character: 10,
+                };
+                append(&mut order, first, len.max(1), len != 0);
                 assert_eq!(total(&order), flat.len());
             }
             for left in 0..=flat.len() {
                 let found = locate(&order, left);
                 assert_eq!(found.map(|(i, start)| (i, left - start)), flat.get(left).copied());
-                for right in left + 1..=flat.len() {
-                    let (i, mut start) = found.unwrap();
+                for right in 0..=flat.len() + 1 {
+                    let spans = head_spans(&order, left..right);
+                    if right < left || right > flat.len() {
+                        assert!(spans.is_none());
+                        continue;
+                    }
                     let mut actual = Vec::new();
-                    for &(key, end) in &order[i..] {
-                        if start >= right {
-                            break;
+                    for span in spans.unwrap() {
+                        let key = span.first.insertion.sequence as usize;
+                        for character in span.first.character..=span.last {
+                            actual.push((key, (character - 10) as usize));
                         }
-                        if start < end {
-                            let (first, last) = overlap(left, right, start, end);
-                            actual.extend((first..=last).map(|local| (key, local)));
-                        }
-                        start = end;
                     }
                     assert_eq!(actual, flat[left..right]);
                 }

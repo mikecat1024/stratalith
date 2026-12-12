@@ -128,3 +128,48 @@ fn resolve(runs: &[(ElementId, usize, bool)], offset: usize) -> (r: Option<Eleme
     Some(id)
 }
 }
+
+verus! {
+// Compare any scalar of the expanded deletion list with point lookup.
+fn deletion(
+    runs: &[(ElementId, usize, bool)], range: std::ops::Range<usize>, offset: usize,
+) -> (out: Option<Vec<element::ElementSpan>>)
+    requires count(runs@, runs.len() as int) <= usize::MAX,
+        forall|j: int| 0 <= j < runs.len() ==> bounded((#[trigger] runs@[j]).0, runs@[j].1),
+    ensures out.is_some() == (range.start <= range.end <= count(runs@, runs.len() as int)),
+        out.is_some() ==> element::expand(out.unwrap()@).len() == range.end - range.start,
+{
+    let order = build(runs);
+    proof {
+        assert forall|i: int| 0 <= i < order.len() implies
+            (#[trigger] order@[i]).0.character + (order@[i].1 - crate::visible::begin(order@, i))
+                <= u32::MAX as int + 1 by {
+            assert(crate::visible::begin(order@, i) == count(runs@, i));
+            assert(bounded(runs@[i].0, runs@[i].1));
+        }
+    }
+    let spans = crate::visible::head_spans(&order, range.start..range.end)?;
+    if range.start <= offset && offset < range.end {
+        let point = resolve(runs, offset).unwrap();
+        proof {
+            let ids = element::expand(spans@);
+            let id = ids[offset - range.start];
+            assert(crate::visible::represents(order@, offset as int, id));
+            let i = choose|i: int| 0 <= i < runs.len() && (#[trigger] runs@[i]).2
+                && count(runs@, i) <= offset < count(runs@, i+1)
+                && point.insertion == runs@[i].0.insertion
+                && point.character == runs@[i].0.character + (offset - count(runs@, i));
+            let j = choose|j: int| 0 <= j < order.len()
+                && crate::visible::begin(order@, j) <= offset < (#[trigger] order@[j]).1
+                && id.insertion == order@[j].0.insertion
+                && id.character == order@[j].0.character + (offset - crate::visible::begin(order@, j));
+            assert(crate::visible::begin(order@, j) == count(runs@, j));
+            if i < j { monotone(runs@, i+1, j); }
+            if j < i { monotone(runs@, j+1, i); }
+            assert(i == j);
+            assert(point == id);
+        }
+    }
+    Some(spans)
+}
+}
