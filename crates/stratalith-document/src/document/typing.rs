@@ -5,6 +5,17 @@ use vstd::{prelude::*, utf8::*};
 
 #[cfg(verus_keep_ghost)]
 verus! {
+proof fn scalar_bound(s: Seq<char>)
+    ensures s.len() <= encode_utf8(s).len(),
+    decreases s.len(),
+{
+    if s.len() > 0 {
+        scalar_bound(s.drop_last());
+        encode_utf8_push(s.drop_last(), s.last());
+        assert(s.drop_last().push(s.last()) =~= s);
+    }
+}
+
 proof fn split(original: Seq<char>, left: Seq<char>, right: Seq<char>, i: int)
     requires 0 <= i <= original.len(),
         encode_utf8(left) + encode_utf8(right) == encode_utf8(original),
@@ -69,7 +80,7 @@ impl Document {
         requires crate::wrap::sound(*old(self)),
         ensures
             crate::wrap::sound(*final(self)),
-            r == Ok(true) && crate::cursor::subtree_width(old(self).arena.nodes@, at.block) + input@.len() <= usize::MAX
+            r == Ok(true)
                 ==> crate::mixed::maps(*old(self), *final(self), final(changes)@.skip(old(changes)@.len() as int)),
             final(self).blocks@ == old(self).blocks@,
             final(self).arena.next_id == old(self).arena.next_id,
@@ -113,6 +124,8 @@ impl Document {
         }
         let target = text::text_mut(&mut self.arena, at.block).unwrap();
         insert(target, at.offset, len, input);
+        // The byte length witnesses the scalar count bound without another scan.
+        let _bytes = target.as_str().as_bytes().len();
         changes.push(Change::Insert {
             block: at.block,
             offset: at.offset,
@@ -125,11 +138,16 @@ impl Document {
             let d = choose|d: Map<u64, nat>| #[trigger] crate::forest::forest(m, d);
             crate::trace::write_preserves(m, d, self.blocks@, at.block, value);
             crate::placement_invariant::after_write(m, self.arena.nodes@, d, at.block, value);
-            if crate::cursor::subtree_width(m, at.block) + input@.len() <= usize::MAX {
-                let len = input@.len() as usize;
-                crate::trace::code_insert_maps(*old(self), *self, at, len);
-                assert(changes@.skip(old(changes)@.len() as int) =~= seq![Change::Insert { block: at.block, offset: at.offset, len }]);
-            }
+            scalar_bound(value@);
+            assert(m.dom().len() > 0);
+            assert(crate::traversal::advance(m, seq![at.block], false) =~= Seq::<crate::NodeId>::empty());
+            reveal_with_fuel(crate::cursor::pending_width, 2);
+            assert(crate::cursor::subtree_width(m, at.block) + input@.len() == value@.len());
+            let len = input@.len() as usize;
+            crate::trace::code_insert_maps(*old(self), *self, at, len);
+            assert(changes@.skip(old(changes)@.len() as int) =~= seq![Change::Insert {
+                block: at.block, offset: at.offset, len,
+            }]);
         }
         Ok(true)
     }
