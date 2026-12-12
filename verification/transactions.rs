@@ -2627,11 +2627,12 @@ fn execute_plan<H: EditHandler>(initial: State, edits: Vec<Vec<Edit>>) -> (out: 
 }
 
 verus! {
-proof fn direct_agreement(doc: Document, a: Document, b: Document, es: Seq<Edit>, x: Log, y: Log)
-    requires sound(a), sound(b), single_replace(es), code_batch(doc, es),
+proof fn direct_agreement(doc: Document, a: Document, b: Document, es: Seq<Edit>, x: Log, y: Log, witness: NodeId)
+    requires sound(a), sound(b), code_node(doc, witness), code_batch(doc, es),
         crate::mixed::code_result(doc, a, es), crate::mixed::code_result(doc, b, es),
         crate::mixed::exact_result(doc, a, es, x), crate::mixed::exact_result(doc, b, es, y),
         a.arena.next_id == b.arena.next_id,
+        a.arena.next_id == doc.arena.next_id + budget(es, es.len() as int),
     ensures same_document(a, b), x == y,
 {
     hide(crate::order::batch);
@@ -2639,23 +2640,23 @@ proof fn direct_agreement(doc: Document, a: Document, b: Document, es: Seq<Edit>
     hide(crate::order::order);
     hide(crate::mixed::parents);
     hide(crate::mixed::code_history);
-    reveal_with_fuel(budget, 2);
-    assert(budget(es, es.len() as int) == 0);
     compare_shape(a, b);
     let v = IMap::new(|id: NodeId| code_node(doc, id), |id: NodeId| crate::plain::content(doc, id));
     assert(crate::mixed::seed(doc, es, v));
-    if let Edit::ReplaceNodeText { node, .. } = es[0] {
-        assert(code_node(doc, node));
-        assert(crate::mixed::tracked(doc, node, v));
-        assert(x == y);
-    }
+    assert(crate::mixed::tracked(doc, witness, v));
+    assert(x == y);
     assert forall|k: u64| #[trigger] a.arena.nodes@.contains_key(k) implies same_value(a, b, k) by {
-        assert(doc.arena.nodes@.contains_key(k));
-        if code_node(doc, NodeId(k)) {
-            assert(crate::mixed::tracked(doc, NodeId(k), v));
-            assert(crate::plain::content(a, NodeId(k)) == crate::plain::content(b, NodeId(k)));
+        if !doc.arena.nodes@.contains_key(k) {
+            let base = doc.arena.next_id as int;
+            let j = crate::mixed::allocation_index(es, es.len() as int, k - base);
+            compare_fresh(a, b, k, es, j, base);
+        } else {
+            if code_node(doc, NodeId(k)) {
+                assert(crate::mixed::tracked(doc, NodeId(k), v));
+                assert(crate::plain::content(a, NodeId(k)) == crate::plain::content(b, NodeId(k)));
+            }
+            compare_original(doc, a, b, k);
         }
-        compare_original(doc, a, b, k);
     }
 }
 
@@ -2675,8 +2676,40 @@ fn direct_preview<H: EditHandler>(
     let committed = apply.apply_with::<H>(&mut actual, None);
     proof {
         assert(staged.is_ok() && committed.is_ok());
+        let node = match es[0] { Edit::ReplaceNodeText { node, .. } => node, _ => arbitrary() };
         direct_agreement(doc, staged.unwrap().0, actual, es,
-            staged.unwrap().1.records(), committed.unwrap().records());
+            staged.unwrap().1.records(), committed.unwrap().records(), node);
+    }
+}
+
+fn direct_batch_preview<H: EditHandler>(
+    doc: Document, preview: crate::dispatch::Transaction, apply: crate::dispatch::Transaction,
+    witness: NodeId, selection: Option<&mut BlockSpan>,
+)
+    requires sound(doc), code_node(doc, witness), code_batch(doc, preview.edits@),
+        doc.arena.next_id + budget(preview.edits@, preview.edits.len() as int) <= u64::MAX,
+        preview.edits@ == apply.edits@,
+        match selection {
+            Some(span) => crate::validation::checkable(doc, *span),
+            None => true,
+        },
+{
+    let ghost es = preview.edits@;
+    let ghost valid = match &selection {
+        Some(span) => crate::validation::valid_span(doc, **span),
+        None => true,
+    };
+    let staged = preview.stage_with::<H>(&doc);
+    let mut actual = doc;
+    let committed = apply.apply_with::<H>(&mut actual, selection);
+    proof {
+        assert(committed.is_ok() == (staged.is_ok() && valid));
+        if committed.is_ok() {
+            direct_agreement(doc, staged.unwrap().0, actual, es,
+                staged.unwrap().1.records(), committed.unwrap().records(), witness);
+        } else {
+            assert(actual == doc);
+        }
     }
 }
 }

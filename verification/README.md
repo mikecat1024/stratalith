@@ -693,6 +693,16 @@ pre-write witness without cloning it at runtime. A Rust regression test
 also compares the public methods with and without a selection across
 64 pairs of sample strings.
 
+[`direct_batch_preview`](transactions.rs) extends this comparison to any
+finite `code_batch` on a sound document with sufficient ID space and at
+least one live code block. The block supplies a witness for the exact
+record sequence and need not be edited. For identical edits, application
+succeeds exactly when staging succeeds and any supplied selection is valid
+(the selection must be checkable). Rejection leaves the document unchanged.
+On success the two paths agree on the ordered records, next ID, tree and
+node values, including fresh quote and list nodes. This compares success
+and rejection, without equating error payloads.
+
 The public `apply` and `stage` methods select `DocumentEdits` and delegate
 to these generic methods. The concrete handler binding, translation into
 `EditError`, iterator collection in `Transaction::new` and the standard
