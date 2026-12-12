@@ -2625,3 +2625,58 @@ fn execute_plan<H: EditHandler>(initial: State, edits: Vec<Vec<Edit>>) -> (out: 
     }
 }
 }
+
+verus! {
+proof fn direct_agreement(doc: Document, a: Document, b: Document, es: Seq<Edit>, x: Log, y: Log)
+    requires sound(a), sound(b), single_replace(es), code_batch(doc, es),
+        crate::mixed::code_result(doc, a, es), crate::mixed::code_result(doc, b, es),
+        crate::mixed::exact_result(doc, a, es, x), crate::mixed::exact_result(doc, b, es, y),
+        a.arena.next_id == b.arena.next_id,
+    ensures same_document(a, b), x == y,
+{
+    hide(crate::order::batch);
+    hide(crate::mixed::parent_batch);
+    hide(crate::order::order);
+    hide(crate::mixed::parents);
+    hide(crate::mixed::code_history);
+    reveal_with_fuel(budget, 2);
+    assert(budget(es, es.len() as int) == 0);
+    compare_shape(a, b);
+    let v = IMap::new(|id: NodeId| code_node(doc, id), |id: NodeId| crate::plain::content(doc, id));
+    assert(crate::mixed::seed(doc, es, v));
+    if let Edit::ReplaceNodeText { node, .. } = es[0] {
+        assert(code_node(doc, node));
+        assert(crate::mixed::tracked(doc, node, v));
+        assert(x == y);
+    }
+    assert forall|k: u64| #[trigger] a.arena.nodes@.contains_key(k) implies same_value(a, b, k) by {
+        assert(doc.arena.nodes@.contains_key(k));
+        if code_node(doc, NodeId(k)) {
+            assert(crate::mixed::tracked(doc, NodeId(k), v));
+            assert(crate::plain::content(a, NodeId(k)) == crate::plain::content(b, NodeId(k)));
+        }
+        compare_original(doc, a, b, k);
+    }
+}
+
+fn direct_preview<H: EditHandler>(
+    doc: Document, preview: crate::dispatch::Transaction, apply: crate::dispatch::Transaction,
+)
+    requires sound(doc), single_replace(preview.edits@), code_batch(doc, preview.edits@),
+        preview.edits@ == apply.edits@,
+{
+    let ghost es = preview.edits@;
+    proof {
+        reveal_with_fuel(budget, 2);
+        assert(budget(es, es.len() as int) == 0);
+    }
+    let staged = preview.stage_with::<H>(&doc);
+    let mut actual = doc;
+    let committed = apply.apply_with::<H>(&mut actual, None);
+    proof {
+        assert(staged.is_ok() && committed.is_ok());
+        direct_agreement(doc, staged.unwrap().0, actual, es,
+            staged.unwrap().1.records(), committed.unwrap().records());
+    }
+}
+}

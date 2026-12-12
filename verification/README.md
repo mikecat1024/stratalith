@@ -678,17 +678,25 @@ is shared with Verus. For a sound document, a `code_batch` and sufficient
 ID space, `Transaction::stage_with` succeeds exactly when offsets and
 wrap targets are valid. `Transaction::apply_with` additionally checks
 the supplied selection. Its contract requires a checkable selection if
-present and excludes a lone replacement without a selection. On rejection
+present. On rejection
 it preserves the document and any supplied selection. On success it proves
 selection mapping and validity. Both paths establish `code_result`,
 `exact_result` and the exact next ID for successful results. The public
 `ChangeSet::changes` accessor exposes the same ordered records.
 
+For one replacement of a live code block in a sound document, with both
+scalar lengths fitting in `usize`, [`direct_preview`](transactions.rs)
+calls both generic methods with identical edits and no selection. It proves
+that both succeed and agree on the tree, node values, next ID and ordered
+change records. The in-place path uses the original document as the
+pre-write witness without cloning it at runtime. A Rust regression test
+also compares the public methods with and without a selection across
+64 pairs of sample strings.
+
 The public `apply` and `stage` methods select `DocumentEdits` and delegate
 to these generic methods. The concrete handler binding, translation into
 `EditError`, iterator collection in `Transaction::new` and the standard
-`From` conversions for saved positions remain outside this proof. The lower-level direct write proof
-still covers its own untracked replacement cases.
+`From` conversions for saved positions remain outside this proof.
 
 The production [mapping methods](../crates/stratalith-document/src/transaction/mapping.rs)
 `ChangeSet::map_selection` and `get_position_after_edits` preserve the

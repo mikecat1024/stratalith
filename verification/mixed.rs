@@ -1021,3 +1021,24 @@ pub(crate) proof fn single_widths<E: std::fmt::Debug>(
     }
 }
 }
+
+verus! {
+// In-place replacement uses the original document itself as the
+// pre-write tree in the shared single-write contract.
+pub(crate) proof fn direct_write<E: std::fmt::Debug>(
+    a: Document, b: Document, es: Seq<Edit>, result: Result<Vec<Change>, E>,
+)
+    requires sound(a), code_batch(a, es), crate::trace::single_replace(es),
+        crate::trace::replaced(a, b, es[0], result),
+    ensures result.is_ok(),
+        exists|copy: Document| sound(copy) && crate::tree::same_nodes(a, copy)
+            && copy.blocks@ == a.blocks@ && copy.arena.next_id == a.arena.next_id
+            && #[trigger] crate::trace::replaced(copy, b, es[0], result),
+{
+    if let Edit::ReplaceNodeText { node, .. } = es[0] {
+        assert(code_node(a, node));
+        assert(crate::text::field(a.arena.nodes@[node.0].kind).is_some());
+    }
+    assert(crate::tree::same_nodes(a, a));
+}
+}

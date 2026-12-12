@@ -1110,9 +1110,24 @@ mod tests {
                 ]).unwrap();
                 let id = doc.blocks()[0];
                 let mut selection = caret(pos(id, 0));
-                let changes = Transaction::new([
+                let replace = || Transaction::new([
                     Edit::ReplaceNodeText { node: id, text: new.into() },
-                ]).apply(&mut doc, Some(&mut selection)).unwrap();
+                ]);
+                let (preview, staged) = replace().stage(&doc).unwrap();
+                let mut direct = doc.clone();
+                let untracked = replace().apply(&mut direct, None).unwrap();
+                let changes = replace().apply(&mut doc, Some(&mut selection)).unwrap();
+                assert_eq!(direct, preview);
+                assert_eq!(doc, preview);
+                let records = |set: &crate::ChangeSet| {
+                    set.changes().iter().map(|change| match *change {
+                        crate::Change::Delete { block, start, end } => (block, "delete", start, end),
+                        crate::Change::Insert { block, offset, len } => (block, "insert", offset, len),
+                        _ => panic!("unexpected replacement record"),
+                    }).collect::<Vec<_>>()
+                };
+                assert_eq!(records(&staged), records(&untracked));
+                assert_eq!(records(&staged), records(&changes));
                 let mut replay: Vec<_> = old.chars().collect();
                 let target: Vec<_> = new.chars().collect();
                 assert!(changes.changes().len() <= 2);

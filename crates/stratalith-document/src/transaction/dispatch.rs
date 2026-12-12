@@ -69,7 +69,7 @@ impl Transaction {
             old(document).arena.next_id + budget(self.edits@, self.edits.len() as int) <= u64::MAX,
             match selection {
                 Some(span) => checkable(*old(document), *span),
-                None => !single_replace(self.edits@),
+                None => true,
             },
         ensures
             r.is_ok() == (code_fits(*old(document), self.edits@)
@@ -104,9 +104,21 @@ impl Transaction {
         proof! {
             if single_replace(self.edits@) {
                 crate::mixed::single_target(*document, self.edits@);
+                let target = choose|id: crate::NodeId|
+                    #[trigger] crate::trace::replacement_block(*document, self.edits@[0], id);
+                crate::trace::block_fits(*document, self.edits@[0], target);
             }
         }
-        let changes = document.apply_edits::<H>(self.edits, selection)?;
+        #[cfg(verus_keep_ghost)]
+        proof_decl! { let ghost untracked = selection.is_none(); }
+        let result = document.apply_edits::<H>(self.edits, selection);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            if untracked && single_replace(self.edits@) {
+                crate::mixed::direct_write::<H::Error>(*old(document), *document, self.edits@, result);
+            }
+        }
+        let changes = result?;
         #[cfg(verus_keep_ghost)]
         proof! {
             if single_replace(self.edits@) {
