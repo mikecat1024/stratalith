@@ -29,6 +29,7 @@ the annotations or any Verus dependency. Keep executable logic unconditional.
 | [Transaction application](../crates/stratalith-document/src/document/tree.rs) | The production `Document::apply_edits` used by `Transaction::apply` covers the following cases on a sound document. Batches of replacements and quote/list wraps use staging with or without a selection, except for the direct path below. One `ReplaceNodeText` without a selection takes the direct path. The latter requires a representable nearest block width when present and enough offset headroom for the replacement (`text::fits`). It succeeds exactly for live text, inline code and code block targets. On success it changes only the specified field, preserves the forest, roots, placements and allocator, and emits the common-prefix/suffix replacement records at the visible position or an empty log for a hidden target. On failure the node map, roots and next ID are unchanged. |
 | [Initial conditions for a mixed batch](initial.rs) | An input-only sufficient condition establishes replacement eligibility after every successful prefix. Reparenting a text block preserves the nearest text block of its inline descendants. Writing a text field preserves the editable nodes and increases any block’s cursor width by at most the new field’s scalar count. The induction also accounts for fresh IDs consumed by wraps. |
 | [Mixed staging](mixed.rs) | The production loop accepts any finite interleaving of `ReplaceNodeText`, `WrapInQuote` and `WrapInList` under the conditions below. A replacement appends exactly its own records. A wrap preserves the accumulated log. Finalization leaves it intact. Applying the complete log preserves the bounds, block ID and affinity of every initially valid position. Successful batches consume two IDs per new list, one per other wrap and none per replacement. An error discards the entire staged batch. |
+| [Initial conditions across transactions](transactions.rs) | For a finite sequence of batches with a tracked selection, `from_initial` derives each call’s preconditions from the original document and the complete input sequence. At each prefix the next ID equals the initial next ID plus the IDs consumed by successful batches. A rejected batch consumes none, including when earlier edits within it allocated staged nodes. |
 | [Sequences of transactions](transactions.rs) | Starting with a sound document and a valid selection, any finite sequence of supported calls preserves soundness and selection validity at every prefix. Calls may mix eligible text replacements, quote wraps and list wraps in any order. Concatenating the successful change logs maps the initial selection to the actual final selection and preserves the bounds, block ID and affinity of every initially valid position. Rejected calls leave the document and selection unchanged and contribute no records. |
 | [Single replacement with a selection](trace.rs) | The selected path validates the span, copies the document, replaces the field and commits the mapped selection. Either endpoint can be in any text block. The target must have an editable field and a nearest text block. That block’s width must fit in `usize`, and its width minus the old field length plus the new length must not exceed `usize::MAX`. Under these conditions and the selection validation prerequisites, the edit succeeds exactly for valid endpoints. Failure preserves the document and selection. |
 | [Replacement change sets](trace.rs) | Under the same target and width conditions, both the direct and selected paths return records that map every initially valid position to an in-bounds position with the same block ID and affinity. A cursor walk cannot reach a target belonging to a different text block. Positions in other blocks and their block widths are unchanged. A target skipped by the cursor walk, such as an image description, produces no records. |
@@ -146,6 +147,17 @@ log is a mathematical sequence, so the proof does not require allocating a
 single buffer for the entire history. A regression test compares a mixed
 transaction with separate commands and checks rollback after a late invalid
 list target.
+
+The `from_initial` induction removes the need to check `supported` separately
+at every transaction boundary. Its input condition `prepared` uses the same
+conservative calculation across the entire sequence. Each replacement target
+must be editable with a nearest text block in the original document. Each such
+block’s initial width plus all replacement strings’ scalar counts across all
+batches must fit in `usize`. The initial next ID plus the total number of IDs
+for every planned wrap must fit in `u64`. These sums include attempted edits
+in batches that may fail. No assumption that the batches succeed is necessary.
+The theorem applies to any prefix, including an empty sequence. The earlier
+per-call theorem remains available for sequences exceeding these bounds.
 
 The `tracked_batch` theorem composes the production staging loop with
 `commit_tracked`. It requires an initial staging invariant, preservation

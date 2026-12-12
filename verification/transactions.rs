@@ -40,14 +40,26 @@ spec fn carries(a: State, b: State, cs: Log) -> bool {
     &&& crate::mixed::maps(a.0, b.0, cs)
 }
 
+proof fn unchanged(doc: Document, amount: nat)
+    ensures crate::initial::effect(doc, doc, amount),
+{}
+
 // Package the two mutable outputs so a sequence can refer to each call's
 // actual postcondition, including the original error or returned log.
 fn invoke<H: EditHandler>(s: State, edits: Vec<Edit>) -> (out: (State, Outcome<H::Error>))
     requires ready(s), supported::<H>(s.0, edits@),
-    ensures carries(s, out.0, records(out.1)), out.1.is_err() ==> out.0 == s,
+    ensures
+        carries(s, out.0, records(out.1)), out.1.is_err() ==> out.0 == s,
+        crate::initial::sufficient(s.0, edits@) ==> {
+            &&& crate::initial::effect(s.0, out.0.0, crate::initial::remaining(edits@, 0))
+            &&& out.0.0.arena.next_id == s.0.arena.next_id + used(edits@, out.1)
+        },
 {
     // Use the verified transaction contract without unfolding tree internals.
     hide(sound);
+    hide(crate::initial::effect);
+    hide(crate::initial::sufficient);
+    hide(crate::initial::remaining);
     hide(replacement_block);
     hide(budget);
     hide(crate::wrapping::unchanged);
@@ -58,6 +70,9 @@ fn invoke<H: EditHandler>(s: State, edits: Vec<Edit>) -> (out: (State, Outcome<H
     let result = doc.apply_edits::<H>(edits, Some(&mut span));
     proof {
         span_bounds(doc, span);
+        if result.is_err() {
+            unchanged(s.0, crate::initial::remaining(edits@, 0));
+        }
         let cs = records(result);
         assert forall|p: TextBlockPosition| #[trigger] in_bounds(s.0, p) implies {
             &&& admissible(cs, p) && mappable(cs, p)
@@ -132,6 +147,129 @@ proof fn transactions<H: EditHandler>(
         transactions::<H>(states, edits, results, i);
         assert(invoke::<H>.requires((states[i], edits[i])));
         assert(invoke::<H>.ensures((states[i], edits[i]), (states[i+1], results[i])));
+        compose(states[0], states[i], states[n], combined(results, i), records(results[i]));
+    }
+}
+}
+
+use crate::initial::{effect, remaining, room, sufficient, transfer, included};
+
+verus! {
+type Batches = Seq<Vec<Edit>>;
+
+spec fn used<X>(es: Seq<Edit>, result: Outcome<X>) -> nat {
+    if result.is_ok() { budget(es, es.len() as int) } else { 0 }
+}
+
+spec fn consumed<X>(batches: Batches, results: Seq<Outcome<X>>, n: int) -> nat
+    decreases n,
+{
+    if n <= 0 { 0 } else {
+        consumed(batches, results, n-1) + used(batches[n-1]@, results[n-1])
+    }
+}
+
+// Reserve enough space even if every transaction succeeds. These quantities
+// are mathematical integers and are never allocated by the editor.
+spec fn ids(batches: Batches, i: int) -> nat
+    decreases batches.len()-i,
+{
+    if 0 <= i < batches.len() {
+        budget(batches[i]@, batches[i].len() as int) + ids(batches, i+1)
+    } else { 0 }
+}
+
+spec fn scalars(batches: Batches, i: int) -> nat
+    decreases batches.len()-i,
+{
+    if 0 <= i < batches.len() {
+        remaining(batches[i]@, 0) + scalars(batches, i+1)
+    } else { 0 }
+}
+
+spec fn fits(doc: Document, es: Seq<Edit>, extra: nat) -> bool {
+    forall|k: int| 0 <= k < es.len() ==> room(doc, #[trigger] es[k], extra)
+}
+
+spec fn prepared(doc: Document, batches: Batches, i: int) -> bool {
+    &&& doc.arena.next_id + ids(batches, i) <= u64::MAX
+    &&& forall|j: int| i <= j < batches.len() ==>
+        fits(doc, #[trigger] batches[j]@, scalars(batches, i))
+}
+
+proof fn contains_budget(batches: Batches, i: int, j: int)
+    requires 0 <= i <= j < batches.len(),
+    ensures remaining(batches[j]@, 0) <= scalars(batches, i),
+    decreases j-i,
+{
+    if i < j { contains_budget(batches, i+1, j); }
+}
+
+proof fn next_call<H: EditHandler>(doc: Document, batches: Batches, i: int)
+    requires prepared(doc, batches, i), 0 <= i < batches.len(),
+    ensures sufficient(doc, batches[i]@), supported::<H>(doc, batches[i]@),
+{
+    let es = batches[i]@;
+    assert(fits(doc, es, scalars(batches, i)));
+    assert forall|k: int| 0 <= k < es.len() implies
+        room(doc, #[trigger] es[k], remaining(es, 0)) by {
+        assert(room(doc, es[k], scalars(batches, i)));
+        if !crate::wrapping::only_wrap(es[k]) {
+            let block = choose|block: NodeId| #[trigger] replacement_block(doc, es[k], block)
+                && crate::cursor::subtree_width(doc.arena.nodes@, block) + scalars(batches, i) <= usize::MAX;
+            assert(replacement_block(doc, es[k], block));
+        }
+    }
+    assert(sufficient(doc, es));
+    if single_replace(es) {
+        assert(room(doc, es[0], remaining(es, 0)));
+    }
+}
+
+proof fn carry_budget(a: Document, b: Document, batches: Batches, i: int)
+    requires
+        0 <= i < batches.len(), prepared(a, batches, i), sound(b),
+        effect(a, b, remaining(batches[i]@, 0)),
+        b.arena.next_id <= a.arena.next_id + budget(batches[i]@, batches[i].len() as int),
+    ensures prepared(b, batches, i+1),
+{
+    assert forall|j: int| i+1 <= j < batches.len() implies
+        fits(b, #[trigger] batches[j]@, scalars(batches, i+1)) by {
+        let es = batches[j]@;
+        assert(fits(a, es, scalars(batches, i)));
+        contains_budget(batches, i+1, j);
+        assert forall|k: int| 0 <= k < es.len() implies
+            room(b, #[trigger] es[k], scalars(batches, i+1)) by {
+            included(es, 0, k);
+            transfer(a, b, es[k], remaining(batches[i]@, 0), scalars(batches, i+1));
+        }
+    }
+}
+
+// Only the initial state needs to satisfy the bounds. The invocation
+// contracts supply each subsequent state, including a rejected call.
+proof fn from_initial<H: EditHandler>(
+    states: Seq<State>, edits: Batches, results: Seq<Outcome<H::Error>>, n: int,
+)
+    requires
+        states.len() == edits.len()+1, results.len() == edits.len(),
+        0 <= n <= edits.len(), ready(states[0]), prepared(states[0].0, edits, 0),
+        forall|i: int| 0 <= i < edits.len() ==>
+            invoke::<H>.ensures((states[i], edits[i]), (states[i+1], #[trigger] results[i])),
+    ensures
+        prepared(states[n].0, edits, n),
+        states[n].0.arena.next_id == states[0].0.arena.next_id + consumed(edits, results, n),
+        carries(states[0], states[n], combined(results, n)),
+        forall|i: int| 0 <= i < n && (#[trigger] results[i]).is_err() ==> states[i+1] == states[i],
+    decreases n,
+{
+    if n > 0 {
+        let i = n-1;
+        from_initial::<H>(states, edits, results, i);
+        next_call::<H>(states[i].0, edits, i);
+        assert(invoke::<H>.requires((states[i], edits[i])));
+        assert(invoke::<H>.ensures((states[i], edits[i]), (states[i+1], results[i])));
+        carry_budget(states[i].0, states[n].0, edits, i);
         compose(states[0], states[i], states[n], combined(results, i), records(results[i]));
     }
 }

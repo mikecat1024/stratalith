@@ -186,6 +186,8 @@ impl Document {
                 let (doc, changes) = r.unwrap();
                 &&& sound(doc)
                 &&& mixed::maps(*self, doc, changes@)
+                &&& crate::initial::sufficient(*self, edits@) ==>
+                    crate::initial::effect(*self, doc, crate::initial::remaining(edits@, 0))
                 &&& doc.arena.next_id == self.arena.next_id + budget(edits@, edits.len() as int)
                 &&& wraps(edits@) ==> {
                     &&& retained_kinds(*self, doc)
@@ -238,6 +240,10 @@ impl Document {
             mixed::path::<H>(*self, initial, edits@, states);
             assert(finish.ensures((states.last(),), (staged, changes)));
             assert(changes@ == states.last().changes@);
+            if crate::initial::sufficient(*self, edits@) {
+                crate::initial::reachable::<H>(*self, initial, edits@, states, states.len()-1);
+                assert(crate::initial::remaining(edits@, states.len()-1) == 0);
+            }
             assert forall|p: crate::TextBlockPosition| #[trigger] in_bounds(*self, p) implies {
                 let q = crate::transactions::end(changes@, p);
                 &&& crate::remap::admissible(changes@, p) && crate::remap::mappable(changes@, p)
@@ -325,6 +331,9 @@ impl Document {
                 },
                 None => true,
             },
+            selection.is_some() && r.is_ok() && crate::initial::sufficient(*old(self), edits@) ==>
+                crate::initial::effect(*old(self), *final(self), crate::initial::remaining(edits@, 0))
+                && final(self).arena.next_id == old(self).arena.next_id + budget(edits@, edits.len() as int),
             if single_replace(edits@) {
                 &&& sound(*final(self))
                 &&& r.is_ok() && (exists|block: NodeId|
@@ -400,6 +409,9 @@ impl Document {
             #[cfg(verus_keep_ghost)]
             proof! {
                 crate::trace::replacement_log::<H::Error>(*self, before, staged, edits@[0], target, changes);
+                crate::initial::selected_write::<H::Error>(*self, before, staged, edits@[0], changes);
+                assert(crate::initial::remaining(edits@, 1) == 0);
+                assert(budget(edits@, 0) == 0);
                 assert(in_bounds(*self, span.anchor));
                 assert(in_bounds(*self, span.focus));
                 span_bounds(staged, *span);

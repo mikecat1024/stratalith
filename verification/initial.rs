@@ -97,7 +97,7 @@ proof fn written_widths(a: Document, b: Document, edit: Edit, cs: Seq<Change>)
     }
 }
 
-proof fn transfer(a: Document, b: Document, edit: Edit, amount: nat, rest: nat)
+pub(crate) proof fn transfer(a: Document, b: Document, edit: Edit, amount: nat, rest: nat)
     requires sound(b), stable(a, b), growth(a, b, amount),
         room(a, edit, amount + rest), charge(edit) <= rest,
     ensures room(b, edit, rest),
@@ -119,7 +119,7 @@ proof fn transfer(a: Document, b: Document, edit: Edit, amount: nat, rest: nat)
 }
 
 verus! {
-proof fn included(es: Seq<Edit>, i: int, j: int)
+pub(crate) proof fn included(es: Seq<Edit>, i: int, j: int)
     requires 0 <= i <= j < es.len(),
     ensures charge(es[j]) <= remaining(es, i),
     decreases j-i,
@@ -127,13 +127,13 @@ proof fn included(es: Seq<Edit>, i: int, j: int)
     if i < j { included(es, i+1, j); }
 }
 
-spec fn future(doc: Document, es: Seq<Edit>, i: int) -> bool {
+pub(crate) open spec fn future(doc: Document, es: Seq<Edit>, i: int) -> bool {
     forall|j: int| i <= j < es.len() ==> room(doc, #[trigger] es[j], remaining(es, i))
 }
 
 proof fn start_copy(doc: Document, start: Staged, es: Seq<Edit>)
     requires sound(doc), origin(doc, start), sufficient(doc, es),
-    ensures future(start.document, es, 0),
+    ensures future(start.document, es, 0), effect(doc, start.document, 0),
 {
     let m = doc.arena.nodes@;
     let n = start.document.arena.nodes@;
@@ -155,7 +155,7 @@ proof fn advance<H: EditHandler>(s: Staged, t: Staged, es: Seq<Edit>, i: int)
         0 <= i < es.len(), future(s.document, es, i),
         Staged::apply::<H>.requires((s, es[i])),
         Staged::apply::<H>.ensures((s, es[i]), Ok(t)),
-    ensures future(t.document, es, i+1),
+    ensures future(t.document, es, i+1), effect(s.document, t.document, charge(es[i])),
 {
     let edit = es[i];
     if only_wrap(edit) {
@@ -170,7 +170,7 @@ proof fn advance<H: EditHandler>(s: Staged, t: Staged, es: Seq<Edit>, i: int)
     }
 }
 
-proof fn reachable<H: EditHandler>(
+pub(crate) proof fn reachable<H: EditHandler>(
     doc: Document, start: Staged, es: Seq<Edit>, states: Seq<Staged>, i: int,
 )
     requires
@@ -181,6 +181,8 @@ proof fn reachable<H: EditHandler>(
         pending_empty(states[i]),
         states[i].document.arena.next_id == doc.arena.next_id + budget(es, i),
         future(states[i].document, es, i),
+        remaining(es, i) <= remaining(es, 0),
+        effect(doc, states[i].document, (remaining(es, 0) - remaining(es, i)) as nat),
         i < es.len() ==> Staged::apply::<H>.requires((states[i], es[i])),
     decreases i,
 {
@@ -191,6 +193,9 @@ proof fn reachable<H: EditHandler>(
         reachable::<H>(doc, start, es, states, i-1);
         assert(apply.ensures((states[i-1], es[i-1]), Ok(states[i])));
         advance::<H>(states[i-1], states[i], es, i-1);
+        assert(remaining(es, i-1) == charge(es[i-1]) + remaining(es, i));
+        chain(doc, states[i-1].document, states[i].document,
+            (remaining(es, 0) - remaining(es, i-1)) as nat, charge(es[i-1]));
     }
     if i < es.len() {
         monotone(es, i+1, es.len() as int);
@@ -213,5 +218,39 @@ pub(crate) proof fn discharge<H: EditHandler>(doc: Document, es: Seq<Edit>)
         } by {
         reachable::<H>(doc, start, es, states, states.len()-1);
     }
+}
+}
+
+verus! {
+pub(crate) open spec fn effect(a: Document, b: Document, amount: nat) -> bool {
+    stable(a, b) && growth(a, b, amount)
+}
+
+proof fn chain(a: Document, b: Document, c: Document, first: nat, second: nat)
+    requires effect(a, b, first), effect(b, c, second),
+    ensures effect(a, c, first + second),
+{
+    let m = a.arena.nodes@;
+    let n = b.arena.nodes@;
+    let t = c.arena.nodes@;
+    assert forall|id: NodeId| m.contains_key(id.0) && is_block(m[id.0].kind) implies
+        #[trigger] subtree_width(t, id) <= subtree_width(m, id) + first + second by {
+        assert(subtree_width(n, id) <= subtree_width(m, id) + first);
+    }
+}
+
+pub(crate) proof fn selected_write<E>(
+    doc: Document, copy: Document, after: Document, edit: Edit, changes: Vec<Change>,
+)
+    requires sound(doc), sound(copy), crate::tree::same_nodes(doc, copy),
+        unchanged(doc.arena.nodes@, copy.arena.nodes@),
+        crate::trace::replaced::<E>(copy, after, edit, Ok(changes)),
+    ensures effect(doc, after, charge(edit)),
+{
+    assert(stable(doc, copy));
+    copied_widths(doc, copy);
+    written_widths(copy, after, edit, changes@);
+    assert(stable(copy, after));
+    chain(doc, copy, after, 0, charge(edit));
 }
 }
