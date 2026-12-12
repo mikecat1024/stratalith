@@ -130,9 +130,9 @@ fn resolve(runs: &[(ElementId, usize, bool)], offset: usize) -> (r: Option<Eleme
 }
 
 verus! {
-// Compare any scalar of the expanded deletion list with point lookup.
+// Compare the anchor and any deleted scalar with independent point lookup.
 fn deletion(
-    runs: &[(ElementId, usize, bool)], range: std::ops::Range<usize>, offset: usize,
+    runs: &[(ElementId, usize, bool)], range: std::ops::Range<usize>, offset: usize, text: String,
 ) -> (out: Option<Vec<element::ElementSpan>>)
     requires count(runs@, runs.len() as int) <= usize::MAX,
         forall|j: int| 0 <= j < runs.len() ==> bounded((#[trigger] runs@[j]).0, runs@[j].1),
@@ -148,12 +148,19 @@ fn deletion(
             assert(bounded(runs@[i].0, runs@[i].1));
         }
     }
-    let spans = crate::visible::head_spans(&order, range.start..range.end)?;
-    if range.start <= offset && offset < range.end {
+    let edit = crate::visible::head_replace(&order, range.start..range.end, text)?;
+    let (anchor, spans) = match edit {
+        element::TextEdit::Replace { insert_after, deletes, text: inserted } => {
+            proof { assert(inserted == text); }
+            (insert_after, deletes)
+        },
+        _ => { proof { assert(false); } return None; },
+    };
+    if offset < range.end && (range.start <= offset || (range.start > 0 && range.start - 1 == offset)) {
         let point = resolve(runs, offset).unwrap();
         proof {
             let ids = element::expand(spans@);
-            let id = ids[offset - range.start];
+            let id = if offset < range.start { anchor.unwrap() } else { ids[offset - range.start] };
             assert(crate::visible::represents(order@, offset as int, id));
             let i = choose|i: int| 0 <= i < runs.len() && (#[trigger] runs@[i]).2
                 && count(runs@, i) <= offset < count(runs@, i+1)

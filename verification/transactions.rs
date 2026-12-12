@@ -3311,3 +3311,35 @@ fn splice_preview<H: EditHandler>(
     }
 }
 }
+
+verus! {
+// The editor passes this range and input to the current replica revision.
+fn splice_request<H: EditHandler>(
+    doc: &Document, start: TextBlockPosition, last: TextBlockPosition,
+    body: &str, text: String, staged_text: String, order: &[(crate::element::ElementId, usize)],
+) -> (out: (State, crate::element::TextEdit))
+    requires sound(*doc), code_node(*doc, start.block), start.block == last.block,
+        start.offset <= last.offset <= body@.len(), in_bounds(*doc, start), in_bounds(*doc, last),
+        body@ == plain::content(*doc, start.block), text@ == staged_text@,
+        last.offset - start.offset < body@.len(),
+        crate::visible::indexed(order@), crate::visible::length(order@) == body@.len(),
+    ensures ready(out.0), match out.1 {
+        crate::element::TextEdit::Replace { insert_after, deletes, text: inserted } => {
+            &&& inserted@ == text@
+            &&& plain::content(out.0.0, start.block) ==
+                body@.take(start.offset as int) + inserted@ + body@.skip(last.offset as int)
+            &&& insert_after.is_some() == (start.offset > 0)
+            &&& insert_after.is_some() ==> crate::visible::represents(
+                order@, start.offset - 1, insert_after.unwrap())
+            &&& crate::visible::slice(order@, start.offset as int, last.offset as int,
+                crate::element::expand(deletes@))
+        },
+        _ => false,
+    },
+{
+    let (preview, request) = splice_preview::<H>(doc, start, last, body, text, staged_text);
+    let (splice, _) = request.unwrap();
+    let edit = crate::visible::head_replace(order, splice.range, splice.insert).unwrap();
+    (preview, edit)
+}
+}

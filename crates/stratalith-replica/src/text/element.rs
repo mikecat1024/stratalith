@@ -101,6 +101,23 @@ impl ElementSpan {
     }
 }
 
+#[cfg_attr(verus_keep_ghost, vstd::prelude::verus_verify)]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum TextEdit {
+    /// Deletes the observed elements and inserts text at the original anchor.
+    Replace {
+        /// The preceding element, or `None` at the start of the text.
+        insert_after: Option<ElementId>,
+        deletes: Vec<ElementSpan>,
+        text: String,
+    },
+    /// One revision changes the visibility of every edit in a local undo group.
+    SetUndone {
+        targets: Vec<OperationId>,
+        undone: bool,
+    },
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

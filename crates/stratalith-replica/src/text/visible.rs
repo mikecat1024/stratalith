@@ -1,6 +1,6 @@
 // Each entry stores the cumulative visible length through that run.
 // Hidden runs repeat the preceding end, so an exact match must be skipped.
-use super::element::{ElementId, ElementSpan};
+use super::element::{ElementId, ElementSpan, TextEdit};
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
@@ -238,9 +238,44 @@ pub(super) fn head_spans(
     Some(spans)
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires indexed(order@),
+    ensures r.is_some() == (offset < length(order@)),
+        r.is_some() ==> represents(order@, offset as int, r.unwrap()),
+))]
+pub(super) fn visible_at(order: &[(ElementId, usize)], offset: usize) -> Option<ElementId> {
+    let (i, start) = locate(order, offset)?;
+    Some(super::element::at(order[i].0, offset - start))
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires indexed(order@),
+    ensures r.is_some() == (range.start <= range.end <= length(order@)),
+        r.is_some() ==> match r.unwrap() {
+            TextEdit::Replace { insert_after, deletes, text: inserted } => {
+                &&& inserted == text
+                &&& insert_after.is_some() == (range.start > 0)
+                &&& insert_after.is_some() ==> represents(order@, range.start - 1, insert_after.unwrap())
+                &&& super::element::valid(deletes@)
+                &&& slice(order@, range.start as int, range.end as int, super::element::expand(deletes@))
+            },
+            _ => false,
+        },
+))]
+pub(super) fn head_replace(
+    order: &[(ElementId, usize)],
+    range: std::ops::Range<usize>,
+    text: String,
+) -> Option<TextEdit> {
+    let start = range.start;
+    let deletes = head_spans(order, range)?;
+    let insert_after = if start == 0 { None } else { visible_at(order, start - 1) };
+    Some(TextEdit::Replace { insert_after, deletes, text })
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{ElementId, ElementSpan, append, head_spans, locate, push_overlap, total};
+    use super::{ElementId, ElementSpan, TextEdit, append, head_replace, locate, push_overlap, total};
     use crate::text::OperationId;
 
     #[test]
@@ -285,13 +320,21 @@ mod tests {
                 let found = locate(&order, left);
                 assert_eq!(found.map(|(i, start)| (i, left - start)), flat.get(left).copied());
                 for right in 0..=flat.len() + 1 {
-                    let spans = head_spans(&order, left..right);
+                    let edit = head_replace(&order, left..right, "猫😀".into());
                     if right < left || right > flat.len() {
-                        assert!(spans.is_none());
+                        assert!(edit.is_none());
                         continue;
                     }
+                    let Some(TextEdit::Replace { insert_after, deletes, text }) = edit else {
+                        panic!("expected a replacement");
+                    };
+                    assert_eq!(text, "猫😀");
+                    assert_eq!(
+                        insert_after.map(|id| (id.insertion.sequence as usize, (id.character - 10) as usize)),
+                        left.checked_sub(1).map(|i| flat[i]),
+                    );
                     let mut actual = Vec::new();
-                    for span in spans.unwrap() {
+                    for span in deletes {
                         let key = span.first.insertion.sequence as usize;
                         for character in span.first.character..=span.last {
                             actual.push((key, (character - 10) as usize));

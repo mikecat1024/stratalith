@@ -199,9 +199,11 @@ impl UnionString {
     }
 
     pub(super) fn visible_at(&self, offset: usize) -> Option<ElementId> {
-        let (i, start) = visible::locate(&self.order, offset)?;
-        let run = &self.runs[&self.order[i].0];
-        Some(run.id_at(offset - start))
+        visible::visible_at(&self.order, offset)
+    }
+
+    pub(super) fn head_replace(&self, range: std::ops::Range<usize>, text: String) -> Option<super::TextEdit> {
+        visible::head_replace(&self.order, range, text)
     }
 
     pub(super) fn visible_range_of(&self, id: ElementId) -> Option<std::ops::Range<usize>> {

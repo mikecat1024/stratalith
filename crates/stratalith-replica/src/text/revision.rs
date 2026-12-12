@@ -81,7 +81,10 @@ impl<'a> TextRevision<'a> {
     /// assert!(matches!(edit, Some(TextEdit::Replace { insert_after: None, .. })));
     /// ```
     pub fn prepare_replace(&self, range: Range<usize>, text: String) -> Option<TextEdit> {
-        let (insert_after, deletes) = self.target(range)?;
+        if self.active_at_base.is_none() {
+            return self.state.union.head_replace(range, text);
+        }
+        let (insert_after, deletes) = self.historical_target(range)?;
         Some(TextEdit::Replace {
             insert_after,
             deletes,
@@ -89,15 +92,7 @@ impl<'a> TextRevision<'a> {
         })
     }
 
-    fn target(&self, range: Range<usize>) -> Option<(Option<ElementId>, Vec<ElementSpan>)> {
-        if self.active_at_base.is_none() {
-            let spans = self.state.union.head_spans(range.clone())?;
-            let after = range
-                .start
-                .checked_sub(1)
-                .and_then(|n| self.state.union.visible_at(n));
-            return Some((after, spans));
-        }
+    fn historical_target(&self, range: Range<usize>) -> Option<(Option<ElementId>, Vec<ElementSpan>)> {
         if range.start > range.end {
             return None;
         }

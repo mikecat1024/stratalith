@@ -8,7 +8,7 @@ mod revision;
 mod splice;
 mod union;
 mod visible;
-pub use element::{ElementId, ElementSpan, OperationId};
+pub use element::{ElementId, ElementSpan, OperationId, TextEdit};
 pub use revision::TextRevision;
 pub use splice::TextSplice;
 
@@ -31,22 +31,6 @@ impl ElementId {
             self.insertion.sequence,
         )
     }
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum TextEdit {
-    /// Deletes the observed elements and inserts text at the original anchor.
-    Replace {
-        /// The preceding element, or `None` at the start of the text.
-        insert_after: Option<ElementId>,
-        deletes: Vec<ElementSpan>,
-        text: String,
-    },
-    /// One revision changes the visibility of every edit in a local undo group.
-    SetUndone {
-        targets: Vec<OperationId>,
-        undone: bool,
-    },
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

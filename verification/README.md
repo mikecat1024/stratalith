@@ -778,8 +778,8 @@ the ordered half-open range and unmodified input. Applying that splice
 to the original scalar sequence yields the staged contents, including
 at least one original scalar outside the range. The requested caret
 matches both staged selection endpoints. Leaf lookup, the other dispatch
-guards (empty caret input, URLs and shortcuts), and conversion to replica
-operations remain outside this comparison.
+guards (empty caret input, URLs and shortcuts) and operation dependencies
+remain outside this comparison.
 
 The replica uses [visible run lookup](../crates/stratalith-replica/src/text/visible.rs)
 in both `UnionString::visible_at` and `head_spans`. Given nondecreasing
@@ -826,13 +826,23 @@ accepts exactly ordered ranges ending at or before the visible length.
 Its expanded output has one ID per selected scalar, in order, even across
 hidden runs. The `deletion` harness builds the index from bounded runs
 whose visible total fits in `usize`, discharges the loop preconditions
-and compares any selected offset with independent point lookup. This
-uses the index key as the first ID of each run. The run map and tree
+and compares any selected offset or the preceding anchor with independent
+point lookup. This uses the index key as the first ID of each run.
+
+The current-revision branch of `TextRevision::prepare_replace` calls
+`visible::head_replace`. It returns a `TextEdit::Replace` with the input
+unchanged, the exact deletion spans by expansion, and the ID at the
+preceding visible offset (or no anchor at zero). This also holds for
+an empty deletion range. For a partial code-block splice, `splice_request`
+connects the editor request and staged text to that production method.
+It requires a valid replica index whose visible length matches the block.
+This proves targeting relative to that index, without establishing that
+the replica and editor contents are synchronized. The run map and tree
 traversal producing those keys, historical revision traversal and the
 subsequent mutation remain outside this proof.
 
-A Rust test expands the production spans and compares them with flattened
-scalar positions for several small layouts. It also checks empty ranges,
+A Rust test checks the anchor and expanded production spans against
+flattened scalar positions for several small layouts. It also checks empty ranges,
 reversed ranges and out-of-bounds ends.
 
 An engine regression test checks forward, backward and collapsed selections
