@@ -949,6 +949,43 @@ mod tests {
         assert_eq!(selection, caret(pos(code, 2)));
     }
 
+    #[test]
+    fn same_batch_list_target_must_already_be_a_list() {
+        let mut doc = document([
+            paragraph([text("one")]),
+            paragraph([text("two")]),
+            block(kind::CodeBlock { language: None, code: "x".into() }, []),
+        ]).unwrap();
+        let [a, b, code] = *doc.blocks() else { panic!() };
+        let ids: Vec<_> = doc.unissued_node_ids().take(5).collect();
+        let original = doc.clone();
+        let mut selection = caret(pos(code, 1));
+        let create = || Edit::WrapInList {
+            block: a, list: crate::ListTarget::New(kind::ListKind::Bullet),
+        };
+        let append = |list| Edit::WrapInList { block: b, list: crate::ListTarget::Existing(list) };
+        for edits in [
+            vec![append(ids[1]), create()],
+            vec![create(), append(ids[1])],
+            vec![create(), append(ids[0]), Edit::InsertHardBreak(pos(code, 2))],
+        ] {
+            assert!(Transaction::new(edits).apply(&mut doc, Some(&mut selection)).is_err());
+            assert_eq!(doc, original);
+            assert_eq!(selection, caret(pos(code, 1)));
+            assert_eq!(doc.unissued_node_ids().next(), Some(ids[0]));
+        }
+        Transaction::new([
+            Edit::WrapInQuote(a), create(), Edit::InsertHardBreak(pos(code, 1)), append(ids[1]),
+        ]).apply(&mut doc, Some(&mut selection)).unwrap();
+        assert_eq!(doc.blocks(), &[ids[0], code]);
+        assert_eq!(doc.node(ids[0]).unwrap().children(), &[ids[1]]);
+        assert_eq!(doc.node(ids[1]).unwrap().children(), &[ids[2], ids[3]]);
+        assert_eq!(doc.node(a).unwrap().parent(), Some(ids[2]));
+        assert_eq!(doc.node(b).unwrap().parent(), Some(ids[3]));
+        assert_eq!(doc.unissued_node_ids().next(), Some(ids[4]));
+        assert_eq!(selection, caret(pos(code, 2)));
+    }
+
     fn caret(at: TextBlockPosition) -> BlockSpan {
         BlockSpan::caret(at)
     }

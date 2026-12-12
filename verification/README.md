@@ -216,7 +216,7 @@ At each replacement the predicted prior width and the replacement length must
 fit in `usize`. This input-only proof condition applies even to edits after
 a predicted failure. The editor stops at the first error.
 
-Given these conditions, sufficient fresh IDs, initially eligible wraps and
+Given these conditions, sufficient fresh IDs, `mixed::batch_targets` and
 a valid selection or no selection, the staged batch succeeds exactly when
 `mixed::code_fits` holds. Each insertion offset must be at most the predicted
 width of its block immediately before that edit. Both deletion endpoints
@@ -253,8 +253,9 @@ document and commands. It covers code block insertions, hard breaks, same-block 
 whole-field replacements interleaved with quote and list wraps. The initial
 document and tracked selection must be valid. Text operations must target
 initial code blocks. Blocks to wrap must be paragraphs or headings present
-in the initial document. An existing list target may be an initial list or
-a list created by an earlier successful transaction. The
+in the initial document. An existing list target may be an initial list,
+a list created by an earlier successful transaction, or a list created by
+a preceding edit in the same batch. The
 predicted old width and new scalar count at each replacement must fit in
 `usize`. For each batch, `offsets_fit` checks insertion offsets and both deletion endpoints against the
 predicted widths after preceding edits in that batch. If any check fails,
@@ -361,9 +362,16 @@ predicted outcomes of earlier batches. Only a successful new-list edit
 adds an ID, using the allocation offset of the list itself. A rejected
 creation contributes nothing, even if a later quote uses that same ID.
 `advance_lists` proves each predicted list is live and still a list, and
-`resolve_targets` establishes eligibility before the next call. This covers
-references across transactions. A reference to a list created earlier
-within the same batch is still outside this theorem.
+`resolve_targets` establishes the input conditions for the next call.
+
+Within a batch, `mixed::earlier_list` requires a strictly earlier new-list
+edit whose predicted first ID matches the requested list. If execution
+reaches that reference, `mixed::staged_target` proves the list exists in
+the staged document and is still a list. A later invalid offset discards
+both the list and all appended items. Forward references and references
+to a list item instead of its list are outside the prediction hypotheses.
+The regression test `same_batch_list_target_must_already_be_a_list` checks
+rejection and rollback for those invalid inputs.
 
 `initial::discharge` proves support from `initial::sufficient` given the
 structural invariants and ID budget. For an initially valid selection or

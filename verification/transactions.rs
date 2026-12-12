@@ -72,6 +72,7 @@ fn invoke<H: EditHandler>(s: State, edits: Vec<Edit>) -> (out: (State, Outcome<H
         carries(s, out.0, records(out.1)), out.1.is_err() ==> out.0 == s,
         eligible_wraps(s.0, edits@) && (crate::initial::sufficient(s.0, edits@)
             || crate::mixed::code_fits(s.0, edits@) || crate::mixed::offsets_ok::<H>(s.0, edits@)) ==> out.1.is_ok(),
+        crate::mixed::code_fits(s.0, edits@) && crate::mixed::batch_targets(s.0, edits@) ==> out.1.is_ok(),
         crate::mixed::code_batch(s.0, edits@) && out.1.is_ok()
             ==> crate::mixed::code_result(s.0, out.0.0, edits@) && crate::mixed::code_fits(s.0, edits@)
                 && crate::mixed::exact_result(s.0, out.0.0, edits@, out.1.unwrap()@),
@@ -82,6 +83,7 @@ fn invoke<H: EditHandler>(s: State, edits: Vec<Edit>) -> (out: (State, Outcome<H
             &&& out.0.0.arena.next_id == s.0.arena.next_id + used(edits@, out.1)
         },
 {
+    hide(crate::mixed::batch_targets);
     // Use the verified transaction contract without unfolding tree internals.
     hide(crate::mixed::exact_result);
     hide(crate::mixed::code_batch);
@@ -565,7 +567,7 @@ spec fn live_list(doc: Document, id: NodeId) -> bool {
 
 // A list can be named by later batches only after its creation commits.
 // The allocation offset counts all wraps preceding it in its own batch.
-spec fn creates_list(es: Seq<Edit>, base: int, j: int, id: NodeId) -> bool {
+pub(crate) open spec fn creates_list(es: Seq<Edit>, base: int, j: int, id: NodeId) -> bool {
     &&& 0 <= j < es.len()
     &&& match es[j] { Edit::WrapInList { list: crate::ListTarget::New(_), .. } => true, _ => false }
     &&& id.0 == base + budget(es, j)
@@ -586,7 +588,8 @@ spec fn known_targets(doc: Document, edits: Batches, i: int) -> bool {
     let es = edits[i]@;
     forall|j: int| 0 <= j < es.len() ==> match #[trigger] es[j] {
         Edit::WrapInList { block, list: crate::ListTarget::Existing(id) } =>
-            eligible(doc, Edit::WrapInQuote(block)) && known_list(doc, edits, i, id),
+            eligible(doc, Edit::WrapInQuote(block)) && (known_list(doc, edits, i, id)
+                || crate::mixed::earlier_list(es, doc.arena.next_id + predicted_ids(doc, edits, i), j, id)),
         _ => only_wrap(es[j]) ==> eligible(doc, es[j]),
     }
 }
@@ -598,14 +601,21 @@ spec fn lists_present(doc: Document, edits: Batches, i: int, current: Document) 
 proof fn resolve_targets(doc: Document, edits: Batches, i: int, current: Document)
     requires 0 <= i < edits.len(), known_targets(doc, edits, i),
         targets(doc, current), lists_present(doc, edits, i, current),
-    ensures eligible_wraps(current, edits[i]@),
+        current.arena.next_id == doc.arena.next_id + predicted_ids(doc, edits, i),
+    ensures crate::mixed::batch_targets(current, edits[i]@),
 {
+    hide(crate::mixed::earlier_list);
     let es = edits[i]@;
     assert forall|j: int| 0 <= j < es.len() && only_wrap(#[trigger] es[j]) implies
-        eligible(current, es[j]) by {
+        eligible(current, es[j]) || match es[j] {
+            Edit::WrapInList { block, list: crate::ListTarget::Existing(id) } =>
+                eligible(current, Edit::WrapInQuote(block))
+                    && crate::mixed::earlier_list(es, current.arena.next_id as int, j, id),
+            _ => false,
+        } by {
         if let Edit::WrapInList { block, list: crate::ListTarget::Existing(id) } = es[j] {
-            assert(known_list(doc, edits, i, id));
-            assert(live_list(current, id));
+            assert(eligible(current, Edit::WrapInQuote(block)));
+            if known_list(doc, edits, i, id) { assert(live_list(current, id)); }
         }
     }
 }
@@ -662,6 +672,9 @@ proof fn predict_sequence<H: EditHandler>(
     decreases n,
 {
     hide(known_targets);
+    hide(lists_present);
+    hide(known_list);
+    hide(crate::mixed::batch_targets);
     hide(crate::mixed::created);
     hide(crate::mixed::reparent);
     hide(creates_list);
@@ -687,7 +700,10 @@ proof fn predict_sequence<H: EditHandler>(
     hide(crate::initial::sufficient);
     hide(crate::initial::effect);
     hide(crate::mixed::offsets_ok);
-    if n > 0 {
+    if n == 0 {
+        reveal(lists_present);
+        reveal(known_list);
+    } else {
         let i = n-1;
         predict_sequence::<H>(states, edits, results, i);
         let w = predicted(states[0].0, edits, i);

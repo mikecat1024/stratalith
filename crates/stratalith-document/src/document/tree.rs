@@ -187,6 +187,7 @@ impl Document {
                 ==> eligible(*self, edits@[i])) ==> r.is_ok(),
             r.is_ok() && crate::plain::batch(*self, edits@) ==> crate::plain::result(*self, r.unwrap().0, edits@)
                 && r.unwrap().1@ == crate::plain::log(edits@, edits.len() as int),
+            mixed::code_fits(*self, edits@) && mixed::batch_targets(*self, edits@) ==> r.is_ok(),
             r.is_ok() && mixed::code_batch(*self, edits@) ==> mixed::code_fits(*self, edits@)
                 && mixed::code_result(*self, r.unwrap().0, edits@)
                 && mixed::exact_result(*self, r.unwrap().0, edits@, r.unwrap().1@),
@@ -246,6 +247,9 @@ impl Document {
                     if only_wrap(edits@[i]) {
                         assert(!eligible(states.last().document, edits@[i]));
                         assert(!eligible(*self, edits@[i]));
+                        if mixed::code_batch(*self, edits@) && mixed::batch_targets(*self, edits@) {
+                            mixed::staged_target::<H>(*self, initial, states, edits@, i);
+                        }
                     } else {
                         assert(!mixed::offsets_ok::<H>(*self, edits@));
                         assert(!crate::initial::sufficient(*self, edits@));
@@ -385,6 +389,11 @@ impl Document {
                 || crate::plain::valid(*old(self), edits@) || mixed::offsets_ok::<H>(*old(self), edits@))
                 && (forall|i: int| 0 <= i < edits.len() && only_wrap(#[trigger] edits@[i])
                     ==> eligible(*old(self), edits@[i])) ==> r.is_ok()
+                &&& (match selection {
+                    Some(span) => valid_span(*old(self), *span),
+                    None => true,
+                }) && mixed::code_fits(*old(self), edits@)
+                    && mixed::batch_targets(*old(self), edits@) ==> r.is_ok()
                 &&& r.is_err() ==> *final(self) == *old(self)
                 &&& r.is_ok() ==> sound(*final(self))
                     && mixed::targets(*old(self), *final(self))

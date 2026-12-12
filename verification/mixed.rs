@@ -648,6 +648,39 @@ proof fn created_prefix<H: EditHandler>(
     }
 }
 
+pub(crate) open spec fn earlier_list(es: Seq<Edit>, base: int, i: int, id: NodeId) -> bool {
+    exists|j: int| j < i && #[trigger] crate::transactions::creates_list(es, base, j, id)
+}
+
+pub(crate) open spec fn batch_targets(doc: Document, es: Seq<Edit>) -> bool {
+    forall|i: int| 0 <= i < es.len() && only_wrap(#[trigger] es[i]) ==>
+        crate::wrapping::eligible(doc, es[i]) || match es[i] {
+            Edit::WrapInList { block, list: crate::ListTarget::Existing(id) } =>
+                crate::wrapping::eligible(doc, Edit::WrapInQuote(block))
+                    && earlier_list(es, doc.arena.next_id as int, i, id),
+            _ => false,
+        }
+}
+
+pub(crate) proof fn staged_target<H: EditHandler>(
+    doc: Document, start: Staged, states: Seq<Staged>, es: Seq<Edit>, i: int,
+)
+    requires code_batch(doc, es), batch_targets(doc, es), origin(doc, start),
+        staged_prefix(start, es, Staged::apply::<H>, states), 0 <= i < es.len(),
+        i == states.len()-1, only_wrap(es[i]), targets(doc, states.last().document),
+    ensures crate::wrapping::eligible(states.last().document, es[i]),
+{
+    if !crate::wrapping::eligible(doc, es[i]) {
+        if let Edit::WrapInList { block, list: crate::ListTarget::Existing(id) } = es[i] {
+            let base = doc.arena.next_id as int;
+            assert(earlier_list(es, base, i, id));
+            let j = choose|j: int| j < i && #[trigger] crate::transactions::creates_list(es, base, j, id);
+            created_prefix::<H>(doc, start, states, es, i, j);
+            assert(states[i].document.arena.nodes@[id.0].kind is List);
+        }
+    }
+}
+
 proof fn next_after<H: EditHandler>(
     doc: Document, start: Staged, states: Seq<Staged>, es: Seq<Edit>, i: int,
 )
