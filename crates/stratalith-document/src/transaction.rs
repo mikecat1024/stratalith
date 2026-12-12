@@ -925,16 +925,24 @@ mod tests {
         ]).unwrap();
         let [a, b, code] = *doc.blocks() else { panic!() };
         let ids: Vec<_> = doc.unissued_node_ids().take(5).collect();
+        let check_ids = |doc: &Document, issued: usize| {
+            for (index, &id) in ids.iter().enumerate() {
+                assert_eq!(doc.node(id).is_some(), index < issued);
+            }
+            assert_eq!(doc.unissued_node_ids().next(), Some(ids[issued]));
+        };
         let mut selection = caret(pos(code, 1));
+        check_ids(&doc, 0);
         let create = || Edit::WrapInList {
             block: a, list: crate::ListTarget::New(kind::ListKind::Bullet),
         };
         let rejected = Transaction::new([create(), Edit::InsertHardBreak(pos(code, 2))]);
         assert!(rejected.apply(&mut doc, Some(&mut selection)).is_err());
-        assert!(doc.node(ids[0]).is_none());
+        check_ids(&doc, 0);
         Transaction::new([Edit::WrapInQuote(a), create()])
             .apply(&mut doc, Some(&mut selection)).unwrap();
         assert!(doc.node(ids[0]).unwrap().is_kind(kind::BlockQuote));
+        check_ids(&doc, 3);
         let committed = doc.clone();
         for invalid in [ids[0], ids[2], ids[4], a, code] {
             let rejected = Transaction::new([
@@ -945,12 +953,13 @@ mod tests {
             assert!(rejected.apply(&mut doc, Some(&mut selection)).is_err());
             assert_eq!(doc, committed);
             assert_eq!(selection, caret(pos(code, 1)));
-            assert_eq!(doc.unissued_node_ids().next(), Some(ids[3]));
+            check_ids(&doc, 3);
         }
         let list = ids[1];
         let append = || Edit::WrapInList { block: b, list: crate::ListTarget::Existing(list) };
         let rejected = Transaction::new([append(), Edit::InsertHardBreak(pos(code, 2))]);
         assert!(rejected.apply(&mut doc, Some(&mut selection)).is_err());
+        check_ids(&doc, 3);
         assert_eq!(doc.node(list).unwrap().children(), &[ids[2]]);
         Transaction::new([Edit::InsertHardBreak(pos(code, 1)), append()])
             .apply(&mut doc, Some(&mut selection)).unwrap();
@@ -961,7 +970,7 @@ mod tests {
         assert_eq!(doc.blocks(), &[ids[0], code]);
         assert_eq!(doc.node(list).unwrap().children(), &[ids[2], ids[3]]);
         assert_eq!(doc.node(b).unwrap().parent(), Some(ids[3]));
-        assert_eq!(doc.unissued_node_ids().next(), Some(ids[4]));
+        check_ids(&doc, 4);
         assert_eq!(selection, caret(pos(code, 2)));
     }
 

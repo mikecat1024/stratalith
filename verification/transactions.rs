@@ -1979,3 +1979,82 @@ proof fn untouched_value<H: EditHandler>(
     compare_original(doc, xs[start].0, xs[n].0, k);
 }
 }
+
+verus! {
+proof fn id_growth(doc: Document, edits: Batches, start: int, n: int)
+    requires 0 <= start <= n <= edits.len(),
+    ensures predicted_ids(doc, edits, start) <= predicted_ids(doc, edits, n),
+    decreases n-start,
+{
+    hide(succeeds);
+    if start < n {
+        id_growth(doc, edits, start, n-1);
+    }
+}
+
+proof fn interval_ids<H: EditHandler>(
+    xs: Seq<State>, edits: Batches, rx: Seq<Outcome<H::Error>>, start: int, n: int,
+)
+    requires code_run::<H>(xs, edits, rx), 0 <= start <= n <= edits.len(),
+    ensures crate::mixed::allocated(xs[start].0, xs[n].0),
+        forall|k: u64| (#[trigger] xs[n].0.arena.nodes@.contains_key(k)
+            && !xs[start].0.arena.nodes@.contains_key(k))
+            == (xs[start].0.arena.next_id <= k < xs[n].0.arena.next_id),
+{
+    hide(code_run);
+    hide(predicted_ids);
+    let doc = xs[0].0;
+    let a = xs[start].0;
+    let b = xs[n].0;
+    run_summary::<H>(xs, edits, rx, start);
+    run_summary::<H>(xs, edits, rx, n);
+    id_growth(doc, edits, start, n);
+    assert forall|k: u64| #[trigger] b.arena.nodes@.contains_key(k) ==
+        (a.arena.nodes@.contains_key(k) || a.arena.next_id <= k < b.arena.next_id) by {
+        assert(a.arena.nodes@.contains_key(k) == (doc.arena.nodes@.contains_key(k)
+            || doc.arena.next_id <= k < a.arena.next_id));
+    }
+}
+
+// Identify the unique committing transaction even if earlier failed attempts
+// provisionally used the same ID.
+proof fn issued_by<H: EditHandler>(
+    xs: Seq<State>, edits: Batches, rx: Seq<Outcome<H::Error>>, start: int, n: int, k: u64,
+) -> (i: int)
+    requires code_run::<H>(xs, edits, rx), 0 <= start <= n <= edits.len(),
+        !xs[start].0.arena.nodes@.contains_key(k), xs[n].0.arena.nodes@.contains_key(k),
+    ensures start <= i < n, rx[i].is_ok(),
+        xs[i].0.arena.next_id <= k < xs[i+1].0.arena.next_id,
+        forall|j: int| 0 <= j <= edits.len() ==>
+            (#[trigger] xs[j].0.arena.nodes@.contains_key(k) == (i < j)),
+{
+    hide(code_run);
+    hide(predicted_ids);
+    hide(succeeds);
+    let doc = xs[0].0;
+    interval_ids::<H>(xs, edits, rx, start, n);
+    run_summary::<H>(xs, edits, rx, n);
+    run_summary::<H>(xs, edits, rx, start);
+    let i = allocation_batch(doc, edits, n, k - doc.arena.next_id);
+    prediction_step(doc, edits, i);
+    run_summary::<H>(xs, edits, rx, i);
+    run_summary::<H>(xs, edits, rx, i+1);
+    if i < start {
+        id_growth(doc, edits, i+1, start);
+        assert(false);
+    }
+    interval_ids::<H>(xs, edits, rx, i, i+1);
+    assert(xs[i].0.arena.next_id <= k < xs[i+1].0.arena.next_id);
+    assert(xs[i+1].0.arena.nodes@.contains_key(k));
+    assert(!xs[i].0.arena.nodes@.contains_key(k));
+    assert forall|j: int| 0 <= j <= edits.len() implies
+        (#[trigger] xs[j].0.arena.nodes@.contains_key(k) == (i < j)) by {
+        if j <= i {
+            interval_ids::<H>(xs, edits, rx, j, i);
+        } else {
+            interval_ids::<H>(xs, edits, rx, i+1, j);
+        }
+    }
+    i
+}
+}

@@ -382,6 +382,14 @@ the half-open interval from the initial next ID to the predicted next ID.
 Gaps below the initial next ID remain gaps. A failed transaction leaves
 no staged nodes in the committed document.
 
+`transactions::interval_ids` extends this characterization to any two
+transaction boundaries in a planned run. All earlier live IDs persist.
+The newly live IDs are exactly the half-open range between the two next
+IDs. For each such ID, `issued_by` identifies a successful transaction in
+the interval. The ID is absent at every boundary up to and including the
+start of that transaction and present at every subsequent boundary in
+the run. This uniqueness concerns committed states only.
+
 For a successful code batch, `transactions::wrapper_ids` also predicts the
 kind at each new ID at every later transaction boundary. The first ID for
 an edit is the initial next ID plus the cost of prior committed batches
