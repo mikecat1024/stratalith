@@ -408,13 +408,15 @@ pub(crate) proof fn single_widths<E>(
     a: Document, b: Document, es: Seq<Edit>, result: Result<Vec<Change>, E>,
 )
     requires code_batch(a, es), crate::trace::single_replace(es), result.is_ok(),
-        exists|copy: Document| crate::tree::same_nodes(a, copy)
+        exists|copy: Document| crate::tree::same_nodes(a, copy) && copy.arena.next_id == a.arena.next_id
             && #[trigger] crate::trace::replaced(copy, b, es[0], result),
-    ensures code_result(a, b, es), code_fits(a, es),
+    ensures code_result(a, b, es), code_fits(a, es), targets(a, b),
+        b.arena.next_id == a.arena.next_id, budget(es, es.len() as int) == 0,
 {
-    let copy = choose|copy: Document| crate::tree::same_nodes(a, copy)
+    let copy = choose|copy: Document| crate::tree::same_nodes(a, copy) && copy.arena.next_id == a.arena.next_id
         && #[trigger] crate::trace::replaced(copy, b, es[0], result);
     if let Edit::ReplaceNodeText { node, text } = es[0] {
+        reveal_with_fuel(budget, 2);
         assert(code_node(a, node));
         assert(copy.arena.nodes@.contains_key(node.0));
         assert forall|id: NodeId| #[trigger] code_node(a, id) implies code_node(b, id)

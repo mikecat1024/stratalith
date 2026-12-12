@@ -69,6 +69,8 @@ fn invoke<H: EditHandler>(s: State, edits: Vec<Edit>) -> (out: (State, Outcome<H
             || crate::mixed::code_fits(s.0, edits@) || crate::mixed::offsets_ok::<H>(s.0, edits@)) ==> out.1.is_ok(),
         crate::mixed::code_batch(s.0, edits@) && out.1.is_ok()
             ==> crate::mixed::code_result(s.0, out.0.0, edits@) && crate::mixed::code_fits(s.0, edits@),
+        crate::mixed::code_batch(s.0, edits@) ==> targets(s.0, out.0.0)
+            && out.0.0.arena.next_id == s.0.arena.next_id + used(edits@, out.1),
         crate::initial::sufficient(s.0, edits@) ==> {
             &&& crate::initial::effect(s.0, out.0.0, crate::initial::remaining(edits@, 0))
             &&& out.0.0.arena.next_id == s.0.arena.next_id + used(edits@, out.1)
@@ -438,7 +440,7 @@ spec fn planned(w: Widths, es: Seq<Edit>) -> bool {
         None => match es[i] {
             Edit::ReplaceNodeText { node, text } => w.contains_key(node)
                 && width_from(w[node], es, i, node) <= usize::MAX && text@.len() <= usize::MAX,
-            _ => false,
+            _ => only_wrap(es[i]),
         },
     }
 }
@@ -448,33 +450,34 @@ spec fn matches_widths(doc: Document, w: Widths) -> bool {
         && node_width(doc.arena.nodes@[id.0].kind) == w[id]
 }
 
-proof fn no_allocations(w: Widths, es: Seq<Edit>, i: int)
-    requires planned(w, es), 0 <= i <= es.len(),
-    ensures budget(es, i) == 0,
-    decreases i,
+// Each batch must fit while staged, but only successful batches advance
+// the allocator. The prediction uses no runtime outcomes.
+spec fn predicted_ids(doc: Document, batches: Batches, n: int) -> nat
+    decreases n,
 {
-    if i > 0 {
-        no_allocations(w, es, i-1);
-        assert(crate::wrapping::cost(es[i-1]) == 0);
+    if n <= 0 { 0 } else {
+        let es = batches[n-1]@;
+        let prior = predicted_ids(doc, batches, n-1);
+        if offsets_fit(predicted(doc, batches, n-1), es) {
+            prior + budget(es, es.len() as int)
+        } else { prior }
     }
 }
 
 proof fn predict_call(doc: Document, w: Widths, es: Seq<Edit>)
     requires matches_widths(doc, w), planned(w, es),
-    ensures code_batch(doc, es), eligible_wraps(doc, es), budget(es, es.len() as int) == 0,
+    ensures code_batch(doc, es),
         code_fits(doc, es) == offsets_fit(w, es),
 {
-    no_allocations(w, es, es.len() as int);
     assert forall|i: int| 0 <= i < es.len() implies {
         let edit = #[trigger] es[i];
-        &&& !only_wrap(edit)
         &&& match insertion(edit) {
             Some((at, _)) => code_node(doc, at.block)
                 && code_width(doc, es, i, at.block) == width_from(w[at.block], es, i, at.block),
             None => match edit {
                 Edit::ReplaceNodeText { node, text } => code_node(doc, node)
                     && code_width(doc, es, i, node) <= usize::MAX && text@.len() <= usize::MAX,
-                _ => false,
+                _ => only_wrap(edit),
             },
         }
     } by {
@@ -489,11 +492,19 @@ proof fn predict_sequence<H: EditHandler>(
     requires
         states.len() == edits.len()+1, results.len() == edits.len(),
         0 <= n <= edits.len(), ready(states[0]),
-        forall|i: int| 0 <= i < edits.len() ==> planned(predicted(states[0].0, edits, i), #[trigger] edits[i]@),
+        forall|i: int| 0 <= i < edits.len() ==> {
+            let es = #[trigger] edits[i]@;
+            let doc = states[0].0;
+            &&& planned(predicted(doc, edits, i), es)
+            &&& eligible_wraps(doc, es)
+            &&& doc.arena.next_id + predicted_ids(doc, edits, i) + budget(es, es.len() as int) <= u64::MAX
+        },
         forall|i: int| 0 <= i < edits.len() ==>
             invoke::<H>.ensures((states[i], edits[i]), (states[i+1], #[trigger] results[i])),
     ensures
         carries(states[0], states[n], combined(results, n)),
+        targets(states[0].0, states[n].0),
+        states[n].0.arena.next_id == states[0].0.arena.next_id + predicted_ids(states[0].0, edits, n),
         matches_widths(states[n].0, predicted(states[0].0, edits, n)),
         forall|i: int| 0 <= i < n ==> (#[trigger] results[i]).is_ok()
             == offsets_fit(predicted(states[0].0, edits, i), edits[i]@),
@@ -515,9 +526,12 @@ proof fn predict_sequence<H: EditHandler>(
         let w = predicted(states[0].0, edits, i);
         let es = edits[i]@;
         predict_call(states[i].0, w, es);
+        retain_wraps(states[0].0, states[i].0, es);
         assert(invoke::<H>.requires((states[i], edits[i])));
         assert(invoke::<H>.ensures((states[i], edits[i]), (states[n], results[i])));
         assert(results[i].is_ok() == offsets_fit(w, es));
+        assert(targets(states[i].0, states[n].0));
+        assert(states[n].0.arena.next_id == states[i].0.arena.next_id + used(es, results[i]));
         compose(states[0], states[i], states[n], combined(results, i), records(results[i]));
         let next = predicted(states[0].0, edits, n);
         assert forall|id: NodeId| #[trigger] next.contains_key(id) implies code_node(states[n].0, id)

@@ -188,6 +188,7 @@ impl Document {
             r.is_ok() ==> {
                 let (doc, changes) = r.unwrap();
                 &&& sound(doc)
+                &&& mixed::targets(*self, doc)
                 &&& mixed::maps(*self, doc, changes@)
                 &&& crate::initial::sufficient(*self, edits@) ==>
                     crate::initial::effect(*self, doc, crate::initial::remaining(edits@, 0))
@@ -372,6 +373,7 @@ impl Document {
                     ==> eligible(*old(self), edits@[i])) ==> r.is_ok()
                 &&& r.is_err() ==> *final(self) == *old(self)
                 &&& r.is_ok() ==> sound(*final(self))
+                    && mixed::targets(*old(self), *final(self))
                     && mixed::maps(*old(self), *final(self), r.unwrap()@)
                     && final(self).arena.next_id == old(self).arena.next_id + budget(edits@, edits.len() as int)
                 &&& r.is_ok() && mixed::code_batch(*old(self), edits@) ==> mixed::code_fits(*old(self), edits@)

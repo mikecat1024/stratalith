@@ -291,6 +291,7 @@ mod tests {
         let id = original.blocks()[0];
         let second = original.blocks()[1];
         let before = caret(pos(id, 1));
+        let ids: Vec<_> = original.unissued_node_ids().take(4).collect();
         for end in [3, 4] {
             let mut doc = original.clone();
             let mut selection = before;
@@ -306,6 +307,7 @@ mod tests {
             ]).apply(&mut doc, Some(&mut selection));
             if end == 3 {
                 let changes = result.unwrap();
+                assert_eq!(doc.unissued_node_ids().next(), Some(ids[3]));
                 assert_eq!(doc.text_content(id).as_deref(), Some("a😀\n猫"));
                 assert_eq!(selection, caret(pos(id, 4)));
                 assert_eq!(changes.map_selection(before).unwrap(), selection);
@@ -316,6 +318,11 @@ mod tests {
                 ))));
                 assert_eq!(doc, original);
                 assert_eq!(selection, before);
+                assert_eq!(doc.unissued_node_ids().next(), Some(ids[0]));
+                Transaction::new([Edit::WrapInQuote(second)])
+                    .apply(&mut doc, Some(&mut selection)).unwrap();
+                assert_eq!(doc.blocks()[1], ids[0]);
+                assert_eq!(doc.unissued_node_ids().next(), Some(ids[1]));
             }
         }
     }

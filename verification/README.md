@@ -172,17 +172,23 @@ original document for every code block. The sequence theorem uses actual
 outcomes, so it does not
 predict every call's success from the original document alone.
 
-For sequences limited to code block insertions, hard breaks and whole-field
-replacements, `transactions::predict_sequence` derives every call's success
-from the original document and commands. The initial document and tracked
-selection must be valid. Each target must be an initial code block, and the
+`transactions::predict_sequence` derives each call's success from the initial
+document and commands. It covers code block insertions, hard breaks and
+whole-field replacements interleaved with quote and list wraps. The initial
+document and tracked selection must be valid. Text operations must target
+initial code blocks, and wrap targets must be initially eligible. The
 predicted old width and new scalar count at each replacement must fit in
 `usize`. For each batch, `offsets_fit` checks insertion offsets against the
 predicted widths after preceding edits in that batch. If any check fails,
-the next batch starts with the same widths, document and selection. Otherwise
-all updated widths carry forward. The theorem also relates the combined log
-to the actual selection at every prefix. These commands allocate no node IDs.
-Quote and list wraps remain outside this input-only prediction.
+the next batch starts with the same widths, document, selection and next ID.
+The combined log maps the original selection to the actual selection at
+every prefix.
+
+`predicted_ids` counts two IDs per new list and one per other wrap in
+successful batches only. Each batch must have room for all its wraps during
+staging, even if an insertion will fail. The next batch can use all IDs
+released by rollback. The proof establishes the exact next ID at every
+prefix without using the runtime results to compute the prediction.
 
 `initial::discharge` proves support from `initial::sufficient` given the
 structural invariants and ID budget. For an initially valid selection or
