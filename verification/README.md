@@ -781,6 +781,18 @@ matches both staged selection endpoints. Leaf lookup, the other dispatch
 guards (empty caret input, URLs and shortcuts), and conversion to replica
 operations remain outside this comparison.
 
+The replica uses [visible run lookup](../crates/stratalith-replica/src/text/visible.rs)
+in both `UnionString::visible_at` and `head_spans`. Given nondecreasing
+cumulative visible scalar counts, `locate` succeeds exactly below the
+total length and returns the first run ending strictly after the offset,
+together with its visible start. Repeated ends from hidden runs are
+skipped. For intersecting nonempty half-open ranges, `overlap` computes
+the exact inclusive local endpoints within the run. The proof does not
+yet establish the cumulative counts from the replica tree, verify the
+whole traversal or cover element ID arithmetic and span merging.
+A Rust test compares the local offsets with flattened scalar positions
+for all nonempty ranges of several small layouts.
+
 An engine regression test checks forward, backward and collapsed selections
 with opposite affinities through insertion, Undo and Redo. The history
 behavior here is tested, not formally verified.

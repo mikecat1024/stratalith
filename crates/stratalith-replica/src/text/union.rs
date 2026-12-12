@@ -2,7 +2,7 @@
 //! and one set of deletion marks. Splitting preserves the implicit predecessor
 //! links between consecutive scalars, including their concurrent sibling order.
 
-use super::{ElementId, ElementSpan, OperationId, UndoneGroups};
+use super::{ElementId, ElementSpan, OperationId, UndoneGroups, visible};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) struct Run {
@@ -211,10 +211,9 @@ impl UnionString {
     }
 
     pub(super) fn visible_at(&self, offset: usize) -> Option<ElementId> {
-        let i = self.order.partition_point(|(_, end)| *end <= offset);
-        let (key, end) = *self.order.get(i)?;
-        let run = &self.runs[&key];
-        Some(run.id_at(offset - (end - run.len)))
+        let (i, start) = visible::locate(&self.order, offset)?;
+        let run = &self.runs[&self.order[i].0];
+        Some(run.id_at(offset - start))
     }
 
     pub(super) fn visible_range_of(&self, id: ElementId) -> Option<std::ops::Range<usize>> {
@@ -236,17 +235,15 @@ impl UnionString {
         if range.is_empty() {
             return Some(spans);
         }
-        let index = self.order.partition_point(|(_, end)| *end <= range.start);
-        let mut start = index.checked_sub(1).map_or(0, |i| self.order[i].1);
+        let (index, mut start) = visible::locate(&self.order, range.start)?;
         for &(key, end) in &self.order[index..] {
             if start >= range.end {
                 break;
             }
             if end > start {
                 let run = &self.runs[&key];
-                let from = range.start.saturating_sub(start);
-                let to = end.min(range.end) - start;
-                ElementSpan::push(&mut spans, run.id_at(from), run.id_at(to - 1).character);
+                let (first, last) = visible::overlap(range.start, range.end, start, end);
+                ElementSpan::push(&mut spans, run.id_at(first), run.id_at(last).character);
             }
             start = end;
         }

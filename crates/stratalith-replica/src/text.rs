@@ -6,6 +6,7 @@
 mod revision;
 mod splice;
 mod union;
+mod visible;
 pub use revision::TextRevision;
 pub use splice::TextSplice;
 

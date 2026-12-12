@@ -181,3 +181,5 @@ mod command_replacement;
 mod caret;
 #[path = "../crates/stratalith-replica/src/text/splice.rs"]
 mod splice;
+#[path = "../crates/stratalith-replica/src/text/visible.rs"]
+mod visible;
