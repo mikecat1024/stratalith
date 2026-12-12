@@ -81,10 +81,10 @@ impl UnionString {
     ) {
         let tail = self.order.last().map(|(key, _)| {
             let run = &self.runs[key];
-            run.id_at(run.len - 1)
+            (run.first, run.len)
         });
         self.insert(op.id, op.timestamp, after, text);
-        if deletes.is_empty() && after == tail {
+        if element::extends_tail(tail, after, deletes) {
             let visible = !undone.is_undone(&op.id);
             let first = ElementId {
                 insertion: op.id,
@@ -217,6 +217,34 @@ impl UnionString {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn head_insert_requires_a_visible_tree_tail_for_incremental_indexing() {
+        let op = |sequence| OperationId { writer: [1; 16], sequence, operation: 0 };
+        let mut union = UnionString::default();
+        let mut undone = UndoneGroups::default();
+        let check = |u: &UnionString, expect_tail: bool| {
+            let tail = u.order.last().map(|(key, _)| (u.runs[key].first, u.runs[key].len));
+            for start in 0..=u.visible_len() {
+                for end in start..=u.visible_len() {
+                    let Some(crate::text::TextEdit::Replace { insert_after, deletes, .. }) =
+                        u.head_replace(start..end, "x".into()) else { panic!() };
+                    assert_eq!(element::extends_tail(tail, insert_after, &deletes),
+                        expect_tail && start == u.visible_len());
+                }
+            }
+        };
+        check(&union, true);
+        union.insert(op(1), 1, None, "a文");
+        union.insert(op(2), 2, Some(ElementId { insertion: op(1), character: 1 }), "🌱");
+        union.index(&undone);
+        check(&union, true);
+        for sequence in [2, 1] {
+            undone.set_undone(op(sequence), (3, op(3)), true).unwrap();
+            union.index(&undone);
+            check(&union, false);
+        }
+    }
 
     #[test]
     fn tail_updates_match_reindexing_across_hidden_chunks() {

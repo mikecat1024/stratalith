@@ -388,3 +388,67 @@ fn tail_update<K: Copy>(runs: &[(K, usize, bool)], mut order: Vec<(K, usize)>)
     order
 }
 }
+
+verus! {
+spec fn unique_tail(runs: Runs<ElementId>) -> bool {
+    let (key, len, _) = runs.last();
+    forall|i: int| 0 <= i < runs.len() - 1 && (#[trigger] runs[i]).0.insertion == key.insertion ==>
+        runs[i].0.character + runs[i].1 <= key.character + len - 1
+        || key.character + len <= runs[i].0.character
+}
+
+proof fn empty_spans(spans: Seq<element::ElementSpan>)
+    requires element::valid(spans), element::expand(spans).len() == 0,
+    ensures spans.len() == 0,
+{
+    if spans.len() > 0 {
+        assert(spans[spans.len()-1].first.character <= spans.last().last);
+        assert(element::ids(spans.last()).len() > 0);
+    }
+}
+
+fn head_tail_guard(runs: &[(ElementId, usize, bool)], start: usize, end: usize, text: String)
+    -> (fast: bool)
+    requires start <= end <= count(runs@, runs.len() as int) <= usize::MAX,
+        runs.len() > 0 ==> unique_tail(runs@),
+        forall|j: int| 0 <= j < runs.len() ==> 0 < (#[trigger] runs@[j]).1
+            && bounded(runs@[j].0, runs@[j].1),
+    ensures fast == (start == end && end == count(runs@, runs.len() as int)
+        && (runs.len() == 0 || runs@.last().2)),
+{
+    let order = build_index(runs);
+    let edit = crate::visible::head_replace(&order, start..end, text).unwrap();
+    let element::TextEdit::Replace { insert_after, deletes, .. } = edit else {
+        proof { assert(false); }
+        return false;
+    };
+    proof {
+        if start == end { empty_spans(deletes@); }
+        assert((deletes.len() == 0) == (start == end));
+    }
+    let Some(&(key, len, shown)) = runs.last() else {
+        return element::extends_tail(None, insert_after, &deletes);
+    };
+    let fast = element::extends_tail(Some((key, len)), insert_after, &deletes);
+    proof {
+        let n = runs.len() as int;
+        assert(runs@[n-1] == (key, len, shown));
+        assert(count(runs@, n) == count(runs@, n-1) + if shown { len as int } else { 0int });
+        if start > 0 {
+            let id = insert_after.unwrap();
+            let j = choose|j: int| 0 <= j < order.len()
+                && crate::visible::begin(order@, j) <= start-1 < (#[trigger] order@[j]).1
+                && id.insertion == order@[j].0.insertion
+                && id.character == order@[j].0.character + (start-1 - crate::visible::begin(order@, j));
+            assert(crate::visible::begin(order@, j) == count(runs@, j));
+            assert(order@[j].1 == count(runs@, j+1));
+            if j < n-1 {
+                monotone(runs@, j+1, n-1);
+                assert(id.character < runs@[j].0.character + runs@[j].1);
+                assert(!fast);
+            }
+        }
+    }
+    fast
+}
+}

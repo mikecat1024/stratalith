@@ -808,8 +808,17 @@ The tail-insertion path in `UnionString::replace` uses the same
 prefix intact and produces exactly the full rebuild's keys and cumulative
 ends, including repeated ends for hidden runs. It requires the same run
 sequence, lengths and visibility decisions and a representable total.
-The proof does not establish that the tail guard and map range supply
-that sequence. A Rust test compares the actual incremental index with
+For current-revision requests, `head_tail_guard` connects `head_replace`
+to the production `extends_tail` decision. For any valid range, it
+accepts exactly an empty range at the visible end when the tree is empty
+or the last run is visible. This assumes nonempty runs with bounded IDs,
+a representable visible total and no earlier run containing the last
+scalar ID. A hidden final run therefore forces a rebuild for such requests,
+even if the entire visible text is empty. Other revisions can explicitly
+anchor to a hidden ID. The proof does not establish that the map supplies
+the correct final run or that its insertion range follows traversal order.
+
+A Rust test compares the actual incremental index with
 a full traversal after each of three multi-chunk insertions, including
 a hidden middle insertion and an append after its final hidden ID.
 

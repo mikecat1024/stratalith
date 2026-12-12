@@ -188,6 +188,34 @@ pub(super) fn successor(id: ElementId) -> Option<ElementId> {
     Some(ElementId { character, ..id })
 }
 
+// The traversal tail includes hidden runs. A visible end offset alone
+// cannot establish that the new insertion follows the entire tree.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires tail.is_some() ==> 0 < tail.unwrap().1
+        && tail.unwrap().0.character + tail.unwrap().1 <= u32::MAX as int + 1,
+    ensures r == (deletes.len() == 0 && match (tail, after) {
+        (None, None) => true,
+        (Some((first, len)), Some(id)) => first.insertion == id.insertion
+            && first.character + len == id.character + 1,
+        _ => false,
+    }),
+))]
+pub(super) fn extends_tail(
+    tail: Option<(ElementId, usize)>, after: Option<ElementId>, deletes: &[ElementSpan],
+) -> bool {
+    if !deletes.is_empty() {
+        return false;
+    }
+    match (tail, after) {
+        (None, None) => true,
+        (Some((first, len)), Some(id)) => {
+            let last = at(first, len - 1);
+            last.insertion == id.insertion && last.character == id.character
+        }
+        _ => false,
+    }
+}
+
 impl ElementSpan {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         ensures r.insertion == self.first.insertion, r.character == self.last,
