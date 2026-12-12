@@ -1,5 +1,6 @@
 use crate::{
     BlockSpan, Document, NodeId, TextBlockPosition, commit, ordinal::{self, By}, order::order,
+    resolve::point, resolve_choice::Point, resolve_scan::{correct, projection},
     restore_equiv::{self, names, isomorphism}, restore_model::{Plan, Walk, aligned, describes, storable},
     restore_lookup::hit, restore_rank::{self, block, rank}, restore_reindex::{self, serial, reindex},
     snapshot_header::{self as header, Endpoint}, validation, wrap::sound, wrapping::in_bounds,
@@ -13,6 +14,41 @@ spec fn position(f: Map<u64, NodeId>, p: TextBlockPosition, q: TextBlockPosition
     &&& q.offset == p.offset && q.affinity == p.affinity
 }
 
+spec fn same_site(
+    src: Document, dst: Document, f: Map<u64, NodeId>, p: TextBlockPosition, q: TextBlockPosition,
+) -> bool {
+    exists|x: Point, y: Point| {
+        &&& #[trigger] correct(src, p, x)
+        &&& #[trigger] correct(dst, q, y)
+        &&& f.contains_key(y.0.0) && f[y.0.0] == x.0
+        &&& x.1 == y.1
+    }
+}
+
+fn verify_sites(
+    src: &Document, dst: &Document, p: TextBlockPosition, q: TextBlockPosition,
+    plan: Ghost<Plan>, raw: Ghost<Seq<u8>>,
+)
+    requires
+        describes(*src, plan@, raw@), describes(*dst, reindex(plan@), raw@),
+        aligned(*src, plan@.ids, *dst, plan@.ids.len() as int), order(*dst) == plan@.orders.last(),
+        in_bounds(*src, p), in_bounds(*dst, q), position(names(plan@.ids, *dst), p, q),
+    ensures same_site(*src, *dst, names(plan@.ids, *dst), p, q),
+{
+    let a = crate::resolve_pair::valid(src, p);
+    let b = crate::resolve_pair::valid(dst, q);
+    proof {
+        let ids = plan@.ids;
+        let f = names(ids, *dst);
+        assert(q.block.0 < ids.len());
+        crate::restore_sites::project(*src, plan@, raw@, *dst, p.block, q.block);
+        crate::resolve_correspond::preserved(ids, projection(*src, p.block),
+            projection(*dst, q.block), p, q, point(a), point(b));
+        assert(f.contains_key(point(b).0.0));
+        assert(f[point(b).0.0] == point(a).0);
+    }
+}
+
 // The same bijection must witness the tree and both endpoints, including
 // the order of the two endpoints in a backwards selection.
 spec fn preserved(src: Document, before: BlockSpan, dst: Document, after: BlockSpan) -> bool {
@@ -22,6 +58,8 @@ spec fn preserved(src: Document, before: BlockSpan, dst: Document, after: BlockS
         &&& #[trigger] isomorphism(src, dst, f)
         &&& position(f, before.anchor, after.anchor)
         &&& position(f, before.focus, after.focus)
+        &&& same_site(src, dst, f, before.anchor, after.anchor)
+        &&& same_site(src, dst, f, before.focus, after.focus)
     }
 }
 
@@ -121,6 +159,8 @@ fn roundtrip(src: &Document, span: BlockSpan)
     }
     let start = resolve(&dst, a, Ghost(*src), Ghost(span.anchor), Ghost(plan), Ghost(raw));
     let end = resolve(&dst, f, Ghost(*src), Ghost(span.focus), Ghost(plan), Ghost(raw));
+    verify_sites(src, &dst, span.anchor, start, Ghost(plan), Ghost(raw));
+    verify_sites(src, &dst, span.focus, end, Ghost(plan), Ghost(raw));
     let after = BlockSpan::new(start, end);
     proof {
         commit::unpack(after, start, end);

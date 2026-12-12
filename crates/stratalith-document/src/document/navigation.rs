@@ -1,7 +1,7 @@
 use super::cursor::{self, CursorNode, Walk};
 use super::{Document, DocumentError, Node, NodeId, WalkStep};
 use crate::kind;
-use crate::{CursorKind, CursorLen, NodeKind, PositionError, TextBlockPosition};
+use crate::{CursorKind, CursorLen, NodeKind, PositionError};
 
 impl<'doc> CursorNode<'doc> {
     /// ```
@@ -92,40 +92,6 @@ impl Document {
         Some(text)
     }
 
-    /// Returns the start of the node in its text block with [`crate::Affinity::Downstream`].
-    /// An inline container starts before its children, even when empty. The
-    /// block itself starts at zero. Images occupy one unit and their descendants
-    /// have no position. Missing nodes return [`PositionError::NodeNotFound`].
-    /// Image descendants and nodes outside text blocks return [`PositionError::NoCursorPosition`].
-    ///
-    /// ```
-    /// use stratalith_document::builder::{document, paragraph, strong, text};
-    /// let mut target = None;
-    /// let mut bold = None;
-    /// let doc = document([paragraph([
-    ///     text("猫😀"), strong([text("abc").capture(&mut target)]).capture(&mut bold),
-    /// ])])?;
-    /// let block = doc.blocks()[0];
-    ///
-    /// let location = doc.offset_in_text_block(target.unwrap()).unwrap();
-    /// let container = doc.offset_in_text_block(bold.unwrap()).unwrap();
-    /// let start = doc.offset_in_text_block(block).unwrap();
-    ///
-    /// assert_eq!(location.block, block);
-    /// assert_eq!(location.offset, 2);
-    /// assert_eq!(location.affinity, stratalith_document::Affinity::Downstream);
-    /// assert_eq!(container.block, block);
-    /// assert_eq!(container.offset, location.offset);
-    /// assert_eq!(start.block, block);
-    /// assert_eq!(start.offset, 0);
-    /// # Ok::<(), Box<dyn std::error::Error>>(())
-    /// ```
-    pub fn offset_in_text_block(&self, id: NodeId) -> Result<TextBlockPosition, PositionError> {
-        super::offset::locate(&self.arena, id)
-            .map_err(PositionError::NodeNotFound)?
-            .ok_or(PositionError::NoCursorPosition(id))
-    }
-
     /// Searches from `start` toward the root, including `start` itself.
     ///
     /// ```
@@ -171,10 +137,7 @@ impl<'doc> TextBlock<'doc> {
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     pub fn new(document: &'doc Document, id: NodeId) -> Result<Self, PositionError> {
-        let node = document.node(id).ok_or(PositionError::NodeNotFound(id))?;
-        if !node.kind().is_text_block() {
-            return Err(PositionError::NotTextBlock(id));
-        }
+        let node = super::resolve::text_block(document, id)?;
         Ok(Self { document, node })
     }
 

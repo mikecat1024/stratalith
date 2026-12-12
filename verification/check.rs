@@ -332,3 +332,19 @@ mod restore_reindex;
 use ordinal::{block_at_ordinal, block_ordinal};
 mod restore_width;
 mod restore_selection;
+
+mod resolve_path;
+mod resolve_choice;
+mod resolve_lookup;
+mod resolve_scan;
+#[path = "../crates/stratalith-document/src/document/resolve.rs"]
+mod resolve;
+use resolve::NodePosition;
+mod restore_sites;
+mod resolve_correspond;
+mod resolve_kind;
+mod anchor_visible;
+#[path = "../crates/stratalith-core/src/collaboration/tree/anchors/side.rs"]
+mod anchor_side;
+mod resolve_pair;
+mod anchor_pair;

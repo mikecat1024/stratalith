@@ -22,7 +22,7 @@ pub closed spec fn checkable(doc: Document, span: BlockSpan) -> bool {
     sound(doc) && measurable(doc, span.anchor) && measurable(doc, span.focus)
 }
 
-spec fn endpoint_result(doc: Document, p: TextBlockPosition) -> Result<(), PositionError> {
+pub(super) open spec fn endpoint_result(doc: Document, p: TextBlockPosition) -> Result<(), PositionError> {
     let m = doc.arena.nodes@;
     if !m.contains_key(p.block.0) {
         Err(PositionError::NodeNotFound(p.block))
@@ -67,12 +67,7 @@ pub(super) open spec fn measurable(doc: Document, p: TextBlockPosition) -> bool 
     ensures r.is_ok() == in_bounds(*doc, p), r == endpoint_result(*doc, p),
 ))]
 fn check_endpoint(doc: &Document, p: TextBlockPosition) -> Result<(), PositionError> {
-    let Some(node) = doc.arena.get(p.block) else {
-        return Err(PositionError::NodeNotFound(p.block));
-    };
-    if !node.kind.is_text_block() {
-        return Err(PositionError::NotTextBlock(p.block));
-    }
+    super::resolve::text_block(doc, p.block)?;
     let (len, _) = cursor::scan_until(&doc.arena, p.block, None, Some(p.offset));
     if p.offset > len {
         return Err(PositionError::OffsetOutOfBounds { offset: p.offset, len });

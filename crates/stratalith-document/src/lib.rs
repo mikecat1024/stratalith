@@ -47,13 +47,11 @@ mod stage;
 mod command;
 mod transaction;
 
-pub use document::{CursorNode, Document, DocumentError, Node, NodeId, TextBlock};
+pub use document::{CursorNode, Document, DocumentError, Node, NodeId, NodePosition, PositionError, TextBlock};
 pub use kind::{
     BlockKind, CursorKind, CursorLen, HeadingLevel, InlineFormat, InlineKind, ListKind, NodeKind,
 };
 pub use remap::{Affinity, Change, TextBlockPosition};
-pub use position::NodePosition;
-pub use document::PositionError;
 pub use commit::BlockSpan;
 pub use transaction::{
     AfterEditPosition, BeforeEditPosition, ChangeSet, Edit, EditError, ListTarget,

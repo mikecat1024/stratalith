@@ -1,16 +1,13 @@
 //! Node-scoped character identities and boundaries for live and saved selections.
+mod side;
+
 use super::{MappedDocument, NodeEdit, NodeMap, Replica};
 use crate::collaboration::{ElementId, OperationId};
-use crate::{Affinity, Document, NodeId, NodeKind, TextBlockPosition};
+use crate::{Affinity, Document, NodeId, TextBlockPosition};
+use side::{Address, Side, supports_replicated_text};
 use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
 use stratalith_document::{CursorKind, PositionError, TextBlock};
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Side {
-    Before,
-    After,
-}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Target {
@@ -149,13 +146,6 @@ impl Relocations {
     }
 }
 
-fn supports_replicated_text(kind: &NodeKind) -> bool {
-    matches!(
-        kind,
-        NodeKind::Text(_) | NodeKind::Code(_) | NodeKind::CodeBlock(_)
-    )
-}
-
 impl Replica {
     pub(crate) fn owns_endpoint(&self, endpoint: Endpoint) -> bool {
         self.session == endpoint.session
@@ -170,35 +160,23 @@ impl Replica {
         let point = pos.to_node_position(doc).expect("valid selection");
         let local = point.node();
         let node = ids.shared[&local];
-        let offset = point.node_offset();
-        let upstream = pos.affinity == Affinity::Upstream;
-        let text = self
-            .texts
-            .get(&node)
-            .filter(|_| supports_replicated_text(doc.node(local).unwrap().kind()));
-        let target = if let Some(text) = text
-            && text.visible_len() > 0
-        {
-            let len = text.visible_len();
-            let at_edge = if upstream { offset == 0 } else { offset == len };
-            let after = upstream != at_edge;
-            let index = if after { offset - 1 } else { offset };
-            let id = text.element_at(index).expect("live scalar");
-
-            Target::Character {
-                node,
-                id,
-                side: if after { Side::After } else { Side::Before },
+        let text = self.texts.get(&node);
+        let len = text.map_or(0, |text| text.visible_len());
+        let kind = doc.node(local).unwrap().kind();
+        let target = match side::address(pos, local, kind, point.node_offset(), len) {
+            Address::Character {
+                index,
+                side,
                 at_edge,
-            }
-        } else {
-            let empty =
-                local == pos.block || supports_replicated_text(doc.node(local).unwrap().kind());
-            let after = if empty { !upstream } else { offset != 0 };
-            Target::Boundary {
+            } => Target::Character {
                 node,
-                side: if after { Side::After } else { Side::Before },
-            }
+                id: text
+                    .and_then(|text| text.element_at(index))
+                    .expect("live scalar"),
+                side,
+                at_edge,
+            },
+            Address::Boundary(side) => Target::Boundary { node, side },
         };
         Endpoint {
             session: self.session,
@@ -227,20 +205,15 @@ impl Replica {
                     && let Ok(location) = doc.offset_in_text_block(leaf)
                 {
                     let text = &self.texts[&key];
-                    let offset = match (at_edge && key == node, side) {
-                        (true, Side::Before) => 0,
-                        (true, Side::After) => text.visible_len(),
-                        (false, side) => {
-                            let range = text
-                                .visible_range_of(id)
-                                .expect("anchor refers to an observed scalar");
-                            match side {
-                                Side::Before => range.start,
-                                Side::After => range.end,
-                            }
-                        }
+                    let offset = if at_edge && key == node {
+                        side::pick(side, 0, text.visible_len())
+                    } else {
+                        let range = text
+                            .visible_range_of(id)
+                            .expect("anchor refers to an observed scalar");
+                        side::pick(side, range.start, range.end)
                     };
-                    return at(location.block, location.offset + offset);
+                    return side::compose(location, offset, endpoint.affinity);
                 }
             }
             Target::Boundary { node, side } => {
@@ -259,13 +232,11 @@ impl Replica {
                         && let Ok(kind) = CursorKind::try_from(node.kind())
                         && let Ok(location) = doc.offset_in_text_block(id)
                     {
-                        return at(
-                            location.block,
-                            match side {
-                                Side::Before => location.offset,
-                                Side::After => location.offset + usize::from(kind.cursor_len()),
-                            },
-                        );
+                        let offset = match side {
+                            Side::Before => 0,
+                            Side::After => usize::from(kind.cursor_len()),
+                        };
+                        return side::compose(location, offset, endpoint.affinity);
                     }
                 }
             }

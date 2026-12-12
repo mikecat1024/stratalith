@@ -85,7 +85,10 @@ cursor content of a node. Text and code contribute their scalars, breaks
 one LF, images and inline HTML one object marker, and other containers the
 ordered concatenation of exposed children. At a shared boundary use the
 upstream side for the preceding content and downstream for the following
-content, with explicit start, end and empty-block cases. Prove resolution
+content. In document order take the first exposed leaf containing the
+offset, including its end for upstream. If none accepts the in-range
+offset, take the last leaf's end, or the block at zero when it has no
+leaves. This specifies the tie break for adjacent empty leaves. Prove resolution
 and block-to-node correspondence in both directions, including affinity.
 Reject invalid, hidden or foreign endpoints. Range ordering uses document
 order and offset, retaining the original anchor and focus independently.
@@ -137,7 +140,8 @@ persistability by the schema and resource bounds before encoding. Compare
 the entire ordered tree by a root- and edge-preserving bijection, with exact
 node kinds, attributes, strings, empty nodes, decoration boundaries and
 child order. For editor drafts also compare anchor, focus, offsets and both
-affinities under that bijection. Adjacent empty paragraphs, empty headings,
+affinities under that bijection. The same bijection must map each resolved
+node and preserve its local offset. Adjacent empty paragraphs, empty headings,
 intermediate edits and custom blocks do not need Markdown encodings.
 
 `binary::encode` and `binary::decode` handle the tree, including the empty
@@ -244,8 +248,9 @@ production dispatch proof. The final column identifies remaining work.
 | Required connection | Evidence so far | Still to discharge |
 | --- | --- | --- |
 | Constructors → invariant | [Empty forest](../crates/stratalith-document/src/document/tree.rs), [placement](placement.rs), [selection bounds](../crates/stratalith-document/src/document/validation.rs) | Replica seeding, history initialization, empty-editor policy, owned anchor resolution and all imported states |
+| Block position → node → owned anchor | [Position APIs](resolve_pair.rs), [site selection](resolve_choice.rs), [visible character](anchor_visible.rs), [local composition](anchor_pair.rs) | Session ownership, shared ID correspondence, visible text agreement, predecessor search, relocation and fallback after changes |
 | Allocation and traversal → valid mutation | [Forest](forest.rs), [order](order.rs), [walk](traversal.rs) | ID exhaustion, provenance of supplied IDs, all move conditions, root iteration outside snapshots and preservation of untouched content |
-| Mutation → transaction → public command | [Mapping](trace.rs), [mixed stages](mixed.rs), [initial bounds](initial.rs), [plain text](plain.rs) | All handlers, size and placement premises, changes derived for every variant, editor publication and atomic rejection including failures in platform output |
+| Mutation → transaction → public command | [Mapping](trace.rs), [mixed stages](mixed.rs), [initial bounds](initial.rs), [plain text](plain.rs), [selection at each supported prefix](transactions.rs) | All handlers, size and placement premises, changes derived for every variant, editor publication and atomic rejection including failures in platform output |
 | Committed command → history → prefixes | [History boundary](../crates/stratalith-history/src/boundary.rs), [selective replay](undo_replay.rs) | Grouping, stacks, document and selection restoration, redo invalidation and every mixed trace from `EditorEngine::execute` |
 | Ordered tree → bytes → fresh session | [Storage domain](restore_model.rs), [preorder existence](restore_route.rs), [record](snapshot_record.rs), [tree round trip](restore.rs), [directional selection and validation](restore_selection.rs) | Session handle resolution, resource exhaustion, public error paths, fresh replica initialization and atomic host replacement |
 | Delivery and checkpoints → shared tree | [Admission](admission_replay.rs), [undo](undo_saved.rs), [tail extension](chain_display.rs), [capacity](chain_capacity.rs) | Full operation validation, order independence, checkpoint replay, projection and concurrent undo for arbitrary updates |

@@ -134,6 +134,57 @@ for (const index of [0, 7, 8, 15, 16, 31, 32, 63, 64]) {
   }
 }
 
+// Pair each inline with every neighbor. The first paragraph is inside a
+// quote. The other endpoint sits in a separate, childless paragraph.
+{
+  const word = n => {
+    const b = Buffer.alloc(4);
+    b.writeUInt32LE(n);
+    return b;
+  };
+  const string = value => value === null ? word(0xffffffff)
+    : Buffer.concat([word(Buffer.byteLength(value)), Buffer.from(value)]);
+  const record = (tag, fields = [], children = []) => Buffer.concat([
+    Buffer.of(tag), ...fields.map(string), word(children.length), ...children,
+  ]);
+  const inlines = [
+    [record(9, ['']), 0], [record(9, ['a']), 1], [record(9, ['🌱e\u0301']), 3],
+    [record(10, ['']), 0], [record(10, ['猫']), 1],
+    [record(11), 1], [record(12), 1], [record(13, ['<q>']), 1],
+    [record(14), 0], [record(15, [], [record(9, ['🌱'])]), 1],
+    [record(16, ['url', ''], [record(9, ['z'])]), 1],
+    [record(17, ['img', null], [record(9, ['alt'])]), 1],
+  ];
+  for (const [left, a] of inlines) {
+    for (const [right, b] of inlines) {
+      const paragraph = record(0, [], [left, right]);
+      const tree = Buffer.concat([word(2), record(1, [], [paragraph]), record(0)]);
+      for (let offset = 0; offset <= a + b; offset++) {
+        for (let flags = 0; flags < 4; flags++) {
+          for (const span of [[1, offset, 2, 0, flags], [2, 0, 1, offset, flags]]) {
+            const saved = draft(span, tree);
+            assert.equal(restore(saved), 1);
+            assert.deepEqual(state(), saved);
+          }
+        }
+      }
+      // A hidden image description must not extend the available offsets.
+      const before = state();
+      for (const invalid of [[1, a + b + 1, 2, 0, 1], [2, 0, 1, 0xffffffff, 2]]) {
+        assert.equal(restore(draft(invalid, tree)), 0);
+        assert.deepEqual(state(), before);
+      }
+    }
+  }
+
+  // The cursor walk also crosses deeply nested inline containers.
+  const strong = Buffer.alloc(2048 * 5, Buffer.of(14, 1, 0, 0, 0));
+  const inline = Buffer.concat([strong, record(9, ['🌱w'])]);
+  const nested = draft([0, 2, 0, 1, 2], Buffer.concat([word(1), record(0, [], [inline])]));
+  assert.equal(restore(nested), 1);
+  assert.deepEqual(state(), nested);
+}
+
 const backwards = [0, 2, 0, 1, 1];
 const original = draft(backwards, parse('猫🌱x'));
 assert.equal(restore(original), 1);

@@ -2725,14 +2725,99 @@ proof fn insertion_finish<H: EditHandler>(xs: Seq<State>, edits: Batches, rx: Se
     }
 }
 
+spec fn resolved_span(s: State, anchor: crate::NodePosition, focus: crate::NodePosition) -> bool {
+    &&& crate::resolve_scan::correct(s.0, s.1.anchor, crate::resolve::point(anchor))
+    &&& crate::resolve_scan::correct(s.0, s.1.focus, crate::resolve::point(focus))
+}
+
+spec fn resolvable(s: State) -> bool {
+    &&& ready(s)
+    &&& exists|a: crate::NodePosition, f: crate::NodePosition| #[trigger] resolved_span(s, a, f)
+}
+
+// The executable witnesses come from both directions of the production
+// position conversion, including when the selection is a caret.
+fn resolve_span(s: &State)
+    requires ready(*s),
+    ensures resolvable(*s),
+{
+    let anchor = crate::resolve_pair::valid(&s.0, s.1.anchor);
+    let focus = crate::resolve_pair::valid(&s.0, s.1.focus);
+    assert(resolved_span(*s, anchor, focus));
+}
+
+#[verifier::prophetic]
+spec fn checked_prefix<H: EditHandler>(xs: Seq<State>, edits: Batches) -> bool {
+    &&& forall|i: int| 0 <= i < xs.len() ==> resolvable(#[trigger] xs[i])
+    &&& forall|i: int| 0 <= i < xs.len()-1 ==> supported::<H>(xs[i].0, #[trigger] edits[i]@)
+}
+
+proof fn extend_resolution<H: EditHandler>(xs: Seq<State>, edits: Batches, next: State)
+    requires checked_prefix::<H>(xs, edits), 0 < xs.len() <= edits.len(),
+        invoke::<H>.requires((xs.last(), edits[xs.len()-1])), resolvable(next),
+    ensures checked_prefix::<H>(xs.push(next), edits),
+{
+    hide(resolvable);
+    hide(supported);
+    let ys = xs.push(next);
+    assert forall|i: int| 0 <= i < ys.len() implies resolvable(#[trigger] ys[i]) by {
+        if i < xs.len() { assert(ys[i] == xs[i]); }
+    }
+    assert forall|i: int| 0 <= i < ys.len()-1 implies
+        supported::<H>(ys[i].0, #[trigger] edits[i]@) by {
+        assert(ys[i] == xs[i]);
+        if i == xs.len()-1 { assert(xs[i] == xs.last()); }
+    }
+}
+
+#[verifier::prophetic]
+spec fn resolved_run<H: EditHandler>(
+    initial: State, edits: Batches, out: State, xs: Seq<State>, rx: Seq<Outcome<H::Error>>,
+) -> bool {
+    &&& invoked::<H>(xs, edits, rx)
+    &&& xs[0] == initial && xs.last() == out && rx.len() == edits.len()
+    &&& checked_prefix::<H>(xs, edits)
+    &&& forall|i: int| 0 <= i <= edits.len() ==> carries(initial, #[trigger] xs[i], combined(rx, i))
+    &&& forall|i: int| 0 <= i < edits.len() && (#[trigger] rx[i]).is_err() ==> xs[i+1] == xs[i]
+}
+
+proof fn resolved_history<H: EditHandler>(
+    initial: State, edits: Batches, out: State, xs: Seq<State>, rx: Seq<Outcome<H::Error>>,
+)
+    requires invoked::<H>(xs, edits, rx), checked_prefix::<H>(xs, edits),
+        ready(initial), xs[0] == initial, xs.last() == out, rx.len() == edits.len(),
+    ensures resolved_run::<H>(initial, edits, out, xs, rx),
+{
+    hide(carries);
+    hide(supported);
+    assert forall|i: int| 0 <= i <= edits.len() implies
+        carries(initial, #[trigger] xs[i], combined(rx, i)) by {
+        transactions::<H>(xs, edits, rx, i);
+    }
+    transactions::<H>(xs, edits, rx, edits.len() as int);
+}
+
 // Executable verification harness. Only the current state is retained at
 // runtime. The call history exists only in proofs.
+#[verifier::spinoff_prover]
 #[verifier::rlimit(30)]
 fn execute_plan<H: EditHandler>(initial: State, edits: Vec<Vec<Edit>>) -> (out: State)
     requires plan(initial, edits@) || insertion_plan(initial, edits@),
     ensures insertion_plan(initial, edits@) ==> insertion_state(initial, edits@, out),
         plan(initial, edits@) ==> predicted_state(initial, edits@, edits.len() as int, out),
+        resolvable(out),
+        exists|xs: Seq<State>, rx: Seq<Outcome<H::Error>>|
+            #[trigger] resolved_run::<H>(initial, edits@, out, xs, rx),
 {
+    hide(resolved_run);
+    hide(resolvable);
+    hide(supported);
+    hide(ready);
+    hide(predicted_state);
+    hide(insertion_state);
+    hide(planned);
+    hide(direct_inputs);
+    resolve_span(&initial);
     let mut state = initial;
     let mut iter = edits.into_iter();
     let ghost mut xs = seq![initial];
@@ -2740,7 +2825,7 @@ fn execute_plan<H: EditHandler>(initial: State, edits: Vec<Vec<Edit>>) -> (out: 
     loop
         invariant
             plan(initial, edits@) || insertion_plan(initial, edits@), invoked::<H>(xs, edits@, rx),
-            xs[0] == initial, xs.last() == state,
+            xs[0] == initial, xs.last() == state, checked_prefix::<H>(xs, edits@),
             iter.obeys_prophetic_iter_laws(),
             iter.remaining() == edits@.skip(rx.len() as int),
         decreases edits@.len() - rx.len(),
@@ -2748,6 +2833,8 @@ fn execute_plan<H: EditHandler>(initial: State, edits: Vec<Vec<Edit>>) -> (out: 
         let Some(batch) = iter.next() else {
             proof {
                 assert(rx.len() == edits@.len());
+                resolved_history::<H>(initial, edits@, state, xs, rx);
+                assert(resolvable(xs[xs.len()-1]));
                 if plan(initial, edits@) {
                     assert(code_run::<H>(xs, edits@, rx));
                     prediction_run::<H>(xs, edits@, rx);
@@ -2768,7 +2855,9 @@ fn execute_plan<H: EditHandler>(initial: State, edits: Vec<Vec<Edit>>) -> (out: 
             }
         }
         let (next, result) = invoke::<H>(state, batch);
+        resolve_span(&next);
         proof {
+            extend_resolution::<H>(xs, edits@, next);
             extend_calls::<H>(xs, edits@, rx, next, result);
             assert(iter.remaining() =~= edits@.skip(rx.len() as int + 1));
             xs = xs.push(next);

@@ -6,7 +6,7 @@ use crate::{Document, NodeId, NodeKind, TextBlockPosition, ancestor::is_block,
 use vstd::prelude::*;
 
 verus! {
-proof fn size(doc: Document, plan: Plan, raw: Seq<u8>)
+pub(crate) proof fn size(doc: Document, plan: Plan, raw: Seq<u8>)
     requires describes(doc, plan, raw),
     ensures doc.arena.nodes@.dom().len() == plan.ids.len(),
 {
@@ -33,20 +33,20 @@ proof fn size(doc: Document, plan: Plan, raw: Seq<u8>)
     assert(m.dom() =~= keys.to_set());
 }
 
-proof fn classification(a: NodeKind, b: NodeKind)
+pub(crate) proof fn classification(a: NodeKind, b: NodeKind)
     requires same(a, b),
     ensures atomic(a) == atomic(b), node_width(a) == node_width(b), is_block(a) == is_block(b),
 {
 }
 
-spec fn paired(ids: Walk, a: Walk, b: Walk) -> bool {
+pub(crate) open spec fn paired(ids: Walk, a: Walk, b: Walk) -> bool {
     &&& a.len() == b.len()
     &&& forall|i: int| 0 <= i < b.len() ==>
         (#[trigger] b[i]).0 < ids.len() && ids[b[i].0 as int] == a[i]
 }
 
 // The cursor walk pushes children in reverse order and skips atomic subtrees.
-proof fn stacks(ids: Walk, a: Walk, b: Walk, x: Walk, y: Walk, expand: bool)
+pub(crate) proof fn stacks(ids: Walk, a: Walk, b: Walk, x: Walk, y: Walk, expand: bool)
     requires paired(ids, a, b), b.len() > 0, paired(ids, x, y),
     ensures paired(ids,
         if expand { a.drop_last() + x.reverse() } else { a.drop_last() },

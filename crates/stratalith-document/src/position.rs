@@ -1,86 +1,4 @@
 use crate::PositionError;
-use crate::{Affinity, Document, NodeId, TextBlock, TextBlockPosition};
-
-/// Locate a caret within a particular text run or atomic inline, for example
-/// when translating a paragraph offset into a cursor in a rendered text run.
-pub struct NodePosition {
-    node: NodeId,
-    node_offset: usize,
-}
-
-impl NodePosition {
-    pub fn node(&self) -> NodeId {
-        self.node
-    }
-
-    /// The offset from the start of the node, in the same units as [`TextBlockPosition`].
-    pub fn node_offset(&self) -> usize {
-        self.node_offset
-    }
-}
-
-impl TextBlockPosition {
-    /// Resolves this position to a node and node-relative offset in `document`.
-    ///
-    /// # Examples
-    ///
-    /// A hard break contributes one unit, as does each Unicode scalar value
-    /// in a text node.
-    ///
-    /// ```
-    /// use stratalith_document::kind;
-    /// use stratalith_document::builder::{document, inline, paragraph, text};
-    /// use stratalith_document::{Affinity, TextBlockPosition};
-    ///
-    /// let mut hard_break = None;
-    /// let doc = document([paragraph([
-    ///     text("€😀"),
-    ///     inline(kind::HardBreak, []).capture(&mut hard_break),
-    /// ])]).unwrap();
-    ///
-    /// let end = TextBlockPosition {
-    ///     block: doc.blocks()[0],
-    ///     offset: 3,
-    ///     affinity: Affinity::Upstream,
-    /// }.to_node_position(&doc).unwrap();
-    ///
-    /// assert_eq!((end.node(), end.node_offset()), (hard_break.unwrap(), 1));
-    /// ```
-    pub fn to_node_position(self, document: &Document) -> Result<NodePosition, PositionError> {
-        let Self {
-            block,
-            offset,
-            affinity,
-        } = self;
-        let text_block = TextBlock::new(document, block)?;
-        let mut start = 0;
-        let mut last = NodePosition {
-            node: block,
-            node_offset: 0,
-        };
-        for node in text_block.cursor_walk() {
-            let len = usize::from(node.cursor_len());
-            let end = start + len;
-            if let Some(node_offset) = crate::coordinates::local(offset, start, len, matches!(affinity, Affinity::Upstream)) {
-                return Ok(NodePosition {
-                    node: node.id(),
-                    node_offset,
-                });
-            }
-            last = NodePosition {
-                node: node.id(),
-                node_offset: len,
-            };
-            start = end;
-        }
-
-        if offset == start {
-            Ok(last)
-        } else {
-            Err(PositionError::OffsetOutOfBounds { offset, len: start })
-        }
-    }
-}
 
 impl std::fmt::Display for PositionError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -100,7 +18,7 @@ impl std::error::Error for PositionError {}
 
 #[cfg(test)]
 mod tests {
-    use super::{Affinity, PositionError, TextBlockPosition};
+    use crate::{Affinity, PositionError, TextBlockPosition};
     use crate::builder::{block, document, emphasis, inline, paragraph, strong, text};
     use crate::kind;
     use crate::{Document, NodeId};

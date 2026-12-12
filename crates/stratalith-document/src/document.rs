@@ -20,6 +20,8 @@ pub use placement::DocumentError;
 use placement::validate_insertion_index;
 mod extract;
 mod navigation;
+mod resolve;
+pub use resolve::NodePosition;
 mod cursor;
 mod offset;
 mod ancestor;
