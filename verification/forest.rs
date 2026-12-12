@@ -2,11 +2,11 @@ use crate::{NodeId, node::Node, store::Store};
 use vstd::prelude::*;
 
 verus! {
-spec fn children<K>(m: Map<u64, Node<K>>, p: u64) -> Seq<NodeId> {
+pub(crate) open spec fn children<K>(m: Map<u64, Node<K>>, p: u64) -> Seq<NodeId> {
     if m.contains_key(p) { m[p].children@ } else { Seq::empty() }
 }
 
-spec fn edge<K>(m: Map<u64, Node<K>>, p: u64, c: NodeId, depth: Map<u64, nat>) -> bool {
+pub(crate) open spec fn edge<K>(m: Map<u64, Node<K>>, p: u64, c: NodeId, depth: Map<u64, nat>) -> bool {
     &&& children(m, p).contains(c) ==
         (m.contains_key(c.0) && m[c.0].parent == Some(NodeId(p)))
     &&& children(m, p).contains(c) ==> m.contains_key(p) && m.contains_key(c.0)
@@ -14,7 +14,7 @@ spec fn edge<K>(m: Map<u64, Node<K>>, p: u64, c: NodeId, depth: Map<u64, nat>) -
 }
 
 // Depth is a ghost ranking of parent edges, independent of allocation order.
-spec fn forest<K>(m: Map<u64, Node<K>>, depth: Map<u64, nat>) -> bool {
+pub(crate) open spec fn forest<K>(m: Map<u64, Node<K>>, depth: Map<u64, nat>) -> bool {
     &&& depth.dom() == m.dom()
     &&& forall|p: u64| #[trigger] children(m, p).no_duplicates()
     &&& forall|p: u64, c: NodeId| #[trigger] edge(m, p, c, depth)
@@ -51,7 +51,7 @@ proof fn insert_unique(s: Seq<NodeId>, i: int, id: NodeId)
     }
 }
 
-spec fn roots_match<K>(m: Map<u64, Node<K>>, roots: Seq<NodeId>) -> bool {
+pub(crate) open spec fn roots_match<K>(m: Map<u64, Node<K>>, roots: Seq<NodeId>) -> bool {
     &&& roots.no_duplicates()
     &&& forall|id: NodeId| #[trigger] roots.contains(id) ==
         (m.contains_key(id.0) && m[id.0].parent.is_none())
@@ -255,5 +255,99 @@ fn append_copy<K>(
         }
     }
     id
+}
+}
+
+verus! {
+// Every live node is removed exactly when it is the target or its parent
+// was removed. The strictly increasing rank makes this characterization unique.
+pub(crate) open spec fn subtree_cut<K>(m: Map<u64, Node<K>>, n: Map<u64, Node<K>>, root: NodeId) -> bool {
+    &&& n.dom().subset_of(m.dom())
+    &&& forall|k: u64| m.contains_key(k) ==> (!#[trigger] n.contains_key(k) ==
+        (k == root.0 || (m[k].parent.is_some() && !n.contains_key(m[k].parent.unwrap().0))))
+    &&& forall|k: u64| n.contains_key(k) && m[root.0].parent != Some(NodeId(k))
+        ==> #[trigger] n[k] == m[k]
+}
+}
+
+verus! {
+// An independent membership test follows the original parent chain.
+spec fn under<K>(m: Map<u64, Node<K>>, root: NodeId, node: NodeId, fuel: nat) -> bool
+    decreases fuel,
+{
+    node == root || (fuel > 0 && m.contains_key(node.0) && m[node.0].parent.is_some()
+        && under(m, root, m[node.0].parent.unwrap(), (fuel - 1) as nat))
+}
+
+proof fn exact_cut<K>(
+    m: Map<u64, Node<K>>, n: Map<u64, Node<K>>, depth: Map<u64, nat>,
+    root: NodeId, node: NodeId, fuel: nat,
+)
+    requires
+        forest(m, depth), subtree_cut(m, n, root),
+        m.contains_key(node.0), fuel >= depth[node.0],
+    ensures
+        !n.contains_key(node.0) == under(m, root, node, fuel),
+        !n.contains_key(node.0) ==> m.contains_key(root.0) && depth[root.0] <= depth[node.0],
+    decreases fuel,
+{
+    if node != root && m[node.0].parent.is_some() {
+        let parent = m[node.0].parent.unwrap();
+        assert(edge(m, parent.0, node, depth));
+        exact_cut(m, n, depth, root, parent, (fuel - 1) as nat);
+    }
+}
+
+fn remove_exact<K>(
+    arena: &mut Store<Node<K>>, roots: &mut Vec<NodeId>, root: NodeId,
+    Ghost(depth): Ghost<Map<u64, nat>>,
+) -> (removed: bool)
+    requires
+        old(arena).indexed(), forest(old(arena).nodes@, depth),
+        roots_match(old(arena).nodes@, old(roots)@),
+    ensures
+        removed == old(arena).nodes@.contains_key(root.0),
+        forall|k: u64| old(arena).nodes@.contains_key(k) ==>
+            (!#[trigger] final(arena).nodes@.contains_key(k) ==
+                under(old(arena).nodes@, root, NodeId(k), depth[k])),
+        removed && old(arena).nodes@[root.0].parent.is_some() ==>
+            final(arena).nodes@.contains_key(old(arena).nodes@[root.0].parent.unwrap().0),
+{
+    let ghost m = arena.nodes@;
+    let removed = crate::prune::remove_subtree(arena, roots, root);
+    proof {
+        let n = arena.nodes@;
+        if removed {
+            assert forall|k: u64| m.contains_key(k) implies
+                (!#[trigger] n.contains_key(k) == under(m, root, NodeId(k), depth[k])) by {
+                exact_cut(m, n, depth, root, NodeId(k), depth[k]);
+            }
+            if let Some(parent) = m[root.0].parent {
+                assert(edge(m, parent.0, root, depth));
+                exact_cut(m, n, depth, root, parent, depth[parent.0]);
+            }
+        } else {
+            assert forall|k: u64| #[trigger] m.contains_key(k) implies !under(m, root, NodeId(k), depth[k]) by {
+                missing_root(m, depth, root, NodeId(k), depth[k]);
+            }
+        }
+    }
+    removed
+}
+}
+
+verus! {
+proof fn missing_root<K>(
+    m: Map<u64, Node<K>>, depth: Map<u64, nat>, root: NodeId, node: NodeId, fuel: nat,
+)
+    requires forest(m, depth), !m.contains_key(root.0), m.contains_key(node.0),
+    ensures !under(m, root, node, fuel),
+    decreases fuel,
+{
+    if fuel > 0 && m[node.0].parent.is_some() {
+        let p = m[node.0].parent.unwrap();
+        assert(edge(m, p.0, node, depth));
+        missing_root(m, depth, root, p, (fuel - 1) as nat);
+    }
 }
 }

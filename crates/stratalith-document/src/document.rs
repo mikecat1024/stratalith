@@ -1,6 +1,7 @@
 mod id;
 mod arena;
 mod node;
+mod prune;
 mod store;
 mod edit;
 mod extract;
@@ -150,25 +151,11 @@ impl Document {
 
     /// Removes a node and all its descendants, without reusing their IDs.
     pub(crate) fn remove_node(&mut self, id: NodeId) -> Result<(), DocumentError> {
-        let node = self.node(id).ok_or(DocumentError::NodeNotFound(id))?;
-        match node.parent {
-            Some(parent) => self
-                .arena
-                .get_mut(parent)
-                .expect("parent exists")
-                .children
-                .retain(|child| *child != id),
-            None => self.blocks.retain(|block| *block != id),
+        if prune::remove_subtree(&mut self.arena, &mut self.blocks, id) {
+            Ok(())
+        } else {
+            Err(DocumentError::NodeNotFound(id))
         }
-        let mut stack = vec![id];
-        while let Some(id) = stack.pop() {
-            let node = self
-                .arena
-                .remove(id)
-                .expect("linked nodes exist in the arena");
-            stack.extend(node.children);
-        }
-        Ok(())
     }
 
     /// Visits all nodes in document order using a depth-first preorder walk.

@@ -9,6 +9,8 @@ mod id;
 mod store;
 #[path = "../crates/stratalith-document/src/document/node.rs"]
 mod node;
+#[path = "../crates/stratalith-document/src/document/prune.rs"]
+mod prune;
 #[path = "../crates/stratalith-document/src/coordinates.rs"]
 mod coordinates;
 #[path = "../crates/stratalith-markdown/src/parser/inlines/delimiters.rs"]
