@@ -336,10 +336,20 @@ Rejected batches may target that block. Wrapping a paragraph may change
 its parent without moving a cursor within it. The proof establishes
 document bounds at transaction boundaries.
 
+`transactions::untouched_value` compares any two transaction boundaries
+in the same run. For every node present in the initial document, its kind
+and payload agree at both boundaries provided no successful batch between
+them targets its code text. For code blocks this includes the language
+and full Unicode scalar sequence, even if an earlier batch changed the
+text. Non-code nodes need no additional restriction. Parent links and
+child lists may change during wrapping.
+
 The Rust test
 `committed_changes_skip_other_blocks_even_after_a_staged_edit_there`
 checks both affinities and all offsets of a paragraph and a code block
-after rollback and a replacement in another block.
+after rollback and a replacement in another block. It compares node
+values against a snapshot taken after an earlier code replacement and
+checks that wrapping changed the paragraph's parent.
 
 For two valid initial cursors in the same block with offsets `p <= q`,
 `cursor_order` characterizes strict reversal at every record boundary.

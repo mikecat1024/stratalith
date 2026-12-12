@@ -1892,3 +1892,65 @@ proof fn untouched_cursor<H: EditHandler>(
     }
 }
 }
+
+verus! {
+// A protected interval may start after earlier edits to this same block.
+proof fn unchanged_splices(v: crate::mixed::Texts, es: Seq<Edit>, n: int, id: NodeId)
+    requires 0 <= n <= es.len(), skips_block(es, id), v.contains_key(id),
+    ensures crate::mixed::code_history(v, es, n).0.contains_key(id),
+        crate::mixed::code_history(v, es, n).0[id] == v[id],
+    decreases n,
+{
+    if n > 0 {
+        unchanged_splices(v, es, n-1, id);
+        assert(crate::mixed::code_splice(v[id], id, es[n-1]) == v[id]);
+    }
+}
+
+proof fn unchanged_interval(doc: Document, edits: Batches, start: int, n: int, id: NodeId)
+    requires 0 <= start <= n <= edits.len(),
+        predicted_history(doc, edits, start).0.contains_key(id),
+        forall|i: int| start <= i < n && succeeds(doc, edits, i)
+            ==> skips_block(#[trigger] edits[i]@, id),
+    ensures predicted_history(doc, edits, n).0.contains_key(id),
+        predicted_history(doc, edits, n).0[id] == predicted_history(doc, edits, start).0[id],
+    decreases n-start,
+{
+    hide(succeeds);
+    hide(skips_block);
+    if start < n {
+        unchanged_interval(doc, edits, start, n-1, id);
+        if succeeds(doc, edits, n-1) {
+            let es = edits[n-1]@;
+            unchanged_splices(predicted_history(doc, edits, n-1).0, es, es.len() as int, id);
+        }
+    }
+}
+
+proof fn untouched_value<H: EditHandler>(
+    xs: Seq<State>, edits: Batches, rx: Seq<Outcome<H::Error>>, start: int, n: int, k: u64,
+)
+    requires code_run::<H>(xs, edits, rx), 0 <= start <= n <= edits.len(),
+        xs[0].0.arena.nodes@.contains_key(k),
+        code_node(xs[0].0, NodeId(k)) ==> forall|i: int| start <= i < n && rx[i].is_ok()
+            ==> skips_block(#[trigger] edits[i]@, NodeId(k)),
+    ensures xs[start].0.arena.nodes@.contains_key(k), xs[n].0.arena.nodes@.contains_key(k),
+        same_value(xs[start].0, xs[n].0, k),
+{
+    hide(succeeds);
+    hide(skips_block);
+    hide(planned);
+    hide(crate::mixed::code_history);
+    let id = NodeId(k);
+    let doc = xs[0].0;
+    run_summary::<H>(xs, edits, rx, start);
+    run_summary::<H>(xs, edits, rx, n);
+    if code_node(doc, id) {
+        exact_sequence::<H>(xs, edits, rx, start, id);
+        run_text::<H>(xs, edits, rx, n, id);
+        assert(predicted_history(doc, edits, start).0.contains_key(id));
+        unchanged_interval(doc, edits, start, n, id);
+    }
+    compare_original(doc, xs[start].0, xs[n].0, k);
+}
+}

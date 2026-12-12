@@ -1114,12 +1114,14 @@ mod tests {
         let mut doc = document([
             paragraph([text("猫")]),
             block(kind::CodeBlock { language: None, code: "a".into() }, []),
-            block(kind::CodeBlock { language: None, code: "😀b".into() }, []),
+            block(kind::CodeBlock { language: Some("rust".into()), code: "old".into() }, []),
         ]).unwrap();
         let [p, edited, other] = *doc.blocks() else { panic!() };
-        let initial = BlockSpan::new(pos(other, 1), pos(p, 0));
-        let mut selection = initial;
+        let mut selection = BlockSpan::new(pos(other, 1), pos(p, 0));
+        Transaction::new([Edit::ReplaceNodeText { node: other, text: "😀b".into() }])
+            .apply(&mut doc, Some(&mut selection)).unwrap();
         let before = doc.clone();
+        let initial = selection;
         let rejected = Transaction::new([
             Edit::InsertHardBreak(pos(other, 0)),
             Edit::WrapInQuote(edited),
@@ -1134,6 +1136,9 @@ mod tests {
         ]).apply(&mut doc, Some(&mut selection)).unwrap();
         assert_eq!(selection, initial);
         assert_eq!(changes.changes().len(), 2);
+        assert_eq!(doc.node(other).unwrap().kind(), before.node(other).unwrap().kind());
+        assert_eq!(doc.node(p).unwrap().kind(), before.node(p).unwrap().kind());
+        assert_ne!(doc.node(p).unwrap().parent(), before.node(p).unwrap().parent());
         for (block, len) in [(other, 2), (p, 1)] {
             for offset in 0..=len {
                 for affinity in [Affinity::Upstream, Affinity::Downstream] {
