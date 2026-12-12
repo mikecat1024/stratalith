@@ -296,15 +296,23 @@ editor. This theorem does not compare error payloads, cover other editor
 commands or establish Markdown parsing and serialization correctness.
 
 `transactions::execute_plan` verifies a caller of the production
-`Document::apply_edits` through `invoke`. The caller requires only
-`plan` (initial validity, supported edits, replacement sizes and ID
-headroom). It has no input trace or assumptions about future results.
-`next_planned_call` uses only completed calls to discharge the next
-call's preconditions. The loop continues after rejection. Its ghost
-history records the actual states and returned results, so the complete
-trace satisfies `code_run` at loop exit. Applying `prediction_run`
-then gives `predicted_state` for the returned document and selection,
-including an empty plan. This caller lives in the verification crate.
+`Document::apply_edits` through `invoke`. The caller accepts two input contracts.
+Both require a valid initial document and selection. Neither requires a
+trace or assumptions about future results. The loop continues after
+rejection and keeps completed calls in ghost history.
+
+- For `plan`, the caller checks supported code edits, replacement sizes
+  and ID headroom. `next_planned_call` discharges each call's preconditions.
+  At exit the trace satisfies `code_run`, so `prediction_run` gives
+  `predicted_state` for the returned document and selection.
+- For `insertion_plan`, targets and inline code boundaries are checked
+  using `direct_inputs`. `insertion_next` uses the completed prefix to prove
+  the next call is supported and consumes no IDs. At exit
+  `insertion_finish` establishes `insertion_state`, including the tree
+  structure, node values, selection and the predicted scalar offset for
+  every initially valid cursor. Its block and affinity are preserved.
+
+Empty plans satisfy both contracts. This caller lives in the verification crate.
 It exercises the production transaction path and does not cover the
 command dispatch or history management of `EditorEngine`.
 

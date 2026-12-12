@@ -1007,6 +1007,12 @@ proof fn exact_sequence<H: EditHandler>(
     decreases n,
 {
     hide(offsets_fit);
+    hide(plain::result);
+    hide(plain::batch);
+    hide(crate::initial::effect);
+    hide(crate::mixed::supported);
+    hide(crate::mixed::offsets_ok);
+    hide(sound);
     hide(code_batch);
     hide(planned);
     hide(succeeds);
@@ -1343,11 +1349,11 @@ proof fn plain_sequence<H: EditHandler>(
     states: Seq<State>, edits: Batches, results: Seq<Outcome<H::Error>>, n: int,
 )
     requires
-        states.len() == edits.len()+1, results.len() == edits.len(),
+        n < states.len(), n <= results.len(),
         0 <= n <= edits.len(), ready(states[0]),
         forall|i: int| 0 <= i < edits.len() ==>
             direct_inputs(states[0].0, texts(states[0].0, edits, i), #[trigger] edits[i]@),
-        forall|i: int| 0 <= i < edits.len() ==>
+        forall|i: int| 0 <= i < n ==>
             invoke::<H>.ensures((states[i], edits[i]), (states[i+1], #[trigger] results[i])),
     ensures
         plain::frame(states[0].0, states[n].0),
@@ -2625,11 +2631,63 @@ proof fn extend_calls<H: EditHandler>(
     }
 }
 
+spec fn insertion_plan(initial: State, edits: Batches) -> bool {
+    &&& ready(initial)
+    &&& forall|i: int| 0 <= i < edits.len() ==>
+        direct_inputs(initial.0, texts(initial.0, edits, i), #[trigger] edits[i]@)
+}
+
+spec fn insertion_state(initial: State, edits: Batches, actual: State) -> bool {
+    let n = edits.len() as int;
+    &&& plain::frame(initial.0, actual.0)
+    &&& actual.0.arena.next_id == initial.0.arena.next_id
+    &&& reflects(initial.0, actual.0, texts(initial.0, edits, n))
+    &&& carries(initial, actual, predicted_log(initial.0, edits, n))
+    &&& forall|p: TextBlockPosition| #[trigger] in_bounds(initial.0, p) ==> {
+        let q = end(predicted_log(initial.0, edits, n), p);
+        &&& in_bounds(actual.0, q) && q.block == p.block && q.affinity == p.affinity
+        &&& q.offset == predicted_offset(initial.0, p, edits, n)
+    }
+}
+
+proof fn insertion_next<H: EditHandler>(xs: Seq<State>, edits: Batches, rx: Seq<Outcome<H::Error>>)
+    requires invoked::<H>(xs, edits, rx), insertion_plan(xs[0], edits), rx.len() < edits.len(),
+    ensures invoke::<H>.requires((xs.last(), edits[rx.len() as int])),
+{
+    hide(direct_inputs);
+    hide(texts);
+    hide(budget);
+    hide(plain::batch);
+    let i = rx.len() as int;
+    plain_sequence::<H>(xs, edits, rx, i);
+    plain_call(xs[0].0, xs[i].0, texts(xs[0].0, edits, i), edits[i]@);
+}
+
+proof fn insertion_finish<H: EditHandler>(xs: Seq<State>, edits: Batches, rx: Seq<Outcome<H::Error>>)
+    requires invoked::<H>(xs, edits, rx), insertion_plan(xs[0], edits), rx.len() == edits.len(),
+    ensures insertion_state(xs[0], edits, xs.last()),
+{
+    hide(direct_inputs);
+    hide(texts);
+    hide(predicted_log);
+    hide(predicted_offset);
+    let n = edits.len() as int;
+    plain_sequence::<H>(xs, edits, rx, n);
+    assert forall|p: TextBlockPosition| #[trigger] in_bounds(xs[0].0, p) implies {
+        let q = end(predicted_log(xs[0].0, edits, n), p);
+        &&& in_bounds(xs.last().0, q) && q.block == p.block && q.affinity == p.affinity
+        &&& q.offset == predicted_offset(xs[0].0, p, edits, n)
+    } by {
+        cursor_sequence::<H>(xs, edits, rx, n, p);
+    }
+}
+
 // Executable verification harness. Only the current state is retained at
-// runtime. The call history exists solely to instantiate prediction_run.
+// runtime. The call history exists only in proofs.
 fn execute_plan<H: EditHandler>(initial: State, edits: Vec<Vec<Edit>>) -> (out: State)
-    requires plan(initial, edits@),
-    ensures predicted_state(initial, edits@, edits.len() as int, out),
+    requires plan(initial, edits@) || insertion_plan(initial, edits@),
+    ensures insertion_plan(initial, edits@) ==> insertion_state(initial, edits@, out),
+        plan(initial, edits@) ==> predicted_state(initial, edits@, edits.len() as int, out),
 {
     let mut state = initial;
     let mut iter = edits.into_iter();
@@ -2637,7 +2695,7 @@ fn execute_plan<H: EditHandler>(initial: State, edits: Vec<Vec<Edit>>) -> (out: 
     let ghost mut rx = Seq::<Outcome<H::Error>>::empty();
     loop
         invariant
-            plan(initial, edits@), invoked::<H>(xs, edits@, rx),
+            plan(initial, edits@) || insertion_plan(initial, edits@), invoked::<H>(xs, edits@, rx),
             xs[0] == initial, xs.last() == state,
             iter.obeys_prophetic_iter_laws(),
             iter.remaining() == edits@.skip(rx.len() as int),
@@ -2646,15 +2704,24 @@ fn execute_plan<H: EditHandler>(initial: State, edits: Vec<Vec<Edit>>) -> (out: 
         let Some(batch) = iter.next() else {
             proof {
                 assert(rx.len() == edits@.len());
-                assert(code_run::<H>(xs, edits@, rx));
-                prediction_run::<H>(xs, edits@, rx);
-                assert(predicted_state(initial, edits@, edits@.len() as int, xs[edits@.len() as int]));
+                if plan(initial, edits@) {
+                    assert(code_run::<H>(xs, edits@, rx));
+                    prediction_run::<H>(xs, edits@, rx);
+                    assert(predicted_state(initial, edits@, edits@.len() as int, xs[edits@.len() as int]));
+                }
+                if insertion_plan(initial, edits@) {
+                    insertion_finish::<H>(xs, edits@, rx);
+                }
             }
             return state;
         };
         proof {
             assert(batch == edits@[rx.len() as int]);
-            next_planned_call::<H>(xs, edits@, rx);
+            if plan(initial, edits@) {
+                next_planned_call::<H>(xs, edits@, rx);
+            } else {
+                insertion_next::<H>(xs, edits@, rx);
+            }
         }
         let (next, result) = invoke::<H>(state, batch);
         proof {
