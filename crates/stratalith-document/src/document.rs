@@ -43,10 +43,7 @@ use walk::WalkStep;
 
 impl Document {
     pub fn new() -> Self {
-        Self {
-            blocks: Vec::new(),
-            arena: NodeArena::default(),
-        }
+        tree::empty()
     }
 
     /// IDs of top-level blocks in document order.

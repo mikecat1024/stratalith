@@ -195,6 +195,8 @@ impl Document {
             exists|d: Map<u64, nat>| #[trigger] measurable(old(self).arena.nodes@, d, id),
         ensures
             r == old(self).arena.nodes@.contains_key(id.0),
+            crate::placement_invariant::valid(old(self).arena.nodes@)
+                ==> crate::placement_invariant::valid(final(self).arena.nodes@),
             final(self).arena.indexed(), final(self).arena.next_id == old(self).arena.next_id,
             crate::forest::roots_match(final(self).arena.nodes@, final(self).blocks@),
             exists|d: Map<u64, nat>| #[trigger] crate::forest::forest(final(self).arena.nodes@, d),
@@ -246,6 +248,10 @@ impl Document {
                 let n = self.arena.nodes@;
                 let d = choose|d: Map<u64, nat>| #[trigger] measurable(m, d, id);
                 let e = choose|e: Map<u64, nat>| #[trigger] crate::forest::forest(n, e);
+                if crate::placement_invariant::valid(m) {
+                    assert(crate::placement_invariant::retained(n, m));
+                    crate::placement_invariant::after_removal(m, n, d);
+                }
                 assert(crate::cut_width::ordered(m, n, id));
                 assert forall|block: NodeId| #[trigger] n.contains_key(block.0) implies
                     cursor::subtree_width(m, block) == cursor::subtree_width(n, block)
@@ -290,6 +296,8 @@ impl Document {
                         Ok(())
                     } else { Err(DocumentError::NodeUnavailable(id)) },
                 },
+            crate::placement_invariant::valid(old(self).arena.nodes@)
+                ==> crate::placement_invariant::valid(final(self).arena.nodes@),
             final(self).arena.indexed(), roots_match(final(self).arena.nodes@, final(self).blocks@),
             exists|d: Map<u64, nat>| #[trigger] forest(final(self).arena.nodes@, d),
             r.is_err() ==> final(self).arena.nodes@ == old(self).arena.nodes@
@@ -344,6 +352,10 @@ impl Document {
             match parent {
                 None => preserve_root(m, n, d, old(self).blocks@, index as int, id),
                 Some(p) => preserve_child(m, n, d, old(self).blocks@, p, index as int, id),
+            }
+            if crate::placement_invariant::valid(m) {
+                assert(crate::placement_invariant::retained(m, n));
+                crate::placement_invariant::after_insertion(*old(self), n, d, id, index);
             }
             crate::cut_width::reverse_insert(m, n, d, e, id, index as int);
             if let Some(b) = crate::ancestor::nearest(n, e, id) {

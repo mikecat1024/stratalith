@@ -33,3 +33,21 @@ pub struct Document {
     pub(super) blocks: Vec<NodeId>,
     pub(super) arena: NodeArena,
 }
+
+#[cfg(verus_keep_ghost)]
+use vstd::prelude::*;
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures
+        r.blocks@.len() == 0, r.arena.indexed(), r.arena.next_id == 0,
+        r.arena.nodes@ == Map::empty(),
+        crate::forest::forest(r.arena.nodes@, Map::empty()),
+        crate::forest::roots_match(r.arena.nodes@, r.blocks@),
+        crate::placement_invariant::valid(r.arena.nodes@),
+))]
+pub(super) fn empty() -> Document {
+    Document {
+        blocks: Vec::new(),
+        arena: super::store::empty(),
+    }
+}
