@@ -71,6 +71,7 @@ mod utf16;
 mod trace;
 mod transactions;
 mod mixed;
+mod replacement;
 mod plain;
 mod initial;
 mod traversal;
