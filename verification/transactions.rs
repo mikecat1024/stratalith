@@ -2699,6 +2699,35 @@ fn direct_preview<H: EditHandler>(
     }
 }
 
+spec fn equal_payload(a: Document, b: Document, k: u64) -> bool {
+    match (a.arena.nodes@[k].kind, b.arena.nodes@[k].kind) {
+        (crate::NodeKind::Text(x), crate::NodeKind::Text(y)) => x.0@ == y.0@,
+        (crate::NodeKind::Code(x), crate::NodeKind::Code(y)) => x.0@ == y.0@,
+        _ => same_value(a, b, k),
+    }
+}
+
+proof fn direct_plain_agreement(doc: Document, a: Document, b: Document, es: Seq<Edit>)
+    requires plain::result(doc, a, es), plain::result(doc, b, es),
+    ensures crate::mixed::same_shape(a, b),
+        forall|k: u64| #[trigger] a.arena.nodes@.contains_key(k) ==> equal_payload(a, b, k),
+{
+    assert(crate::mixed::same_shape(a, doc)) by {
+        assert forall|k: u64| #[trigger] a.arena.nodes@.contains_key(k) implies
+            doc.arena.nodes@.contains_key(k) by {}
+    }
+    crate::mixed::compose_shape(a, doc, b);
+    assert forall|k: u64| #[trigger] a.arena.nodes@.contains_key(k) implies equal_payload(a, b, k) by {
+        assert(doc.arena.nodes@.contains_key(k));
+        if exists|id: NodeId| plain::plain(doc, id) && #[trigger] plain::leaf(doc, id).0 == k {
+            let id = choose|id: NodeId| plain::plain(doc, id) && #[trigger] plain::leaf(doc, id).0 == k;
+            assert(plain::retained(doc, a, id, es, es.len() as int));
+            assert(plain::retained(doc, b, id, es, es.len() as int));
+            assert(plain::content(a, id) == plain::content(b, id));
+        }
+    }
+}
+
 fn direct_batch_preview<H: EditHandler>(
     doc: Document, preview: crate::dispatch::Transaction, apply: crate::dispatch::Transaction,
     selection: Option<&mut BlockSpan>,
@@ -2736,6 +2765,7 @@ fn direct_batch_preview<H: EditHandler>(
                 }
             }
             if plain::batch(doc, es) {
+                direct_plain_agreement(doc, view, actual, es);
                 assert(view.arena.next_id == doc.arena.next_id == actual.arena.next_id);
                 assert forall|id: NodeId| #[trigger] plain::plain(doc, id) implies {
                     &&& plain::leaf(view, id) == plain::leaf(actual, id)

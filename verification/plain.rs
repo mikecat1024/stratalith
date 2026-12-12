@@ -147,8 +147,53 @@ pub(crate) open spec fn sized(es: Seq<Edit>, n: int) -> bool {
     }
 }
 
+// Only a direct leaf of an initially plain block can change its value.
+pub(crate) open spec fn frame(doc: Document, after: Document) -> bool {
+    &&& mixed::same_shape(doc, after)
+    &&& forall|k: u64| #[trigger] doc.arena.nodes@.contains_key(k) ==>
+        doc.arena.nodes@[k].kind == after.arena.nodes@[k].kind
+        || exists|id: NodeId| plain(doc, id) && #[trigger] leaf(doc, id).0 == k
+}
+
+proof fn frame_prefix<H: EditHandler>(
+    doc: Document, start: Staged, states: Seq<Staged>, es: Seq<Edit>, n: int,
+)
+    requires batch(doc, es), mixed::origin(doc, start),
+        prefix(start, es, Staged::apply::<H>, states), 0 <= n < states.len(),
+    ensures frame(doc, states[n].document),
+    decreases n,
+{
+    let b = states[n];
+    if n == 0 {
+        assert forall|k: u64| #[trigger] doc.arena.nodes@.contains_key(k) implies
+            b.document.arena.nodes@.contains_key(k) && b.document.arena.nodes@[k].kind == doc.arena.nodes@[k].kind by {}
+    } else {
+        let a = states[n-1];
+        let e = es[n-1];
+        frame_prefix::<H>(doc, start, states, es, n-1);
+        if let Some((at, _)) = insertion(e) {
+            follow::<H>(doc, start, states, es, n-1, at.block);
+            assert(Staged::apply::<H>.ensures((a, e), Ok(b)));
+            assert(crate::typing::target(a.document, e, at) == Some(leaf(doc, at.block)));
+            assert(mixed::can_type(a.document, e));
+            assert(mixed::typed(a.document, b.document, e, b.changes@.skip(a.changes@.len() as int)));
+            assert(a.document.arena.nodes@.contains_key(leaf(doc, at.block).0));
+            assert(a.document.arena.nodes@.dom() =~= b.document.arena.nodes@.dom());
+            assert(mixed::same_shape(a.document, b.document));
+            mixed::compose_shape(doc, a.document, b.document);
+            assert forall|k: u64| #[trigger] doc.arena.nodes@.contains_key(k) implies
+                doc.arena.nodes@[k].kind == b.document.arena.nodes@[k].kind
+                || exists|id: NodeId| plain(doc, id) && #[trigger] leaf(doc, id).0 == k by {
+                if k == leaf(doc, at.block).0 {
+                    assert(plain(doc, at.block));
+                }
+            }
+        }
+    }
+}
+
 pub(crate) open spec fn result(doc: Document, after: Document, es: Seq<Edit>) -> bool {
-    valid(doc, es) && sized(es, es.len() as int) && forall|block: NodeId| #[trigger] plain(doc, block)
+    frame(doc, after) && valid(doc, es) && sized(es, es.len() as int) && forall|block: NodeId| #[trigger] plain(doc, block)
         ==> retained(doc, after, block, es, es.len() as int)
 }
 
@@ -212,10 +257,12 @@ pub(crate) proof fn completed<H: EditHandler>(
     ensures result(doc, states.last().document, es),
         states.last().changes@ == log(es, es.len() as int),
 {
+    hide(frame);
     hide(mixed::created);
     hide(mixed::typed);
     hide(mixed::deleted);
     hide(mixed::origin);
+    frame_prefix::<H>(doc, start, states, es, es.len() as int);
     logged::<H>(doc, start, states, es, es.len() as int);
     assert forall|block: NodeId| #[trigger] plain(doc, block) implies
         retained(doc, states.last().document, block, es, es.len() as int) by {

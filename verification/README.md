@@ -712,7 +712,13 @@ no extra ID space. Staging succeeds exactly when each insertion fits the
 text at that step. Application additionally requires a valid selection
 if supplied. On success both paths expose the same ordered records and
 agree on the leaf ID, text and metadata of every initially plain block.
-This comparison does not establish whole-tree equality for plain batches.
+The inductive `plain::frame_prefix` proof preserves roots, node IDs,
+parent links and child order at every successful prefix. Only the direct
+leaves of initially plain blocks can change value. Combining this with
+the predicted text, `direct_plain_agreement` proves that staging and
+application agree on the entire tree and all node values. Text and inline
+code are compared by Unicode scalar sequence within the same node kind.
+Code blocks also require equal language metadata.
 The downstream end of inline code, where insertion can create a sibling,
 remains excluded.
 
