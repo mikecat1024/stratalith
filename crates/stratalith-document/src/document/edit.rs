@@ -269,13 +269,10 @@ impl Document {
     pub(crate) fn capture_text_before_subtree_removal(
         &self,
         root: NodeId,
-        change_index_at_removal: usize,
+        changes: &[Change],
         removed: &mut removals::Pending,
     ) {
-        if !self.node(root).is_some_and(|n| n.kind().is_block()) {
-            return;
-        }
-        removed.capture_subtree(&self.arena, root, change_index_at_removal);
+        removed.before_removal(&self.arena, root, changes);
     }
 
     pub(crate) fn finalize_position_changes_for_removed_blocks(

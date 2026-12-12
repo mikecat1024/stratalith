@@ -40,7 +40,7 @@ macro_rules! node_kinds {
         })+
     };
 
-    ($(#[$meta:meta])* $vis:vis enum $subset:ident of $full:ident { $($member:ident),+ $(,)? }) => {
+    ($(#[$meta:meta])* $vis:vis enum $subset:ident of $full:ident as $test:ident { $($member:ident),+ $(,)? }) => {
         node_kinds! { $(#[$meta])* $vis enum $subset { $($member),+ } }
 
         impl From<$subset> for $full {
@@ -62,9 +62,12 @@ macro_rules! node_kinds {
             }
         }
 
-        impl $subset {
-            pub(crate) fn contains_node(kind: &$crate::NodeKind) -> bool {
-                matches!(kind, $($crate::NodeKind::$member(_))|+)
+        impl NodeKind {
+            #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+                ensures r == matches!(self, $(Self::$member(_))|+),
+            ))]
+            pub(crate) fn $test(&self) -> bool {
+                matches!(self, $(Self::$member(_))|+)
             }
         }
     };

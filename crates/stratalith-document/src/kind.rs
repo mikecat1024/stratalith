@@ -128,20 +128,20 @@ node_kinds! {
 
 node_kinds! {
     #[derive(Debug, Clone, PartialEq, Eq)]
-    pub enum BlockKind of NodeKind {
+    pub enum BlockKind of NodeKind as belongs_to_blocks {
         Paragraph, BlockQuote, List, ListItem, ThematicBreak, BlockHtml, Heading, CodeBlock,
     }
 }
 
 node_kinds! {
-    pub(crate) enum TopLevelBlockKind of BlockKind {
+    pub(crate) enum TopLevelBlockKind of BlockKind as belongs_to_top_level {
         Paragraph, BlockQuote, List, ThematicBreak, BlockHtml, Heading, CodeBlock,
     }
 }
 
 node_kinds! {
     #[derive(Debug, Clone, PartialEq, Eq)]
-    pub enum InlineKind of NodeKind {
+    pub enum InlineKind of NodeKind as belongs_to_inlines {
         Text, Code, SoftBreak, HardBreak, InlineHtml, Strong, Emphasis, Link, Image,
     }
 }
@@ -179,6 +179,12 @@ impl CursorKind<'_> {
 
 #[cfg(verus_keep_ghost)]
 verus! {
+pub open spec fn block_kind(kind: NodeKind) -> bool {
+    matches!(kind, NodeKind::Paragraph(_) | NodeKind::BlockQuote(_) | NodeKind::List(_)
+            | NodeKind::ListItem(_) | NodeKind::ThematicBreak(_) | NodeKind::BlockHtml(_)
+            | NodeKind::Heading(_) | NodeKind::CodeBlock(_))
+}
+
 pub(crate) open spec fn units(kind: CursorKind) -> nat {
     match kind {
         CursorKind::Text(t) => t.0@.len(),
@@ -227,12 +233,15 @@ impl NodeKind {
     ///     assert_eq!(is_block, expected);
     /// }
     /// ```
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures r == block_kind(*self),
+    ))]
     pub fn is_block(&self) -> bool {
-        BlockKind::contains_node(self)
+        self.belongs_to_blocks()
     }
 
     pub(crate) fn is_top_level(&self) -> bool {
-        TopLevelBlockKind::contains_node(self)
+        self.belongs_to_top_level()
     }
 
     /// Check a placement from its immediate parent back towards the root.
@@ -297,7 +306,7 @@ impl NodeKind {
         match self.allowed_children() {
             Some(Children::Blocks) => child.is_block() && !matches!(child, Self::ListItem(_)),
             Some(Children::ListItems) => matches!(child, Self::ListItem(_)),
-            Some(Children::Inlines) => InlineKind::contains_node(child),
+            Some(Children::Inlines) => child.belongs_to_inlines(),
             None => false,
         }
     }

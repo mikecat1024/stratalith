@@ -498,24 +498,57 @@ pub(super) open spec fn captured(
         else { restored_text(m, entry.0, entry.1) }
     }
 }
+
+pub(super) open spec fn subtree_saved(
+    m: Map<u64, Node<NodeKind>>, root: NodeId, initial: Pending, current: Pending, index: usize,
+) -> bool {
+    exists|seen: Seq<NodeId>, stacks: Seq<Seq<NodeId>>, choices: Seq<bool>| {
+        &&& #[trigger] follows(m, root, seen, stacks, choices)
+        &&& stacks.last().len() == 0 && seen.no_duplicates()
+        &&& forall|i: int| 0 <= i < seen.len() ==> #[trigger] choices[i]
+        &&& forall|x: NodeId| #[trigger] seen.contains(x) == (x == root ||
+            exists|i: int| 0 <= i < seen.len() && #[trigger] choices[i]
+                && crate::forest::children(m, seen[i].0).contains(x))
+        &&& captured(m, initial, current, seen, index)
+    }
+}
+
+pub(super) open spec fn block_root(m: Map<u64, Node<NodeKind>>, root: NodeId) -> bool {
+    m.contains_key(root.0) && crate::kind::block_kind(m[root.0].kind)
+}
 }
 
 impl Pending {
     #[cfg_attr(verus_keep_ghost, verus_spec(
+        requires old(self).valid(), readable(*arena),
+        ensures
+            final(self).valid(),
+            if block_root(arena.nodes@, root) {
+                subtree_saved(arena.nodes@, root, *old(self), *final(self), changes.len() as usize)
+            } else {
+                *final(self) == *old(self)
+            },
+    ))]
+    pub(super) fn before_removal(
+        &mut self,
+        arena: &Store<Node<NodeKind>>,
+        root: NodeId,
+        changes: &[Change],
+    ) {
+        if let Some(node) = arena.get(root) {
+            if node.kind.is_block() {
+                self.capture_subtree(arena, root, changes.len());
+            }
+        }
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(
         requires old(self).valid(), readable(*arena), arena.nodes@.contains_key(root.0),
         ensures
             final(self).valid(),
-            exists|seen: Seq<NodeId>, stacks: Seq<Seq<NodeId>>, choices: Seq<bool>| {
-                &&& #[trigger] follows(arena.nodes@, root, seen, stacks, choices)
-                &&& stacks.last().len() == 0 && seen.no_duplicates()
-                &&& forall|i: int| 0 <= i < seen.len() ==> #[trigger] choices[i]
-                &&& forall|x: NodeId| #[trigger] seen.contains(x) == (x == root ||
-                    exists|i: int| 0 <= i < seen.len() && #[trigger] choices[i]
-                        && crate::forest::children(arena.nodes@, seen[i].0).contains(x))
-                &&& captured(arena.nodes@, *old(self), *final(self), seen, index)
-            },
+            subtree_saved(arena.nodes@, root, *old(self), *final(self), index),
     ))]
-    pub(super) fn capture_subtree(
+    fn capture_subtree(
         &mut self,
         arena: &Store<Node<NodeKind>>,
         root: NodeId,
@@ -582,6 +615,23 @@ impl Pending {
 mod tests {
     use crate::builder::{block, document, paragraph, text};
     use crate::kind;
+
+    #[test]
+    fn capture_uses_the_current_log_length_only_for_live_blocks() {
+        let mut leaf = None;
+        let doc = document([paragraph([text("abc").capture(&mut leaf)])]).unwrap();
+        let block = doc.blocks()[0];
+        let missing = doc.unissued_node_ids().next().unwrap();
+        let changes = [super::Change::RemoveBlock { block: missing, into: None }];
+        let mut pending = super::empty();
+
+        pending.before_removal(&doc.arena, missing, &changes);
+        pending.before_removal(&doc.arena, leaf.unwrap(), &changes);
+        assert!(pending.is_empty());
+        pending.before_removal(&doc.arena, block, &changes);
+        assert_eq!(pending.starts[&block.0], changes.len());
+        assert_eq!(pending.snapshots, vec![(block, "abc".to_owned())]);
+    }
 
     #[test]
     fn overlapping_captures_keep_first_cutoffs_and_exclude_siblings() {

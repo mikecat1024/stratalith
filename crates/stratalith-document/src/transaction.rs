@@ -267,7 +267,7 @@ impl Staged {
         match &edit {
             Edit::RemoveNode(id) => self.document.capture_text_before_subtree_removal(
                 *id,
-                self.changes.len(),
+                &self.changes,
                 &mut self.removed_blocks,
             ),
             Edit::InsertNode { .. } => {}
