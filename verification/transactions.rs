@@ -18,7 +18,7 @@ spec fn ready(s: State) -> bool {
 #[verifier::prophetic]
 spec fn supported<H: EditHandler>(doc: Document, edits: Seq<Edit>) -> bool {
     if single_replace(edits) {
-        exists|block: NodeId| #[trigger] replacement_block(doc, edits[0], block)
+        crate::mixed::code_batch(doc, edits) || crate::mixed::available(doc, edits[0])
     } else {
         &&& crate::initial::sufficient(doc, edits) || crate::mixed::code_batch(doc, edits)
             || crate::mixed::supported::<H>(doc, edits)
@@ -67,7 +67,7 @@ fn invoke<H: EditHandler>(s: State, edits: Vec<Edit>) -> (out: (State, Outcome<H
         carries(s, out.0, records(out.1)), out.1.is_err() ==> out.0 == s,
         eligible_wraps(s.0, edits@) && (crate::initial::sufficient(s.0, edits@)
             || crate::mixed::code_fits(s.0, edits@) || crate::mixed::offsets_ok::<H>(s.0, edits@)) ==> out.1.is_ok(),
-        !single_replace(edits@) && crate::mixed::code_batch(s.0, edits@) && out.1.is_ok()
+        crate::mixed::code_batch(s.0, edits@) && out.1.is_ok()
             ==> crate::mixed::code_result(s.0, out.0.0, edits@) && crate::mixed::code_fits(s.0, edits@),
         crate::initial::sufficient(s.0, edits@) ==> {
             &&& crate::initial::effect(s.0, out.0.0, crate::initial::remaining(edits@, 0))
@@ -87,12 +87,20 @@ fn invoke<H: EditHandler>(s: State, edits: Vec<Edit>) -> (out: (State, Outcome<H
     hide(crate::trace::replaced);
     hide(crate::tree::same_nodes);
     let (mut doc, mut span) = s;
-    proof { span_bounds(doc, span); }
+    proof {
+        span_bounds(doc, span);
+        if single_replace(edits@) && crate::mixed::code_batch(doc, edits@) {
+            crate::mixed::single_target(doc, edits@);
+        }
+    }
     let result = doc.apply_edits::<H>(edits, Some(&mut span));
     proof {
         span_bounds(doc, span);
         if result.is_err() {
             unchanged(s.0, crate::initial::remaining(edits@, 0));
+        }
+        if result.is_ok() && single_replace(edits@) && crate::mixed::code_batch(s.0, edits@) {
+            crate::mixed::single_widths(s.0, doc, edits@, result);
         }
         let cs = records(result);
         assert forall|p: TextBlockPosition| #[trigger] in_bounds(s.0, p) implies {
@@ -367,7 +375,6 @@ proof fn code_transactions<H: EditHandler>(
         0 <= n <= edits.len(), ready(states[0]), crate::mixed::code_node(states[0].0, id),
         forall|i: int| 0 <= i < edits.len() ==> {
             let es = #[trigger] edits[i]@;
-            &&& !single_replace(es)
             &&& crate::mixed::code_batch(states[i].0, es)
             &&& states[i].0.arena.next_id + budget(es, es.len() as int) <= u64::MAX
         },

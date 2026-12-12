@@ -405,6 +405,14 @@ mod tests {
             .apply(&mut doc, Some(&mut selection)).unwrap();
         assert_eq!(doc.text_content(id).as_deref(), Some("a😀\n"));
         assert_eq!(selection, caret(pos(id, 3)));
+
+        Transaction::new([Edit::ReplaceNodeText { node: id, text: "猫".into() }])
+            .apply(&mut doc, Some(&mut selection)).unwrap();
+        assert_eq!(selection, caret(pos(id, 1)));
+        Transaction::new([Edit::InsertHardBreak(pos(id, 1))])
+            .apply(&mut doc, Some(&mut selection)).unwrap();
+        assert_eq!(doc.text_content(id).as_deref(), Some("猫\n"));
+        assert_eq!(selection, caret(pos(id, 2)));
     }
 
     fn caret(at: TextBlockPosition) -> BlockSpan {

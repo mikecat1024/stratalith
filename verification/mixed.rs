@@ -390,3 +390,40 @@ pub(crate) proof fn completed_code<H: EditHandler>(
     }
 }
 }
+
+verus! {
+pub(crate) proof fn single_target(doc: Document, es: Seq<Edit>)
+    requires sound(doc), code_batch(doc, es), crate::trace::single_replace(es),
+    ensures available(doc, es[0]),
+{
+    if let Edit::ReplaceNodeText { node, text } = es[0] {
+        assert(code_width(doc, es, 0, node) <= usize::MAX);
+        code_replacement(doc, node, text);
+    }
+}
+
+// With a selection, the single-write path commits a copy after remapping.
+// Node kinds in the copy agree with the original even when storage differs.
+pub(crate) proof fn single_widths<E>(
+    a: Document, b: Document, es: Seq<Edit>, result: Result<Vec<Change>, E>,
+)
+    requires code_batch(a, es), crate::trace::single_replace(es), result.is_ok(),
+        exists|copy: Document| crate::tree::same_nodes(a, copy)
+            && #[trigger] crate::trace::replaced(copy, b, es[0], result),
+    ensures code_result(a, b, es), code_fits(a, es),
+{
+    let copy = choose|copy: Document| crate::tree::same_nodes(a, copy)
+        && #[trigger] crate::trace::replaced(copy, b, es[0], result);
+    if let Edit::ReplaceNodeText { node, text } = es[0] {
+        assert(code_node(a, node));
+        assert(copy.arena.nodes@.contains_key(node.0));
+        assert forall|id: NodeId| #[trigger] code_node(a, id) implies code_node(b, id)
+            && crate::cursor::node_width(b.arena.nodes@[id.0].kind) == code_width(a, es, 1, id) by {
+            assert(copy.arena.nodes@.contains_key(id.0));
+            reveal_with_fuel(width_from, 2);
+            assert(code_width(a, es, 1, id) == if node == id { text@.len() }
+                else { crate::cursor::node_width(a.arena.nodes@[id.0].kind) });
+        }
+    }
+}
+}

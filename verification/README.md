@@ -159,14 +159,17 @@ a valid selection or no selection, the staged batch succeeds exactly when
 width of its block immediately before that edit. A lone replacement uses the
 separate direct path described above.
 
-For any finite sequence of these staged batches with a tracked selection,
+For any finite sequence of these batches with a tracked selection,
 `transactions::code_transactions` gives the exact scalar width of each
 initial code block after every prefix. Starting at its original width,
 `committed_width` applies only the batches whose actual result was successful.
 A failed transaction leaves the previous width intact. The combined cursor
 log maps the original selection to the current selection. This theorem
-requires the code batch and ID budget conditions at each call and excludes
-the single-replacement path. It uses the actual outcomes, so it does not
+requires the code batch and ID budget conditions at each call. It includes
+single replacements. For those calls, `single_target` proves the target
+and width conditions, and `single_widths` relates the committed copy to the
+original document for every code block. The sequence theorem uses actual
+outcomes, so it does not
 predict every call's success from the original document alone.
 
 `initial::discharge` proves support from `initial::sufficient` given the
