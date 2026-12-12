@@ -730,3 +730,111 @@ proof fn plain_sequence<H: EditHandler>(
     }
 }
 }
+
+verus! {
+// Compute the offset in mathematical integers without reading ChangeSet.
+spec fn moved(block: NodeId, affinity: crate::Affinity, start: nat, es: Seq<Edit>, n: int) -> nat
+    decreases n,
+{
+    if n <= 0 { start } else {
+        let x = moved(block, affinity, start, es, n-1);
+        match insertion(es[n-1]) {
+            Some((at, input)) if block == at.block && (x > at.offset
+                || (x == at.offset && affinity == crate::Affinity::Downstream)) => x + input.len(),
+            _ => x,
+        }
+    }
+}
+
+proof fn move_batch(p: TextBlockPosition, es: Seq<Edit>, n: int)
+    requires 0 <= n <= es.len(), plain::sized(es, n), admissible(plain::log(es, n), p),
+    ensures end(plain::log(es, n), p).offset == moved(p.block, p.affinity, p.offset as nat, es, n),
+        end(plain::log(es, n), p).block == p.block, end(plain::log(es, n), p).affinity == p.affinity,
+    decreases n,
+{
+    if n > 0 {
+        let prior = plain::log(es, n-1);
+        let all = plain::log(es, n);
+        let (at, input) = insertion(es[n-1]).unwrap();
+        let c = Change::Insert { block: at.block, offset: at.offset, len: input.len() as usize };
+        let tail = if input.len() == 0 { seq![] } else { seq![c] };
+        assert(input.len() <= usize::MAX);
+        assert(all =~= prior + tail);
+        assert forall|i: int| 0 <= i < prior.len() implies
+            #[trigger] crate::remap::valid(prefix(prior, p, i), prior[i]) by {
+            left(prior, tail, p, i);
+            assert(crate::remap::valid(prefix(all, p, i), all[i]));
+        }
+        move_batch(p, es, n-1);
+        left(prior, tail, p, prior.len() as int);
+        if input.len() > 0 {
+            assert(all[prior.len() as int] == c);
+            assert(crate::remap::valid(prefix(all, p, prior.len() as int), c));
+        } else {
+            assert(all =~= prior);
+        }
+    }
+}
+
+spec fn predicted_offset(initial: Document, p: TextBlockPosition, edits: Batches, n: int) -> nat
+    decreases n,
+{
+    if n <= 0 { p.offset as nat } else {
+        let x = predicted_offset(initial, p, edits, n-1);
+        let es = edits[n-1]@;
+        if accepts_text(texts(initial, edits, n-1), es) { moved(p.block, p.affinity, x, es, es.len() as int) }
+        else { x }
+    }
+}
+
+proof fn cursor_sequence<H: EditHandler>(
+    states: Seq<State>, edits: Batches, results: Seq<Outcome<H::Error>>, n: int, p: TextBlockPosition,
+)
+    requires
+        states.len() == edits.len()+1, results.len() == edits.len(),
+        0 <= n <= edits.len(), ready(states[0]), in_bounds(states[0].0, p),
+        forall|i: int| 0 <= i < edits.len() ==>
+            direct_inputs(states[0].0, texts(states[0].0, edits, i), #[trigger] edits[i]@),
+        forall|i: int| 0 <= i < edits.len() ==>
+            invoke::<H>.ensures((states[i], edits[i]), (states[i+1], #[trigger] results[i])),
+    ensures ({
+        let q = end(combined(results, n), p);
+        &&& q.offset == predicted_offset(states[0].0, p, edits, n)
+        &&& in_bounds(states[n].0, q) && q.block == p.block && q.affinity == p.affinity
+        &&& p == states[0].1.anchor ==> q == states[n].1.anchor
+        &&& p == states[0].1.focus ==> q == states[n].1.focus
+    }),
+    decreases n,
+{
+    hide(direct_inputs);
+    hide(accepts_text);
+    hide(plain::batch);
+    hide(plain::valid);
+    hide(plain::log);
+    hide(code_batch);
+    hide(code_fits);
+    hide(crate::mixed::supported);
+    hide(crate::mixed::offsets_ok);
+    plain_sequence::<H>(states, edits, results, n);
+    if n > 0 {
+        let i = n-1;
+        cursor_sequence::<H>(states, edits, results, i, p);
+        plain_sequence::<H>(states, edits, results, i);
+        let es = edits[i]@;
+        let x = combined(results, i);
+        let y = records(results[i]);
+        let q = end(x, p);
+        plain_call(states[0].0, states[i].0, texts(states[0].0, edits, i), es);
+        assert(invoke::<H>.requires((states[i], edits[i])));
+        assert(invoke::<H>.ensures((states[i], edits[i]), (states[n], results[i])));
+        right(x, y, p, y.len() as int);
+        if results[i].is_ok() {
+            assert(plain::sized(es, es.len() as int));
+            assert(admissible(y, q));
+            move_batch(q, es, es.len() as int);
+        } else {
+            assert(y.len() == 0);
+        }
+    }
+}
+}

@@ -140,8 +140,15 @@ pub(crate) proof fn conditions<H: EditHandler>(doc: Document, es: Seq<Edit>)
     }
 }
 
+pub(crate) open spec fn sized(es: Seq<Edit>, n: int) -> bool {
+    forall|i: int| 0 <= i < n ==> match insertion(#[trigger] es[i]) {
+        Some((_, input)) => input.len() <= usize::MAX,
+        None => false,
+    }
+}
+
 pub(crate) open spec fn result(doc: Document, after: Document, es: Seq<Edit>) -> bool {
-    valid(doc, es) && forall|block: NodeId| #[trigger] plain(doc, block)
+    valid(doc, es) && sized(es, es.len() as int) && forall|block: NodeId| #[trigger] plain(doc, block)
         ==> retained(doc, after, block, es, es.len() as int)
 }
 
@@ -168,7 +175,7 @@ proof fn logged<H: EditHandler>(
 )
     requires batch(doc, es), mixed::origin(doc, start),
         prefix(start, es, Staged::apply::<H>, states), 0 <= n < states.len(),
-    ensures states[n].changes@ == log(es, n),
+    ensures states[n].changes@ == log(es, n), sized(es, n),
     decreases n,
 {
     if n == 0 {
@@ -184,6 +191,7 @@ proof fn logged<H: EditHandler>(
         if let Some((at, input)) = insertion(e) {
             assert(mixed::can_type(a.document, e));
             assert(mixed::typed(a.document, b.document, e, delta));
+            assert(input.len() <= usize::MAX);
             assert(b.changes@ == a.changes@ + delta);
             if input.len() == 0 {
                 assert(b.changes@ =~= a.changes@);

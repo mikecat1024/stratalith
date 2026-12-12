@@ -30,6 +30,7 @@ pub(crate) open spec fn typed(a: Document, b: Document, edit: Edit, delta: Seq<C
     let s = crate::text::field(m[id].kind).unwrap()@;
     let v = crate::text::field(n[id].kind);
     &&& can_type(a, edit)
+    &&& input.len() <= usize::MAX
     &&& a.blocks@ == b.blocks@
     &&& if input.len() == 0 {
         a == b && delta.len() == 0

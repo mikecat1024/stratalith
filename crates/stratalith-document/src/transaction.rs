@@ -644,6 +644,25 @@ mod tests {
         assert_eq!(selection, caret(pos(id, 5)));
     }
 
+    #[test]
+    fn insertion_sequence_moves_coincident_endpoints_by_affinity() {
+        let mut doc = document([paragraph([text("ab")]), paragraph([text("c")])]).unwrap();
+        let a = doc.blocks()[0];
+        let b = doc.blocks()[1];
+        let up = |offset| TextBlockPosition { affinity: Affinity::Upstream, ..pos(a, offset) };
+        let mut selection = BlockSpan::new(up(1), pos(a, 1));
+        let insert = |at, value: &str| Edit::InsertText { at, text: value.into() };
+        Transaction::new([insert(pos(a, 1), "猫😀"), insert(pos(b, 0), "x")])
+            .apply(&mut doc, Some(&mut selection)).unwrap();
+        assert_eq!(selection, BlockSpan::new(up(1), pos(a, 3)));
+        assert!(Transaction::new([insert(pos(a, 0), "x"), insert(pos(b, 3), "y")])
+            .apply(&mut doc, Some(&mut selection)).is_err());
+        assert_eq!(selection, BlockSpan::new(up(1), pos(a, 3)));
+        Transaction::new([insert(pos(a, 0), "界"), insert(up(4), "e\u{301}")])
+            .apply(&mut doc, Some(&mut selection)).unwrap();
+        assert_eq!(selection, BlockSpan::new(up(2), pos(a, 6)));
+    }
+
     fn caret(at: TextBlockPosition) -> BlockSpan {
         BlockSpan::caret(at)
     }

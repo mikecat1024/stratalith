@@ -155,6 +155,7 @@ impl Document {
                         r == Ok(true) && *final(self) == *old(self) && final(changes)@ == old(changes)@
                     } else {
                         &&& r == Ok(true)
+                        &&& input.len() <= usize::MAX
                         &&& v.is_some() && v.unwrap()@ == s.take(at.offset as int) + input + s.skip(at.offset as int)
                         &&& n == m.insert(id, text::written(m[id], v.unwrap()))
                         &&& crate::wrap::inline_block(m[at.block.0].kind)

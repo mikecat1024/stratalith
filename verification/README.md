@@ -186,6 +186,17 @@ the concatenation of the actual successful logs. It uses the input-only
 success prediction to discard rejected batches, including any records from
 their successful early edits.
 
+`transactions::cursor_sequence` also predicts the scalar offset directly
+from the commands for every initially valid cursor, including the anchor
+and focus. For each accepted batch, an insertion into the cursor's block
+advances it by the input's scalar count if the insertion precedes it or
+ties it with downstream cursor affinity. Other insertions leave it in
+place. Rejected batches contribute no movement. This calculation uses
+mathematical integers and does not read the change log. At every prefix
+it agrees with the production mapping and the actual tracked endpoints.
+The proof derives representability of the recorded length from the
+successful insertion before relating it to the mathematical count.
+
 For staged batches interleaving `InsertText`, `InsertHardBreak` and
 `ReplaceNodeText` on initially live code blocks with quote and list wraps,
 `mixed::code_conditions` derives support from the initial tree and edit list.
