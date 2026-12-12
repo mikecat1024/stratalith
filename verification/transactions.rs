@@ -67,6 +67,7 @@ fn invoke<H: EditHandler>(s: State, edits: Vec<Edit>) -> (out: (State, Outcome<H
         crate::plain::batch(s.0, edits@) ==> {
             &&& out.1.is_ok() == crate::plain::valid(s.0, edits@)
             &&& out.1.is_ok() ==> crate::plain::result(s.0, out.0.0, edits@)
+                && out.1.unwrap()@ == crate::plain::log(edits@, edits.len() as int)
         },
         carries(s, out.0, records(out.1)), out.1.is_err() ==> out.0 == s,
         eligible_wraps(s.0, edits@) && (crate::initial::sufficient(s.0, edits@)
@@ -649,6 +650,18 @@ proof fn plain_call(initial: Document, doc: Document, values: Contents, es: Seq<
     plain_conditions(doc, es, es.len() as int);
 }
 
+spec fn predicted_log(initial: Document, edits: Batches, n: int) -> Log
+    decreases n,
+{
+    if n <= 0 { seq![] } else {
+        let es = edits[n-1]@;
+        let prior = predicted_log(initial, edits, n-1);
+        if accepts_text(texts(initial, edits, n-1), es) {
+            prior + plain::log(es, es.len() as int)
+        } else { prior }
+    }
+}
+
 proof fn plain_sequence<H: EditHandler>(
     states: Seq<State>, edits: Batches, results: Seq<Outcome<H::Error>>, n: int,
 )
@@ -661,6 +674,7 @@ proof fn plain_sequence<H: EditHandler>(
             invoke::<H>.ensures((states[i], edits[i]), (states[i+1], #[trigger] results[i])),
     ensures
         carries(states[0], states[n], combined(results, n)),
+        combined(results, n) == predicted_log(states[0].0, edits, n),
         reflects(states[0].0, states[n].0, texts(states[0].0, edits, n)),
         forall|i: int| 0 <= i < n ==> (#[trigger] results[i]).is_ok()
             == accepts_text(texts(states[0].0, edits, i), edits[i]@),
@@ -668,6 +682,7 @@ proof fn plain_sequence<H: EditHandler>(
     decreases n,
 {
     hide(plain::batch);
+    hide(plain::log);
     hide(plain::valid);
     hide(plain::splice);
     hide(accepts_text);
@@ -697,6 +712,11 @@ proof fn plain_sequence<H: EditHandler>(
         assert(invoke::<H>.ensures((states[i], edits[i]), (states[n], results[i])));
         assert(results[i].is_ok() == accepts_text(prior, es));
         compose(states[0], states[i], states[n], combined(results, i), records(results[i]));
+        if results[i].is_err() {
+            assert(combined(results, n) =~= combined(results, i));
+        } else {
+            assert(records(results[i]) == plain::log(es, es.len() as int));
+        }
         let next = texts(initial, edits, n);
         assert forall|id: NodeId| #[trigger] plain::plain(initial, id) implies {
             &&& next.contains_key(id)

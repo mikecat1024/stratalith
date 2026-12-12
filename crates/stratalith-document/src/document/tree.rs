@@ -185,7 +185,8 @@ impl Document {
                 || crate::plain::valid(*self, edits@) || mixed::offsets_ok::<H>(*self, edits@))
             && (forall|i: int| 0 <= i < edits.len() && only_wrap(#[trigger] edits@[i])
                 ==> eligible(*self, edits@[i])) ==> r.is_ok(),
-            r.is_ok() && crate::plain::batch(*self, edits@) ==> crate::plain::result(*self, r.unwrap().0, edits@),
+            r.is_ok() && crate::plain::batch(*self, edits@) ==> crate::plain::result(*self, r.unwrap().0, edits@)
+                && r.unwrap().1@ == crate::plain::log(edits@, edits.len() as int),
             r.is_ok() && mixed::code_batch(*self, edits@) ==> mixed::code_fits(*self, edits@)
                 && mixed::code_result(*self, r.unwrap().0, edits@),
             r.is_ok() ==> {
@@ -389,6 +390,7 @@ impl Document {
                     && final(self).arena.next_id == old(self).arena.next_id + budget(edits@, edits.len() as int)
                 &&& r.is_ok() && crate::plain::batch(*old(self), edits@)
                     ==> crate::plain::result(*old(self), *final(self), edits@)
+                        && r.unwrap()@ == crate::plain::log(edits@, edits.len() as int)
                 &&& r.is_ok() && mixed::code_batch(*old(self), edits@) ==> mixed::code_fits(*old(self), edits@)
                     && mixed::code_result(*old(self), *final(self), edits@)
                 &&& r.is_ok() && wraps(edits@) ==> r.unwrap()@.len() == 0

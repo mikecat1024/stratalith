@@ -584,10 +584,18 @@ mod tests {
         let p = doc.blocks()[0];
         let c = doc.blocks()[1];
         let mut selection = BlockSpan::new(pos(p, 1), pos(c, 1));
-        Transaction::new([
+        let changes = Transaction::new([
             Edit::InsertText { at: pos(p, 0), text: "猫".into() },
+            Edit::InsertText { at: pos(c, 1), text: String::new() },
             Edit::InsertHardBreak(pos(c, 1)),
         ]).apply(&mut doc, Some(&mut selection)).unwrap();
+        assert!(matches!(
+            changes.0.as_slice(),
+            [
+                crate::Change::Insert { block: first, offset: 0, len: 1 },
+                crate::Change::Insert { block: second, offset: 1, len: 1 },
+            ] if *first == p && *second == c
+        ));
         let before = doc.clone();
         let rejected = Transaction::new([
             Edit::InsertHardBreak(pos(c, 0)),

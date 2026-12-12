@@ -177,6 +177,15 @@ document has those contents. Paragraphs and headings retain their child IDs,
 headings retain their level and code blocks retain their language. The
 combined log maps the initial selection to the current one. Rejected calls preserve both the document and selection.
 
+For the same insertion sequences, `plain::log` predicts the exact ordered
+records returned by a successful call. Each nonempty input contributes one
+`Change::Insert` with its requested block and offset and the number of Unicode
+scalars inserted. A code block hard break contributes one unit. Empty input
+contributes no record. At every prefix, `transactions::predicted_log` equals
+the concatenation of the actual successful logs. It uses the input-only
+success prediction to discard rejected batches, including any records from
+their successful early edits.
+
 For staged batches interleaving `InsertText`, `InsertHardBreak` and
 `ReplaceNodeText` on initially live code blocks with quote and list wraps,
 `mixed::code_conditions` derives support from the initial tree and edit list.

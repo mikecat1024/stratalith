@@ -1,5 +1,5 @@
 use crate::{Document, Edit, NodeId, mixed, stage::prefix, tree::Staged, wrap::EditHandler};
-use crate::typing::insertion;
+use crate::{remap::Change, typing::insertion};
 use vstd::prelude::*;
 
 verus! {
@@ -145,13 +145,66 @@ pub(crate) open spec fn result(doc: Document, after: Document, es: Seq<Edit>) ->
         ==> retained(doc, after, block, es, es.len() as int)
 }
 
+// Predict the ordered cursor records directly from the requested edits.
+pub(crate) open spec fn log(es: Seq<Edit>, n: int) -> Seq<Change>
+    decreases n,
+{
+    if n <= 0 { seq![] } else {
+        let prior = log(es, n-1);
+        match es[n-1] {
+            Edit::InsertText { at, text } if text@.len() > 0 =>
+                prior.push(Change::Insert {
+                    block: at.block, offset: at.offset, len: text@.len() as usize,
+                }),
+            Edit::InsertHardBreak(at) =>
+                prior.push(Change::Insert { block: at.block, offset: at.offset, len: 1 }),
+            _ => prior,
+        }
+    }
+}
+
+proof fn logged<H: EditHandler>(
+    doc: Document, start: Staged, states: Seq<Staged>, es: Seq<Edit>, n: int,
+)
+    requires batch(doc, es), mixed::origin(doc, start),
+        prefix(start, es, Staged::apply::<H>, states), 0 <= n < states.len(),
+    ensures states[n].changes@ == log(es, n),
+    decreases n,
+{
+    if n == 0 {
+        assert(start.changes@ =~= Seq::<Change>::empty());
+    } else {
+        let i = n-1;
+        logged::<H>(doc, start, states, es, i);
+        let a = states[i];
+        let b = states[n];
+        let e = es[i];
+        let delta = b.changes@.skip(a.changes@.len() as int);
+        assert(Staged::apply::<H>.ensures((a, e), Ok(b)));
+        if let Some((at, input)) = insertion(e) {
+            assert(mixed::can_type(a.document, e));
+            assert(mixed::typed(a.document, b.document, e, delta));
+            assert(b.changes@ == a.changes@ + delta);
+            if input.len() == 0 {
+                assert(b.changes@ =~= a.changes@);
+            } else {
+                assert(b.changes@ =~= a.changes@.push(Change::Insert {
+                    block: at.block, offset: at.offset, len: input.len() as usize,
+                }));
+            }
+        }
+    }
+}
+
 pub(crate) proof fn completed<H: EditHandler>(
     doc: Document, start: Staged, states: Seq<Staged>, es: Seq<Edit>,
 )
     requires batch(doc, es), mixed::origin(doc, start),
         prefix(start, es, Staged::apply::<H>, states), states.len() == es.len()+1,
     ensures result(doc, states.last().document, es),
+        states.last().changes@ == log(es, es.len() as int),
 {
+    logged::<H>(doc, start, states, es, es.len() as int);
     assert forall|block: NodeId| #[trigger] plain(doc, block) implies
         retained(doc, states.last().document, block, es, es.len() as int) by {
         follow::<H>(doc, start, states, es, es.len() as int, block);
