@@ -282,6 +282,40 @@ mod tests {
         }
     }
 
+    #[test]
+    fn code_typing_uses_the_staged_offset_and_rolls_back_a_late_error() {
+        let original = document([
+            block(kind::CodeBlock { language: None, code: "a".into() }, []),
+            paragraph([text("b")]),
+        ]).unwrap();
+        let id = original.blocks()[0];
+        let second = original.blocks()[1];
+        let before = caret(pos(id, 1));
+        for end in [3, 4] {
+            let mut doc = original.clone();
+            let mut selection = before;
+            let result = Transaction::new([
+                Edit::InsertText { at: pos(id, 1), text: "😀".into() },
+                Edit::WrapInQuote(second),
+                Edit::InsertHardBreak(pos(id, 2)),
+                Edit::InsertText { at: pos(id, end), text: "猫".into() },
+            ]).apply(&mut doc, Some(&mut selection));
+            if end == 3 {
+                let changes = result.unwrap();
+                assert_eq!(doc.text_content(id).as_deref(), Some("a😀\n猫"));
+                assert_eq!(selection, caret(pos(id, 4)));
+                assert_eq!(changes.map_selection(before).unwrap(), selection);
+                assert!(doc.node(doc.blocks()[1]).unwrap().is_kind(kind::BlockQuote));
+            } else {
+                assert!(matches!(result, Err(EditError::Position(
+                    PositionError::OffsetOutOfBounds { offset: 4, len: 3 }
+                ))));
+                assert_eq!(doc, original);
+                assert_eq!(selection, before);
+            }
+        }
+    }
+
     fn caret(at: TextBlockPosition) -> BlockSpan {
         BlockSpan::caret(at)
     }

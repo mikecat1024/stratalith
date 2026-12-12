@@ -44,14 +44,11 @@ impl super::wrap::EditHandler for DocumentEdits {
 impl Document {
     /// Appends the records used to remap cursor positions to a buffer shared by
     /// all edits in the transaction, avoiding a temporary vector for each edit.
-    pub(crate) fn apply(
+    fn apply(
         &mut self,
         edit: Edit,
         cursor_position_changes: &mut Vec<Change>,
     ) -> Result<(), EditError> {
-        if self.insert_code(&edit, cursor_position_changes)? {
-            return Ok(());
-        }
         match edit {
             Edit::InsertNode {
                 id,

@@ -7,6 +7,36 @@ pub(crate) open spec fn available(doc: Document, edit: Edit) -> bool {
     exists|block: NodeId| #[trigger] replacement_block(doc, edit, block)
 }
 
+pub(crate) open spec fn can_type(doc: Document, edit: Edit) -> bool {
+    match crate::typing::insertion(edit) {
+        Some((at, _)) => crate::typing::code(doc, at)
+            && at.offset <= crate::cursor::node_width(doc.arena.nodes@[at.block.0].kind),
+        None => false,
+    }
+}
+
+pub(crate) open spec fn accepts(doc: Document, edit: Edit) -> bool {
+    only_wrap(edit) || available(doc, edit) || can_type(doc, edit)
+}
+
+pub(crate) open spec fn typed(a: Document, b: Document, edit: Edit, delta: Seq<Change>) -> bool {
+    let (at, input) = crate::typing::insertion(edit).unwrap();
+    let m = a.arena.nodes@;
+    let n = b.arena.nodes@;
+    let id = at.block.0;
+    let s = crate::text::field(m[id].kind).unwrap()@;
+    let v = crate::text::field(n[id].kind);
+    &&& can_type(a, edit)
+    &&& a.blocks@ == b.blocks@
+    &&& if input.len() == 0 {
+        a == b && delta.len() == 0
+    } else {
+        &&& v.is_some() && v.unwrap()@ == s.take(at.offset as int) + input + s.skip(at.offset as int)
+        &&& n == m.insert(id, crate::text::written(m[id], v.unwrap()))
+        &&& delta =~= seq![Change::Insert { block: at.block, offset: at.offset, len: input.len() as usize }]
+    }
+}
+
 pub(crate) open spec fn targets(a: Document, b: Document) -> bool {
     let m = a.arena.nodes@;
     let n = b.arena.nodes@;
@@ -110,7 +140,7 @@ pub(crate) open spec fn origin(doc: Document, s: Staged) -> bool {
         && s.document.arena.next_id == doc.arena.next_id
 }
 
-// Check replacement targets against the tree at the time of the write.
+// Check insertion and replacement targets against the tree at the time of the write.
 // No cursor mapping or document invariant is assumed for intermediate states.
 #[verifier::prophetic]
 pub(crate) open spec fn supported<H: EditHandler>(doc: Document, es: Seq<Edit>) -> bool {
@@ -118,7 +148,7 @@ pub(crate) open spec fn supported<H: EditHandler>(doc: Document, es: Seq<Edit>) 
         #[trigger] staged_prefix(start, es, Staged::apply::<H>, states) && origin(doc, start)
         && states.len()-1 < es.len() ==> {
             let edit = es[states.len()-1];
-            only_wrap(edit) || available(states.last().document, edit)
+            accepts(states.last().document, edit)
         }
 }
 

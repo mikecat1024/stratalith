@@ -280,7 +280,7 @@ impl Document {
 }
 
 #[cfg(verus_keep_ghost)]
-use crate::{mixed::{available, maps, pending_empty}, wrapping::{cost, only_wrap, in_bounds}};
+use crate::{mixed::{accepts, maps, pending_empty}, wrapping::{cost, only_wrap, in_bounds}};
 
 // Wrapping has no cursor records. Other edits share the same preparation
 // step but may append records to the transaction log.
@@ -296,7 +296,7 @@ pub(crate) trait EditHandler {
 
 impl super::tree::Staged {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires pending_empty(self), only_wrap(edit) || available(self.document, edit),
+        requires pending_empty(self), accepts(self.document, edit),
             self.document.arena.next_id + cost(edit) <= u64::MAX,
         ensures
             r.is_ok() == (!only_wrap(edit) || crate::wrapping::eligible(self.document, edit)),
@@ -315,6 +315,8 @@ impl super::tree::Staged {
                     &&& crate::wrapping::unchanged(self.document.arena.nodes@, next.document.arena.nodes@)
                     &&& forall|p: crate::TextBlockPosition| #[trigger] in_bounds(self.document, p)
                         ==> in_bounds(next.document, p)
+                } else if crate::mixed::can_type(self.document, edit) {
+                    crate::mixed::typed(self.document, next.document, edit, delta)
                 } else {
                     crate::trace::write_result(self.document, next.document, edit, Some(delta))
                 }
@@ -344,7 +346,18 @@ impl super::tree::Staged {
                 return Ok(self);
             }
             other => {
-                H::other(&mut self.document, other, &mut self.changes)?;
+                match self.document.insert_code(&other, &mut self.changes) {
+                    Ok(true) => {
+                        #[cfg(verus_keep_ghost)]
+                        proof! {
+                            let tail = self.changes@.skip(prior.len() as int);
+                            assert(prior + tail =~= self.changes@);
+                            assert(crate::mixed::typed(before, self.document, edit, tail));
+                        }
+                    }
+                    Ok(false) => H::other(&mut self.document, other, &mut self.changes)?,
+                    Err(error) => return Err(H::position_error(error)),
+                }
                 return Ok(self);
             }
         };

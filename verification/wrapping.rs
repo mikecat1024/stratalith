@@ -68,9 +68,11 @@ proof fn same_walk(
     ensures pending_width(m, stack, a) == pending_width(n, stack, b),
     decreases a,
 {
+    hide(pending_width);
     if stack.len() > 0 {
         frontier_bound(m, d, root, seen, stack);
         frontier_bound(n, e, root, seen, stack);
+        assert(a > 0 && b > 0);
         let id = stack.last();
         assert(stack.contains(id));
         assert(m[id.0].kind == n[id.0].kind);
@@ -92,8 +94,10 @@ proof fn same_walk(
                 assert(!block_kind(m[x.0].kind));
             }
         }
+        assert(next == advance(n, stack, !atomic(n[id.0].kind)));
         same_walk(m, n, d, e, root, seen.push(id), next, (a-1) as nat, (b-1) as nat);
     }
+    reveal(pending_width);
 }
 
 pub(crate) proof fn widths(m: Tree, n: Tree, d: Rank, e: Rank, block: NodeId)

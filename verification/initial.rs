@@ -214,7 +214,7 @@ pub(crate) proof fn discharge<H: EditHandler>(doc: Document, es: Seq<Edit>)
         #[trigger] prefix(start, es, Staged::apply::<H>, states) && origin(doc, start)
         && states.len()-1 < es.len() implies {
             let edit = es[states.len()-1];
-            only_wrap(edit) || available(states.last().document, edit)
+            crate::mixed::accepts(states.last().document, edit)
         } by {
         reachable::<H>(doc, start, es, states, states.len()-1);
     }
