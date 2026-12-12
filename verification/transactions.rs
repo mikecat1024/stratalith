@@ -546,6 +546,19 @@ spec fn predicted_parents(doc: Document, edits: Batches, n: int) -> crate::mixed
     }
 }
 
+spec fn predicted_order(doc: Document, edits: Batches, n: int) -> crate::order::Order
+    decreases n,
+{
+    if n <= 0 { crate::order::order(doc) } else {
+        let prior = predicted_order(doc, edits, n-1);
+        let es = edits[n-1]@;
+        if offsets_fit(predicted(doc, edits, n-1), es) {
+            crate::order::batch(prior, predicted_parents(doc, edits, n-1),
+                doc.arena.next_id + predicted_ids(doc, edits, n-1), es, es.len() as int)
+        } else { prior }
+    }
+}
+
 proof fn predict_sequence<H: EditHandler>(
     states: Seq<State>, edits: Batches, results: Seq<Outcome<H::Error>>, n: int,
 )
@@ -565,6 +578,7 @@ proof fn predict_sequence<H: EditHandler>(
         carries(states[0], states[n], combined(results, n)),
         crate::mixed::preserves_kinds(states[0].0, states[n].0),
         crate::mixed::allocated(states[0].0, states[n].0),
+        crate::order::order(states[n].0) == predicted_order(states[0].0, edits, n),
         crate::mixed::parents(states[n].0) == predicted_parents(states[0].0, edits, n),
         predicted_ids(states[0].0, edits, n) == 0 ==> crate::mixed::same_shape(states[0].0, states[n].0),
         targets(states[0].0, states[n].0),
@@ -576,6 +590,8 @@ proof fn predict_sequence<H: EditHandler>(
     decreases n,
 {
     hide(planned);
+    hide(crate::order::order);
+    hide(crate::order::batch);
     hide(crate::mixed::parents);
     hide(crate::mixed::parent_batch);
     hide(crate::mixed::exact_result);

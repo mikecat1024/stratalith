@@ -881,6 +881,41 @@ mod tests {
         assert_eq!(doc.unissued_node_ids().next(), next);
     }
 
+    #[test]
+    fn committed_wraps_preserve_sibling_order_across_a_rejected_move() {
+        let mut doc = document([
+            paragraph([text("left")]),
+            paragraph([text("middle")]),
+            paragraph([text("right")]),
+            block(kind::List { kind: kind::ListKind::Bullet, tight: true }, [
+                block(kind::ListItem, [paragraph([text("first")])]),
+            ]),
+            block(kind::CodeBlock { language: None, code: "x".into() }, []),
+        ]).unwrap();
+        let [left, middle, right, list, code] = *doc.blocks() else { panic!() };
+        let first = doc.node(list).unwrap().children()[0];
+        let ids: Vec<_> = doc.unissued_node_ids().take(4).collect();
+        let mut selection = caret(pos(code, 1));
+        Transaction::new([
+            Edit::WrapInQuote(middle),
+            Edit::WrapInList { block: middle, list: crate::ListTarget::New(kind::ListKind::Bullet) },
+        ]).apply(&mut doc, Some(&mut selection)).unwrap();
+        assert_eq!(doc.blocks(), &[left, ids[0], right, list, code]);
+        assert_eq!(doc.node(ids[0]).unwrap().children(), &[ids[1]]);
+        assert_eq!(doc.node(ids[1]).unwrap().children(), &[ids[2]]);
+        let append = || Edit::WrapInList { block: middle, list: crate::ListTarget::Existing(list) };
+        let rejected = Transaction::new([append(), Edit::InsertHardBreak(pos(code, 2))]);
+        assert!(rejected.apply(&mut doc, Some(&mut selection)).is_err());
+        assert_eq!(doc.node(ids[2]).unwrap().children(), &[middle]);
+        assert_eq!(doc.node(list).unwrap().children(), &[first]);
+        Transaction::new([append(), Edit::InsertHardBreak(pos(code, 1))])
+            .apply(&mut doc, Some(&mut selection)).unwrap();
+        assert_eq!(doc.blocks(), &[left, ids[0], right, list, code]);
+        assert!(doc.node(ids[2]).unwrap().children().is_empty());
+        assert_eq!(doc.node(list).unwrap().children(), &[first, ids[3]]);
+        assert_eq!(doc.node(ids[3]).unwrap().children(), &[middle]);
+    }
+
     fn caret(at: TextBlockPosition) -> BlockSpan {
         BlockSpan::caret(at)
     }

@@ -337,8 +337,24 @@ A new list inherits the old parent and contains a new item. Appending
 to an existing list places a new item under that list. In both cases
 the item becomes the block's parent. Other existing parent links stay
 unchanged. A rejected batch leaves the whole parent map intact. This
-determines root membership and direct parent links. Sibling order after
-committed wraps remains outside this prediction.
+determines root membership and direct parent links.
+
+Under the same hypotheses, `transactions::predicted_order` computes the
+ordered root sequence and each node's ordered child sequence after every
+transaction prefix. [The order specification](order.rs) represents the
+root sequence under `None` and each child sequence under its parent's ID.
+It inserts a quote or new list immediately before the target block, appends
+a list item when needed, then moves the block into the empty wrapper or
+item. Appending to an existing list leaves its previous items in order.
+The source container remains even when the move empties it. Text edits
+preserve all sequences. Rejected batches retain the prior order.
+
+`predict_sequence` proves equality of this entire map with the committed
+document, including after repeated wraps. Together with the live ID and
+parent predictions this determines the ordered tree structure for the
+supported code batches. Wrap targets must still be eligible in the initial
+document. In particular, the prediction does not cover an input referring
+to a newly created list as an existing target.
 
 `initial::discharge` proves support from `initial::sufficient` given the
 structural invariants and ID budget. For an initially valid selection or

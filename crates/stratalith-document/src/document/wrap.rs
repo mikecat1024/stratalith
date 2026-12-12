@@ -36,6 +36,8 @@ impl Document {
                 let n = final(self).arena.nodes@;
                 let id = r.unwrap();
                 &&& final(self).arena.next_id == old(self).arena.next_id + 1
+                &&& crate::order::order(*final(self)) == crate::order::insert(
+                    crate::order::order(*old(self)), parent, index as int, id)
                 &&& id.0 == old(self).arena.next_id && !m.contains_key(id.0)
                 &&& n.dom() == m.dom().insert(id.0)
                 &&& n[id.0].parent == parent && n[id.0].kind == kind
@@ -67,6 +69,13 @@ impl Document {
                 Some(p) => preserve_child(m, n, d, old(self).blocks@, p, index as int, id),
             }
             assert(n.dom() =~= m.dom().insert(id.0));
+            let expected = crate::order::insert(crate::order::order(*old(self)), parent, index as int, id);
+            assert forall|p: Option<NodeId>| #[trigger] crate::order::order(*self)[p] == expected[p] by {
+                if let Some(x) = p {
+                    if x == id { assert(n[x.0].children@ =~= Seq::<NodeId>::empty()); }
+                }
+            }
+            assert(crate::order::order(*self) =~= expected);
             assert(rules::retained(m, n));
             if crate::kind::block_kind(kind) {
                 assert(rules::allowed(m, d, parent, kind));
@@ -121,6 +130,7 @@ impl Document {
             matches!(kind, NodeKind::BlockQuote(_) | NodeKind::List(_)),
         ensures
             sound(*final(self)), r.is_ok(),
+            crate::order::order(*final(self)) == crate::order::outer(*old(self), block, r.unwrap()),
             crate::wrapping::unchanged(old(self).arena.nodes@, final(self).arena.nodes@),
             final(self).arena.next_id == old(self).arena.next_id + 1,
             final(self).arena.nodes@.dom() == old(self).arena.nodes@.dom().insert(old(self).arena.next_id),
@@ -163,6 +173,8 @@ impl Document {
                 let n = final(self).arena.nodes@;
                 &&& final(self).arena.next_id == old(self).arena.next_id + 1
                 &&& n.dom() == old(self).arena.nodes@.dom().insert(old(self).arena.next_id)
+                &&& crate::order::order(*final(self)) == crate::order::item(
+                    crate::order::order(*old(self)), list, r.unwrap())
                 &&& r.unwrap().0 == old(self).arena.next_id
                 &&& rules::retained(old(self).arena.nodes@, n)
                 &&& n.contains_key(r.unwrap().0)
@@ -206,6 +218,8 @@ impl Document {
                 let p = n[block.0].parent.unwrap();
                 &&& crate::mixed::allocated(*old(self), *final(self))
                 &&& p.0 + 1 == final(self).arena.next_id
+                &&& crate::order::order(*final(self)) == crate::order::moved_block(
+                    crate::order::prepared(*old(self), block, target), m[block.0].parent, block, p)
                 &&& final(self).arena.next_id == old(self).arena.next_id
                     + (if matches!(target, Some(ListTarget::New(_))) { 2int } else { 1int })
                 &&& forall|k: u64| #[trigger] m.contains_key(k) ==> n.contains_key(k)
@@ -254,9 +268,14 @@ impl Document {
             }
         };
         #[cfg(verus_keep_ghost)]
-        proof_decl! { let ghost before = self.arena.nodes@; let ghost prior = self.blocks@; }
+        proof_decl! {
+            let ghost before = self.arena.nodes@;
+            let ghost prior = self.blocks@;
+            let ghost staged = *self;
+        }
         #[cfg(verus_keep_ghost)]
         proof! {
+            assert(crate::order::order(staged) == crate::order::prepared(*old(self), block, target));
             assert(rules::retained(old(self).arena.nodes@, before));
             assert(crate::wrapping::unchanged(old(self).arena.nodes@, before));
             assert(before.contains_key(block.0));
@@ -277,6 +296,7 @@ impl Document {
                 assert(n[k].parent == if k == block.0 { Some(parent) } else { before[k].parent });
             }
             let d = choose|d: Map<u64, nat>| #[trigger] forest(before, d);
+            crate::order::move_order(staged, *self, block, parent);
             crate::wrapping::after_append(before, n, d, prior, self.blocks@, block, parent, 0);
             crate::wrapping::compose(old(self).arena.nodes@, before, n);
             assert forall|k: u64| #[trigger] n.contains_key(k) ==
@@ -335,6 +355,9 @@ impl super::tree::Staged {
                 &&& if only_wrap(edit) {
                     &&& crate::mixed::allocated(self.document, next.document)
                     &&& crate::mixed::created(next.document, edit, self.document.arena.next_id as int)
+                    &&& crate::order::order(next.document) == crate::order::step(
+                        crate::order::order(self.document), crate::mixed::parents(self.document),
+                        self.document.arena.next_id as int, edit)
                     &&& crate::mixed::parents(next.document) == crate::mixed::reparent(
                         crate::mixed::parents(self.document), edit, self.document.arena.next_id as int)
                     &&& next.changes@ == self.changes@
