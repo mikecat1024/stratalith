@@ -252,8 +252,9 @@ predict every call's success from the original document alone.
 document and commands. It covers code block insertions, hard breaks, same-block deletions and
 whole-field replacements interleaved with quote and list wraps. The initial
 document and tracked selection must be valid. Text operations must target
-initial code blocks. Blocks to wrap must be paragraphs or headings present
-in the initial document. An existing-list reference can name any ID.
+initial code blocks. A wrap can name any source ID. The source check
+succeeds exactly for paragraphs and headings in the initial document.
+An existing-list reference can name any ID.
 It resolves only to an initial list, a list created by an earlier successful
 transaction, or a list created by a preceding edit in the same batch. The
 predicted old width and new scalar count at each replacement must fit in
@@ -362,10 +363,15 @@ supported code batches.
 predicted outcomes of earlier batches. Only a successful new-list edit
 adds an ID, using the allocation offset of the list itself. A rejected
 creation contributes nothing, even if a later quote uses that same ID.
-`advance_lists` proves that the predicted list IDs are exactly the IDs
-of live lists. `list_source` traces each newly live list to the edit that
-allocated it. `resolve_targets` proves that the predicted reference check
-agrees with the actual batch eligibility condition.
+`advance_targets` proves that the predicted list IDs are exactly the IDs
+of live lists and that the set of wrappable blocks never changes.
+`target_source` traces each newly live list to the edit that allocated
+it and rules out new paragraphs and headings. `resolve_targets` proves
+that the predicted source and destination checks agree with actual batch
+eligibility. A missing source, code block, inline leaf or wrapper rejects
+the entire batch, even if earlier edits succeeded. The regression test
+`invalid_wrap_sources_roll_back_before_a_later_valid_wrap` covers these
+cases and a successful retry.
 
 Within a batch, `mixed::earlier_list` requires a strictly earlier new-list
 edit whose predicted first ID matches the requested list. If execution

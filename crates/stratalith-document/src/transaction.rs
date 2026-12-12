@@ -998,6 +998,43 @@ mod tests {
         assert_eq!(selection, caret(pos(code, 2)));
     }
 
+    #[test]
+    fn invalid_wrap_sources_roll_back_before_a_later_valid_wrap() {
+        let mut doc = document([
+            paragraph([text("one")]),
+            block(kind::CodeBlock { language: None, code: "x".into() }, []),
+        ]).unwrap();
+        let [p, code] = *doc.blocks() else { panic!() };
+        let leaf = doc.node(p).unwrap().children()[0];
+        let ids: Vec<_> = doc.unissued_node_ids().take(5).collect();
+        let mut selection = caret(pos(code, 1));
+        Transaction::new([Edit::WrapInList {
+            block: p, list: crate::ListTarget::New(kind::ListKind::Bullet),
+        }]).apply(&mut doc, Some(&mut selection)).unwrap();
+        let committed = doc.clone();
+        // ids[2] is the quote staged in each attempt. ids[4] is still unissued.
+        for invalid in [leaf, code, ids[0], ids[1], ids[2], ids[4]] {
+            for edit in [
+                Edit::WrapInQuote(invalid),
+                Edit::WrapInList { block: invalid, list: crate::ListTarget::Existing(ids[0]) },
+                Edit::WrapInList { block: invalid, list: crate::ListTarget::New(kind::ListKind::Bullet) },
+            ] {
+                let batch = Transaction::new([
+                    Edit::InsertHardBreak(pos(code, 1)), Edit::WrapInQuote(p), edit,
+                ]);
+                assert!(batch.apply(&mut doc, Some(&mut selection)).is_err());
+                assert_eq!(doc, committed);
+                assert_eq!(doc.unissued_node_ids().next(), Some(ids[2]));
+                assert_eq!(selection, caret(pos(code, 1)));
+            }
+        }
+        Transaction::new([Edit::WrapInQuote(p), Edit::InsertHardBreak(pos(code, 1))])
+            .apply(&mut doc, Some(&mut selection)).unwrap();
+        assert_eq!(doc.node(ids[1]).unwrap().children(), &[ids[2]]);
+        assert_eq!(doc.node(ids[2]).unwrap().children(), &[p]);
+        assert_eq!(selection, caret(pos(code, 2)));
+    }
+
     fn caret(at: TextBlockPosition) -> BlockSpan {
         BlockSpan::caret(at)
     }

@@ -599,7 +599,7 @@ spec fn known_targets(doc: Document, edits: Batches, i: int) -> bool
     decreases i, 1int,
 {
     let es = edits[i]@;
-    i >= 0 && forall|j: int| 0 <= j < es.len() ==> match #[trigger] es[j] {
+    i >= 0 && wrap_blocks(doc, es) && forall|j: int| 0 <= j < es.len() ==> match #[trigger] es[j] {
         Edit::WrapInList { list: crate::ListTarget::Existing(id), .. } =>
             known_list(doc, edits, i, id)
                 || crate::mixed::earlier_list(es, doc.arena.next_id + predicted_ids(doc, edits, i), j, id),
@@ -613,13 +613,18 @@ spec fn succeeds(doc: Document, edits: Batches, i: int) -> bool
     i >= 0 && known_targets(doc, edits, i) && offsets_fit(predicted(doc, edits, i), edits[i]@)
 }
 
-spec fn lists_present(doc: Document, edits: Batches, i: int, current: Document) -> bool {
-    forall|id: NodeId| #[trigger] known_list(doc, edits, i, id) == live_list(current, id)
+spec fn wrappable(doc: Document, id: NodeId) -> bool {
+    eligible(doc, Edit::WrapInQuote(id))
+}
+
+spec fn targets_present(doc: Document, edits: Batches, i: int, current: Document) -> bool {
+    &&& forall|id: NodeId| #[trigger] known_list(doc, edits, i, id) == live_list(current, id)
+    &&& forall|id: NodeId| #[trigger] wrappable(current, id) == wrappable(doc, id)
 }
 
 proof fn resolve_targets(doc: Document, edits: Batches, i: int, current: Document)
-    requires 0 <= i < edits.len(), wrap_blocks(doc, edits[i]@),
-        targets(doc, current), lists_present(doc, edits, i, current),
+    requires 0 <= i < edits.len(),
+        targets(doc, current), targets_present(doc, edits, i, current),
         current.arena.next_id == doc.arena.next_id + predicted_ids(doc, edits, i),
     ensures crate::mixed::batch_targets(current, edits[i]@) == known_targets(doc, edits, i),
 {
@@ -627,6 +632,20 @@ proof fn resolve_targets(doc: Document, edits: Batches, i: int, current: Documen
     let es = edits[i]@;
     if !known_targets(doc, edits, i) {
         if crate::mixed::batch_targets(current, es) {
+            assert forall|j: int| 0 <= j < es.len() implies match #[trigger] es[j] {
+                Edit::WrapInList { block, .. } | Edit::WrapInQuote(block) =>
+                    eligible(doc, Edit::WrapInQuote(block)),
+                _ => true,
+            } by {
+                match es[j] {
+                    Edit::WrapInList { block, .. } | Edit::WrapInQuote(block) => {
+                        assert(wrappable(current, block));
+                        assert(wrappable(doc, block));
+                    },
+                    _ => {},
+                }
+            }
+            assert(wrap_blocks(doc, es));
             assert forall|j: int| 0 <= j < es.len() implies match #[trigger] es[j] {
                 Edit::WrapInList { list: crate::ListTarget::Existing(id), .. } =>
                     known_list(doc, edits, i, id)
@@ -699,10 +718,12 @@ proof fn invalid_list_reference<H: EditHandler>(
     }
 }
 
-proof fn list_source(a: Document, b: Document, es: Seq<Edit>, id: NodeId)
-    requires crate::mixed::code_result(a, b, es), live_list(b, id),
+proof fn target_source(a: Document, b: Document, es: Seq<Edit>, id: NodeId)
+    requires crate::mixed::code_result(a, b, es), b.arena.nodes@.contains_key(id.0),
         b.arena.next_id == a.arena.next_id + budget(es, es.len() as int),
-    ensures live_list(a, id) || crate::mixed::earlier_list(es, a.arena.next_id as int, es.len() as int, id),
+    ensures wrappable(b, id) ==> wrappable(a, id),
+        live_list(b, id) ==> live_list(a, id) || crate::mixed::earlier_list(es,
+            a.arena.next_id as int, es.len() as int, id),
 {
     let base = a.arena.next_id as int;
     if a.arena.nodes@.contains_key(id.0) {
@@ -712,29 +733,35 @@ proof fn list_source(a: Document, b: Document, es: Seq<Edit>, id: NodeId)
         assert(crate::mixed::created(b, es[j], base + budget(es, j)));
         crate::wrapping::monotone(es, j+1, es.len() as int);
         assert(budget(es, j+1) == budget(es, j) + crate::wrapping::cost(es[j]));
-        assert(creates_list(es, base, j, id));
+        if live_list(b, id) { assert(creates_list(es, base, j, id)); }
     }
 }
 
-proof fn advance_lists(doc: Document, edits: Batches, i: int, a: Document, b: Document)
-    requires 0 <= i < edits.len(), lists_present(doc, edits, i, a), targets(a, b),
+proof fn advance_targets(doc: Document, edits: Batches, i: int, a: Document, b: Document)
+    requires 0 <= i < edits.len(), targets_present(doc, edits, i, a), targets(a, b),
         a.arena.next_id == doc.arena.next_id + predicted_ids(doc, edits, i),
         if succeeds(doc, edits, i) {
             crate::mixed::code_result(a, b, edits[i]@)
                 && b.arena.next_id == a.arena.next_id + budget(edits[i]@, edits[i].len() as int)
         } else { a == b },
-    ensures lists_present(doc, edits, i+1, b),
+    ensures targets_present(doc, edits, i+1, b),
 {
     hide(budget);
     let es = edits[i]@;
     let base = doc.arena.next_id + predicted_ids(doc, edits, i);
+    assert forall|id: NodeId| #[trigger] wrappable(b, id) == wrappable(doc, id) by {
+        assert(wrappable(a, id) == wrappable(doc, id));
+        if succeeds(doc, edits, i) && wrappable(b, id) {
+            target_source(a, b, es, id);
+        }
+    }
     assert forall|id: NodeId| #[trigger] known_list(doc, edits, i+1, id) == live_list(b, id) by {
         assert(known_list(doc, edits, i, id) == live_list(a, id));
         assert(known_list(doc, edits, i+1, id) == (known_list(doc, edits, i, id)
             || (succeeds(doc, edits, i) && crate::mixed::earlier_list(es, base, es.len() as int, id))));
         if succeeds(doc, edits, i) {
             if live_list(b, id) {
-                list_source(a, b, es, id);
+                target_source(a, b, es, id);
                 assert(known_list(doc, edits, i+1, id));
             } else if known_list(doc, edits, i+1, id) && !known_list(doc, edits, i, id) {
                 assert(crate::mixed::earlier_list(es, base, es.len() as int, id));
@@ -775,7 +802,6 @@ proof fn predict_sequence<H: EditHandler>(
             let es = #[trigger] edits[i]@;
             let doc = states[0].0;
             &&& planned(predicted(doc, edits, i), es)
-            &&& wrap_blocks(doc, es)
             &&& doc.arena.next_id + predicted_ids(doc, edits, i) + budget(es, es.len() as int) <= u64::MAX
         },
         forall|i: int| 0 <= i < edits.len() ==>
@@ -784,7 +810,7 @@ proof fn predict_sequence<H: EditHandler>(
         carries(states[0], states[n], combined(results, n)),
         crate::mixed::preserves_kinds(states[0].0, states[n].0),
         crate::mixed::allocated(states[0].0, states[n].0),
-        lists_present(states[0].0, edits, n, states[n].0),
+        targets_present(states[0].0, edits, n, states[n].0),
         crate::order::order(states[n].0) == predicted_order(states[0].0, edits, n),
         crate::mixed::parents(states[n].0) == predicted_parents(states[0].0, edits, n),
         predicted_ids(states[0].0, edits, n) == 0 ==> crate::mixed::same_shape(states[0].0, states[n].0),
@@ -801,7 +827,7 @@ proof fn predict_sequence<H: EditHandler>(
     hide(predicted_ids);
     hide(known_targets);
     hide(wrap_blocks);
-    hide(lists_present);
+    hide(targets_present);
     hide(known_list);
     hide(crate::mixed::batch_targets);
     hide(crate::mixed::created);
@@ -830,7 +856,7 @@ proof fn predict_sequence<H: EditHandler>(
     hide(crate::initial::effect);
     hide(crate::mixed::offsets_ok);
     if n == 0 {
-        reveal(lists_present);
+        reveal(targets_present);
         reveal(predicted);
         reveal(predicted_ids);
         reveal(known_list);
@@ -846,7 +872,7 @@ proof fn predict_sequence<H: EditHandler>(
         assert(invoke::<H>.ensures((states[i], edits[i]), (states[n], results[i])));
         assert(results[i].is_ok() == succeeds(states[0].0, edits, i));
         assert(targets(states[i].0, states[n].0));
-        advance_lists(states[0].0, edits, i, states[i].0, states[n].0);
+        advance_targets(states[0].0, edits, i, states[i].0, states[n].0);
         crate::mixed::compose_kinds(states[0].0, states[i].0, states[n].0);
         crate::mixed::compose_allocated(states[0].0, states[i].0, states[n].0);
         if predicted_ids(states[0].0, edits, n) == 0 {
@@ -875,7 +901,6 @@ proof fn wrapper_ids<H: EditHandler>(
             let es = #[trigger] edits[i]@;
             let doc = states[0].0;
             &&& planned(predicted(doc, edits, i), es)
-            &&& wrap_blocks(doc, es)
             &&& doc.arena.next_id + predicted_ids(doc, edits, i) + budget(es, es.len() as int) <= u64::MAX
         },
         forall|i: int| 0 <= i < edits.len() ==>
@@ -937,7 +962,6 @@ proof fn exact_sequence<H: EditHandler>(
             let es = #[trigger] edits[i]@;
             let doc = states[0].0;
             &&& planned(predicted(doc, edits, i), es)
-            &&& wrap_blocks(doc, es)
             &&& doc.arena.next_id + predicted_ids(doc, edits, i) + budget(es, es.len() as int) <= u64::MAX
         },
         forall|i: int| 0 <= i < edits.len() ==>
@@ -1134,7 +1158,6 @@ proof fn code_cursors<H: EditHandler>(
             let es = #[trigger] edits[i]@;
             let doc = states[0].0;
             &&& planned(predicted(doc, edits, i), es)
-            &&& wrap_blocks(doc, es)
             &&& doc.arena.next_id + predicted_ids(doc, edits, i) + budget(es, es.len() as int) <= u64::MAX
         },
         forall|i: int| 0 <= i < edits.len() ==>
