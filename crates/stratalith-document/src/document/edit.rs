@@ -1,7 +1,6 @@
 use super::{Document, NodeId, TextBlock};
 use crate::coordinates::{byte_offset, cut};
 use crate::kind;
-use super::removals;
 use crate::{
     Affinity, BlockKind, BlockSpan, Change, CursorKind, Edit, EditError, InlineFormat, InlineKind,
     NodeKind, PositionError, TextBlockPosition,
@@ -264,23 +263,6 @@ impl Document {
                 ReplaceError::Incompatible => EditError::IncompatibleBlockContents,
             }
         })
-    }
-
-    pub(crate) fn capture_text_before_subtree_removal(
-        &self,
-        root: NodeId,
-        changes: &[Change],
-        removed: &mut removals::Pending,
-    ) {
-        removed.before_removal(&self.arena, root, changes);
-    }
-
-    pub(crate) fn finalize_position_changes_for_removed_blocks(
-        &self,
-        removed: &mut removals::Pending,
-        changes: &mut Vec<Change>,
-    ) {
-        removed.finalize(changes, &self.arena, &self.blocks);
     }
 
     fn text_mut(&mut self, id: NodeId) -> Option<&mut String> {

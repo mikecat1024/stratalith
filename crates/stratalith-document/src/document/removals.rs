@@ -46,7 +46,7 @@ pub(super) open spec fn retained(starts: Map<u64, usize>, cs: Seq<Change>, n: in
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures r.valid(), r.starts@.len() == 0, r.snapshots@.len() == 0,
+    ensures r.bounded(0), r.starts@.len() == 0, r.snapshots@.len() == 0,
 ))]
 pub(crate) fn empty() -> Pending {
     Pending { starts: HashMap::new(), snapshots: Vec::new() }
@@ -451,33 +451,37 @@ fn fallback(
     None
 }
 
+#[cfg(verus_keep_ghost)]
+verus! {
+pub(super) open spec fn finalized(
+    doc: crate::Document, pending: Pending, prior: Seq<Change>, result: Seq<Change>,
+) -> bool {
+    if pending.snapshots@.len() == 0 {
+        result == prior
+    } else {
+        exists|at: Option<TextBlockPosition>, updates: Seq<Seq<Change>>, deletions: Seq<Seq<Change>>|
+            chosen(doc.arena.nodes@, doc.blocks@, at)
+            && #[trigger] batch(pending.snapshots@, doc.arena.nodes@, at,
+                retained(pending.starts@, prior, prior.len() as int), updates, deletions)
+            && updates.len() == pending.snapshots@.len() + 1
+            && result == updates.last() + deletions.last()
+    }
+}
+}
+
 impl Pending {
     #[cfg_attr(verus_keep_ghost, verus_spec(
-        requires old(self).valid(), readable(*arena), roots_match(arena.nodes@, roots@),
+        requires old(self).valid(), readable(doc.arena), roots_match(doc.arena.nodes@, doc.blocks@),
         ensures
             final(self).valid(), final(self).snapshots@.len() == 0,
-            if old(self).snapshots@.len() == 0 {
-                final(changes)@ == old(changes)@
-            } else {
-                exists|at: Option<TextBlockPosition>, updates: Seq<Seq<Change>>, deletions: Seq<Seq<Change>>|
-                    chosen(arena.nodes@, roots@, at)
-                    && #[trigger] batch(old(self).snapshots@, arena.nodes@, at,
-                        retained(old(self).starts@, old(changes)@, old(changes)@.len() as int), updates, deletions)
-                    && updates.len() == old(self).snapshots@.len() + 1
-                    && final(changes)@ == updates.last() + deletions.last()
-            },
+            finalized(*doc, *old(self), old(changes)@, final(changes)@),
     ))]
-    pub(super) fn finalize(
-        &mut self,
-        changes: &mut Vec<Change>,
-        arena: &Store<Node<NodeKind>>,
-        roots: &[NodeId],
-    ) {
+    pub(crate) fn finalize(&mut self, changes: &mut Vec<Change>, doc: &crate::Document) {
         if self.is_empty() {
             return;
         }
         // Replaying inserts into a restored block would move its old caret twice.
-        self.finish(changes, fallback(arena, roots), arena);
+        self.finish(changes, fallback(&doc.arena, &doc.blocks), &doc.arena);
     }
 }
 
@@ -608,6 +612,50 @@ impl Pending {
         }
         #[cfg(verus_keep_ghost)]
         proof! { crate::traversal::coverage(m, d, root, seen, stacks, choices); }
+    }
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+impl Pending {
+    pub(super) open spec fn bounded(&self, n: nat) -> bool {
+        &&& self.valid()
+        &&& forall|k: u64| #[trigger] self.starts@.contains_key(k) ==> self.starts@[k] <= n
+    }
+}
+}
+
+impl Pending {
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        requires
+            old(self).bounded(old(changes)@.len()),
+            readable(doc.arena), roots_match(doc.arena.nodes@, doc.blocks@),
+        ensures
+            final(self).bounded(final(changes)@.len()),
+            match edit {
+                crate::Edit::RemoveNode(id) => {
+                    &&& final(changes)@ == old(changes)@
+                    &&& if block_root(doc.arena.nodes@, *id) {
+                        subtree_saved(doc.arena.nodes@, *id, *old(self), *final(self), old(changes)@.len() as usize)
+                    } else { *final(self) == *old(self) }
+                },
+                crate::Edit::InsertNode { .. } =>
+                    *final(self) == *old(self) && final(changes)@ == old(changes)@,
+                _ => final(self).snapshots@.len() == 0
+                    && finalized(*doc, *old(self), old(changes)@, final(changes)@),
+            },
+    ))]
+    pub(crate) fn prepare(
+        &mut self,
+        doc: &crate::Document,
+        edit: &crate::Edit,
+        changes: &mut Vec<Change>,
+    ) {
+        match edit {
+            crate::Edit::RemoveNode(id) => self.before_removal(&doc.arena, *id, changes),
+            crate::Edit::InsertNode { .. } => {}
+            _ => self.finalize(changes, doc),
+        }
     }
 }
 

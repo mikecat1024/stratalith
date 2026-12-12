@@ -67,6 +67,7 @@ pub struct CodeBlock {
 
 /// Choose the style for a formatting command on selected text, such as
 /// [`Strong`](Self::Strong) for a toolbar's bold button.
+#[cfg_attr(verus_keep_ghost, vstd::prelude::verus_verify)]
 pub enum InlineFormat {
     Emphasis,
     Strong,

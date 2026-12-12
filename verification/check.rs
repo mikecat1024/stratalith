@@ -38,6 +38,15 @@ mod patch;
 mod remap;
 #[path = "../crates/stratalith-document/src/commit.rs"]
 mod commit;
+use commit::BlockSpan;
+use kind::{HeadingLevel, InlineFormat, ListKind};
+type NodeArena = store::Store<node::Node<NodeKind>>;
+#[path = "../crates/stratalith-document/src/document/tree.rs"]
+mod tree;
+use tree::Document;
+#[path = "../crates/stratalith-document/src/command.rs"]
+mod command;
+use command::Edit;
 #[path = "../crates/stratalith-document/src/stage.rs"]
 mod stage;
 #[path = "../crates/stratalith-document/src/document/removals.rs"]

@@ -36,6 +36,7 @@ the annotations or any Verus dependency. Keep executable logic unconditional.
 | [Transaction staging](../crates/stratalith-document/src/stage.rs) | For callbacks callable on reachable states, the production loop consumes edits in order. A successful result comes from finalizing the state after all edits, including an empty batch. An error comes from the next edit after a successful prefix. The loop returns immediately on that error. |
 | [Cursor snapshots](../crates/stratalith-document/src/document/cursor.rs) | For a live root in an indexed forest with representable cursor width, the snapshot concatenates text and code in cursor traversal order, emits LF for each break and U+FFFC for each image or inline HTML node, skipping their descendants. Its Unicode scalar count equals the subtree cursor width. |
 | [Removal fallback](../crates/stratalith-document/src/document/removals.rs) | In an indexed forest with matching roots, the first paragraph, heading or code block in root order and depth-first preorder supplies a live destination at offset zero with downstream affinity. The search returns no destination if every root search is empty. |
+| [Edit preparation](../crates/stratalith-document/src/document/removals.rs) for [production edits](../crates/stratalith-document/src/command.rs) | The empty pending buffer has no cutoffs. Given an indexed forest with matching roots and representable widths, and a valid buffer with cutoffs within the current log, preparation preserves that bound. Node removal captures against the current log, node insertion preserves both buffers, and every other edit finalizes pending records before mutation. |
 | [Removal guard](../crates/stratalith-document/src/document/removals.rs) and [block classification](../crates/stratalith-document/src/kind.rs) | Given a valid pending buffer and an indexed forest with representable text-block widths, missing IDs and inline nodes leave the buffer unchanged. For a live block, the guard establishes the subtree capture preconditions and uses the supplied change slice’s length as the cutoff. |
 | [Subtree capture](../crates/stratalith-document/src/document/removals.rs) | Given a live root in an indexed forest with representable text-block widths and a valid pending buffer, the traversal visits the root and all descendants without duplicates. The resulting keys are exactly the previous keys plus the visited text blocks. Existing snapshots and cutoffs are unchanged. New snapshots contain the cursor rendering and use the supplied change index. |
 | [Deferred block removals](../crates/stratalith-document/src/document/removals.rs) | The first snapshot and change index for each ID survive repeated captures. Filtering preserves order and compares original indices against each block’s cutoff. For an indexed forest with matching roots and representable text-block widths, finalization looks up each ID in the staged arena. Live text blocks emit diffs against their cursor snapshots. Missing IDs and IDs reused for other kinds emit removals with the computed fallback. Diffs precede removals in first-capture order within each group. The buffer ends empty. |
@@ -103,8 +104,9 @@ staging or mapping failure preserves the original document and selection.
 Success leaves both endpoints within the new block sizes.
 The concrete document clone, `Staged::apply` and `Staged::finish` callbacks
 still need to establish the forest, width and buffer invariants at each call,
-connect the supplied slice to the full staged change history and show that
-the finalized records implement the required block-size transitions. Initial validation
+show that each successful document mutation preserves the prepared log
+prefix and prove that the finalized records implement the required block-size
+transitions. Initial validation
 and the single-replacement fast path in `Transaction::apply` still need proofs.
 
 The proofs do not yet show that every tree mutation preserves the global tree

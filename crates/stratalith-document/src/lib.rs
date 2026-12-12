@@ -44,6 +44,7 @@ mod position;
 mod selection;
 mod commit;
 mod stage;
+mod command;
 mod transaction;
 
 pub use document::{CursorNode, Document, DocumentError, Node, NodeId, TextBlock};
