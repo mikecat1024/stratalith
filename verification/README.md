@@ -831,8 +831,13 @@ the production helper leaves exactly the prefix in the original string
 and returns the suffix and both scalar lengths. For a run whose final
 index fits in `u32`, `split_identity` proves that neither half straddles
 the cut, both halves remain bounded and every scalar retains its value
-and ID. A Rust test compares all 1,023 interior cuts of a mixed-width
-1,024-scalar run ending at the maximum ID against UTF-8 byte boundaries.
+and ID. The helper pops a one-scalar suffix directly. Otherwise equal
+byte and scalar lengths imply that the cut is already a byte offset.
+For mixed-width text the helper scans the prefix to find that offset.
+Both paths use the verified UTF-8 boundary and decoding lemmas before
+copying the two slices. A Rust test compares all 1,023 interior cuts
+against UTF-8 byte boundaries for both ASCII and mixed-width runs ending
+at the maximum ID.
 
 
 Given such runs, `resolve` connects visible lookup to the insertion ID

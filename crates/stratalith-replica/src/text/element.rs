@@ -40,9 +40,9 @@ pub(super) fn at(first: ElementId, offset: usize) -> ElementId {
 }
 
 #[cfg(verus_keep_ghost)]
-use vstd::std_specs::iter::IteratorSpec;
+use vstd::{std_specs::iter::IteratorSpec, utf8::*};
 
-// Split a bounded run at an interior scalar ID. Keep the left allocation.
+// Split a bounded run at an interior scalar ID. Scan only the prefix.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires first.insertion == cut.insertion, first.character < cut.character,
         cut.character < first.character + len, old(text)@.len() == len,
@@ -55,44 +55,72 @@ pub(super) fn split_text(
     text: &mut String, len: usize, first: ElementId, cut: ElementId,
 ) -> (usize, String, usize) {
     let offset = (cut.character - first.character) as usize;
-    let mut chars = text.chars();
-    let mut right = String::new();
-    let mut i = 0;
-    #[cfg_attr(verus_keep_ghost, verus_spec(
-        invariant
-            0 < offset < len, text@ == old(text)@, len == text@.len(),
-            i <= len, chars.remaining() == text@.skip(i as int),
-            if i < offset { right@.len() == 0 } else { right@ == text@.take(i as int).skip(offset as int) },
-        decreases len - i,
-    ))]
-    while i < len {
-        let c = chars.next().unwrap();
-        if i >= offset {
-            right.push(c);
-        }
+    if len - offset == 1 {
+        let mut right = String::new();
+        right.push(text.pop().unwrap());
         #[cfg(verus_keep_ghost)]
         proof! {
-            if i+1 >= offset {
-                assert(right@ =~= text@.take(i+1).skip(offset as int));
-            }
-            assert(chars.remaining() =~= text@.skip(i+1));
+            assert(text@ =~= old(text)@.take(offset as int));
+            assert(right@ =~= old(text)@.skip(offset as int));
         }
-        i += 1;
+        return (offset, right, 1);
+    }
+    let mut byte = 0;
+    if text.as_str().as_bytes().len() == len {
+        // All scalars occupy one byte.
+        byte = offset;
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let a = text@.take(offset as int);
+            let b = text@.skip(offset as int);
+            assert(a + b =~= text@);
+            encode_utf8_concat(a, b);
+            crate::typing::scalar_bound(a);
+            crate::typing::scalar_bound(b);
+        }
+    } else {
+        let mut chars = text.chars();
+        let mut i = 0;
+        #[cfg_attr(verus_keep_ghost, verus_spec(
+            invariant
+                i <= offset < text@.len(), text@ == old(text)@,
+                chars.remaining() == text@.skip(i as int),
+                byte == encode_utf8(text@.take(i as int)).len(),
+                encode_utf8(text@).len() <= usize::MAX,
+            decreases offset - i,
+        ))]
+        while i < offset {
+            let c = chars.next().unwrap();
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert(text@.take(i as int).push(c) =~= text@.take(i+1));
+                encode_utf8_push(text@.take(i as int), c);
+                assert(text@.take(i+1) + text@.skip(i+1) =~= text@);
+                encode_utf8_concat(text@.take(i+1), text@.skip(i+1));
+                assert(chars.remaining() =~= text@.skip(i+1));
+            }
+            byte += c.len_utf8();
+            i += 1;
+        }
     }
     #[cfg(verus_keep_ghost)]
-    proof! { assert(text@.take(i as int) =~= text@); }
-    #[cfg_attr(verus_keep_ghost, verus_spec(
-        invariant
-            offset <= i <= len, old(text)@.len() == len,
-            text@ == old(text)@.take(i as int),
-        decreases i - offset,
-    ))]
-    while i > offset {
-        text.pop();
-        #[cfg(verus_keep_ghost)]
-        proof! { assert(text@ =~= old(text)@.take(i-1)); }
-        i -= 1;
+    proof! {
+        assert(byte == encode_utf8(text@.take(offset as int)).len());
+        crate::coordinates::scalar_boundary(text@, offset as int);
+        assert(text@.take(offset as int) + text@.skip(offset as int) =~= text@);
+        encode_utf8_concat(text@.take(offset as int), text@.skip(offset as int));
     }
+    let (prefix, suffix) = text.as_str().split_at(byte);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(encode_utf8(prefix@) + encode_utf8(suffix@) == encode_utf8(text@));
+        crate::typing::split(text@, prefix@, suffix@, offset as int);
+    }
+    let mut left = String::new();
+    left.push_str(prefix);
+    let mut right = String::new();
+    right.push_str(suffix);
+    *text = left;
     (offset, right, len - offset)
 }
 
@@ -198,16 +226,17 @@ mod tests {
 
     #[test]
     fn split_matches_utf8_boundaries_at_every_interior_id() {
-        let original = "a文🌱́".repeat(256);
         let first = ElementId {
             insertion: OperationId { writer: [2; 16], sequence: 4, operation: 1 },
             character: u32::MAX - 1023,
         };
-        for (offset, (byte, _)) in original.char_indices().enumerate().skip(1) {
-            let mut left = original.clone();
-            let (n, right, m) = split_text(&mut left, 1024, first, at(first, offset));
-            assert_eq!((n, m), (offset, 1024 - offset));
-            assert_eq!((left.as_str(), right.as_str()), original.split_at(byte));
+        for original in ["a文🌱́".repeat(256), "abcd".repeat(256)] {
+            for (offset, (byte, _)) in original.char_indices().enumerate().skip(1) {
+                let mut left = original.clone();
+                let (n, right, m) = split_text(&mut left, 1024, first, at(first, offset));
+                assert_eq!((n, m), (offset, 1024 - offset));
+                assert_eq!((left.as_str(), right.as_str()), original.split_at(byte));
+            }
         }
     }
 

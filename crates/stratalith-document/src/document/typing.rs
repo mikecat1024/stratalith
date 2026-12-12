@@ -18,7 +18,7 @@ pub(crate) proof fn scalar_bound(s: Seq<char>)
     }
 }
 
-proof fn split(original: Seq<char>, left: Seq<char>, right: Seq<char>, i: int)
+pub(crate) proof fn split(original: Seq<char>, left: Seq<char>, right: Seq<char>, i: int)
     requires 0 <= i <= original.len(),
         encode_utf8(left) + encode_utf8(right) == encode_utf8(original),
         encode_utf8(left).len() == encode_utf8(original.take(i)).len(),

@@ -90,7 +90,7 @@ use vstd::{std_specs::iter::IteratorSpec, utf8::*};
 
 #[cfg(verus_keep_ghost)]
 verus! {
-proof fn scalar_boundary(s: Seq<char>, n: int)
+pub(crate) proof fn scalar_boundary(s: Seq<char>, n: int)
     requires 0 <= n <= s.len(),
     ensures is_char_boundary(encode_utf8(s), encode_utf8(s.take(n)).len() as int),
     decreases n,
