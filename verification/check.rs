@@ -13,6 +13,8 @@ mod node;
 mod prune;
 #[path = "../crates/stratalith-document/src/document/relocate.rs"]
 mod relocate;
+#[path = "../crates/stratalith-document/src/document/suffix.rs"]
+mod suffix;
 #[path = "../crates/stratalith-document/src/coordinates.rs"]
 mod coordinates;
 #[path = "../crates/stratalith-markdown/src/parser/inlines/delimiters.rs"]

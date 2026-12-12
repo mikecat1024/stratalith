@@ -1109,11 +1109,7 @@ impl Document {
 
     /// Moves a suffix intact, retaining all descendant IDs.
     fn move_suffix(&mut self, from: NodeId, index: usize, to: NodeId) {
-        let suffix = self.live_mut(from).children.split_off(index);
-        for &id in &suffix {
-            self.live_mut(id).parent = Some(to);
-        }
-        self.live_mut(to).children.extend(suffix);
+        self.arena.move_suffix(from, index, to);
     }
 
     fn relocate(&mut self, id: NodeId, parent: Option<NodeId>, index: usize) {
