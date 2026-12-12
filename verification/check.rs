@@ -230,3 +230,5 @@ mod mark_frame;
 #[path = "../crates/stratalith-replica/src/text/deletion.rs"]
 mod deletion;
 mod mark_effect;
+mod replica_population;
+mod mark_query;

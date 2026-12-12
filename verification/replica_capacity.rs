@@ -22,7 +22,7 @@ pub(crate) open spec fn within_limit(m: Runs) -> bool {
 }
 
 // Locate a visible position in the prefix before any narrowing to usize.
-proof fn locate(m: Runs, keys: Seq<ElementId>, show: Show, n: int, pos: int)
+pub(crate) proof fn locate(m: Runs, keys: Seq<ElementId>, show: Show, n: int, pos: int)
     requires layout(m), keys.to_set() == m.dom(), 0 <= n <= keys.len(),
         0 <= pos < count(m, keys, show, n),
     ensures exists|id: ElementId| #[trigger] at(m, keys, show, pos, id) && covered(m, id),

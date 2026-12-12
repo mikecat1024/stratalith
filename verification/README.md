@@ -1185,6 +1185,20 @@ Another checks exact marks and visible IDs for all 100 ordered pairs of
 nonempty spans in a four-scalar insertion with a concurrent child.
 It repeats the first deletion after each pair.
 
+For a valid forest, [the set of visible scalar IDs](replica_population.rs)
+is finite and its size equals the cumulative count in a full rebuild.
+The [deletion request proof](mark_query.rs) starts with that rebuild
+and prepares an empty-text replacement for any range. It takes a
+sequence of maps beginning with the original map, one transition per
+returned span with the scalar effect above, and a final valid forest
+with the original roots. Under the same undo map, an active deletion
+removes exactly the selected visible IDs and reduces the count by
+`end - start`. An undone deletion leaves the visible set and count
+unchanged. In both cases any preceding anchor remains visible and
+the next rebuild's count fits in `usize`. This proves set membership
+and length. The relative order of surviving scalars across the splits
+and their positions in the rendered string remain open.
+
 A Rust test checks the anchor and expanded production spans against
 flattened scalar positions for several small layouts. It also checks empty ranges,
 reversed ranges and out-of-bounds ends.
