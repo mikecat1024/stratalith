@@ -265,6 +265,26 @@ the next batch starts with the same widths, document, selection and next ID.
 The combined log maps the original selection to the actual selection at
 every prefix.
 
+`transactions::prediction_run` combines these guarantees for every
+boundary of one finite `code_run`. The expected observations use only
+the initial document and selection and the requested batches. The proof
+requires the planning and size conditions above, enough ID space for each
+attempted batch, and a trace satisfying the production call contracts.
+
+- `predicted_state` checks validity, root and child order, parents, live
+  IDs, next ID, original node values and the kinds of allocated wrappers.
+  Replaying the **predicted** records gives the exact map of code block
+  IDs to scalar sequences and consumes the entire predicted log.
+- The same predicted records map both selection endpoints and every valid
+  initial cursor. The theorem includes the same-block order criterion.
+- `predicted_outcome` compares each actual success flag and returned
+  records to the prediction. A rejected batch leaves the state unchanged.
+  The cumulative production log agrees at every boundary.
+
+The prediction is a Verus specification. It is not a second runtime
+editor. This theorem does not compare error payloads, cover other editor
+commands or establish Markdown parsing and serialization correctness.
+
 At every transaction boundary, `mixed::preserves_kinds` guarantees that
 every node in the initial document is still present under its original ID.
 Code blocks retain their language, including the absence of a language.

@@ -2417,3 +2417,100 @@ proof fn replay_stream_state<H: EditHandler>(
     run_summary::<H>(xs, edits, rx, i);
 }
 }
+
+verus! {
+// Only the initial state and requested batches determine the expected
+// observations. The state at the boundary is the object being checked.
+spec fn predicted_state(initial: State, edits: Batches, n: int, actual: State) -> bool {
+    let doc = initial.0;
+    let a = actual.0;
+    let cs = predicted_history(doc, edits, n).1;
+    &&& ready(actual)
+    &&& carries(initial, actual, cs)
+    &&& order_matches(doc, cs)
+    &&& crate::order::order(a) == predicted_order(doc, edits, n)
+    &&& crate::mixed::parents(a) == predicted_parents(doc, edits, n)
+    &&& crate::mixed::allocated(doc, a)
+    &&& a.arena.next_id == doc.arena.next_id + predicted_ids(doc, edits, n)
+    &&& crate::mixed::preserves_kinds(doc, a)
+    &&& replay_stream(doc, edits, cs, n) == (crate::replacement::initial_texts(a), cs.len() as int)
+    &&& forall|i: int, j: int| 0 <= i < n && succeeds(doc, edits, i) && 0 <= j < edits[i]@.len()
+        ==> crate::mixed::created(a, #[trigger] edits[i]@[j],
+            doc.arena.next_id + predicted_ids(doc, edits, i) + budget(edits[i]@, j))
+    &&& forall|p: TextBlockPosition| #[trigger] in_bounds(doc, p) ==>
+        end(cs, p).offset == scalar_offset(cs, p, cs.len() as int)
+}
+
+spec fn predicted_outcome<X>(initial: Document, edits: Batches, i: int, result: Outcome<X>) -> bool {
+    let prior = predicted_history(initial, edits, i).1;
+    let next = predicted_history(initial, edits, i+1).1;
+    &&& result.is_ok() == succeeds(initial, edits, i)
+    &&& records(result) == next.skip(prior.len() as int)
+}
+
+proof fn prediction_boundary<H: EditHandler>(
+    xs: Seq<State>, edits: Batches, rx: Seq<Outcome<H::Error>>, n: int,
+)
+    requires code_run::<H>(xs, edits, rx), 0 <= n <= edits.len(),
+    ensures predicted_state(xs[0], edits, n, xs[n]),
+        predicted_history(xs[0].0, edits, n).1 == combined(rx, n),
+{
+    hide(code_run);
+    hide(ready);
+    hide(succeeds);
+    hide(predicted_history);
+    hide(predicted_order);
+    hide(predicted_parents);
+    hide(predicted_ids);
+    hide(replay_stream);
+    hide(order_matches);
+    hide(crate::mixed::created);
+    hide(crate::mixed::allocated);
+    hide(crate::mixed::preserves_kinds);
+    hide(crate::order::order);
+    hide(crate::mixed::parents);
+    hide(budget);
+    run_summary::<H>(xs, edits, rx, n);
+    code_cursors::<H>(xs, edits, rx, n);
+    replay_stream_state::<H>(xs, edits, rx, n, n);
+    let doc = xs[0].0;
+    assert forall|i: int, j: int| 0 <= i < n && succeeds(doc, edits, i) && 0 <= j < edits[i]@.len()
+        implies crate::mixed::created(xs[n].0, #[trigger] edits[i]@[j],
+            doc.arena.next_id + predicted_ids(doc, edits, i) + budget(edits[i]@, j)) by {
+        run_wrapper::<H>(xs, edits, rx, n, i, j);
+    }
+}
+
+proof fn prediction_run<H: EditHandler>(
+    xs: Seq<State>, edits: Batches, rx: Seq<Outcome<H::Error>>,
+)
+    requires code_run::<H>(xs, edits, rx),
+    ensures
+        forall|n: int| 0 <= n <= edits.len() ==>
+            predicted_state(xs[0], edits, n, #[trigger] xs[n])
+            && predicted_history(xs[0].0, edits, n).1 == combined(rx, n),
+        forall|i: int| 0 <= i < edits.len() ==>
+            predicted_outcome(xs[0].0, edits, i, #[trigger] rx[i])
+            && (!succeeds(xs[0].0, edits, i) ==> xs[i+1] == xs[i]),
+{
+    hide(code_run);
+    hide(predicted_state);
+    hide(predicted_history);
+    hide(succeeds);
+    assert(xs.len() == edits.len()+1 && rx.len() == edits.len()) by { reveal(code_run); }
+    assert forall|n: int| 0 <= n <= edits.len() implies
+        predicted_state(xs[0], edits, n, #[trigger] xs[n])
+        && predicted_history(xs[0].0, edits, n).1 == combined(rx, n) by {
+        prediction_boundary::<H>(xs, edits, rx, n);
+    }
+    assert forall|i: int| 0 <= i < edits.len() implies
+        predicted_outcome(xs[0].0, edits, i, #[trigger] rx[i])
+        && (!succeeds(xs[0].0, edits, i) ==> xs[i+1] == xs[i]) by {
+        run_summary::<H>(xs, edits, rx, i+1);
+        replay_transaction::<H>(xs, edits, rx, i);
+        prediction_boundary::<H>(xs, edits, rx, i);
+        prediction_boundary::<H>(xs, edits, rx, i+1);
+        assert(combined(rx, i+1).skip(combined(rx, i).len() as int) =~= records(rx[i]));
+    }
+}
+}
