@@ -90,3 +90,71 @@ pub(super) fn split(runs: &mut BTreeMap<ElementId, Run>, key: ElementId, cut: El
         lemma_btree_map_insert_ensures_if_obeys_cmp_concrete_eq(&updated, runs, cut, right, _previous);
     }
 }
+
+#[cfg(verus_keep_ghost)]
+use crate::registration::{complete, extend, finish, fresh, piece, prefix};
+
+// Bound scalar-to-byte scans and the bytes copied by an interior split.
+#[cfg_attr(verus_keep_ghost, verus_spec(
+    requires base.character == 0, btree_map_wf(old(runs)), crate::run_map::layout(old(runs)@),
+        fresh(old(runs)@, base.insertion), text@.len() <= u32::MAX as int + 1,
+    ensures btree_map_wf(final(runs)),
+        prefix(old(runs)@, final(runs)@, base.insertion, text@, timestamp, text@.len() as int),
+        complete(final(runs)@, base.insertion, text@),
+))]
+pub(super) fn register(
+    runs: &mut BTreeMap<ElementId, Run>, base: ElementId, timestamp: u64, text: &str,
+) {
+    let mut rest = text;
+    let mut start = 0usize;
+    #[cfg(verus_keep_ghost)]
+    let _bytes = text.as_bytes().len();
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        crate::typing::scalar_bound(text@);
+        crate::element_order::order_laws();
+        assert(prefix(old(runs)@, runs@, base.insertion, text@, timestamp, 0));
+    }
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant
+            base.character == 0, btree_map_wf(runs), fresh(old(runs)@, base.insertion),
+            obeys_cmp::<ElementId>(), obeys_cmp_concrete_eq::<ElementId>(),
+            text@.len() <= usize::MAX, text@.len() <= u32::MAX as int + 1,
+            start <= text@.len(), rest@ == text@.skip(start as int),
+            prefix(old(runs)@, runs@, base.insertion, text@, timestamp, start as int),
+        decreases text@.len() - start,
+    ))]
+    while !rest.is_empty() {
+        let part = element::chunk(rest, base, start);
+        let key = part.first;
+        let mut body = String::new();
+        body.push_str(part.text);
+        let value = Run {
+            first: key,
+            len: part.len,
+            text: body,
+            timestamp,
+            children: part.children,
+            deletions: BTreeSet::new(),
+        };
+        #[cfg(verus_keep_ghost)]
+        proof_decl! { let ghost prior = *runs; }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(value.text@ =~= text@.subrange(start as int, start + part.len));
+            assert(part.rest@ =~= text@.skip(start + part.len));
+            assert(piece(key, value, text@, timestamp));
+            extend(old(runs)@, runs@, base.insertion, text@, timestamp, key, value);
+        }
+        let _previous = runs.insert(key, value);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            lemma_btree_map_insert_ensures_if_obeys_cmp_concrete_eq(&prior, runs, key, value, _previous);
+            assert(_previous.is_none());
+        }
+        start += part.len;
+        rest = part.rest;
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! { finish(old(runs)@, runs@, base.insertion, text@, timestamp); }
+}

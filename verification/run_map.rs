@@ -1,29 +1,72 @@
-use crate::element::{self, ElementId};
+use crate::element::{self, ElementId, OperationId};
+use crate::registration::{covered, fresh};
 use crate::run::{self, Run, holds, valid};
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use vstd::{prelude::*, std_specs::btree::btree_map_wf, std_specs::cmp::OrdSpec};
 
 verus! {
-type Runs = Map<ElementId, Run>;
+pub(crate) type Runs = Map<ElementId, Run>;
 
-spec fn apart(a: ElementId, n: usize, b: ElementId, m: usize) -> bool {
+pub(crate) open spec fn apart(a: ElementId, n: usize, b: ElementId, m: usize) -> bool {
     a.insertion != b.insertion || a.character + n <= b.character || b.character + m <= a.character
 }
 
-spec fn layout(runs: Runs) -> bool {
+pub(crate) open spec fn layout(runs: Runs) -> bool {
     &&& forall|k: ElementId| #[trigger] runs.contains_key(k) ==> valid(k, runs[k])
     &&& forall|a: ElementId, b: ElementId|
         #[trigger] runs.contains_key(a) && #[trigger] runs.contains_key(b) && a != b
             ==> apart(a, runs[a].len, b, runs[b].len)
 }
 
-spec fn owner(runs: Runs, key: ElementId, id: ElementId) -> bool {
+pub(crate) open spec fn owner(runs: Runs, key: ElementId, id: ElementId) -> bool {
     runs.contains_key(key) && holds(key, runs[key].len, id)
 }
 
+// The interval of a covered scalar determines its map key independently
+// of the predecessor search used to find that key.
+pub(crate) proof fn unique_owner(runs: Runs, key: ElementId, id: ElementId)
+    requires layout(runs), owner(runs, key, id),
+    ensures forall|other: ElementId| #[trigger] owner(runs, other, id) ==> other == key,
+{
+    assert forall|other: ElementId| #[trigger] owner(runs, other, id) implies other == key by {
+        if other != key {
+            assert(apart(key, runs[key].len, other, runs[other].len));
+        }
+    }
+}
+
+pub(crate) open spec fn absolute(key: ElementId, offset: usize) -> ElementId {
+    ElementId { insertion: key.insertion, character: (key.character + offset) as u32 }
+}
+
+pub(crate) proof fn local_id(runs: Runs, key: ElementId, offset: usize)
+    requires layout(runs), runs.contains_key(key), offset < runs[key].len,
+    ensures owner(runs, key, absolute(key, offset)),
+        absolute(key, offset).character == key.character + offset,
+        forall|other: ElementId| #[trigger] owner(runs, other, absolute(key, offset)) ==> other == key,
+{
+    assert(valid(key, runs[key]));
+    unique_owner(runs, key, absolute(key, offset));
+}
+
+pub(crate) proof fn distinct_coordinates(
+    runs: Runs, a: ElementId, i: usize, b: ElementId, j: usize,
+)
+    requires layout(runs), runs.contains_key(a), runs.contains_key(b),
+        i < runs[a].len, j < runs[b].len,
+    ensures (absolute(a, i) == absolute(b, j)) == (a == b && i == j),
+{
+    local_id(runs, a, i);
+    local_id(runs, b, j);
+    if absolute(a, i) == absolute(b, j) {
+        assert(owner(runs, b, absolute(a, i)));
+        assert(a == b);
+    }
+}
+
 // The boundary with BTreeMap::range(..=id).next_back().
-spec fn predecessor(runs: Runs, id: ElementId, found: Option<ElementId>) -> bool {
+pub(crate) open spec fn predecessor(runs: Runs, id: ElementId, found: Option<ElementId>) -> bool {
     &&& found.is_some() ==> runs.contains_key(found.unwrap())
         && found.unwrap().cmp_spec(&id) != Ordering::Greater
     &&& forall|k: ElementId| #[trigger] runs.contains_key(k) && k.cmp_spec(&id) != Ordering::Greater
@@ -57,6 +100,10 @@ proof fn preserve(before: Runs, after: Runs, key: ElementId, cut: ElementId)
         run::divided(before[key], after[key], after[cut], cut),
         after == before.insert(key, after[key]).insert(cut, after[cut]),
     ensures layout(after),
+        forall|op: OperationId| #![trigger fresh(before, op)] #![trigger fresh(after, op)]
+            fresh(before, op) <==> fresh(after, op),
+        forall|id: ElementId| #![trigger covered(before, id)] #![trigger covered(after, id)]
+            covered(before, id) <==> covered(after, id),
         forall|id: ElementId| holds(key, before[key].len, id) <==>
             (holds(key, after[key].len, id) || holds(cut, after[cut].len, id)),
 {
@@ -74,6 +121,40 @@ proof fn preserve(before: Runs, after: Runs, key: ElementId, cut: ElementId)
         assert(before.contains_key(x) && before.contains_key(y));
         if x != y {
             assert(apart(x, before[x].len, y, before[y].len));
+        }
+    }
+    // The only new key is cut, whose insertion was already present at key.
+    assert forall|op: OperationId| #![trigger fresh(before, op)] #![trigger fresh(after, op)]
+        fresh(before, op) == fresh(after, op) by {
+        if fresh(before, op) {
+            assert forall|k: ElementId| #[trigger] after.contains_key(k) implies k.insertion != op by {
+                if k == cut { assert(key.insertion != op); }
+                else { assert(before.contains_key(k)); }
+            }
+        }
+        if fresh(after, op) {
+            assert forall|k: ElementId| #[trigger] before.contains_key(k) implies k.insertion != op by {
+                assert(after.contains_key(k));
+            }
+        }
+    }
+    assert forall|id: ElementId| #![trigger covered(before, id)] #![trigger covered(after, id)]
+        covered(before, id) == covered(after, id) by {
+        if covered(before, id) {
+            let k = choose|k: ElementId| #[trigger] owner(before, k, id);
+            if k == key && id.character >= cut.character {
+                assert(owner(after, cut, id));
+            } else {
+                assert(owner(after, k, id));
+            }
+        }
+        if covered(after, id) {
+            let k = choose|k: ElementId| #[trigger] owner(after, k, id);
+            if k == cut {
+                assert(owner(before, key, id));
+            } else {
+                assert(owner(before, k, id));
+            }
         }
     }
 }
@@ -102,11 +183,11 @@ fn containing(
     if run::contains(key, len, id) { Some(key) } else { None }
 }
 
-spec fn follows(anchor: ElementId, id: ElementId) -> bool {
+pub(crate) open spec fn follows(anchor: ElementId, id: ElementId) -> bool {
     anchor.insertion == id.insertion && anchor.character + 1 == id.character
 }
 
-fn split_after(
+pub(crate) fn split_after(
     runs: &mut BTreeMap<ElementId, Run>, anchor: ElementId, parent: Ghost<ElementId>,
     candidate: Option<ElementId>,
 )
@@ -114,6 +195,10 @@ fn split_after(
         forall|id: ElementId| #[trigger] follows(anchor, id) ==> predecessor(old(runs)@, id, candidate),
     ensures layout(final(runs)@), btree_map_wf(final(runs)), owner(final(runs)@, parent@, anchor),
         parent@.character + final(runs)@[parent@].len == anchor.character + 1,
+        forall|op: OperationId| #![trigger fresh(old(runs)@, op)] #![trigger fresh(final(runs)@, op)]
+            fresh(old(runs)@, op) <==> fresh(final(runs)@, op),
+        forall|id: ElementId| #![trigger covered(old(runs)@, id)] #![trigger covered(final(runs)@, id)]
+            covered(old(runs)@, id) <==> covered(final(runs)@, id),
         forall|found: Option<ElementId>| #[trigger] predecessor(final(runs)@, anchor, found)
             ==> found == Some(parent@),
 {

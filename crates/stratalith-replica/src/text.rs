@@ -799,6 +799,27 @@ mod tests {
     }
 
     #[test]
+    fn accepted_operations_without_text_reserve_ids_after_a_failed_attempt() {
+        let (author, seed) = seeded("a");
+        let pending = op(1, 1, 2, replace(&author, 1..1, "猫"));
+        for (edit, expected) in [(replace(&author, 0..0, ""), "a"), (set_undone(seed.id, true), "")] {
+            let mut peer = TextReplica::default();
+            assert_eq!(peer.apply(&pending), Err(ApplyError::MissingDependency(seed.id)));
+            let first = TextOperation { edit, ..pending.clone() };
+            assert_eq!(peer.apply(&first), Ok(ApplyOutcome::Applied));
+            peer.apply(&seed).unwrap();
+            assert_eq!(peer.text(), expected);
+            let revision = peer.head_revision();
+            assert_eq!(peer.apply(&first), Ok(ApplyOutcome::Duplicate));
+            assert_eq!(peer.apply(&pending), Err(ApplyError::ConflictingOperation(first.id)));
+            assert_eq!(peer.head_revision(), revision);
+            assert_eq!(peer.operations(), &[first, seed.clone()]);
+            assert_eq!(peer.text(), expected);
+            assert!(!peer.state.union.contains(ElementId { insertion: pending.id, character: 0 }));
+        }
+    }
+
+    #[test]
     fn replay_and_conflict_cannot_reuse_hidden_chunk_ids() {
         let text = "猫🌱".repeat(1025);
         let (mut replica, seed) = seeded(&text);

@@ -866,6 +866,20 @@ belongs to a supplied operation, including runs hidden by undo. This
 argument concerns ID allocation before map registration and does not
 establish traversal order.
 
+The production [run::register](../crates/stratalith-replica/src/text/run.rs)
+loop stores the chunks in the replica's BTreeMap. The
+[registration proof](registration.rs) requires a well-formed map with
+disjoint, valid runs, an unused insertion ID, a starting index of zero
+and a scalar count of at most 2^32. Each step preserves every previous
+entry and the map layout. A nonfinal chunk may point to an unregistered
+successor while the loop runs. On return all those successors are keys.
+Each scalar in the input has exactly one owner with the correct character
+and there are no other scalar IDs for this insertion. The first key exists
+for nonempty input. Each new run has the requested timestamp and no
+deletion marks. Empty input leaves the map unchanged. A Rust test inserts
+2,050 scalars among visible, deleted and undone siblings and checks their
+stored values and visible IDs after reindexing and an interior split.
+
 The [record index](../crates/stratalith-history/src/record_index.rs)
 used by `OperationLog::get` and `try_record` verifies the production
 BTreeMap lookup and commit. Given a valid index, lookup returns the
@@ -909,6 +923,27 @@ record cloning or the enclosing log method. A Rust test checks that retrying a r
 ID sees the unchanged revision and can commit. Another test replays
 and conflicts with a hidden multi-chunk insertion, checks the revision
 is unchanged, then restores the insertion and checks every scalar ID.
+
+The [registration history harness](registration_history.rs) combines
+lookup, admission, registration and commit for any finite sequence of
+borrowed TextOperation values. It starts with an empty log and map.
+Each run has an insertion ID present in the log, so an unsuccessful
+lookup establishes freshness for registration. At every prefix the log
+contains exactly the [first eligible operation](first_success.rs) per
+ID. Eligibility combines the supplied success flag for other validation
+with the production scalar limit. Failed attempts can be retried.
+Duplicate and conflicting deliveries cannot replace earlier records.
+The final map covers precisely the inserted scalars of those records,
+including their values and timestamps. A SetUndone record or an empty
+replacement reserves its operation ID without adding scalars.
+A Rust test exercises both cases after an insertion fails because
+its anchor is missing. Once the anchor arrives, the original insertion
+conflicts with the accepted record and leaves the revision unchanged.
+
+This harness isolates registration. It stores references to records,
+takes the outcome of other validation as input and omits sibling
+attachment, splits, deletion marks and changes to visibility. It does
+not establish that the full edit callback implements these transitions.
 
 The [sibling comparator and insertion search](../crates/stratalith-replica/src/text/sibling.rs)
 used by `UnionString::insert` order siblings by logical timestamp, writer
@@ -957,7 +992,10 @@ the original entry and inserting the new right entry. The proof covers
 the BTreeMap mutations, including preservation of every other entry,
 both halves' timestamps and deletion sets, and the exact text and
 child-list partition. It proves that the resulting run intervals remain
-disjoint and cover exactly the original interval.
+disjoint and cover exactly the original interval. Across the whole map,
+splitting preserves both the set of represented scalar IDs and the set
+of unused insertion IDs. In a valid layout, two in-bounds local offsets
+give the same scalar ID exactly when both the run key and offset agree.
 
 For a known anchor, `split_after` combines these results. The original
 owner key still resolves after splitting and the anchor is its last
@@ -980,9 +1018,10 @@ the map supplies those runs. A Rust test checks actual reindexing and
 visible IDs for both visible and deleted parents with two children.
 
 Given such runs, `resolve` connects visible lookup to the insertion ID
-and exact scalar index. These harnesses do not prove the enclosing
-map insertion loop, full operation-log control flow or global ID uniqueness after
-run-map mutations.
+and exact scalar index. Connecting parent lookup and sibling attachment
+to registration, deletion and the traversal of the resulting tree remains
+open. The enclosing operation log and replica control flow also remain
+outside these proofs.
 
 For a valid list of inclusive deletion spans and a valid new span,
 `ElementSpan::push` preserves the exact expanded ID sequence. The result

@@ -191,6 +191,9 @@ mod element_order;
 #[path = "../crates/stratalith-replica/src/text/run.rs"]
 mod run;
 mod run_map;
+mod registration;
+mod first_success;
+mod registration_history;
 #[path = "../crates/stratalith-replica/src/text/sibling.rs"]
 mod sibling;
 mod sibling_order;
