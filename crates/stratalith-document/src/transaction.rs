@@ -571,6 +571,26 @@ mod tests {
     }
 
     #[test]
+    fn removal_falls_back_to_the_first_nested_paragraph_before_later_roots() {
+        let mut nested = None;
+        let mut doc = document([
+            paragraph([text("old")]),
+            block(kind::ThematicBreak, []),
+            block(kind::BlockQuote, [paragraph([]).capture(&mut nested)]),
+            paragraph([text("later")]),
+        ])
+        .unwrap();
+        let removed = doc.blocks()[0];
+        let mut selection = caret(pos(removed, 2));
+
+        Transaction::new([Edit::RemoveNode(removed)])
+            .apply(&mut doc, Some(&mut selection))
+            .unwrap();
+
+        assert_eq!(selection, caret(pos(nested.unwrap(), 0)));
+    }
+
+    #[test]
     fn removing_the_last_caret_destination_rolls_back_a_tracked_edit() {
         let mut doc = document([paragraph([])]).unwrap();
         let block = doc.blocks()[0];

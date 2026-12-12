@@ -300,3 +300,109 @@ impl Pending {
         }
     }
 }
+
+use super::{node::Node, store::Store, walk};
+use crate::kind::NodeKind;
+#[cfg(verus_keep_ghost)]
+use crate::{forest::{forest, roots_match}, traversal::{advance, extend, follows, top_live}};
+
+#[cfg(verus_keep_ghost)]
+verus! {
+pub(super) open spec fn destination(kind: NodeKind) -> bool {
+    matches!(kind, NodeKind::Paragraph(_) | NodeKind::Heading(_) | NodeKind::CodeBlock(_))
+}
+
+pub(super) open spec fn first(
+    m: Map<u64, Node<NodeKind>>, stack: Seq<NodeId>, fuel: nat,
+) -> Option<NodeId>
+    decreases fuel,
+{
+    if stack.len() == 0 || fuel == 0 { None }
+    else if destination(m[stack.last().0].kind) { Some(stack.last()) }
+    else { first(m, advance(m, stack, true), (fuel - 1) as nat) }
+}
+
+pub(super) open spec fn in_root(m: Map<u64, Node<NodeKind>>, root: NodeId) -> Option<NodeId> {
+    first(m, seq![root], m.dom().len())
+}
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires
+        arena.indexed(), roots_match(arena.nodes@, roots@),
+        exists|d: Map<u64, nat>| #[trigger] forest(arena.nodes@, d),
+    ensures match r {
+        None => forall|i: int| 0 <= i < roots.len() ==>
+            #[trigger] in_root(arena.nodes@, roots@[i]).is_none(),
+        Some(p) => {
+            &&& p.offset == 0 && p.affinity == Affinity::Downstream
+            &&& arena.nodes@.contains_key(p.block.0) && destination(arena.nodes@[p.block.0].kind)
+            &&& exists|i: int| 0 <= i < roots.len()
+                && #[trigger] in_root(arena.nodes@, roots@[i]) == Some(p.block)
+                && forall|j: int| 0 <= j < i ==> #[trigger] in_root(arena.nodes@, roots@[j]).is_none()
+        },
+    },
+))]
+pub(super) fn fallback(
+    arena: &Store<Node<NodeKind>>,
+    roots: &[NodeId],
+) -> Option<TextBlockPosition> {
+    let mut stack = Vec::new();
+    let mut i = 0;
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost m = arena.nodes@;
+        let ghost d = choose|d: Map<u64, nat>| #[trigger] forest(m, d);
+    }
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant
+            arena.indexed(), arena.nodes@ == m, forest(m, d), roots_match(m, roots@),
+            i <= roots.len(), stack@.len() == 0,
+            forall|j: int| 0 <= j < i ==> #[trigger] in_root(m, roots@[j]).is_none(),
+        decreases roots.len() - i,
+    ))]
+    while i < roots.len() {
+        let root = roots[i];
+        stack.push(root);
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost mut seen = Seq::<NodeId>::empty();
+            let ghost mut stacks = seq![stack@];
+            let ghost mut choices = Seq::<bool>::empty();
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! { assert(roots@.contains(root)); assert(stack@ =~= seq![root]); }
+        #[cfg_attr(verus_keep_ghost, verus_spec(
+            invariant
+                arena.indexed(), arena.nodes@ == m, forest(m, d), roots_match(m, roots@),
+                i < roots.len(), roots@[i as int] == root, m.contains_key(root.0),
+                forall|j: int| 0 <= j < i ==> #[trigger] in_root(m, roots@[j]).is_none(),
+                follows(m, root, seen, stacks, choices), stacks.last() == stack@,
+                in_root(m, root) == first(m, stack@, (m.dom().len() - seen.len()) as nat),
+            decreases m.dom().len() - seen.len(),
+        ))]
+        while !stack.is_empty() {
+            #[cfg(verus_keep_ghost)]
+            proof! { top_live(m, d, root, seen, stacks, choices); }
+            let node = walk::pop_live(arena, &mut stack).expect("nonempty fallback stack");
+            if node.kind.is_text_block() {
+                #[cfg(verus_keep_ghost)]
+                proof! { assert(in_root(m, roots@[i as int]) == Some(node.id)); }
+                return Some(start(node.id));
+            }
+            walk::descend(&mut stack, &node.children);
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert(stack@ == advance(m, stacks.last(), true));
+                extend(m, root, seen, stacks, choices, stack@, true);
+                seen = seen.push(stacks.last().last());
+                stacks = stacks.push(stack@);
+                choices = choices.push(true);
+            }
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! { assert(in_root(m, roots@[i as int]).is_none()); }
+        i += 1;
+    }
+    None
+}

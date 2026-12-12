@@ -292,10 +292,7 @@ impl Document {
         }
         // Inserts that repopulate a restored block would move its old caret
         // twice. Compare that block's contents across the move instead.
-        let fallback = self
-            .walk()
-            .find(|n| n.kind().is_text_block())
-            .map(|n| removals::start(n.id()));
+        let fallback = removals::fallback(&self.arena, &self.blocks);
         removed.finish(changes, fallback, |block| {
             TextBlock::new(self, block)
                 .ok()
