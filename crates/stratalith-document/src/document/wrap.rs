@@ -287,6 +287,8 @@ use crate::wrapping::{clean, cost, only_wrap, in_bounds};
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 pub(crate) trait EditHandler {
     type Error: std::fmt::Debug;
+    fn replace_error(error: super::text::ReplaceError) -> Self::Error;
+    fn position_error(error: super::validation::PositionError) -> Self::Error;
     fn wrap_error(error: MoveError) -> Self::Error;
     fn other(doc: &mut Document, edit: crate::Edit, changes: &mut Vec<crate::remap::Change>)
         -> Result<(), Self::Error>;

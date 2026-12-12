@@ -109,7 +109,7 @@ pub(crate) proof fn widths(m: Tree, n: Tree, d: Rank, e: Rank, block: NodeId)
 }
 }
 
-use crate::{Document, TextBlockPosition, BlockSpan, ListTarget, wrap::sound};
+use crate::{Document, TextBlockPosition, ListTarget, wrap::sound};
 
 verus! {
 pub(crate) open spec fn in_bounds(doc: Document, p: TextBlockPosition) -> bool {
@@ -224,36 +224,5 @@ pub(crate) proof fn path<H: crate::wrap::EditHandler>(start: Staged, es: Seq<Edi
         compose(start.document.arena.nodes@, states[i-1].document.arena.nodes@,
             states[i].document.arena.nodes@);
     }
-}
-
-fn wrap_and_commit<H: crate::wrap::EditHandler>(
-    doc: &mut Document, selection: &mut BlockSpan, edits: Vec<Edit>,
-) -> (success: bool)
-    requires
-        sound(*old(doc)),
-        forall|i: int| 0 <= i < edits.len() ==> only_wrap(#[trigger] edits@[i]),
-        old(doc).arena.next_id + budget(edits@, edits.len() as int) <= u64::MAX,
-        crate::validation::measurable(*old(doc), old(selection).anchor),
-        crate::validation::measurable(*old(doc), old(selection).focus),
-    ensures
-        *final(selection) == *old(selection),
-        success ==> in_bounds(*old(doc), old(selection).anchor) && in_bounds(*old(doc), old(selection).focus),
-        success ==> in_bounds(*final(doc), final(selection).anchor) && in_bounds(*final(doc), final(selection).focus),
-        in_bounds(*old(doc), old(selection).anchor) && in_bounds(*old(doc), old(selection).focus) &&
-        (forall|i: int| 0 <= i < edits.len() ==> eligible(*old(doc), #[trigger] edits@[i])) ==> success,
-        !success ==> *final(doc) == *old(doc),
-        success ==> retained_kinds(*old(doc), *final(doc)),
-        success ==> unchanged(old(doc).arena.nodes@, final(doc).arena.nodes@),
-        success ==> sound(*final(doc)) && final(doc).arena.next_id ==
-            old(doc).arena.next_id + budget(edits@, edits.len() as int),
-{
-    proof {
-        crate::validation::span_bounds(*doc, *selection);
-    }
-    if selection.validate(doc).is_err() { return false; }
-    let Ok((staged, changes)) = doc.stage_edits::<H>(edits) else { return false };
-    let result = crate::commit::commit(doc, Some(selection), staged, changes.as_slice());
-    proof { assert(result.is_ok()); }
-    true
 }
 }

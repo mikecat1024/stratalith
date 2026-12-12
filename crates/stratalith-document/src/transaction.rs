@@ -76,22 +76,11 @@ impl Transaction {
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     pub fn apply(
-        mut self,
+        self,
         document: &mut Document,
         selection: Option<&mut BlockSpan>,
     ) -> Result<ChangeSet, EditError> {
-        if let Some(span) = selection.as_deref() {
-            span.validate(document)?;
-        } else if matches!(self.edits.as_slice(), [Edit::ReplaceNodeText { .. }]) {
-            // Replacing a leaf validates the target before its single write.
-            let mut changes = Vec::new();
-            document.apply(self.edits.pop().unwrap(), &mut changes)?;
-            return Ok(ChangeSet(changes));
-        }
-        let (staged, changes) = self.stage(document)?;
-        crate::commit::commit(document, selection, staged, &changes.0)
-            .map_err(PositionError::NoCursorPosition)?;
-        Ok(changes)
+        document.apply_edits::<crate::document::DocumentEdits>(self.edits, selection).map(ChangeSet)
     }
 
     /// Preview a command on an independent tree. Inspect the proposed document
@@ -247,6 +236,41 @@ mod tests {
 
     fn caret(at: TextBlockPosition) -> BlockSpan {
         BlockSpan::caret(at)
+    }
+
+    #[test]
+    fn direct_replacement_matches_staging_for_nested_unicode_text() {
+        let mut leaf = None;
+        let original = document([paragraph([
+            text("猫"),
+            strong([text("a😀b").capture(&mut leaf)]),
+            text("!"),
+        ])])
+        .unwrap();
+        let block = original.blocks()[0];
+        for value in ["", "a😀b", "a界界b", "😀"] {
+            let replace = || Transaction::new([Edit::ReplaceNodeText {
+                node: leaf.unwrap(),
+                text: value.into(),
+            }]);
+            let (preview, expected) = replace().stage(&original).unwrap();
+            let mut doc = original.clone();
+            let actual = replace().apply(&mut doc, None).unwrap();
+            assert_eq!(doc, preview);
+            for offset in 0..=5 {
+                for affinity in [Affinity::Upstream, Affinity::Downstream] {
+                    let at = TextBlockPosition { block, offset, affinity };
+                    assert_eq!(actual.map_position(at), expected.map_position(at));
+                }
+            }
+        }
+        let mut doc = original.clone();
+        let invalid = Edit::ReplaceNodeText { node: block, text: "invalid".into() };
+        assert!(matches!(
+            Transaction::new([invalid]).apply(&mut doc, None),
+            Err(EditError::IncompatibleBlockContents)
+        ));
+        assert_eq!(doc, original);
     }
 
     #[test]

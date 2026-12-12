@@ -365,7 +365,7 @@ fn resolve(
     at
 }
 
-spec fn same_tree(
+pub(crate) open spec fn same_tree(
     m: Map<u64, Node<crate::NodeKind>>, n: Map<u64, Node<crate::NodeKind>>,
 ) -> bool {
     &&& n.dom() == m.dom()
@@ -373,7 +373,7 @@ spec fn same_tree(
         n[k].id == m[k].id && n[k].parent == m[k].parent && n[k].children@ == m[k].children@
 }
 
-proof fn write_preserves(
+pub(crate) proof fn write_preserves(
     m: Map<u64, Node<crate::NodeKind>>, d: Map<u64, nat>, roots: Seq<NodeId>,
     target: NodeId, value: String,
 )
@@ -1038,5 +1038,48 @@ fn tracked_batch<D, S, E, X, F: Fn(S, E) -> Result<S, X>, G: Fn(S) -> (D, Vec<Ch
     }
     let ghost states = choose|states: Seq<Sizes>| #[trigger] connects(*document, output, sizes, states);
     Ok(commit_tracked(document, span, output.0, output.1.as_slice(), Ghost(states)))
+}
+}
+
+use crate::{Document, Edit};
+
+verus! {
+pub(crate) open spec fn single_replace(es: Seq<Edit>) -> bool {
+    es.len() == 1 && es[0] is ReplaceNodeText
+}
+
+pub(crate) open spec fn replacement_fits(doc: Document, e: Edit) -> bool {
+    match e {
+        Edit::ReplaceNodeText { node, text } => exists|d: Map<u64, nat>|
+            #[trigger] crate::text::fits(doc.arena.nodes@, d, node, text@.len()),
+        _ => false,
+    }
+}
+
+pub(crate) open spec fn replaced<E>(
+    before: Document, after: Document, e: Edit, result: Result<Vec<Change>, E>,
+) -> bool {
+    let m = before.arena.nodes@;
+    let n = after.arena.nodes@;
+    &&& after.blocks@ == before.blocks@
+    &&& after.arena.indexed() && after.arena.next_id == before.arena.next_id
+    &&& match e {
+        Edit::ReplaceNodeText { node, text } => {
+            &&& result.is_ok() == (m.contains_key(node.0) && crate::text::field(m[node.0].kind).is_some())
+            &&& match result {
+                Err(_) => n == m,
+                Ok(cs) => {
+                    let value = crate::text::field(n[node.0].kind);
+                    &&& value.is_some() && value.unwrap()@ == text@
+                    &&& n == m.insert(node.0, crate::text::written(m[node.0], value.unwrap()))
+                    &&& same_tree(m, n) && roots_match(n, after.blocks@)
+                    &&& forall|d: Map<u64, nat>| #[trigger] forest(m, d) ==>
+                        forest(n, d) && crate::text::recorded(crate::offset::location(m, d, node),
+                            crate::text::field(m[node.0].kind).unwrap()@, text@, seq![], cs@)
+                },
+            }
+        },
+        _ => false,
+    }
 }
 }

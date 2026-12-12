@@ -20,6 +20,18 @@ pub(crate) struct DocumentEdits;
 impl super::wrap::EditHandler for DocumentEdits {
     type Error = EditError;
 
+    fn replace_error(error: super::text::ReplaceError) -> EditError {
+        use super::text::ReplaceError;
+        match error {
+            ReplaceError::Missing(id) => PositionError::NodeNotFound(id).into(),
+            ReplaceError::Incompatible => EditError::IncompatibleBlockContents,
+        }
+    }
+
+    fn position_error(error: PositionError) -> EditError {
+        error.into()
+    }
+
     fn wrap_error(error: super::relocate::MoveError) -> EditError {
         move_error(error)
     }
@@ -231,13 +243,9 @@ impl Document {
         text: String,
         cursor_position_changes: &mut Vec<Change>,
     ) -> Result<(), EditError> {
-        use super::text::ReplaceError;
-        super::text::replace(&mut self.arena, node, text, cursor_position_changes).map_err(|error| {
-            match error {
-                ReplaceError::Missing(id) => PositionError::NodeNotFound(id).into(),
-                ReplaceError::Incompatible => EditError::IncompatibleBlockContents,
-            }
-        })
+        use super::wrap::EditHandler;
+        super::text::replace(&mut self.arena, node, text, cursor_position_changes)
+            .map_err(DocumentEdits::replace_error)
     }
 
     fn text_mut(&mut self, id: NodeId) -> Option<&mut String> {

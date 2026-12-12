@@ -239,3 +239,37 @@ fn move_suffix(
     }
 }
 }
+
+verus! {
+proof fn written_context(m: Tree, n: Tree, d: Rank, e: Rank, id: NodeId, target: NodeId, value: String)
+    requires
+        forest(m, d), forest(n, e), m.contains_key(id.0), m.contains_key(target.0),
+        n == m.insert(target.0, crate::text::written(m[target.0], value)),
+    ensures inside_link(m, d, id) == inside_link(n, e, id),
+    decreases d[id.0],
+{
+    assert(n.contains_key(id.0));
+    if let Some(p) = m[id.0].parent {
+        assert(edge(m, p.0, id, d));
+        assert(edge(n, p.0, id, e));
+        written_context(m, n, d, e, p, target, value);
+    }
+}
+
+pub(crate) proof fn after_write(m: Tree, n: Tree, d: Rank, target: NodeId, value: String)
+    requires
+        forest(m, d), valid(m), m.contains_key(target.0),
+        n == m.insert(target.0, crate::text::written(m[target.0], value)),
+    ensures valid(n),
+{
+    assert forall|e: Rank, k: u64| #[trigger] forest(n, e) && #[trigger] n.contains_key(k) implies
+        allowed(n, e, n[k].parent, n[k].kind) by {
+        assert(m.contains_key(k));
+        assert(allowed(m, d, m[k].parent, m[k].kind));
+        if let Some(p) = m[k].parent {
+            written_context(m, n, d, e, p, target, value);
+            assert(accepts_child(n[p.0].kind, n[k].kind));
+        }
+    }
+}
+}
