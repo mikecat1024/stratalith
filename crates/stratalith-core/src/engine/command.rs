@@ -140,16 +140,11 @@ impl EditorEngine {
             };
             // A partial splice of the sole plain leaf preserves its identity and shape.
             if let Some((leaf, body)) = leaf
-                && !body.is_empty()
-                && (collapsed || at.offset > 0 || end.offset < body.chars().count())
+                && replacement::partial(body, at.offset, end.offset)
                 && !shortcuts::may_trigger(&text)
             {
                 let inserts_text = !text.is_empty();
-                let after = replacement::splice_cursor(at, text.chars().count());
-                let splice = stratalith_replica::text::TextSplice {
-                    range: at.offset..end.offset,
-                    insert: text,
-                };
+                let (splice, after) = replacement::direct_splice(at, end, text);
                 return self.commit_text_splice(
                     dispatch,
                     leaf,

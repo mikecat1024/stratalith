@@ -4,8 +4,10 @@
 //! The local run storage and visible-offset index can be rebuilt without changing those IDs.
 
 mod revision;
+mod splice;
 mod union;
-pub use revision::{TextRevision, TextSplice};
+pub use revision::TextRevision;
+pub use splice::TextSplice;
 
 use std::fmt;
 use std::ops::Range;

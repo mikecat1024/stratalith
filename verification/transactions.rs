@@ -3275,3 +3275,39 @@ fn typing_run<H: EditHandler>(initial: State, inputs: Vec<String>) -> (out: Stat
     }
 }
 }
+
+verus! {
+// Compare the replica request with staging before any replica mutation.
+fn splice_preview<H: EditHandler>(
+    doc: &Document, start: TextBlockPosition, last: TextBlockPosition,
+    body: &str, text: String, staged_text: String,
+) -> (out: (State, Option<(crate::splice::TextSplice, TextBlockPosition)>))
+    requires sound(*doc), code_node(*doc, start.block), start.block == last.block,
+        start.offset <= last.offset, in_bounds(*doc, start), in_bounds(*doc, last),
+        body@ == plain::content(*doc, start.block), text@ == staged_text@,
+    ensures ready(out.0),
+        out.1.is_some() == (last.offset - start.offset < body@.len()),
+        out.1.is_some() ==> ({
+            let (splice, caret) = out.1.unwrap();
+            let result = plain::content(out.0.0, start.block);
+            &&& caret == out.0.1.anchor && caret == out.0.1.focus
+            &&& splice.range.start == start.offset && splice.range.end == last.offset
+            &&& splice.insert@ == text@
+            &&& result == body@.take(splice.range.start as int)
+                + splice.insert@ + body@.skip(splice.range.end as int)
+            &&& result.len() > splice.insert@.len()
+        }),
+{
+    proof {
+        let d = choose|d: Map<u64, nat>| #[trigger] crate::forest::forest(doc.arena.nodes@, d);
+        crate::typing::direct_width(*doc, Edit::InsertHardBreak(start), start, start.block, d);
+    }
+    let staged = replacement_caret::<H>(doc, start, last, staged_text);
+    if crate::command_replacement::partial(body, start.offset, last.offset) {
+        let request = crate::command_replacement::direct_splice(start, last, text);
+        (staged, Some(request))
+    } else {
+        (staged, None)
+    }
+}
+}

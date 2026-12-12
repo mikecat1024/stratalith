@@ -1,3 +1,7 @@
+#[cfg(verus_keep_ghost)]
+use crate::splice::TextSplice;
+#[cfg(not(verus_keep_ghost))]
+use stratalith_replica::text::TextSplice;
 use crate::{BlockSpan, Document, Edit, PositionError, TextBlockPosition};
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
@@ -77,4 +81,29 @@ pub(super) fn splice_cursor(start: TextBlockPosition, len: usize) -> TextBlockPo
         affinity: if len > 0 { crate::Affinity::Upstream } else { start.affinity },
         ..start
     }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires start <= end <= body@.len(),
+    ensures r == (end - start < body@.len()),
+        r ==> (body@.take(start as int) + body@.skip(end as int)).len() > 0,
+))]
+pub(super) fn partial(body: &str, start: usize, end: usize) -> bool {
+    !body.is_empty() && (start == end || start > 0 || end < body.chars().count())
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires start.offset + text@.len() <= usize::MAX,
+    ensures r.0.range.start == start.offset, r.0.range.end == end.offset, r.0.insert == text,
+        r.1.block == start.block, r.1.offset == start.offset + text@.len(),
+        r.1.affinity == (if text@.len() > 0 { crate::Affinity::Upstream } else { start.affinity }),
+))]
+pub(super) fn direct_splice(
+    start: TextBlockPosition,
+    end: TextBlockPosition,
+    text: String,
+) -> (TextSplice, TextBlockPosition) {
+    let after = splice_cursor(start, text.chars().count());
+    let splice = TextSplice { range: start.offset..end.offset, insert: text };
+    (splice, after)
 }

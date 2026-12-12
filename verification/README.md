@@ -766,7 +766,20 @@ production `splice_cursor` used for direct partial splices with the input
 scalar count. The staged result establishes that the offset addition fits
 in `usize`. The direct calculation agrees with the mapped caret on block,
 offset and affinity, including deletion-only replacements. This comparison
-does not verify the replica commit or selection of the fast path.
+does not verify the replica commit.
+
+The production `partial` guard accepts an ordered, in-bounds range
+exactly when its length is less than the original scalar count. Empty
+bodies and whole-body replacements fail this guard. Given the matching
+code block body, `splice_preview` compares the production `direct_splice`
+request with staging for the same input. The actual replica
+[`TextSplice`](../crates/stratalith-replica/src/text/splice.rs) carries
+the ordered half-open range and unmodified input. Applying that splice
+to the original scalar sequence yields the staged contents, including
+at least one original scalar outside the range. The requested caret
+matches both staged selection endpoints. Leaf lookup, the other dispatch
+guards (empty caret input, URLs and shortcuts), and conversion to replica
+operations remain outside this comparison.
 
 An engine regression test checks forward, backward and collapsed selections
 with opposite affinities through insertion, Undo and Redo. The history

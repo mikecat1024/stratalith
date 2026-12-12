@@ -1,13 +1,6 @@
-use super::{ElementId, ElementSpan, OperationId, TextEdit, TextOperation, TextState, union::Run};
+use super::{ElementId, ElementSpan, OperationId, TextEdit, TextOperation, TextSplice, TextState, union::Run};
 use crate::undo::UndoneGroups;
 use std::{collections::BTreeSet, ops::Range};
-
-/// One replacement in the base revision's Unicode scalar coordinates.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct TextSplice {
-    pub range: Range<usize>,
-    pub insert: String,
-}
 
 /// A read-only view onto one revision and the head at the time of the query.
 /// All views share the union string. Revisions select which runs are visible.
