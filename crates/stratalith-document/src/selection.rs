@@ -3,24 +3,6 @@ use crate::{Document, PositionError, TextBlockPosition};
 use crate::BlockSpan;
 
 impl BlockSpan {
-    /// Creates a directional selection from its origin to its active end.
-    ///
-    /// ```
-    /// use stratalith_document::{builder, Affinity, TextBlockPosition, BlockSpan};
-    /// let doc = builder::document([builder::paragraph([builder::text("AB")])])?;
-    /// let end = TextBlockPosition { block: doc.blocks()[0], offset: 2, affinity: Affinity::Upstream };
-    /// let start = TextBlockPosition { offset: 0, ..end };
-    ///
-    /// let backward = BlockSpan::new(end, start);
-    ///
-    /// assert_eq!(backward.anchor(), end);
-    /// assert_eq!(backward.focus(), start);
-    /// # Ok::<(), Box<dyn std::error::Error>>(())
-    /// ```
-    pub fn new(anchor: TextBlockPosition, focus: TextBlockPosition) -> Self {
-        Self { anchor, focus }
-    }
-
     pub fn caret(at: TextBlockPosition) -> Self {
         Self::new(at, at)
     }

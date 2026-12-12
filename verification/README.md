@@ -707,6 +707,24 @@ The application proof excludes
 other edit sequences and selected replacements outside the target and width
 conditions above.
 
+### Editor text replacement
+
+The production [edit builder](../crates/stratalith-core/src/engine/command/replacement.rs)
+used by `TextReplacement::into_transaction` emits a deletion exactly when
+the supplied positions differ, followed by insertion at the start exactly
+when the input is nonempty. Position equality includes affinity.
+The shared `BlockSpan::new` constructor preserves both endpoints.
+
+For ordered, in-bounds endpoints in one live code block of a sound
+document, `transactions::replacement_stage` passes that vector directly
+to the production generic staging method. Staging succeeds, preserves
+the tree shape and next ID, and replaces exactly the half-open scalar
+range with the input. This includes empty ranges and empty inputs.
+The harness constructs the transaction from its vector directly. The
+public iterator constructor, endpoint ordering and focus normalization,
+URL handling, shortcuts, replica splice tracking and undo grouping are
+outside this proof.
+
 The production [transaction dispatch](../crates/stratalith-document/src/transaction/dispatch.rs)
 is shared with Verus. For a sound document, a `code_batch` and sufficient
 ID space, `Transaction::stage_with` succeeds exactly when offsets and

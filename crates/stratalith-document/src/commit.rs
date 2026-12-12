@@ -14,6 +14,15 @@ pub struct BlockSpan {
 
 #[cfg(verus_keep_ghost)]
 verus! {
+pub closed spec fn endpoints(span: BlockSpan, anchor: TextBlockPosition, focus: TextBlockPosition) -> bool {
+    span.anchor == anchor && span.focus == focus
+}
+
+pub(crate) proof fn unpack(span: BlockSpan, anchor: TextBlockPosition, focus: TextBlockPosition)
+    requires endpoints(span, anchor, focus),
+    ensures span.anchor == anchor, span.focus == focus,
+{}
+
 pub(crate) open spec fn ready(cs: Seq<Change>, span: BlockSpan) -> bool {
     &&& remap::mappable(cs, span.anchor)
     &&& remap::admissible(cs, span.anchor) ==> remap::mappable(cs, span.focus)
@@ -70,4 +79,26 @@ pub(crate) fn commit<D>(
     }
     *document = staged;
     Ok(())
+}
+
+#[cfg_attr(verus_keep_ghost, vstd::prelude::verus_verify)]
+impl BlockSpan {
+    /// Creates a directional selection from its origin to its active end.
+    ///
+    /// ```
+    /// use stratalith_document::{builder, Affinity, TextBlockPosition, BlockSpan};
+    /// let doc = builder::document([builder::paragraph([builder::text("AB")])])?;
+    /// let end = TextBlockPosition { block: doc.blocks()[0], offset: 2, affinity: Affinity::Upstream };
+    /// let start = TextBlockPosition { offset: 0, ..end };
+    ///
+    /// let backward = BlockSpan::new(end, start);
+    ///
+    /// assert_eq!(backward.anchor(), end);
+    /// assert_eq!(backward.focus(), start);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures endpoints(r, anchor, focus)))]
+    pub fn new(anchor: TextBlockPosition, focus: TextBlockPosition) -> Self {
+        Self { anchor, focus }
+    }
 }

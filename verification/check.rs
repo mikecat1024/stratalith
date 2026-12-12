@@ -174,3 +174,6 @@ mod cut_width;
 mod placement_invariant;
 mod wrapping;
 mod order;
+
+#[path = "../crates/stratalith-core/src/engine/command/replacement.rs"]
+mod command_replacement;

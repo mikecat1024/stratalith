@@ -1,3 +1,4 @@
+mod replacement;
 mod blocks;
 mod shortcuts;
 use super::{EditStep, EditorEngine, HistoryCommand, Selection};
@@ -261,17 +262,7 @@ impl TextReplacement {
     }
 
     fn into_transaction(self) -> Transaction {
-        let mut edits = Vec::new();
-        if self.has_nonempty_range() {
-            edits.push(Edit::Delete(BlockSpan::new(self.start, self.end)));
-        }
-        if !self.text.is_empty() {
-            edits.push(Edit::InsertText {
-                at: self.start,
-                text: self.text,
-            });
-        }
-        Transaction::new(edits)
+        Transaction::new(replacement::edits(self.start, self.end, self.text))
     }
 }
 

@@ -31,6 +31,7 @@ use vstd::prelude::*;
 /// ```
 #[cfg_attr(verus_keep_ghost, vstd::prelude::verus_verify)]
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(verus_keep_ghost, derive(vstd::prelude::Structural))]
 pub enum Affinity {
     Upstream,
     Downstream,
@@ -65,6 +66,7 @@ pub enum Affinity {
 /// ```
 #[cfg_attr(verus_keep_ghost, vstd::prelude::verus_verify)]
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(verus_keep_ghost, derive(vstd::prelude::Structural))]
 pub struct TextBlockPosition {
     pub block: NodeId,
     pub offset: usize,

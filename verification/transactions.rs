@@ -3025,3 +3025,60 @@ fn runner_pair<H: EditHandler, G: EditHandler>(
     (a, b)
 }
 }
+
+verus! {
+// Start and end have already been ordered by the command layer.
+fn replacement_stage<H: EditHandler>(
+    doc: &Document, start: TextBlockPosition, end: TextBlockPosition, text: String,
+) -> (out: Result<(Document, crate::dispatch::ChangeSet), H::Error>)
+    requires sound(*doc), code_node(*doc, start.block), start.block == end.block,
+        start.offset <= end.offset <= crate::cursor::node_width(doc.arena.nodes@[start.block.0].kind),
+    ensures out.is_ok(), sound(out.unwrap().0),
+        crate::mixed::same_shape(*doc, out.unwrap().0),
+        plain::content(out.unwrap().0, start.block) == plain::content(*doc, start.block).take(start.offset as int)
+            + text@ + plain::content(*doc, start.block).skip(end.offset as int),
+        out.unwrap().0.arena.next_id == doc.arena.next_id,
+        crate::cursor::node_width(out.unwrap().0.arena.nodes@[start.block.0].kind)
+            == crate::cursor::node_width(doc.arena.nodes@[start.block.0].kind)
+                - (end.offset - start.offset) + text@.len(),
+{
+    let edits = crate::command_replacement::edits(start, end, text);
+    proof {
+        reveal_with_fuel(budget, 3);
+        reveal_with_fuel(width_from, 3);
+        let es = edits@;
+        let n = es.len() as int;
+        assert forall|i: int| 0 <= i < n implies
+            (#[trigger] es[i] == Edit::Delete(BlockSpan { anchor: start, focus: end }) && i == 0)
+            || (es[i] == (Edit::InsertText { at: start, text }) && i == n-1) by {}
+        assert(code_batch(*doc, es));
+        assert(budget(es, n) == 0);
+        assert(crate::mixed::batch_targets(*doc, es));
+        assert(code_fits(*doc, es));
+        assert(code_width(*doc, es, n, start.block)
+            == crate::cursor::node_width(doc.arena.nodes@[start.block.0].kind)
+                - (end.offset - start.offset) + text@.len());
+    }
+    let ghost es = edits@;
+    let result = crate::dispatch::Transaction { edits }.stage_with::<H>(doc);
+    proof {
+        reveal_with_fuel(crate::mixed::code_history, 3);
+        let id = start.block;
+        let old = plain::content(*doc, id);
+        let values = IMap::new(|k: NodeId| k == id, |k: NodeId| old);
+        assert(crate::mixed::tracked(*doc, id, values));
+        assert(crate::mixed::seed(*doc, es, values));
+        let history = crate::mixed::code_history(values, es, es.len() as int);
+        assert(history.0[id] == plain::content(result.unwrap().0, id));
+        let x = start.offset as int;
+        let y = end.offset as int;
+        assert(x <= y <= old.len());
+        let base = old.take(x) + old.skip(y);
+        if x == y { assert(base =~= old); }
+        assert(base.take(x) =~= old.take(x));
+        assert(base.skip(x) =~= old.skip(y));
+        assert(history.0[id] =~= old.take(x) + text@ + old.skip(y));
+    }
+    result
+}
+}
