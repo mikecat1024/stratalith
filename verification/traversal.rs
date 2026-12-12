@@ -86,7 +86,7 @@ proof fn preserve<K>(
 }
 
 verus! {
-proof fn extend<K>(
+pub(crate) proof fn extend<K>(
     m: Map<u64, Node<K>>, root: NodeId, seen: Ids, stacks: Seq<Ids>, choices: Seq<bool>,
     next: Ids, descend: bool,
 )
@@ -226,6 +226,61 @@ proof fn eventually<K>(
     }
 }
 
+// Trace a pending entry back to the step that pushed it.
+proof fn origin<K>(
+    m: Map<u64, Node<K>>, root: NodeId, visits: Ids, stacks: Seq<Ids>, choices: Seq<bool>,
+    n: int, x: NodeId,
+)
+    requires
+        follows(m, root, visits, stacks, choices), 0 <= n <= visits.len(),
+        stacks[n].contains(x), x != root,
+    ensures exists|i: int| 0 <= i < n && #[trigger] choices[i] && children(m, visits[i].0).contains(x),
+    decreases n,
+{
+    assert(n > 0);
+    let i = n - 1;
+    assert(step(m, visits, stacks, choices, i));
+    let k = stacks[n].index_of(x);
+    if k < stacks[i].len() - 1 {
+        assert(stacks[i][k] == x);
+        assert(stacks[i].contains(x));
+        origin(m, root, visits, stacks, choices, i, x);
+    } else {
+        assert(choices[i]);
+        assert(children(m, visits[i].0)[stacks[n].len() - k - 1] == x);
+        assert(children(m, visits[i].0).contains(x));
+    }
+}
+
+pub(crate) proof fn coverage<K>(
+    m: Map<u64, Node<K>>, d: Map<u64, nat>, root: NodeId,
+    visits: Ids, stacks: Seq<Ids>, choices: Seq<bool>,
+)
+    requires
+        forest(m, d), m.contains_key(root.0),
+        follows(m, root, visits, stacks, choices), stacks.last().len() == 0,
+    ensures
+        visits.no_duplicates(), visits.len() > 0, visits[0] == root,
+        forall|x: NodeId| #[trigger] visits.contains(x) == (x == root ||
+            exists|i: int| 0 <= i < visits.len() && #[trigger] choices[i] && children(m, visits[i].0).contains(x)),
+{
+    complete(m, d, root, visits, stacks, choices);
+    assert forall|x: NodeId| #[trigger] visits.contains(x) == (x == root ||
+        exists|i: int| 0 <= i < visits.len() && #[trigger] choices[i] && children(m, visits[i].0).contains(x)) by {
+        if x == root {
+            assert(visits[0] == x);
+        } else if visits.contains(x) {
+            let n = visits.index_of(x);
+            assert(step(m, visits, stacks, choices, n));
+            assert(stacks[n].contains(x));
+            origin(m, root, visits, stacks, choices, n, x);
+        } else if exists|i: int| 0 <= i < visits.len() && #[trigger] choices[i] && children(m, visits[i].0).contains(x) {
+            let i = choose|i: int| 0 <= i < visits.len() && #[trigger] choices[i] && children(m, visits[i].0).contains(x);
+            assert(exists|j: int| i < j < visits.len() && visits[j] == x);
+        }
+    }
+}
+
 proof fn complete<K>(
     m: Map<u64, Node<K>>, d: Map<u64, nat>, root: NodeId,
     visits: Ids, stacks: Seq<Ids>, choices: Seq<bool>,
@@ -255,7 +310,7 @@ proof fn complete<K>(
 }
 
 verus! {
-proof fn remaining_bound<K>(
+pub(crate) proof fn remaining_bound<K>(
     m: Map<u64, Node<K>>, d: Map<u64, nat>, root: NodeId,
     visits: Ids, stacks: Seq<Ids>, choices: Seq<bool>,
 )
@@ -367,51 +422,20 @@ fn measured_visit(
 }
 }
 
-use crate::offset::{width, width_in_walk};
-use vstd::std_specs::iter::IteratorSpec;
 
 verus! {
-spec fn sum_nodes(m: Map<u64, Node<NodeKind>>, nodes: Ids) -> nat
-    decreases nodes.len(),
-{
-    if nodes.len() == 0 { 0 }
-    else { cursor::node_width(m[nodes[0].0].kind) + sum_nodes(m, nodes.drop_first()) }
-}
-
-proof fn sum_entries(m: Map<u64, Node<NodeKind>>, entries: Seq<(NodeId, usize)>)
-    requires forall|i: int| 0 <= i < entries.len() ==> #[trigger] entries[i].1
-        == cursor::node_width(m[entries[i].0.0].kind),
-    ensures width(entries) == sum_nodes(m, crate::trace::ids(entries)),
-    decreases entries.len(),
-{
-    if entries.len() > 0 {
-        let tail = entries.drop_first();
-        assert forall|i: int| 0 <= i < tail.len() implies #[trigger] tail[i].1
-            == cursor::node_width(m[tail[i].0.0].kind) by {
-            assert(tail[i] == entries[i+1]);
-        }
-        assert(crate::trace::ids(entries).drop_first() =~= crate::trace::ids(tail));
-        sum_entries(m, tail);
-    }
-}
-
-fn cursor_length<I: Iterator<Item = (NodeId, usize)>>(
-    arena: &Store<Node<NodeKind>>, root: NodeId, visits: I,
-    Ghost(d): Ghost<Map<u64, nat>>, Ghost(stacks): Ghost<Seq<Ids>>, Ghost(choices): Ghost<Seq<bool>>,
-) -> (r: usize)
+pub(crate) proof fn top_live<K>(
+    m: Map<u64, Node<K>>, d: Map<u64, nat>, root: NodeId,
+    seen: Ids, stacks: Seq<Ids>, choices: Seq<bool>,
+)
     requires
-        arena.indexed(), forest(arena.nodes@, d), arena.nodes@.contains_key(root.0),
-        visits.obeys_prophetic_iter_laws(),
-        measured(arena.nodes@, root, visits.remaining(), stacks, choices), stacks.last().len() == 0,
-        sum_nodes(arena.nodes@, crate::trace::ids(visits.remaining())) <= usize::MAX,
-    ensures r == sum_nodes(arena.nodes@, crate::trace::ids(visits.remaining())),
+        forest(m, d), m.contains_key(root.0),
+        follows(m, root, seen, stacks, choices), stacks.last().len() > 0,
+    ensures m.contains_key(stacks.last().last().0), seen.len() < m.dom().len(),
 {
-    let limit = arena.len();
-    proof {
-        let entries = visits.remaining();
-        remaining_bound(arena.nodes@, d, root, crate::trace::ids(entries), stacks, choices);
-        sum_entries(arena.nodes@, entries);
-    }
-    width_in_walk(visits)
+    prefix_frontier(m, d, root, seen, stacks, choices, seen.len() as int);
+    assert(seen.take(seen.len() as int) =~= seen);
+    assert(stacks.last().contains(stacks.last().last()));
+    remaining_bound(m, d, root, seen, stacks, choices);
 }
 }

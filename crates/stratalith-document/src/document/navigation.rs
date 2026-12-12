@@ -58,10 +58,7 @@ pub struct TextBlock<'doc> {
 
 impl Document {
     pub(super) fn subtree_cursor_len(&self, root: NodeId) -> usize {
-        let visits = self
-            .walk_with(vec![root], cursor::step)
-            .map(cursor::measure);
-        crate::offset::width_in_walk(visits)
+        cursor::length(&self.arena, root)
     }
     /// Concatenate text and code in document order, including link labels and
     /// image descriptions. Explicit inline breaks yield newlines. Block boundaries,

@@ -436,11 +436,10 @@ proof fn combined_width(a: Seq<NodeId>, b: Seq<NodeId>, units: spec_fn(NodeId) -
     }
 }
 
-fn join_cursor<K, I: Iterator<Item = (NodeId, usize)>>(
-    arena: &mut Store<Node<K>>, roots: &mut Vec<NodeId>,
-    left: NodeId, right: NodeId, visits: I, p: TextBlockPosition,
+fn join_cursor(
+    arena: &mut Store<Node<crate::NodeKind>>, roots: &mut Vec<NodeId>,
+    left: NodeId, right: NodeId, p: TextBlockPosition,
     Ghost(s): Ghost<Sizes>, Ghost(d): Ghost<Map<u64, nat>>,
-    Ghost(stacks): Ghost<Seq<Seq<NodeId>>>, Ghost(choices): Ghost<Seq<bool>>,
     Ghost(units): Ghost<spec_fn(NodeId) -> nat>,
 ) -> (r: Option<TextBlockPosition>)
     requires
@@ -448,8 +447,7 @@ fn join_cursor<K, I: Iterator<Item = (NodeId, usize)>>(
         roots_match(old(arena).nodes@, old(roots)@),
         old(arena).nodes@.contains_key(left.0), old(arena).nodes@.contains_key(right.0),
         s.contains_key(left), s.contains_key(right),
-        crate::traversal::follows(old(arena).nodes@, left, ids(visits.remaining()), stacks, choices),
-        visits.obeys_prophetic_iter_laws(), width(visits.remaining()) == s[left],
+        crate::cursor::subtree_width(old(arena).nodes@, left) == s[left],
         s[left] + s[right] <= usize::MAX, inside(s, p),
     ensures
         r.is_some() ==> child_width(children(final(arena).nodes@, left.0), units) ==
@@ -465,19 +463,7 @@ fn join_cursor<K, I: Iterator<Item = (NodeId, usize)>>(
     if !are_adjacent(arena, roots.as_slice(), left, right) {
         return None;
     }
-    let limit = arena.len();
-    proof {
-        let nodes = ids(visits.remaining());
-        crate::traversal::unique(arena.nodes@, d, left, nodes, stacks, choices);
-        assert forall|k: u64| #[trigger] keys(nodes).to_set().contains(k) implies arena.nodes@.contains_key(k) by {
-            keys(nodes).to_set_ensures();
-            let i = keys(nodes).index_of(k);
-            assert(nodes[i].0 == k);
-            assert(nodes.contains(nodes[i]));
-        }
-        visit_bound(visits.remaining(), arena.nodes@.dom());
-    }
-    let offset = crate::offset::width_in_walk(visits);
+    let offset = crate::cursor::length(arena, left);
     let mut changes = Vec::new();
     proof {
         combined_width(children(arena.nodes@, left.0), children(arena.nodes@, right.0), units);
