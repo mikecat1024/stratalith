@@ -508,6 +508,45 @@ mod tests {
         }
     }
 
+    #[test]
+    fn alternating_plain_blocks_use_their_own_staged_text() {
+        let mut first = None;
+        let mut second = None;
+        let original = document([
+            paragraph([text("😀").capture(&mut first)]),
+            crate::builder::text_block(
+                kind::Heading { level: kind::HeadingLevel::H2 },
+                [text("xy").capture(&mut second)],
+            ),
+        ]).unwrap();
+        let a = original.blocks()[0];
+        let b = original.blocks()[1];
+        for end in [2, 3] {
+            let mut doc = original.clone();
+            let before = BlockSpan::new(pos(a, 1), pos(b, 2));
+            let mut selection = before;
+            let result = Transaction::new([
+                Edit::InsertText { at: pos(a, 0), text: "猫".into() },
+                Edit::InsertText { at: pos(b, 1), text: "界".into() },
+                Edit::InsertText { at: pos(a, end), text: "!".into() },
+                Edit::InsertText { at: pos(b, 3), text: String::new() },
+            ]).apply(&mut doc, Some(&mut selection));
+            if end == 2 {
+                let changes = result.unwrap();
+                assert!(doc.node(first.unwrap()).unwrap().is_kind(kind::Text("猫😀!".into())));
+                assert!(doc.node(second.unwrap()).unwrap().is_kind(kind::Text("x界y".into())));
+                assert_eq!(selection, BlockSpan::new(pos(a, 3), pos(b, 3)));
+                assert_eq!(changes.map_selection(before).unwrap(), selection);
+            } else {
+                assert!(matches!(result, Err(EditError::Position(
+                    PositionError::OffsetOutOfBounds { offset: 3, len: 2 }
+                ))));
+                assert_eq!(doc, original);
+                assert_eq!(selection, before);
+            }
+        }
+    }
+
     fn caret(at: TextBlockPosition) -> BlockSpan {
         BlockSpan::caret(at)
     }

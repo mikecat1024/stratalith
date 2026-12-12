@@ -77,6 +77,9 @@ fn invoke<H: EditHandler>(s: State, edits: Vec<Edit>) -> (out: (State, Outcome<H
         },
 {
     // Use the verified transaction contract without unfolding tree internals.
+    hide(crate::plain::batch);
+    hide(crate::plain::valid);
+    hide(crate::plain::result);
     hide(sound);
     hide(eligible);
     hide(only_wrap);

@@ -1,0 +1,141 @@
+use crate::{Document, Edit, NodeId, mixed, stage::prefix, tree::Staged, wrap::EditHandler};
+use vstd::prelude::*;
+
+verus! {
+pub(crate) open spec fn plain(doc: Document, block: NodeId) -> bool {
+    let m = doc.arena.nodes@;
+    &&& m.contains_key(block.0)
+    &&& crate::wrap::inline_block(m[block.0].kind)
+    &&& m[block.0].children@.len() == 1
+    &&& ({
+        let id = m[block.0].children@[0].0;
+        m.contains_key(id) && m[id].kind is Text && m[id].parent == Some(block)
+    })
+}
+
+pub(crate) open spec fn leaf(doc: Document, block: NodeId) -> NodeId {
+    doc.arena.nodes@[block.0].children@[0]
+}
+
+pub(crate) open spec fn content(doc: Document, block: NodeId) -> Seq<char> {
+    crate::text::field(doc.arena.nodes@[leaf(doc, block).0].kind).unwrap()@
+}
+
+pub(crate) open spec fn batch(doc: Document, es: Seq<Edit>) -> bool {
+    forall|i: int| 0 <= i < es.len() ==> match #[trigger] es[i] {
+        Edit::InsertText { at, .. } => plain(doc, at.block),
+        _ => false,
+    }
+}
+
+// This fold follows only edits to the requested block. Ignore invalid
+// offsets here: the first one rejects the batch before it can commit.
+pub(crate) open spec fn expected(doc: Document, block: NodeId, es: Seq<Edit>, i: int) -> Seq<char>
+    decreases i,
+{
+    if i <= 0 { content(doc, block) } else {
+        let prior = expected(doc, block, es, i-1);
+        match es[i-1] {
+            Edit::InsertText { at, text } if at.block == block && at.offset <= prior.len() =>
+                prior.take(at.offset as int) + text@ + prior.skip(at.offset as int),
+            _ => prior,
+        }
+    }
+}
+
+pub(crate) open spec fn valid(doc: Document, es: Seq<Edit>) -> bool {
+    batch(doc, es) && forall|i: int| 0 <= i < es.len() ==> match #[trigger] es[i] {
+        Edit::InsertText { at, .. } => at.offset <= expected(doc, at.block, es, i).len(),
+        _ => false,
+    }
+}
+
+pub(crate) open spec fn retained(a: Document, b: Document, block: NodeId, es: Seq<Edit>, i: int) -> bool {
+    &&& plain(b, block)
+    &&& leaf(b, block) == leaf(a, block)
+    &&& b.arena.nodes@[block.0].kind == a.arena.nodes@[block.0].kind
+    &&& content(b, block) == expected(a, block, es, i)
+}
+
+proof fn follow<H: EditHandler>(
+    doc: Document, start: Staged, states: Seq<Staged>, es: Seq<Edit>, i: int, block: NodeId,
+)
+    requires batch(doc, es), plain(doc, block), mixed::origin(doc, start),
+        prefix(start, es, Staged::apply::<H>, states), 0 <= i < states.len(),
+    ensures retained(doc, states[i].document, block, es, i),
+    decreases i,
+{
+    if i == 0 {
+        assert(start.document.arena.nodes@.contains_key(block.0));
+        assert(start.document.arena.nodes@.contains_key(leaf(doc, block).0));
+    } else {
+        follow::<H>(doc, start, states, es, i-1, block);
+        let a = states[i-1];
+        let b = states[i];
+        let e = es[i-1];
+        if let Edit::InsertText { at, text } = e {
+            follow::<H>(doc, start, states, es, i-1, at.block);
+            assert(Staged::apply::<H>.ensures((a, e), Ok(b)));
+            assert(mixed::can_type(a.document, e));
+            assert(mixed::typed(a.document, b.document, e, b.changes@.skip(a.changes@.len() as int)));
+            let s = content(a.document, block);
+            if at.block == block {
+                assert(at.offset <= s.len());
+                assert(expected(doc, block, es, i) == s.take(at.offset as int) + text@ + s.skip(at.offset as int));
+                if text@.len() == 0 {
+                    assert(expected(doc, block, es, i) =~= s);
+                }
+            } else {
+                assert(leaf(a.document, block) != leaf(a.document, at.block));
+                assert(expected(doc, block, es, i) == s);
+            }
+        }
+    }
+}
+
+pub(crate) proof fn conditions<H: EditHandler>(doc: Document, es: Seq<Edit>)
+    requires batch(doc, es),
+    ensures mixed::supported::<H>(doc, es), valid(doc, es) ==> mixed::offsets_ok::<H>(doc, es),
+{
+    assert forall|start: Staged, states: Seq<Staged>|
+        #[trigger] prefix(start, es, Staged::apply::<H>, states) && mixed::origin(doc, start)
+        && states.len()-1 < es.len() implies {
+            let e = es[states.len()-1];
+            &&& mixed::accepts(states.last().document, e)
+            &&& valid(doc, es) ==> mixed::can_type(states.last().document, e)
+        } by {
+        let i = states.len()-1;
+        if let Edit::InsertText { at, .. } = es[i] {
+            follow::<H>(doc, start, states, es, i, at.block);
+        }
+    }
+}
+
+pub(crate) open spec fn result(doc: Document, after: Document, es: Seq<Edit>) -> bool {
+    valid(doc, es) && forall|block: NodeId| #[trigger] plain(doc, block)
+        ==> retained(doc, after, block, es, es.len() as int)
+}
+
+pub(crate) proof fn completed<H: EditHandler>(
+    doc: Document, start: Staged, states: Seq<Staged>, es: Seq<Edit>,
+)
+    requires batch(doc, es), mixed::origin(doc, start),
+        prefix(start, es, Staged::apply::<H>, states), states.len() == es.len()+1,
+    ensures result(doc, states.last().document, es),
+{
+    assert forall|block: NodeId| #[trigger] plain(doc, block) implies
+        retained(doc, states.last().document, block, es, es.len() as int) by {
+        follow::<H>(doc, start, states, es, es.len() as int, block);
+    }
+    assert forall|i: int| 0 <= i < es.len() implies match #[trigger] es[i] {
+        Edit::InsertText { at, .. } => at.offset <= expected(doc, at.block, es, i).len(),
+        _ => false,
+    } by {
+        if let Edit::InsertText { at, .. } = es[i] {
+            follow::<H>(doc, start, states, es, i, at.block);
+            assert(Staged::apply::<H>.ensures((states[i], es[i]), Ok(states[i+1])));
+            assert(mixed::can_type(states[i].document, es[i]));
+        }
+    }
+}
+}
