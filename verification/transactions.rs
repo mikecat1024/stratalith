@@ -21,7 +21,7 @@ spec fn supported<H: EditHandler>(doc: Document, edits: Seq<Edit>) -> bool {
         crate::mixed::code_batch(doc, edits) || crate::mixed::available(doc, edits[0])
     } else {
         &&& crate::initial::sufficient(doc, edits) || crate::mixed::code_batch(doc, edits)
-            || crate::mixed::supported::<H>(doc, edits)
+            || crate::plain::batch(doc, edits) || crate::mixed::supported::<H>(doc, edits)
         &&& doc.arena.next_id + budget(edits, edits.len() as int) <= u64::MAX
     }
 }
@@ -64,6 +64,10 @@ proof fn unchanged(doc: Document, amount: nat)
 fn invoke<H: EditHandler>(s: State, edits: Vec<Edit>) -> (out: (State, Outcome<H::Error>))
     requires ready(s), supported::<H>(s.0, edits@),
     ensures
+        crate::plain::batch(s.0, edits@) ==> {
+            &&& out.1.is_ok() == crate::plain::valid(s.0, edits@)
+            &&& out.1.is_ok() ==> crate::plain::result(s.0, out.0.0, edits@)
+        },
         carries(s, out.0, records(out.1)), out.1.is_err() ==> out.0 == s,
         eligible_wraps(s.0, edits@) && (crate::initial::sufficient(s.0, edits@)
             || crate::mixed::code_fits(s.0, edits@) || crate::mixed::offsets_ok::<H>(s.0, edits@)) ==> out.1.is_ok(),
@@ -94,6 +98,9 @@ fn invoke<H: EditHandler>(s: State, edits: Vec<Edit>) -> (out: (State, Outcome<H
     let (mut doc, mut span) = s;
     proof {
         span_bounds(doc, span);
+        if crate::plain::batch(doc, edits@) {
+            plain_conditions(doc, edits@, edits@.len() as int);
+        }
         if single_replace(edits@) && crate::mixed::code_batch(doc, edits@) {
             crate::mixed::single_target(doc, edits@);
         }
@@ -101,6 +108,11 @@ fn invoke<H: EditHandler>(s: State, edits: Vec<Edit>) -> (out: (State, Outcome<H
     let result = doc.apply_edits::<H>(edits, Some(&mut span));
     proof {
         span_bounds(doc, span);
+        if crate::plain::batch(s.0, edits@) && result.is_ok() {
+            assert(crate::plain::result(s.0, doc, edits@));
+            reveal(crate::plain::result);
+            assert(crate::plain::valid(s.0, edits@));
+        }
         if result.is_err() {
             unchanged(s.0, crate::initial::remaining(edits@, 0));
         }
@@ -515,6 +527,9 @@ proof fn predict_sequence<H: EditHandler>(
     decreases n,
 {
     hide(planned);
+    hide(crate::plain::batch);
+    hide(crate::plain::result);
+    hide(crate::plain::valid);
     hide(width_from);
     hide(code_batch);
     hide(code_fits);
@@ -541,6 +556,119 @@ proof fn predict_sequence<H: EditHandler>(
             && node_width(states[n].0.arena.nodes@[id.0].kind) == next[id] by {
             assert(w.contains_key(id));
             assert(code_node(states[i].0, id));
+        }
+    }
+}
+}
+
+use crate::plain;
+verus! {
+proof fn plain_conditions(doc: Document, es: Seq<Edit>, n: int)
+    requires plain::batch(doc, es), 0 <= n <= es.len(),
+    ensures !single_replace(es), eligible_wraps(doc, es), budget(es, n) == 0,
+    decreases n,
+{
+    if n > 0 {
+        plain_conditions(doc, es, n-1);
+        assert(crate::wrapping::cost(es[n-1]) == 0);
+    }
+}
+
+type Contents = IMap<NodeId, Seq<char>>;
+
+spec fn accepts_text(values: Contents, es: Seq<Edit>) -> bool {
+    forall|i: int| 0 <= i < es.len() ==> match #[trigger] es[i] {
+        Edit::InsertText { at, .. } => values.contains_key(at.block)
+            && at.offset <= plain::splice(values[at.block], at.block, es, i).len(),
+        _ => false,
+    }
+}
+
+spec fn texts(initial: Document, batches: Batches, n: int) -> Contents
+    decreases n,
+{
+    if n <= 0 {
+        IMap::new(|id: NodeId| plain::plain(initial, id), |id: NodeId| plain::content(initial, id))
+    } else {
+        let prior = texts(initial, batches, n-1);
+        let es = batches[n-1]@;
+        if accepts_text(prior, es) {
+            IMap::new(|id: NodeId| prior.contains_key(id),
+                |id: NodeId| plain::splice(prior[id], id, es, es.len() as int))
+        } else { prior }
+    }
+}
+
+spec fn reflects(initial: Document, doc: Document, values: Contents) -> bool {
+    forall|id: NodeId| #[trigger] plain::plain(initial, id) ==> {
+        &&& values.contains_key(id)
+        &&& plain::plain(doc, id)
+        &&& plain::leaf(doc, id) == plain::leaf(initial, id)
+        &&& doc.arena.nodes@[id.0].kind == initial.arena.nodes@[id.0].kind
+        &&& plain::content(doc, id) == values[id]
+    }
+}
+
+proof fn plain_call(initial: Document, doc: Document, values: Contents, es: Seq<Edit>)
+    requires reflects(initial, doc, values), plain::batch(initial, es),
+    ensures plain::batch(doc, es), plain::valid(doc, es) == accepts_text(values, es),
+        budget(es, es.len() as int) == 0, !single_replace(es),
+{
+    assert forall|i: int| 0 <= i < es.len() implies match #[trigger] es[i] {
+        Edit::InsertText { at, .. } => plain::plain(doc, at.block) && values.contains_key(at.block)
+            && plain::content(doc, at.block) == values[at.block],
+        _ => false,
+    } by {
+        if let Edit::InsertText { at, .. } = es[i] { assert(plain::plain(initial, at.block)); }
+    }
+    plain_conditions(doc, es, es.len() as int);
+}
+
+proof fn plain_sequence<H: EditHandler>(
+    states: Seq<State>, edits: Batches, results: Seq<Outcome<H::Error>>, n: int,
+)
+    requires
+        states.len() == edits.len()+1, results.len() == edits.len(),
+        0 <= n <= edits.len(), ready(states[0]),
+        forall|i: int| 0 <= i < edits.len() ==> plain::batch(states[0].0, #[trigger] edits[i]@),
+        forall|i: int| 0 <= i < edits.len() ==>
+            invoke::<H>.ensures((states[i], edits[i]), (states[i+1], #[trigger] results[i])),
+    ensures
+        carries(states[0], states[n], combined(results, n)),
+        reflects(states[0].0, states[n].0, texts(states[0].0, edits, n)),
+        forall|i: int| 0 <= i < n ==> (#[trigger] results[i]).is_ok()
+            == accepts_text(texts(states[0].0, edits, i), edits[i]@),
+        forall|i: int| 0 <= i < n && (#[trigger] results[i]).is_err() ==> states[i+1] == states[i],
+    decreases n,
+{
+    hide(plain::batch);
+    hide(plain::valid);
+    hide(plain::splice);
+    hide(accepts_text);
+    hide(code_batch);
+    hide(code_fits);
+    hide(crate::initial::sufficient);
+    hide(crate::mixed::offsets_ok);
+    if n > 0 {
+        let i = n-1;
+        plain_sequence::<H>(states, edits, results, i);
+        let initial = states[0].0;
+        let prior = texts(initial, edits, i);
+        let es = edits[i]@;
+        plain_call(initial, states[i].0, prior, es);
+        assert(invoke::<H>.requires((states[i], edits[i])));
+        assert(invoke::<H>.ensures((states[i], edits[i]), (states[n], results[i])));
+        assert(results[i].is_ok() == accepts_text(prior, es));
+        compose(states[0], states[i], states[n], combined(results, i), records(results[i]));
+        let next = texts(initial, edits, n);
+        assert forall|id: NodeId| #[trigger] plain::plain(initial, id) implies {
+            &&& next.contains_key(id)
+            &&& plain::plain(states[n].0, id)
+            &&& plain::leaf(states[n].0, id) == plain::leaf(initial, id)
+            &&& states[n].0.arena.nodes@[id.0].kind == initial.arena.nodes@[id.0].kind
+            &&& plain::content(states[n].0, id) == next[id]
+        } by {
+            assert(plain::plain(states[i].0, id));
         }
     }
 }

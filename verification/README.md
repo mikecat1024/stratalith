@@ -160,6 +160,15 @@ On success, `plain::expected` specifies the exact text by concatenating the
 prefix, input and suffix at each step. This includes untouched plain blocks.
 The proof excludes childless blocks, inline code, marks and hard breaks.
 
+For any finite sequence of such batches with a tracked selection,
+`transactions::plain_sequence` derives the result of each call from the
+original document and edits. All targets must be plain blocks in the
+initial document. The prediction keeps the exact scalar sequence for
+each block and discards the whole batch on an invalid offset. At every
+prefix the production document has those contents, the original child IDs
+and parent kinds. The combined log maps the initial selection to the current
+one. Rejected calls preserve both the document and selection.
+
 For staged batches interleaving `InsertText`, `InsertHardBreak` and
 `ReplaceNodeText` on initially live code blocks with quote and list wraps,
 `mixed::code_conditions` derives support from the initial tree and edit list.

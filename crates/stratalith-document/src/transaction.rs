@@ -547,6 +547,34 @@ mod tests {
         }
     }
 
+    #[test]
+    fn rejected_plain_batch_does_not_shift_the_next_insertion() {
+        let mut doc = document([paragraph([text("a")]), paragraph([text("b")])]).unwrap();
+        let a = doc.blocks()[0];
+        let b = doc.blocks()[1];
+        let mut selection = BlockSpan::new(pos(a, 1), pos(b, 1));
+        let insert = |id, offset, value: &str| Edit::InsertText {
+            at: pos(id, offset),
+            text: value.into(),
+        };
+        Transaction::new([insert(a, 1, "😀")])
+            .apply(&mut doc, Some(&mut selection)).unwrap();
+        let committed = doc.clone();
+        let before = selection;
+        let rejected = Transaction::new([insert(a, 0, "x"), insert(b, 2, "")]);
+        assert!(matches!(
+            rejected.apply(&mut doc, Some(&mut selection)),
+            Err(EditError::Position(PositionError::OffsetOutOfBounds { offset: 2, len: 1 }))
+        ));
+        assert_eq!(doc, committed);
+        assert_eq!(selection, before);
+        Transaction::new([insert(b, 0, "猫"), insert(a, 2, "!")])
+            .apply(&mut doc, Some(&mut selection)).unwrap();
+        assert_eq!(doc.text_content(a).as_deref(), Some("a😀!"));
+        assert_eq!(doc.text_content(b).as_deref(), Some("猫b"));
+        assert_eq!(selection, BlockSpan::new(pos(a, 3), pos(b, 2)));
+    }
+
     fn caret(at: TextBlockPosition) -> BlockSpan {
         BlockSpan::caret(at)
     }

@@ -31,10 +31,15 @@ pub(crate) open spec fn batch(doc: Document, es: Seq<Edit>) -> bool {
 // This fold follows only edits to the requested block. Ignore invalid
 // offsets here: the first one rejects the batch before it can commit.
 pub(crate) open spec fn expected(doc: Document, block: NodeId, es: Seq<Edit>, i: int) -> Seq<char>
+{
+    splice(content(doc, block), block, es, i)
+}
+
+pub(crate) open spec fn splice(initial: Seq<char>, block: NodeId, es: Seq<Edit>, i: int) -> Seq<char>
     decreases i,
 {
-    if i <= 0 { content(doc, block) } else {
-        let prior = expected(doc, block, es, i-1);
+    if i <= 0 { initial } else {
+        let prior = splice(initial, block, es, i-1);
         match es[i-1] {
             Edit::InsertText { at, text } if at.block == block && at.offset <= prior.len() =>
                 prior.take(at.offset as int) + text@ + prior.skip(at.offset as int),
