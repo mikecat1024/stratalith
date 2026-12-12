@@ -299,7 +299,11 @@ impl super::tree::Staged {
         requires pending_empty(self), accepts(self.document, edit),
             self.document.arena.next_id + cost(edit) <= u64::MAX,
         ensures
-            r.is_ok() == (!only_wrap(edit) || crate::wrapping::eligible(self.document, edit)),
+            r.is_ok() == (if only_wrap(edit) {
+                crate::wrapping::eligible(self.document, edit)
+            } else {
+                crate::typing::insertion(edit).is_none() || crate::mixed::can_type(self.document, edit)
+            }),
             r.is_ok() ==> {
                 let next = r.unwrap();
                 let delta = next.changes@.skip(self.changes@.len() as int);

@@ -177,11 +177,13 @@ impl Document {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires
             sound(*self),
-            crate::initial::sufficient(*self, edits@) || mixed::supported::<H>(*self, edits@),
+            crate::initial::sufficient(*self, edits@) || mixed::code_batch(*self, edits@) || mixed::supported::<H>(*self, edits@),
             self.arena.next_id + budget(edits@, edits.len() as int) <= u64::MAX,
         ensures
-            (forall|i: int| 0 <= i < edits.len() && only_wrap(#[trigger] edits@[i])
+            (crate::initial::sufficient(*self, edits@) || mixed::code_fits(*self, edits@) || mixed::offsets_ok::<H>(*self, edits@))
+            && (forall|i: int| 0 <= i < edits.len() && only_wrap(#[trigger] edits@[i])
                 ==> eligible(*self, edits@[i])) ==> r.is_ok(),
+            r.is_ok() && mixed::code_batch(*self, edits@) ==> mixed::code_fits(*self, edits@),
             r.is_ok() ==> {
                 let (doc, changes) = r.unwrap();
                 &&& sound(doc)
@@ -206,6 +208,9 @@ impl Document {
         let finish = Staged::finish;
         #[cfg(verus_keep_ghost)]
         proof! {
+            if mixed::code_batch(*self, edits@) {
+                mixed::code_conditions::<H>(*self, edits@);
+            }
             if crate::initial::sufficient(*self, edits@) {
                 crate::initial::discharge::<H>(*self, edits@);
             }
@@ -227,9 +232,13 @@ impl Document {
                     mixed::path::<H>(*self, initial, edits@, states);
                     let i = states.len()-1;
                     assert(apply.ensures((states.last(), edits@[i]), Err(error)));
-                    assert(only_wrap(edits@[i]));
-                    assert(!eligible(states.last().document, edits@[i]));
-                    assert(!eligible(*self, edits@[i]));
+                    if only_wrap(edits@[i]) {
+                        assert(!eligible(states.last().document, edits@[i]));
+                        assert(!eligible(*self, edits@[i]));
+                    } else {
+                        assert(!mixed::offsets_ok::<H>(*self, edits@));
+                        assert(!crate::initial::sufficient(*self, edits@));
+                    }
                 }
                 return Err(error);
             }
@@ -238,6 +247,9 @@ impl Document {
         proof! {
             let states = choose|states: Seq<Staged>| #[trigger] completed(initial, edits@, apply, finish, states, output);
             mixed::path::<H>(*self, initial, edits@, states);
+            if mixed::code_batch(*self, edits@) {
+                mixed::completed_code::<H>(*self, initial, states, edits@);
+            }
             assert(finish.ensures((states.last(),), (staged, changes)));
             assert(changes@ == states.last().changes@);
             if crate::initial::sufficient(*self, edits@) {
@@ -311,7 +323,7 @@ impl Document {
                         #[trigger] crate::trace::replacement_block(*old(self), edits@[0], block),
                 }
             } else {
-                &&& crate::initial::sufficient(*old(self), edits@) || mixed::supported::<H>(*old(self), edits@)
+                &&& crate::initial::sufficient(*old(self), edits@) || mixed::code_batch(*old(self), edits@) || mixed::supported::<H>(*old(self), edits@)
                 &&& old(self).arena.next_id + budget(edits@, edits.len() as int) <= u64::MAX
             },
             match selection {
@@ -354,12 +366,14 @@ impl Document {
                 &&& (match selection {
                     Some(span) => valid_span(*old(self), *span),
                     None => true,
-                }) && (forall|i: int| 0 <= i < edits.len() && only_wrap(#[trigger] edits@[i])
+                }) && (crate::initial::sufficient(*old(self), edits@) || mixed::code_fits(*old(self), edits@) || mixed::offsets_ok::<H>(*old(self), edits@))
+                && (forall|i: int| 0 <= i < edits.len() && only_wrap(#[trigger] edits@[i])
                     ==> eligible(*old(self), edits@[i])) ==> r.is_ok()
                 &&& r.is_err() ==> *final(self) == *old(self)
                 &&& r.is_ok() ==> sound(*final(self))
                     && mixed::maps(*old(self), *final(self), r.unwrap()@)
                     && final(self).arena.next_id == old(self).arena.next_id + budget(edits@, edits.len() as int)
+                &&& r.is_ok() && mixed::code_batch(*old(self), edits@) ==> mixed::code_fits(*old(self), edits@)
                 &&& r.is_ok() && wraps(edits@) ==> r.unwrap()@.len() == 0
                     && retained_kinds(*old(self), *final(self))
                     && wrapping::unchanged(old(self).arena.nodes@, final(self).arena.nodes@)

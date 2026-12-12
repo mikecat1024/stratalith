@@ -64,7 +64,8 @@ fn invoke<H: EditHandler>(s: State, edits: Vec<Edit>) -> (out: (State, Outcome<H
     requires ready(s), supported::<H>(s.0, edits@),
     ensures
         carries(s, out.0, records(out.1)), out.1.is_err() ==> out.0 == s,
-        eligible_wraps(s.0, edits@) ==> out.1.is_ok(),
+        eligible_wraps(s.0, edits@) && (crate::initial::sufficient(s.0, edits@)
+            || crate::mixed::offsets_ok::<H>(s.0, edits@)) ==> out.1.is_ok(),
         crate::initial::sufficient(s.0, edits@) ==> {
             &&& crate::initial::effect(s.0, out.0.0, crate::initial::remaining(edits@, 0))
             &&& out.0.0.arena.next_id == s.0.arena.next_id + used(edits@, out.1)

@@ -138,16 +138,24 @@ For a mixed batch there are two ways to establish the replacement preconditions.
   replacement satisfies the target and width conditions in every intermediate
   tree reachable at its step under the staging contract. This condition also
   permits code block insertions. At every reachable prefix before an insertion,
-  the target must be a live code block and the scalar offset must be within
-  its current text, including the end. No additional width budget is required
-  for the insertion itself. The input-only `initial::sufficient` and
-  `from_initial` results remain limited to replacements and wraps. Rollback
-  on an invalid insertion offset in a mixed batch is tested separately.
+  the target must be a live code block. An out-of-range offset fails the
+  staged step. The transaction then preserves the input document and
+  selection. No insertion width budget is required. The input-only
+  `initial::sufficient` and `from_initial` results cover replacements and wraps.
 
-`initial::discharge` proves the second condition from the first given the
+For batches consisting solely of `InsertText` and `InsertHardBreak` targeting
+initially live code blocks, `mixed::code_conditions` derives support directly
+from the initial tree. Given a valid selection or no selection, the batch
+succeeds exactly when `mixed::code_fits` holds. At each insertion the offset
+must be at most the initial scalar count of its block plus all preceding
+insertions into that same block, counting a hard break as one scalar. The
+prediction uses mathematical integers and imposes no checks after a failure
+on the running editor.
+
+`initial::discharge` proves support from `initial::sufficient` given the
 structural invariants and ID budget. For an initially valid selection or
-no selection, success follows if all wrap targets are eligible at the outset.
-This is sufficient even with intervening replacements.
+no selection, success follows if all wrap targets are eligible at the outset
+and insertion offsets are valid at every reachable step (`mixed::offsets_ok`).
 The induction derives the validity of each subsequent selection and document
 from the initial state. It allows another call after a rejection. The combined
 log is a mathematical sequence, so the proof does not require allocating a

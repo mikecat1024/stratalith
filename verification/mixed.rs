@@ -16,7 +16,10 @@ pub(crate) open spec fn can_type(doc: Document, edit: Edit) -> bool {
 }
 
 pub(crate) open spec fn accepts(doc: Document, edit: Edit) -> bool {
-    only_wrap(edit) || available(doc, edit) || can_type(doc, edit)
+    only_wrap(edit) || available(doc, edit) || match crate::typing::insertion(edit) {
+        Some((at, _)) => crate::typing::code(doc, at),
+        None => false,
+    }
 }
 
 pub(crate) open spec fn typed(a: Document, b: Document, edit: Edit, delta: Seq<Change>) -> bool {
@@ -152,6 +155,17 @@ pub(crate) open spec fn supported<H: EditHandler>(doc: Document, es: Seq<Edit>) 
         }
 }
 
+// Offset validity is needed for guaranteed success, not for rollback.
+#[verifier::prophetic]
+pub(crate) open spec fn offsets_ok<H: EditHandler>(doc: Document, es: Seq<Edit>) -> bool {
+    forall|start: Staged, states: Seq<Staged>|
+        #[trigger] staged_prefix(start, es, Staged::apply::<H>, states) && origin(doc, start)
+        && states.len()-1 < es.len() ==> {
+            let edit = es[states.len()-1];
+            crate::typing::insertion(edit).is_some() ==> can_type(states.last().document, edit)
+        }
+}
+
 pub(crate) proof fn compose(a: Document, b: Document, c: Document, x: Seq<Change>, y: Seq<Change>)
     requires maps(a, b, x), maps(b, c, y),
     ensures maps(a, c, x+y),
@@ -211,6 +225,99 @@ pub(crate) proof fn path<H: EditHandler>(doc: Document, start: Staged, es: Seq<E
     if i < es.len() {
         monotone(es, i+1, es.len() as int);
         assert(budget(es, i+1) == budget(es, i) + cost(es[i]));
+    }
+}
+}
+
+verus! {
+// Compute each block's scalar width from the input alone. This prediction is
+// used only up to the first failure, since a failed batch never commits.
+pub(crate) open spec fn code_width(doc: Document, es: Seq<Edit>, i: int, id: NodeId) -> nat
+    decreases i,
+{
+    if i <= 0 { crate::cursor::node_width(doc.arena.nodes@[id.0].kind) }
+    else {
+        let (at, input) = crate::typing::insertion(es[i-1]).unwrap();
+        code_width(doc, es, i-1, id) + if at.block == id { input.len() } else { 0nat }
+    }
+}
+
+pub(crate) open spec fn code_batch(doc: Document, es: Seq<Edit>) -> bool {
+    forall|i: int| 0 <= i < es.len() ==> match crate::typing::insertion(#[trigger] es[i]) {
+        Some((at, _)) => crate::typing::code(doc, at),
+        None => false,
+    }
+}
+
+pub(crate) open spec fn code_fits(doc: Document, es: Seq<Edit>) -> bool {
+    code_batch(doc, es) && forall|i: int| 0 <= i < es.len() ==> {
+        let at = crate::typing::insertion(#[trigger] es[i]).unwrap().0;
+        at.offset <= code_width(doc, es, i, at.block)
+    }
+}
+
+proof fn code_prefix<H: EditHandler>(
+    doc: Document, start: Staged, states: Seq<Staged>, es: Seq<Edit>, i: int, pos: TextBlockPosition,
+)
+    requires code_batch(doc, es), origin(doc, start), crate::typing::code(doc, pos),
+        staged_prefix(start, es, Staged::apply::<H>, states), 0 <= i < states.len(),
+    ensures crate::typing::code(states[i].document, pos),
+        crate::cursor::node_width(states[i].document.arena.nodes@[pos.block.0].kind)
+            == code_width(doc, es, i, pos.block),
+    decreases i,
+{
+    let id = pos.block.0;
+    if i == 0 {
+        assert(start.document.arena.nodes@.contains_key(id));
+    } else {
+        code_prefix::<H>(doc, start, states, es, i-1, pos);
+        let a = states[i-1];
+        let b = states[i];
+        let edit = es[i-1];
+        let (at, input) = crate::typing::insertion(edit).unwrap();
+        code_prefix::<H>(doc, start, states, es, i-1, at);
+        assert(Staged::apply::<H>.ensures((a, edit), Ok(b)));
+        assert(can_type(a.document, edit));
+        assert(typed(a.document, b.document, edit, b.changes@.skip(a.changes@.len() as int)));
+        assert(code_width(doc, es, i, pos.block) == code_width(doc, es, i-1, pos.block)
+            + if at.block == pos.block { input.len() } else { 0nat });
+    }
+}
+
+pub(crate) proof fn code_conditions<H: EditHandler>(doc: Document, es: Seq<Edit>)
+    requires code_batch(doc, es),
+    ensures supported::<H>(doc, es), code_fits(doc, es) ==> offsets_ok::<H>(doc, es),
+{
+    assert forall|start: Staged, states: Seq<Staged>|
+        #[trigger] staged_prefix(start, es, Staged::apply::<H>, states) && origin(doc, start)
+        && states.len()-1 < es.len() implies {
+            let edit = es[states.len()-1];
+            &&& accepts(states.last().document, edit)
+            &&& code_fits(doc, es) ==> can_type(states.last().document, edit)
+        } by {
+        let i = states.len()-1;
+        let at = crate::typing::insertion(es[i]).unwrap().0;
+        code_prefix::<H>(doc, start, states, es, i, at);
+    }
+}
+}
+
+verus! {
+pub(crate) proof fn completed_code<H: EditHandler>(
+    doc: Document, start: Staged, states: Seq<Staged>, es: Seq<Edit>,
+)
+    requires code_batch(doc, es), origin(doc, start),
+        staged_prefix(start, es, Staged::apply::<H>, states), states.len() == es.len() + 1,
+    ensures code_fits(doc, es),
+{
+    assert forall|i: int| 0 <= i < es.len() implies {
+        let at = crate::typing::insertion(#[trigger] es[i]).unwrap().0;
+        at.offset <= code_width(doc, es, i, at.block)
+    } by {
+        let at = crate::typing::insertion(es[i]).unwrap().0;
+        code_prefix::<H>(doc, start, states, es, i, at);
+        assert(Staged::apply::<H>.ensures((states[i], es[i]), Ok(states[i+1])));
+        assert(can_type(states[i].document, es[i]));
     }
 }
 }

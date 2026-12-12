@@ -316,6 +316,33 @@ mod tests {
         }
     }
 
+    #[test]
+    fn staged_code_widths_count_scalars_separately_for_each_block() {
+        let code = || block(kind::CodeBlock { language: None, code: String::new() }, []);
+        let original = document([code(), code()]).unwrap();
+        let a = original.blocks()[0];
+        let b = original.blocks()[1];
+        for offset in 0..=3 {
+            let mut doc = original.clone();
+            let result = Transaction::new([
+                Edit::InsertText { at: pos(a, 0), text: "😀猫".into() },
+                Edit::InsertHardBreak(pos(b, 0)),
+                Edit::InsertText { at: pos(b, offset), text: "x".into() },
+            ]).apply(&mut doc, None);
+            if offset <= 1 {
+                result.unwrap();
+                assert_eq!(doc.text_content(a).as_deref(), Some("😀猫"));
+                let expected = if offset == 0 { "x\n" } else { "\nx" };
+                assert_eq!(doc.text_content(b).as_deref(), Some(expected));
+            } else {
+                assert!(matches!(result, Err(EditError::Position(
+                    PositionError::OffsetOutOfBounds { len: 1, .. }
+                ))));
+                assert_eq!(doc, original);
+            }
+        }
+    }
+
     fn caret(at: TextBlockPosition) -> BlockSpan {
         BlockSpan::caret(at)
     }
