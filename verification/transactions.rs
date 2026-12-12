@@ -320,6 +320,10 @@ proof fn from_initial<H: EditHandler>(
         forall|i: int| 0 <= i < n && (#[trigger] results[i]).is_err() ==> states[i+1] == states[i],
     decreases n,
 {
+    hide(crate::mixed::exact_result);
+    hide(crate::plain::batch);
+    hide(crate::plain::result);
+    hide(crate::plain::valid);
     hide(crate::mixed::code_batch);
     hide(crate::mixed::code_result);
     hide(crate::mixed::code_fits);
@@ -417,6 +421,14 @@ proof fn code_transactions<H: EditHandler>(
             == committed_width(crate::cursor::node_width(states[0].0.arena.nodes@[id.0].kind), id, edits, results, n),
     decreases n,
 {
+    hide(crate::mixed::exact_result);
+    hide(crate::mixed::created);
+    hide(crate::mixed::preserves_kinds);
+    hide(crate::mixed::same_shape);
+    hide(crate::mixed::allocated);
+    hide(crate::plain::batch);
+    hide(crate::plain::valid);
+    hide(crate::plain::result);
     transactions::<H>(states, edits, results, n);
     if n > 0 {
         let i = n-1;
@@ -587,6 +599,51 @@ proof fn predict_sequence<H: EditHandler>(
             && node_width(states[n].0.arena.nodes@[id.0].kind) == next[id] by {
             assert(w.contains_key(id));
             assert(code_node(states[i].0, id));
+        }
+    }
+}
+
+proof fn wrapper_ids<H: EditHandler>(
+    states: Seq<State>, edits: Batches, results: Seq<Outcome<H::Error>>, n: int, batch: int, j: int,
+)
+    requires
+        0 <= batch < n, 0 <= j < edits[batch]@.len(),
+        offsets_fit(predicted(states[0].0, edits, batch), edits[batch]@),
+        states.len() == edits.len()+1, results.len() == edits.len(),
+        0 <= n <= edits.len(), ready(states[0]),
+        forall|i: int| 0 <= i < edits.len() ==> {
+            let es = #[trigger] edits[i]@;
+            let doc = states[0].0;
+            &&& planned(predicted(doc, edits, i), es)
+            &&& eligible_wraps(doc, es)
+            &&& doc.arena.next_id + predicted_ids(doc, edits, i) + budget(es, es.len() as int) <= u64::MAX
+        },
+        forall|i: int| 0 <= i < edits.len() ==>
+            invoke::<H>.ensures((states[i], edits[i]), (states[i+1], #[trigger] results[i])),
+    ensures crate::mixed::created(states[n].0, edits[batch]@[j],
+        states[0].0.arena.next_id + predicted_ids(states[0].0, edits, batch) + budget(edits[batch]@, j)),
+    decreases n,
+{
+    hide(planned);
+    hide(code_batch);
+    hide(offsets_fit);
+    hide(crate::mixed::created);
+    hide(crate::mixed::exact_result);
+    let i = n-1;
+    let doc = states[0].0;
+    let es = edits[i]@;
+    predict_sequence::<H>(states, edits, results, i);
+    predict_sequence::<H>(states, edits, results, n);
+    predict_call(states[i].0, predicted(doc, edits, i), es);
+    assert(invoke::<H>.ensures((states[i], edits[i]), (states[n], results[i])));
+    if i == batch {
+        assert(results[i].is_ok());
+        assert(crate::mixed::code_result(states[i].0, states[n].0, es));
+    } else {
+        wrapper_ids::<H>(states, edits, results, i, batch, j);
+        if results[i].is_ok() {
+            crate::mixed::retain_created(states[i].0, states[n].0, edits[batch]@[j],
+                doc.arena.next_id + predicted_ids(doc, edits, batch) + budget(edits[batch]@, j));
         }
     }
 }

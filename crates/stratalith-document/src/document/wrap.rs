@@ -205,6 +205,7 @@ impl Document {
                 let n = final(self).arena.nodes@;
                 let p = n[block.0].parent.unwrap();
                 &&& crate::mixed::allocated(*old(self), *final(self))
+                &&& p.0 + 1 == final(self).arena.next_id
                 &&& final(self).arena.next_id == old(self).arena.next_id
                     + (if matches!(target, Some(ListTarget::New(_))) { 2int } else { 1int })
                 &&& forall|k: u64| #[trigger] m.contains_key(k) ==> n.contains_key(k)
@@ -218,6 +219,8 @@ impl Document {
                     Some(ListTarget::New(k)) => {
                         let list = n[p.0].parent.unwrap();
                         &&& n[p.0].kind is ListItem && n[p.0].parent.is_some()
+                        &&& list.0 == old(self).arena.next_id
+                        &&& n.contains_key(list.0)
                         &&& n[list.0].kind == NodeKind::List(kind::List { kind: k, tight: true })
                         &&& n[list.0].parent == m[block.0].parent
                     },
@@ -331,6 +334,7 @@ impl super::tree::Staged {
                 &&& maps(self.document, next.document, delta)
                 &&& if only_wrap(edit) {
                     &&& crate::mixed::allocated(self.document, next.document)
+                    &&& crate::mixed::created(next.document, edit, self.document.arena.next_id as int)
                     &&& next.changes@ == self.changes@
                     &&& crate::wrapping::retained_kinds(self.document, next.document)
                     &&& crate::wrapping::unchanged(self.document.arena.nodes@, next.document.arena.nodes@)

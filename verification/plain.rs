@@ -212,6 +212,10 @@ pub(crate) proof fn completed<H: EditHandler>(
     ensures result(doc, states.last().document, es),
         states.last().changes@ == log(es, es.len() as int),
 {
+    hide(mixed::created);
+    hide(mixed::typed);
+    hide(mixed::deleted);
+    hide(mixed::origin);
     logged::<H>(doc, start, states, es, es.len() as int);
     assert forall|block: NodeId| #[trigger] plain(doc, block) implies
         retained(doc, states.last().document, block, es, es.len() as int) by {

@@ -312,6 +312,10 @@ mod tests {
                 assert_eq!(doc.node(ids[0]).unwrap().children(), &[ids[1]]);
                 assert_eq!(doc.node(ids[1]).unwrap().children(), &[ids[2]]);
                 assert_eq!(doc.node(ids[2]).unwrap().children(), &[second]);
+                assert!(doc.node(ids[1]).unwrap().is_kind(kind::List {
+                    kind: kind::ListKind::Bullet, tight: true,
+                }));
+                assert!(doc.node(ids[2]).unwrap().is_kind(kind::ListItem));
                 assert!(doc.node(ids[3]).is_none());
                 assert_eq!(doc.text_content(id).as_deref(), Some("a😀\n猫"));
                 assert_eq!(selection, caret(pos(id, 4)));
@@ -1084,6 +1088,7 @@ mod tests {
             list: crate::ListTarget::Existing(list),
         };
         let mut span = caret(pos(paragraph, 1));
+        let ids: Vec<_> = doc.unissued_node_ids().take(4).collect();
         for (i, value) in ["a猫", "a猫😀"].into_iter().enumerate() {
             Transaction::new([
                 Edit::WrapInQuote(paragraph),
@@ -1094,6 +1099,11 @@ mod tests {
             .unwrap();
             assert_eq!(doc.node(list).unwrap().children().len(), i + 2);
             let item = *doc.node(list).unwrap().children().last().unwrap();
+            assert_eq!(item, ids[2 * i + 1]);
+            for pair in ids[..2 * (i + 1)].chunks_exact(2) {
+                assert!(doc.node(pair[0]).unwrap().is_kind(kind::BlockQuote));
+                assert!(doc.node(pair[1]).unwrap().is_kind(kind::ListItem));
+            }
             assert_eq!(doc.node(item).unwrap().children(), &[paragraph]);
             assert_eq!(span, caret(pos(paragraph, i + 2)));
 

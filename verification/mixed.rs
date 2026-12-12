@@ -566,26 +566,99 @@ proof fn kinds_prefix<H: EditHandler>(
         assert(start.document.arena.nodes@.contains_key(k));
     } else {
         kinds_prefix::<H>(doc, start, states, es, i-1, k);
-        let a = states[i-1];
-        let b = states[i];
-        let e = es[i-1];
-        let d = b.changes@.skip(a.changes@.len() as int);
-        assert(Staged::apply::<H>.ensures((a, e), Ok(b)));
-        if let Some((at, _)) = crate::typing::insertion(e) {
-            code_prefix::<H>(doc, start, states, es, i-1, at.block);
-            assert(typed(a.document, b.document, e, d));
-            assert(crate::typing::target(a.document, e, at) == Some(at.block));
-        } else if let Edit::Delete(span) = e {
-            code_prefix::<H>(doc, start, states, es, i-1, span.anchor.block);
-            assert(deleted(a.document, b.document, span, d));
-        } else if let Edit::ReplaceNodeText { node, .. } = e {
-            code_prefix::<H>(doc, start, states, es, i-1, node);
-            assert(crate::trace::write_result(a.document, b.document, e, Some(d)));
-        } else {
-            assert(only_wrap(e));
-            assert(crate::wrapping::retained_kinds(a.document, b.document));
+        kind_step::<H>(doc, start, states, es, i, k);
+    }
+}
+
+proof fn kind_step<H: EditHandler>(
+    doc: Document, start: Staged, states: Seq<Staged>, es: Seq<Edit>, i: int, k: u64,
+)
+    requires code_batch(doc, es), origin(doc, start),
+        staged_prefix(start, es, Staged::apply::<H>, states), 0 < i < states.len(),
+        states[i-1].document.arena.nodes@.contains_key(k),
+    ensures kept(states[i-1].document, states[i].document, k),
+{
+    let a = states[i-1];
+    let b = states[i];
+    let e = es[i-1];
+    let d = b.changes@.skip(a.changes@.len() as int);
+    assert(Staged::apply::<H>.ensures((a, e), Ok(b)));
+    if let Some((at, _)) = crate::typing::insertion(e) {
+        code_prefix::<H>(doc, start, states, es, i-1, at.block);
+        assert(typed(a.document, b.document, e, d));
+        assert(crate::typing::target(a.document, e, at) == Some(at.block));
+    } else if let Edit::Delete(span) = e {
+        code_prefix::<H>(doc, start, states, es, i-1, span.anchor.block);
+        assert(deleted(a.document, b.document, span, d));
+    } else if let Edit::ReplaceNodeText { node, .. } = e {
+        code_prefix::<H>(doc, start, states, es, i-1, node);
+        assert(crate::trace::write_result(a.document, b.document, e, Some(d)));
+    } else {
+        assert(only_wrap(e));
+        assert(crate::wrapping::retained_kinds(a.document, b.document));
+    }
+}
+
+pub(crate) open spec fn created(doc: Document, e: Edit, base: int) -> bool {
+    let m = doc.arena.nodes@;
+    let first = base as u64;
+    let second = (base + 1) as u64;
+    match e {
+        Edit::WrapInQuote(_) => m.contains_key(first) && m[first].kind is BlockQuote,
+        Edit::WrapInList { list: crate::ListTarget::Existing(_), .. } =>
+            m.contains_key(first) && m[first].kind is ListItem,
+        Edit::WrapInList { list: crate::ListTarget::New(k), .. } => {
+            &&& m.contains_key(first) && m.contains_key(second)
+            &&& m[first].kind == crate::NodeKind::List(crate::kind::List { kind: k, tight: true })
+            &&& m[second].kind is ListItem
+        },
+        _ => true,
+    }
+}
+
+pub(crate) proof fn retain_created(a: Document, b: Document, e: Edit, base: int)
+    requires preserves_kinds(a, b), created(a, e, base),
+    ensures created(b, e, base),
+{
+    let m = a.arena.nodes@;
+    if m.contains_key(base as u64) { assert(kept(a, b, base as u64)); }
+    if m.contains_key((base+1) as u64) { assert(kept(a, b, (base+1) as u64)); }
+}
+
+proof fn created_prefix<H: EditHandler>(
+    doc: Document, start: Staged, states: Seq<Staged>, es: Seq<Edit>, i: int, j: int,
+)
+    requires code_batch(doc, es), origin(doc, start),
+        staged_prefix(start, es, Staged::apply::<H>, states), 0 <= j < i < states.len(),
+    ensures created(states[i].document, es[j], doc.arena.next_id + budget(es, j)),
+    decreases i,
+{
+    let a = states[i-1];
+    let b = states[i];
+    assert(Staged::apply::<H>.ensures((a, es[i-1]), Ok(b)));
+    if i == j+1 {
+        next_after::<H>(doc, start, states, es, j);
+    } else {
+        created_prefix::<H>(doc, start, states, es, i-1, j);
+        assert forall|k: u64| #[trigger] a.document.arena.nodes@.contains_key(k) implies
+            kept(a.document, b.document, k) by {
+            kind_step::<H>(doc, start, states, es, i, k);
         }
-        assert(kept(a.document, b.document, k));
+        retain_created(a.document, b.document, es[j], doc.arena.next_id + budget(es, j));
+    }
+}
+
+proof fn next_after<H: EditHandler>(
+    doc: Document, start: Staged, states: Seq<Staged>, es: Seq<Edit>, i: int,
+)
+    requires origin(doc, start), staged_prefix(start, es, Staged::apply::<H>, states),
+        0 <= i < states.len(),
+    ensures states[i].document.arena.next_id == doc.arena.next_id + budget(es, i),
+    decreases i,
+{
+    if i > 0 {
+        next_after::<H>(doc, start, states, es, i-1);
+        assert(Staged::apply::<H>.ensures((states[i-1], es[i-1]), Ok(states[i])));
     }
 }
 
@@ -669,7 +742,8 @@ proof fn shape_prefix<H: EditHandler>(
 }
 
 pub(crate) open spec fn code_result(a: Document, b: Document, es: Seq<Edit>) -> bool {
-    allocated(a, b) && (budget(es, es.len() as int) == 0 ==> same_shape(a, b)) && preserves_kinds(a, b)
+    (forall|j: int| 0 <= j < es.len() ==> created(b, #[trigger] es[j], a.arena.next_id + budget(es, j)))
+        && allocated(a, b) && (budget(es, es.len() as int) == 0 ==> same_shape(a, b)) && preserves_kinds(a, b)
         && forall|id: NodeId| #[trigger] code_node(a, id) ==> code_node(b, id)
         && crate::cursor::node_width(b.arena.nodes@[id.0].kind) == code_width(a, es, es.len() as int, id)
 }
@@ -692,6 +766,10 @@ pub(crate) proof fn completed_code<H: EditHandler>(
     hide(origin);
     hide(typed);
     shape_prefix::<H>(doc, start, states, es, es.len() as int);
+    assert forall|j: int| 0 <= j < es.len() implies
+        created(states.last().document, #[trigger] es[j], doc.arena.next_id + budget(es, j)) by {
+        created_prefix::<H>(doc, start, states, es, es.len() as int, j);
+    }
     assert forall|k: u64| #[trigger] doc.arena.nodes@.contains_key(k) implies
         kept(doc, states.last().document, k) by {
         kinds_prefix::<H>(doc, start, states, es, es.len() as int, k);

@@ -320,6 +320,16 @@ the half-open interval from the initial next ID to the predicted next ID.
 Gaps below the initial next ID remain gaps. A failed transaction leaves
 no staged nodes in the committed document.
 
+For a successful code batch, `transactions::wrapper_ids` also predicts the
+kind at each new ID at every later transaction boundary. The first ID for
+an edit is the initial next ID plus the cost of prior committed batches
+and the cost of preceding edits in the same batch. A quote creates a
+`BlockQuote` there. Appending to an initially eligible list creates one
+`ListItem`. A new list creates a tight `List` of the requested kind followed
+by a `ListItem` at the next ID. Later edits may change their children.
+The prediction does not require the current links to match the original
+links at creation.
+
 `initial::discharge` proves support from `initial::sufficient` given the
 structural invariants and ID budget. For an initially valid selection or
 no selection, success follows if all wrap targets are eligible at the outset
