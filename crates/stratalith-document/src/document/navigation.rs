@@ -121,10 +121,8 @@ impl Document {
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     pub fn offset_in_text_block(&self, id: NodeId) -> Result<TextBlockPosition, PositionError> {
-        let node = self.node(id).ok_or(PositionError::NodeNotFound(id))?;
-        let block = super::ancestor::nearest_block(&self.arena, node)
-            .ok_or(PositionError::NoCursorPosition(id))?;
-        super::offset::position(&self.arena, block, id)
+        super::offset::locate(&self.arena, id)
+            .map_err(PositionError::NodeNotFound)?
             .ok_or(PositionError::NoCursorPosition(id))
     }
 

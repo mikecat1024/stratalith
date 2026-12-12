@@ -60,3 +60,64 @@ pub(super) fn position(
         None
     }
 }
+
+#[cfg(verus_keep_ghost)]
+verus! {
+pub(super) open spec fn measurable(
+    m: Map<u64, Node<NodeKind>>, d: Map<u64, nat>, id: NodeId,
+) -> bool {
+    &&& crate::forest::forest(m, d)
+    &&& m.contains_key(id.0) ==> match crate::ancestor::nearest(m, d, id) {
+        Some(block) => cursor::subtree_width(m, block) <= usize::MAX,
+        None => true,
+    }
+}
+
+pub(super) open spec fn location(
+    m: Map<u64, Node<NodeKind>>, d: Map<u64, nat>, id: NodeId,
+) -> Option<TextBlockPosition> {
+    if !m.contains_key(id.0) { None } else {
+        match crate::ancestor::nearest(m, d, id) {
+            None => None,
+            Some(block) => match cursor::lookup(m, block, Some(id)) {
+                None => None,
+                Some(offset) => Some(TextBlockPosition {
+                    block, offset: offset as usize, affinity: Affinity::Downstream,
+                }),
+            },
+        }
+    }
+}
+}
+
+// A missing node is an error. A live node outside the cursor walk still
+// has editable content in cases such as an image description.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires
+        arena.indexed(),
+        exists|d: Map<u64, nat>| #[trigger] measurable(arena.nodes@, d, id),
+    ensures
+        r.is_ok() == arena.nodes@.contains_key(id.0),
+        r.is_err() ==> r.unwrap_err() == id,
+        r.is_ok() ==> forall|d: Map<u64, nat>| #[trigger] crate::forest::forest(arena.nodes@, d)
+            ==> r.unwrap() == location(arena.nodes@, d, id),
+        r.is_ok() && r.unwrap().is_some() ==> r.unwrap().unwrap().offset
+            + cursor::node_width(arena.nodes@[id.0].kind) <= usize::MAX,
+))]
+pub(super) fn locate(
+    arena: &Store<Node<NodeKind>>,
+    id: NodeId,
+) -> Result<Option<TextBlockPosition>, NodeId> {
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        let d = choose|d: Map<u64, nat>| #[trigger] measurable(arena.nodes@, d, id);
+        assert(crate::forest::forest(arena.nodes@, d));
+    }
+    let Some(node) = arena.get(id) else {
+        return Err(id);
+    };
+    let Some(block) = super::ancestor::nearest_block(arena, node) else {
+        return Ok(None);
+    };
+    Ok(position(arena, block, id))
+}

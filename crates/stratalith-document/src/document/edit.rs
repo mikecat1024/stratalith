@@ -257,16 +257,13 @@ impl Document {
         text: String,
         cursor_position_changes: &mut Vec<Change>,
     ) -> Result<(), EditError> {
-        let location = match self.offset_in_text_block(node) {
-            Ok(location) => Some(location),
-            Err(PositionError::NoCursorPosition(_)) => None,
-            Err(error) => return Err(error.into()),
-        };
-        let old = self
-            .text_mut(node)
-            .ok_or(EditError::IncompatibleBlockContents)?;
-        crate::remap::replace_text(location, old, text, cursor_position_changes);
-        Ok(())
+        use super::text::ReplaceError;
+        super::text::replace(&mut self.arena, node, text, cursor_position_changes).map_err(|error| {
+            match error {
+                ReplaceError::Missing(id) => PositionError::NodeNotFound(id).into(),
+                ReplaceError::Incompatible => EditError::IncompatibleBlockContents,
+            }
+        })
     }
 
     pub(crate) fn capture_text_before_subtree_removal(
@@ -1195,6 +1192,42 @@ mod tests {
             assert!(matches!(
                 changes.as_slice(),
                 [Change::Insert { block: id, offset: 0, len: 1 }] if *id == block
+            ));
+        }
+    }
+
+    #[test]
+    fn replacement_after_insertion_preserves_records_on_rejection() {
+        let mut doc = document([paragraph([text("ac")])]).unwrap();
+        let block = doc.blocks()[0];
+        let node = doc.node(block).unwrap().children()[0];
+        let mut changes = Vec::new();
+        let at = TextBlockPosition {
+            block,
+            offset: 1,
+            affinity: Affinity::Downstream,
+        };
+        doc.apply(Edit::InsertText { at, text: "猫".into() }, &mut changes)
+            .unwrap();
+        let edit = Edit::ReplaceNodeText { node, text: "a🐈bc".into() };
+        doc.apply(edit, &mut changes).unwrap();
+
+        for (id, missing) in [(block, false), (crate::document::id::NodeId(u64::MAX), true)] {
+            let edit = Edit::ReplaceNodeText { node: id, text: String::new() };
+            let result = doc.apply(edit, &mut changes);
+            if missing {
+                assert!(matches!(result, Err(EditError::Position(PositionError::NodeNotFound(x))) if x == id));
+            } else {
+                assert!(matches!(result, Err(EditError::IncompatibleBlockContents)));
+            }
+            assert_eq!(doc.text_content(node).as_deref(), Some("a🐈bc"));
+            assert!(matches!(
+                changes.as_slice(),
+                [
+                    Change::Insert { block: a, offset: 1, len: 1 },
+                    Change::Delete { block: b, start: 1, end: 2 },
+                    Change::Insert { block: c, offset: 1, len: 2 }
+                ] if *a == block && *b == block && *c == block
             ));
         }
     }
