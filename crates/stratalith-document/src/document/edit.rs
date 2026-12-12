@@ -233,19 +233,19 @@ impl Document {
             Edit::JoinParagraphs { left, right } => {
                 self.require_paragraph(left)?;
                 self.require_paragraph(right)?;
-                if self.live(left).parent != self.live(right).parent
-                    || self.index_of(right) != self.index_of(left) + 1
-                {
+                if !super::join::are_adjacent(&self.arena, &self.blocks, left, right) {
                     return Err(EditError::NotAdjacentParagraphs);
                 }
                 let offset = TextBlock::new(self, left)?.cursor_len();
-                self.join_contents(left, right);
-                self.normalize(left);
-                cursor_position_changes.push(Change::Join {
+                super::join::join_paragraphs(
+                    &mut self.arena,
+                    &mut self.blocks,
                     left,
                     right,
                     offset,
-                });
+                    cursor_position_changes,
+                );
+                self.normalize(left);
             }
         }
         Ok(())

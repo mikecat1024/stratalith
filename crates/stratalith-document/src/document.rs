@@ -4,6 +4,7 @@ mod node;
 mod prune;
 mod relocate;
 mod suffix;
+mod join;
 mod store;
 mod edit;
 mod extract;

@@ -272,14 +272,14 @@ pub(crate) open spec fn subtree_cut<K>(m: Map<u64, Node<K>>, n: Map<u64, Node<K>
 
 verus! {
 // An independent membership test follows the original parent chain.
-spec fn under<K>(m: Map<u64, Node<K>>, root: NodeId, node: NodeId, fuel: nat) -> bool
+pub(crate) open spec fn under<K>(m: Map<u64, Node<K>>, root: NodeId, node: NodeId, fuel: nat) -> bool
     decreases fuel,
 {
     node == root || (fuel > 0 && m.contains_key(node.0) && m[node.0].parent.is_some()
         && under(m, root, m[node.0].parent.unwrap(), (fuel - 1) as nat))
 }
 
-proof fn exact_cut<K>(
+pub(crate) proof fn exact_cut<K>(
     m: Map<u64, Node<K>>, n: Map<u64, Node<K>>, depth: Map<u64, nat>,
     root: NodeId, node: NodeId, fuel: nat,
 )
@@ -397,7 +397,7 @@ proof fn ranks<K>(
     }
 }
 
-proof fn sibling_membership<K>(
+pub(crate) proof fn sibling_membership<K>(
     m: Map<u64, Node<K>>, roots: Seq<NodeId>, d: Map<u64, nat>, p: Option<NodeId>, c: NodeId,
 )
     requires forest(m, d), roots_match(m, roots),
@@ -725,11 +725,11 @@ proof fn append_disjoint<K>(
 }
 
 // Raise the rank of every node in every transferred subtree together.
-spec fn in_tail<K>(m: Map<u64, Node<K>>, d: Map<u64, nat>, tail: Seq<NodeId>, x: NodeId) -> bool {
+pub(crate) open spec fn in_tail<K>(m: Map<u64, Node<K>>, d: Map<u64, nat>, tail: Seq<NodeId>, x: NodeId) -> bool {
     exists|r: NodeId| tail.contains(r) && #[trigger] under(m, r, x, d[x.0])
 }
 
-spec fn tail_rank<K>(
+pub(crate) open spec fn tail_rank<K>(
     m: Map<u64, Node<K>>, d: Map<u64, nat>, tail: Seq<NodeId>, to: NodeId,
 ) -> Map<u64, nat> {
     Map::new(m.dom(), |k: u64| if in_tail(m, d, tail, NodeId(k)) {
@@ -763,69 +763,58 @@ proof fn tail_edge_rank<K>(
 }
 
 verus! {
-fn move_suffix<K>(
-    arena: &mut Store<Node<K>>, from: NodeId, index: usize, to: NodeId,
-    Ghost(d): Ghost<Map<u64, nat>>, Ghost(roots): Ghost<Seq<NodeId>>,
+pub(crate) proof fn transfer_preserves<K>(
+    m: Map<u64, Node<K>>, n: Map<u64, Node<K>>, from: NodeId, index: usize,
+    to: NodeId, d: Map<u64, nat>, roots: Seq<NodeId>,
 )
     requires
-        old(arena).indexed(), forest(old(arena).nodes@, d), roots_match(old(arena).nodes@, roots),
-        old(arena).nodes@.contains_key(from.0), old(arena).nodes@.contains_key(to.0),
-        from != to, index <= children(old(arena).nodes@, from.0).len(),
-        !in_tail(old(arena).nodes@, d, children(old(arena).nodes@, from.0).skip(index as int), to),
+        forest(m, d), roots_match(m, roots),
+        m.contains_key(from.0), m.contains_key(to.0),
+        from != to, index <= children(m, from.0).len(),
+        !in_tail(m, d, children(m, from.0).skip(index as int), to),
+        crate::suffix::transferred(m, n, from, index, to),
     ensures
-        final(arena).indexed(), final(arena).next_id == old(arena).next_id,
-        crate::suffix::transferred(old(arena).nodes@, final(arena).nodes@, from, index, to),
-        roots_match(final(arena).nodes@, roots),
-        forest(final(arena).nodes@, tail_rank(old(arena).nodes@, d,
-            children(old(arena).nodes@, from.0).skip(index as int), to)),
+        roots_match(n, roots),
+        forest(n, tail_rank(m, d, children(m, from.0).skip(index as int), to)),
 {
-    let ghost m = arena.nodes@;
-    let ghost source = children(m, from.0);
-    let ghost tail = source.skip(index as int);
-    proof {
-        assert forall|c: NodeId| #[trigger] m[from.0].children@.contains(c)
-            implies m.contains_key(c.0) by { assert(edge(m, from.0, c, d)); }
+    let source = children(m, from.0);
+    let tail = source.skip(index as int);
+    let rank = tail_rank(m, d, tail, to);
+    assert(rank.dom() =~= n.dom());
+    assert forall|k: u64| m.contains_key(k) implies #[trigger] children(n, k) ==
+        (if k == from.0 { source.take(index as int) }
+        else if k == to.0 { children(m, k) + tail } else { children(m, k) }) by {
+        assert(n[k].parent == if tail.contains(NodeId(k)) { Some(to) } else { m[k].parent });
     }
-    arena.move_suffix(from, index, to);
-    proof {
-        let n = arena.nodes@;
-        let rank = tail_rank(m, d, tail, to);
-        assert(rank.dom() =~= n.dom());
-        assert forall|k: u64| m.contains_key(k) implies #[trigger] children(n, k) ==
-            (if k == from.0 { source.take(index as int) }
-            else if k == to.0 { children(m, k) + tail } else { children(m, k) }) by {
-            assert(n[k].parent == if tail.contains(NodeId(k)) { Some(to) } else { m[k].parent });
+    assert forall|p: u64| #[trigger] children(n, p).no_duplicates() by {
+        if p == from.0 {
+            split_membership(source, index as int, from);
+        } else if p == to.0 {
+            append_disjoint(m, d, from, to, index as int);
+        } else {
+            assert(children(m, p).no_duplicates());
         }
-        assert forall|p: u64| #[trigger] children(n, p).no_duplicates() by {
-            if p == from.0 {
-                split_membership(source, index as int, from);
-            } else if p == to.0 {
-                append_disjoint(m, d, from, to, index as int);
-            } else {
-                assert(children(m, p).no_duplicates());
-            }
+    }
+    assert forall|p: u64, c: NodeId| #[trigger] edge(n, p, c, rank) by {
+        split_membership(source, index as int, c);
+        assert(edge(m, p, c, d));
+        assert(edge(m, from.0, c, d));
+        if p == to.0 {
+            vstd::seq_lib::lemma_seq_concat_contains_all_elements(children(m, p), tail, c);
         }
-        assert forall|p: u64, c: NodeId| #[trigger] edge(n, p, c, rank) by {
-            split_membership(source, index as int, c);
-            assert(edge(m, p, c, d));
-            assert(edge(m, from.0, c, d));
-            if p == to.0 {
-                vstd::seq_lib::lemma_seq_concat_contains_all_elements(children(m, p), tail, c);
-            }
-            if m.contains_key(c.0) {
-                assert(n[c.0].parent == if tail.contains(c) { Some(to) } else { m[c.0].parent });
-            }
-            if children(n, p).contains(c) {
-                assert(n.contains_key(c.0) && n[c.0].parent == Some(NodeId(p)));
-                tail_edge_rank(m, d, tail, to, NodeId(p), c);
-            }
+        if m.contains_key(c.0) {
+            assert(n[c.0].parent == if tail.contains(c) { Some(to) } else { m[c.0].parent });
         }
-        assert forall|c: NodeId| #[trigger] roots.contains(c) ==
-            (n.contains_key(c.0) && n[c.0].parent.is_none()) by {
-            split_membership(source, index as int, c);
-            assert(edge(m, from.0, c, d));
-            assert(roots.contains(c) == (m.contains_key(c.0) && m[c.0].parent.is_none()));
+        if children(n, p).contains(c) {
+            assert(n.contains_key(c.0) && n[c.0].parent == Some(NodeId(p)));
+            tail_edge_rank(m, d, tail, to, NodeId(p), c);
         }
+    }
+    assert forall|c: NodeId| #[trigger] roots.contains(c) ==
+        (n.contains_key(c.0) && n[c.0].parent.is_none()) by {
+        split_membership(source, index as int, c);
+        assert(edge(m, from.0, c, d));
+        assert(roots.contains(c) == (m.contains_key(c.0) && m[c.0].parent.is_none()));
     }
 }
 }
@@ -833,7 +822,7 @@ fn move_suffix<K>(
 verus! {
 // Sibling destinations cannot lie below any transferred child. This
 // discharges the cycle check for block splitting and structural joins.
-proof fn sibling_destination<K>(
+pub(crate) proof fn sibling_destination<K>(
     m: Map<u64, Node<K>>, d: Map<u64, nat>, from: NodeId, to: NodeId, index: int,
 )
     requires
@@ -856,54 +845,7 @@ proof fn sibling_destination<K>(
     }
 }
 
-fn join_children<K>(
-    arena: &mut Store<Node<K>>, roots: &mut Vec<NodeId>, left: NodeId, right: NodeId,
-    Ghost(d): Ghost<Map<u64, nat>>,
-)
-    requires
-        old(arena).indexed(), forest(old(arena).nodes@, d),
-        roots_match(old(arena).nodes@, old(roots)@),
-        left != right, old(arena).nodes@.contains_key(left.0), old(arena).nodes@.contains_key(right.0),
-        old(arena).nodes@[left.0].parent == old(arena).nodes@[right.0].parent,
-    ensures
-        final(arena).indexed(), roots_match(final(arena).nodes@, final(roots)@),
-        exists|rank: Map<u64, nat>| #[trigger] forest(final(arena).nodes@, rank),
-        final(arena).nodes@.dom() == old(arena).nodes@.dom().remove(right.0),
-        children(final(arena).nodes@, left.0) ==
-            children(old(arena).nodes@, left.0) + children(old(arena).nodes@, right.0),
-        final(arena).next_id == old(arena).next_id,
-{
-    let ghost m = arena.nodes@;
-    proof { sibling_destination(m, d, right, left, 0); }
-    move_suffix(arena, right, 0, left, Ghost(d), Ghost(roots@));
-    let ghost n = arena.nodes@;
-    let ghost rank = tail_rank(m, d, children(m, right.0).skip(0), left);
-    proof {
-        assert(children(m, right.0).skip(0) =~= children(m, right.0));
-        assert(edge(m, right.0, left, d));
-        assert(edge(m, right.0, right, d));
-        assert(n[right.0].parent == m[right.0].parent);
-        assert(n[left.0].parent == m[left.0].parent);
-        assert(children(n, right.0).len() == 0);
-        assert(children(n, left.0) == children(m, left.0) + children(m, right.0));
-    }
-    let removed = crate::prune::remove_subtree(arena, roots, right);
-    assert(removed);
-    proof {
-        let result = arena.nodes@;
-        assert forall|k: u64| n.contains_key(k) && k != right.0 implies result.contains_key(k) by {
-            if !result.contains_key(k) {
-                exact_cut(n, result, rank, right, NodeId(k), rank[k]);
-                leaf_has_no_descendants(n, rank, right, NodeId(k), rank[k]);
-            }
-        }
-        assert(result.dom() =~= m.dom().remove(right.0));
-        if n[right.0].parent == Some(left) { assert(edge(n, left.0, left, rank)); }
-        assert(result[left.0] == n[left.0]);
-    }
-}
-
-proof fn leaf_has_no_descendants<K>(
+pub(crate) proof fn leaf_has_no_descendants<K>(
     m: Map<u64, Node<K>>, d: Map<u64, nat>, leaf: NodeId, x: NodeId, fuel: nat,
 )
     requires forest(m, d), children(m, leaf.0).len() == 0, m.contains_key(x.0), x != leaf,

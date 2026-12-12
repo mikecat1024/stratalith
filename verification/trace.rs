@@ -93,6 +93,7 @@ fn mapped_position(cs: &[Change], p: TextBlockPosition, Ghost(states): Ghost<Seq
         inside(states[0], p),
         forall|i: int| 0 <= i < cs.len() ==> transition(states[i], #[trigger] cs@[i], states[i+1]),
     ensures r.is_ok(), inside(states.last(), r.unwrap()),
+        r.unwrap() == prefix(cs@, p, cs.len() as int),
 {
     proof {
         induct(cs@, states, p, cs.len() as int);
@@ -406,5 +407,76 @@ fn arena_path_bounds<T, F: Fn(NodeId) -> Option<ParentLink>>(
     let node = arena.get(target);
     assert(node.is_some());
     arena.len()
+}
+}
+
+use crate::{
+    forest::{children, forest, roots_match},
+    join::{adjacent, are_adjacent, join_paragraphs},
+    node::Node,
+    store::Store,
+};
+
+verus! {
+spec fn child_width(ids: Seq<NodeId>, units: spec_fn(NodeId) -> nat) -> nat
+    decreases ids.len(),
+{
+    if ids.len() == 0 { 0 } else { units(ids[0]) + child_width(ids.drop_first(), units) }
+}
+
+proof fn combined_width(a: Seq<NodeId>, b: Seq<NodeId>, units: spec_fn(NodeId) -> nat)
+    ensures child_width(a + b, units) == child_width(a, units) + child_width(b, units),
+    decreases a.len(),
+{
+    if a.len() == 0 {
+        assert(a + b =~= b);
+    } else {
+        assert((a + b).drop_first() =~= a.drop_first() + b);
+        combined_width(a.drop_first(), b, units);
+    }
+}
+
+fn join_cursor<K>(
+    arena: &mut Store<Node<K>>, roots: &mut Vec<NodeId>,
+    left: NodeId, right: NodeId, offset: usize, p: TextBlockPosition,
+    Ghost(s): Ghost<Sizes>, Ghost(d): Ghost<Map<u64, nat>>,
+    Ghost(units): Ghost<spec_fn(NodeId) -> nat>,
+) -> (r: Option<TextBlockPosition>)
+    requires
+        old(arena).indexed(), forest(old(arena).nodes@, d),
+        roots_match(old(arena).nodes@, old(roots)@),
+        old(arena).nodes@.contains_key(left.0), old(arena).nodes@.contains_key(right.0),
+        s.contains_key(left), s.contains_key(right), offset == s[left],
+        offset + s[right] <= usize::MAX, inside(s, p),
+    ensures
+        r.is_some() ==> child_width(children(final(arena).nodes@, left.0), units) ==
+            child_width(children(old(arena).nodes@, left.0), units) +
+            child_width(children(old(arena).nodes@, right.0), units),
+        r.is_some() == adjacent(old(arena).nodes@, old(roots)@, left, right),
+        r.is_none() ==> final(arena).nodes@ == old(arena).nodes@ && final(roots)@ == old(roots)@,
+        r.is_some() ==> inside(s.remove(right).insert(left, (offset + s[right]) as usize), r.unwrap()),
+        r.is_some() ==> r.unwrap() == (if p.block == right {
+            TextBlockPosition { block: left, offset: (offset + p.offset) as usize, affinity: p.affinity }
+        } else { p }),
+{
+    if !are_adjacent(arena, roots.as_slice(), left, right) {
+        return None;
+    }
+    let mut changes = Vec::new();
+    proof {
+        combined_width(children(arena.nodes@, left.0), children(arena.nodes@, right.0), units);
+    }
+    join_paragraphs(arena, roots, left, right, offset, &mut changes);
+    let ghost t = s.remove(right).insert(left, (offset + s[right]) as usize);
+    let ghost states = seq![s, t];
+    proof {
+        assert forall|i: int| 0 <= i < changes.len() implies
+            transition(states[i], #[trigger] changes@[i], states[i+1]) by {
+            assert(i == 0);
+        }
+    }
+    let result = mapped_position(changes.as_slice(), p, Ghost(states)).unwrap();
+    proof { reveal_with_fuel(prefix, 2); }
+    Some(result)
 }
 }
