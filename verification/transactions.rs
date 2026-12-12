@@ -2935,3 +2935,66 @@ fn direct_batch_preview<H: EditHandler>(
     }
 }
 }
+
+verus! {
+spec fn equivalent_output(a: State, b: State) -> bool {
+    &&& a.1 == b.1
+    &&& a.0.arena.next_id == b.0.arena.next_id
+    &&& crate::mixed::same_shape(a.0, b.0)
+    &&& forall|k: u64| #[trigger] a.0.arena.nodes@.contains_key(k) ==> equal_payload(a.0, b.0, k)
+}
+
+proof fn runner_code(initial: State, edits: Batches, n: int, x: State, y: State)
+    requires plan(initial, edits), 0 <= n <= edits.len(),
+        predicted_state(initial, edits, n, x), predicted_state(initial, edits, n, y),
+    ensures equivalent_output(x, y),
+{
+    hide(predicted_history);
+    hide(predicted_ids);
+    hide(predicted_order);
+    hide(predicted_parents);
+    hide(replay_stream);
+    hide(crate::order::order);
+    hide(crate::mixed::parents);
+    hide(succeeds);
+    hide(planned);
+    hide(budget);
+    let doc = initial.0;
+    let a = x.0;
+    let b = y.0;
+    compare_shape(a, b);
+    assert forall|k: u64| #[trigger] a.arena.nodes@.contains_key(k) implies equal_payload(a, b, k) by {
+        if doc.arena.nodes@.contains_key(k) {
+            if code_node(doc, NodeId(k)) {
+                crate::replacement::equal_code_text(a, b, NodeId(k));
+            }
+            compare_original(doc, a, b, k);
+        } else {
+            let i = allocation_batch(doc, edits, n, k - doc.arena.next_id);
+            let es = edits[i]@;
+            let base = doc.arena.next_id + predicted_ids(doc, edits, i);
+            let j = crate::mixed::allocation_index(es, es.len() as int, k - base);
+            compare_fresh(a, b, k, es, j, base);
+        }
+    }
+}
+
+fn runner_pair<H: EditHandler, G: EditHandler>(
+    initial: State, other: State, first: Vec<Vec<Edit>>, second: Vec<Vec<Edit>>,
+) -> (out: (State, State))
+    requires initial == other, first@ == second@,
+        plan(initial, first@) || insertion_plan(initial, first@),
+    ensures equivalent_output(out.0, out.1),
+{
+    let a = execute_plan::<H>(initial, first);
+    let b = execute_plan::<G>(other, second);
+    proof {
+        if insertion_plan(initial, first@) {
+            direct_plain_agreement(initial.0, a.0, b.0, texts(initial.0, first@, first@.len() as int));
+        } else {
+            runner_code(initial, first@, first@.len() as int, a, b);
+        }
+    }
+    (a, b)
+}
+}

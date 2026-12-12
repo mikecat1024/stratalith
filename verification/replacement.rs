@@ -819,3 +819,12 @@ pub(crate) proof fn read_with_tail(
     }
 }
 }
+
+verus! {
+pub(crate) proof fn equal_code_text(a: Document, b: Document, id: NodeId)
+    requires initial_texts(a) == initial_texts(b), code_node(a, id), code_node(b, id),
+    ensures content(a, id) == content(b, id),
+{
+    assert(initial_texts(a)[id] == initial_texts(b)[id]);
+}
+}

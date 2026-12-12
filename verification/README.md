@@ -316,6 +316,17 @@ Empty plans satisfy both contracts. This caller lives in the verification crate.
 It exercises the production transaction path and does not cover the
 command dispatch or history management of `EditorEngine`.
 
+The executable verification harness `runner_pair` calls `execute_plan`
+twice with equal initial states and identical batches. Either input
+contract suffices. The handlers may differ. The returned selections,
+next IDs, roots, node IDs, parent links, child order and node values
+agree. For code plans, `runner_code` establishes uniqueness at any
+predicted boundary by comparing original code contents from replay and
+identifying the allocating edit for each fresh node. For insertion plans,
+the comparison uses the preserved tree and predicted leaf contents.
+This result concerns logical document values and selections. It does
+not compare allocation layouts, error details or platform bindings.
+
 At every transaction boundary, `mixed::preserves_kinds` guarantees that
 every node in the initial document is still present under its original ID.
 Code blocks retain their language, including the absence of a language.
