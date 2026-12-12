@@ -127,10 +127,6 @@ fn invoke<H: EditHandler>(s: State, edits: Vec<Edit>) -> (out: (State, Outcome<H
         }
         if result.is_ok() && single_replace(edits@) && crate::mixed::code_batch(s.0, edits@) {
             crate::mixed::single_widths(s.0, doc, edits@, result);
-            assert(crate::mixed::exact_result(s.0, doc, edits@, result.unwrap()@)) by {
-                reveal(crate::mixed::exact_result);
-                assert(!crate::mixed::no_replace(edits@));
-            }
         }
         let cs = records(result);
         assert forall|p: TextBlockPosition| #[trigger] in_bounds(s.0, p) implies {
@@ -587,14 +583,16 @@ proof fn predict_sequence<H: EditHandler>(
     }
 }
 
-spec fn predicted_history(doc: Document, edits: Batches, n: int, id: NodeId) -> (Seq<char>, Log)
+spec fn predicted_history(doc: Document, edits: Batches, n: int) -> (crate::mixed::Texts, Log)
     decreases n,
 {
-    if n <= 0 { (crate::plain::content(doc, id), seq![]) } else {
-        let prior = predicted_history(doc, edits, n-1, id);
+    if n <= 0 {
+        (IMap::new(|id: NodeId| code_node(doc, id), |id: NodeId| crate::plain::content(doc, id)), seq![])
+    } else {
+        let prior = predicted_history(doc, edits, n-1);
         let es = edits[n-1]@;
         if offsets_fit(predicted(doc, edits, n-1), es) {
-            let next = crate::mixed::code_history(prior.0, id, es, es.len() as int);
+            let next = crate::mixed::code_history(prior.0, es, es.len() as int);
             (next.0, prior.1 + next.1)
         } else { prior }
     }
@@ -604,7 +602,6 @@ proof fn exact_sequence<H: EditHandler>(
     states: Seq<State>, edits: Batches, results: Seq<Outcome<H::Error>>, n: int, id: NodeId,
 )
     requires code_node(states[0].0, id),
-        forall|j: int| 0 <= j < n ==> crate::mixed::no_replace(#[trigger] edits[j]@),
         states.len() == edits.len()+1, results.len() == edits.len(),
         0 <= n <= edits.len(), ready(states[0]),
         forall|i: int| 0 <= i < edits.len() ==> {
@@ -618,15 +615,17 @@ proof fn exact_sequence<H: EditHandler>(
             invoke::<H>.ensures((states[i], edits[i]), (states[i+1], #[trigger] results[i])),
     ensures
         predicted(states[0].0, edits, n).contains_key(id),
-        (crate::plain::content(states[n].0, id), combined(results, n))
-            == predicted_history(states[0].0, edits, n, id),
+        crate::mixed::tracked(states[n].0, id, predicted_history(states[0].0, edits, n).0),
+        combined(results, n) == predicted_history(states[0].0, edits, n).1,
+        forall|k: NodeId| #[trigger] predicted(states[0].0, edits, n).contains_key(k)
+            ==> code_node(states[0].0, k),
     decreases n,
 {
     hide(offsets_fit);
     hide(code_batch);
     hide(planned);
     hide(crate::mixed::code_history);
-    hide(crate::mixed::no_replace);
+
     hide(crate::plain::content);
     if n > 0 {
         let i = n-1;
@@ -640,6 +639,19 @@ proof fn exact_sequence<H: EditHandler>(
         assert(code_node(states[i].0, id));
         assert(invoke::<H>.ensures((states[i], edits[i]), (states[n], results[i])));
         if results[i].is_ok() {
+            let v = predicted_history(doc, edits, i).0;
+            assert forall|j: int| 0 <= j < es.len() implies match #[trigger] es[j] {
+                Edit::ReplaceNodeText { node, .. } => v.contains_key(node)
+                    && v[node] == crate::plain::content(states[i].0, node),
+                _ => true,
+            } by {
+                if let Edit::ReplaceNodeText { node, .. } = es[j] {
+                    reveal(planned);
+                    assert(w.contains_key(node));
+                    exact_sequence::<H>(states, edits, results, i, node);
+                }
+            }
+            assert(crate::mixed::seed(states[i].0, es, v));
             assert(crate::mixed::exact_result(states[i].0, states[n].0, es, results[i].unwrap()@));
         } else {
             assert(combined(results, n) =~= combined(results, i));

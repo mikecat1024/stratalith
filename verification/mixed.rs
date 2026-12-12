@@ -389,6 +389,8 @@ pub(crate) open spec fn code_splice(s: Seq<char>, block: NodeId, e: Edit) -> Seq
         if span.anchor.block != block || x == y { s }
         else if x < y { s.take(x) + s.skip(y) }
         else { s.take(y) + s.skip(x) }
+    } else if let Edit::ReplaceNodeText { node, text } = e {
+        if node == block { text@ } else { s }
     } else { s }
 }
 
@@ -406,31 +408,53 @@ pub(crate) open spec fn code_delta(e: Edit) -> Seq<Change> {
     } else { seq![] }
 }
 
-pub(crate) open spec fn code_history(s: Seq<char>, block: NodeId, es: Seq<Edit>, n: int)
-    -> (Seq<char>, Seq<Change>)
+pub(crate) type Texts = IMap<NodeId, Seq<char>>;
+
+pub(crate) open spec fn seed(doc: Document, es: Seq<Edit>, values: Texts) -> bool {
+    forall|j: int| 0 <= j < es.len() ==> match #[trigger] es[j] {
+        Edit::ReplaceNodeText { node, .. } => values.contains_key(node)
+            && values[node] == crate::plain::content(doc, node),
+        _ => true,
+    }
+}
+
+pub(crate) open spec fn code_history(values: Texts, es: Seq<Edit>, n: int)
+    -> (Texts, Seq<Change>)
     decreases n,
 {
-    if n <= 0 { (s, seq![]) } else {
-        let (prior, log) = code_history(s, block, es, n-1);
-        (code_splice(prior, block, es[n-1]), log + code_delta(es[n-1]))
+    if n <= 0 { (values, seq![]) } else {
+        let (prior, log) = code_history(values, es, n-1);
+        let e = es[n-1];
+        let delta = match e {
+            Edit::ReplaceNodeText { node, text } => crate::replacement::log(node, prior[node], text@),
+            _ => code_delta(e),
+        };
+        (IMap::new(|id: NodeId| prior.contains_key(id),
+            |id: NodeId| code_splice(prior[id], id, e)), log + delta)
     }
+}
+
+pub(crate) open spec fn tracked(doc: Document, block: NodeId, values: Texts) -> bool {
+    values.contains_key(block) && values[block] == crate::plain::content(doc, block)
 }
 
 pub(crate) proof fn exact_prefix<H: EditHandler>(
     doc: Document, start: Staged, states: Seq<Staged>, es: Seq<Edit>, i: int, block: NodeId,
+    values: Texts,
 )
     requires code_batch(doc, es), origin(doc, start), code_node(doc, block),
         staged_prefix(start, es, Staged::apply::<H>, states), 0 <= i < states.len(),
-        forall|j: int| 0 <= j < i ==> !(#[trigger] es[j] is ReplaceNodeText),
-    ensures (crate::plain::content(states[i].document, block), states[i].changes@)
-        == code_history(crate::plain::content(doc, block), block, es, i),
+        seed(doc, es, values), tracked(doc, block, values),
+    ensures tracked(states[i].document, block, code_history(values, es, i).0),
+        states[i].changes@ == code_history(values, es, i).1,
     decreases i,
 {
     code_prefix::<H>(doc, start, states, es, i, block);
     if i == 0 {
         assert(start.changes@ =~= Seq::<Change>::empty());
     } else {
-        exact_prefix::<H>(doc, start, states, es, i-1, block);
+        exact_prefix::<H>(doc, start, states, es, i-1, block, values);
+        let prior = code_history(values, es, i-1).0;
         code_prefix::<H>(doc, start, states, es, i-1, block);
         let a = states[i-1];
         let b = states[i];
@@ -442,11 +466,20 @@ pub(crate) proof fn exact_prefix<H: EditHandler>(
             assert(typed(a.document, b.document, e, d));
         } else if let Edit::Delete(span) = e {
             assert(deleted(a.document, b.document, span, d));
+        } else if let Edit::ReplaceNodeText { node, text } = e {
+            code_prefix::<H>(doc, start, states, es, i-1, node);
+            exact_prefix::<H>(doc, start, states, es, i-1, node, values);
+            if i > 1 {
+                assert(Staged::apply::<H>.ensures((states[i-2], es[i-2]), Ok(a)));
+            }
+            assert(crate::trace::write_result(a.document, b.document, e, Some(d)));
+            crate::replacement::code_write(a.document, b.document, node, text, d);
+            assert(d == crate::replacement::log(node, prior[node], text@));
         } else {
             assert(only_wrap(e));
             assert(crate::wrapping::retained_kinds(a.document, b.document));
         }
-        assert(d =~= code_delta(e));
+        if !(e is ReplaceNodeText) { assert(d =~= code_delta(e)); }
         assert(b.changes@ =~= a.changes@ + d);
         assert(crate::plain::content(b.document, block)
             == code_splice(crate::plain::content(a.document, block), block, e));
@@ -500,14 +533,10 @@ pub(crate) open spec fn code_result(a: Document, b: Document, es: Seq<Edit>) -> 
         && crate::cursor::node_width(b.arena.nodes@[id.0].kind) == code_width(a, es, es.len() as int, id)
 }
 
-pub(crate) open spec fn no_replace(es: Seq<Edit>) -> bool {
-    forall|j: int| 0 <= j < es.len() ==> !(#[trigger] es[j] is ReplaceNodeText)
-}
-
 pub(crate) open spec fn exact_result(a: Document, b: Document, es: Seq<Edit>, log: Seq<Change>) -> bool {
-    no_replace(es) ==> forall|id: NodeId| #[trigger] code_node(a, id) ==>
-        (crate::plain::content(b, id), log)
-            == code_history(crate::plain::content(a, id), id, es, es.len() as int)
+    forall|id: NodeId, v: Texts| code_node(a, id) && seed(a, es, v) && #[trigger] tracked(a, id, v)
+        ==> tracked(b, id, code_history(v, es, es.len() as int).0)
+            && log == code_history(v, es, es.len() as int).1
 }
 
 pub(crate) proof fn completed_code<H: EditHandler>(
@@ -521,12 +550,11 @@ pub(crate) proof fn completed_code<H: EditHandler>(
     hide(width_from);
     hide(origin);
     hide(typed);
-    if no_replace(es) {
-        assert forall|id: NodeId| #[trigger] code_node(doc, id) implies
-            (crate::plain::content(states.last().document, id), states.last().changes@)
-                == code_history(crate::plain::content(doc, id), id, es, es.len() as int) by {
-            exact_prefix::<H>(doc, start, states, es, es.len() as int, id);
-        }
+    assert forall|id: NodeId, v: Texts| code_node(doc, id) && seed(doc, es, v)
+        && #[trigger] tracked(doc, id, v) implies
+        tracked(states.last().document, id, code_history(v, es, es.len() as int).0)
+        && states.last().changes@ == code_history(v, es, es.len() as int).1 by {
+        exact_prefix::<H>(doc, start, states, es, es.len() as int, id, v);
     }
     assert forall|id: NodeId| #[trigger] code_node(doc, id) implies code_node(states.last().document, id)
         && crate::cursor::node_width(states.last().document.arena.nodes@[id.0].kind)
@@ -568,21 +596,32 @@ pub(crate) proof fn single_target(doc: Document, es: Seq<Edit>)
 
 // With a selection, the single-write path commits a copy after remapping.
 // Node kinds in the copy agree with the original even when storage differs.
-pub(crate) proof fn single_widths<E>(
+pub(crate) proof fn single_widths<E: std::fmt::Debug>(
     a: Document, b: Document, es: Seq<Edit>, result: Result<Vec<Change>, E>,
 )
     requires code_batch(a, es), crate::trace::single_replace(es), result.is_ok(),
-        exists|copy: Document| crate::tree::same_nodes(a, copy) && copy.arena.next_id == a.arena.next_id
+        exists|copy: Document| sound(copy) && crate::tree::same_nodes(a, copy) && copy.arena.next_id == a.arena.next_id
             && #[trigger] crate::trace::replaced(copy, b, es[0], result),
-    ensures code_result(a, b, es), code_fits(a, es), targets(a, b),
+    ensures exact_result(a, b, es, result.unwrap()@), code_result(a, b, es), code_fits(a, es), targets(a, b),
         b.arena.next_id == a.arena.next_id, budget(es, es.len() as int) == 0,
 {
-    let copy = choose|copy: Document| crate::tree::same_nodes(a, copy) && copy.arena.next_id == a.arena.next_id
+    let copy = choose|copy: Document| sound(copy) && crate::tree::same_nodes(a, copy) && copy.arena.next_id == a.arena.next_id
         && #[trigger] crate::trace::replaced(copy, b, es[0], result);
     if let Edit::ReplaceNodeText { node, text } = es[0] {
         reveal_with_fuel(budget, 2);
+        reveal_with_fuel(width_from, 2);
         assert(code_node(a, node));
         assert(copy.arena.nodes@.contains_key(node.0));
+        crate::replacement::code_write(copy, b, node, text, result.unwrap()@);
+        assert forall|id: NodeId, v: Texts| code_node(a, id) && seed(a, es, v)
+            && #[trigger] tracked(a, id, v) implies
+            tracked(b, id, code_history(v, es, 1).0)
+            && result.unwrap()@ == code_history(v, es, 1).1 by {
+            reveal_with_fuel(code_history, 2);
+            assert(copy.arena.nodes@.contains_key(id.0));
+            assert(v[node] == crate::plain::content(copy, node));
+            assert(seq![] + result.unwrap()@ =~= result.unwrap()@);
+        }
         assert forall|id: NodeId| #[trigger] code_node(a, id) implies code_node(b, id)
             && crate::cursor::node_width(b.arena.nodes@[id.0].kind) == code_width(a, es, 1, id) by {
             assert(copy.arena.nodes@.contains_key(id.0));

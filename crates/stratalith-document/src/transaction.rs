@@ -772,6 +772,39 @@ mod tests {
         assert_eq!(selection, caret(pos(id, 1)));
     }
 
+    #[test]
+    fn replacement_log_uses_each_code_blocks_last_committed_text() {
+        let code = |s: &str| block(kind::CodeBlock { language: None, code: s.into() }, []);
+        let mut doc = document([code("aaa"), code("猫😀猫")]).unwrap();
+        let (a, b) = (doc.blocks()[0], doc.blocks()[1]);
+        let mut selection = caret(pos(a, 3));
+        let replace = |node, s: &str| Edit::ReplaceNodeText { node, text: s.into() };
+        let first = Transaction::new([replace(a, "aa")])
+            .apply(&mut doc, Some(&mut selection)).unwrap();
+        assert!(matches!(first.0.as_slice(), [
+            crate::Change::Delete { block, start: 2, end: 3 }
+        ] if *block == a));
+        let before = (doc.clone(), selection);
+        let rejected = Transaction::new([replace(b, "x"), Edit::InsertHardBreak(pos(b, 2))]);
+        assert!(rejected.apply(&mut doc, Some(&mut selection)).is_err());
+        assert_eq!((&doc, selection), (&before.0, before.1));
+
+        let changes = Transaction::new([
+            replace(b, "猫界猫"),
+            Edit::Delete(BlockSpan::new(pos(a, 2), pos(a, 1))),
+            replace(a, "aaa"),
+            replace(b, "猫界猫"),
+        ]).apply(&mut doc, Some(&mut selection)).unwrap();
+        assert!(matches!(changes.0.as_slice(), [
+            crate::Change::Delete { block: w, start: 1, end: 2 },
+            crate::Change::Insert { block: x, offset: 1, len: 1 },
+            crate::Change::Delete { block: y, start: 1, end: 2 },
+            crate::Change::Insert { block: z, offset: 1, len: 2 },
+        ] if (*w, *x, *y, *z) == (b, b, a, a)));
+        assert_eq!(doc.text_content(a).as_deref(), Some("aaa"));
+        assert_eq!(doc.text_content(b).as_deref(), Some("猫界猫"));
+    }
+
     fn caret(at: TextBlockPosition) -> BlockSpan {
         BlockSpan::caret(at)
     }

@@ -372,7 +372,7 @@ impl Document {
                     Some(span) => {
                         &&& r.is_ok() == valid_span(*old(self), *span)
                         &&& r.is_err() ==> *final(self) == *old(self)
-                        &&& r.is_ok() ==> exists|copy: Document| same_nodes(*old(self), copy)
+                        &&& r.is_ok() ==> exists|copy: Document| sound(copy) && same_nodes(*old(self), copy)
                             && copy.blocks@ == old(self).blocks@ && copy.arena.next_id == old(self).arena.next_id
                             && #[trigger] replaced(copy, *final(self), edits@[0], r)
                     },
@@ -451,7 +451,7 @@ impl Document {
                 assert(in_bounds(*self, span.anchor));
                 assert(in_bounds(*self, span.focus));
                 span_bounds(staged, *span);
-                assert(exists|copy: Document| same_nodes(*self, copy)
+                assert(exists|copy: Document| sound(copy) && same_nodes(*self, copy)
                     && copy.blocks@ == self.blocks@ && copy.arena.next_id == self.arena.next_id
                     && #[trigger] replaced::<H::Error>(copy, staged, edits@[0], Ok(changes)));
             }
