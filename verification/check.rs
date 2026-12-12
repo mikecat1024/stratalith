@@ -11,6 +11,8 @@ mod store;
 mod node;
 #[path = "../crates/stratalith-document/src/document/prune.rs"]
 mod prune;
+#[path = "../crates/stratalith-document/src/document/relocate.rs"]
+mod relocate;
 #[path = "../crates/stratalith-document/src/coordinates.rs"]
 mod coordinates;
 #[path = "../crates/stratalith-markdown/src/parser/inlines/delimiters.rs"]

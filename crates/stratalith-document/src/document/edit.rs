@@ -1124,22 +1124,11 @@ impl Document {
     }
 
     fn relocate(&mut self, id: NodeId, parent: Option<NodeId>, index: usize) {
-        let old = self.live(id).parent;
-        let from = self.index_of(id);
-        self.siblings_mut(old).remove(from);
-        self.live_mut(id).parent = parent;
-        self.siblings_mut(parent).insert(index, id);
+        self.arena.relocate(&mut self.blocks, id, parent, index);
     }
 
     fn siblings(&self, parent: Option<NodeId>) -> &[NodeId] {
         parent.map_or(self.blocks(), |id| self.live(id).children())
-    }
-
-    fn siblings_mut(&mut self, parent: Option<NodeId>) -> &mut Vec<NodeId> {
-        match parent {
-            None => &mut self.blocks,
-            Some(id) => &mut self.live_mut(id).children,
-        }
     }
 
     fn index_of(&self, id: NodeId) -> usize {

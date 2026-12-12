@@ -2,6 +2,7 @@ mod id;
 mod arena;
 mod node;
 mod prune;
+mod relocate;
 mod store;
 mod edit;
 mod extract;
