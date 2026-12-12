@@ -233,10 +233,111 @@ impl Document {
             direct_width(*old(self), *edit, at, leaf, d);
             assert(crate::cursor::subtree_width(m, at.block) + input@.len() == value@.len());
             let len = input@.len() as usize;
-            crate::trace::direct_insert_maps(*old(self), *self, at, leaf, len, d);
+            crate::trace::direct_change_maps(*old(self), *self, at, leaf, Change::Insert {
+                block: at.block, offset: at.offset, len,
+            }, d);
             assert(changes@.skip(old(changes)@.len() as int) =~= seq![Change::Insert {
                 block: at.block, offset: at.offset, len,
             }]);
+        }
+        Ok(true)
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(
+    requires start <= end <= old(target)@.len(),
+    ensures final(target)@ == old(target)@.take(start as int) + old(target)@.skip(end as int),
+))]
+fn erase(target: &mut String, start: usize, end: usize) {
+    let (left, rest) = target.as_str().split_at(byte_offset(target, start));
+    let (removed, right) = rest.split_at(byte_offset(rest, end - start));
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(encode_utf8(left@) + encode_utf8(rest@) == encode_utf8(target@));
+        assert(encode_utf8(removed@) + encode_utf8(right@) == encode_utf8(rest@));
+        split(target@, left@, rest@, start as int);
+        split(rest@, removed@, right@, end - start);
+        assert(right@ =~= target@.skip(end as int));
+    }
+    let _ = removed;
+    let mut updated = String::new();
+    updated.push_str(left);
+    updated.push_str(right);
+    *target = updated;
+}
+
+impl Document {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires crate::wrap::sound(*old(self)),
+        ensures
+            crate::wrap::sound(*final(self)),
+            final(self).blocks@ == old(self).blocks@,
+            final(self).arena.next_id == old(self).arena.next_id,
+            r == Ok(true) ==> crate::mixed::maps(*old(self), *final(self),
+                final(changes)@.skip(old(changes)@.len() as int)),
+            ({
+                let a = span.anchor;
+                let b = span.focus;
+                let unchanged = *final(self) == *old(self) && final(changes)@ == old(changes)@;
+                if a.block != b.block || !code(*old(self), a) {
+                    r == Ok(false) && unchanged
+                } else {
+                    let id = a.block.0;
+                    let m = old(self).arena.nodes@;
+                    let n = final(self).arena.nodes@;
+                    let s = text::field(m[id].kind).unwrap()@;
+                    let start = if a.offset <= b.offset { a.offset } else { b.offset };
+                    let end = if a.offset <= b.offset { b.offset } else { a.offset };
+                    if end > s.len() {
+                        let offset = if a.offset > s.len() { a.offset } else { b.offset };
+                        unchanged && r == Err(PositionError::OffsetOutOfBounds { offset, len: s.len() as usize })
+                    } else if start == end {
+                        unchanged && r == Ok(true)
+                    } else {
+                        let value = text::field(n[id].kind);
+                        &&& r == Ok(true)
+                        &&& value.is_some() && value.unwrap()@ == s.take(start as int) + s.skip(end as int)
+                        &&& n == m.insert(id, text::written(m[id], value.unwrap()))
+                        &&& final(changes)@ == old(changes)@.push(Change::Delete { block: a.block, start, end })
+                    }
+                }
+            }),
+    ))]
+    pub(super) fn delete_code(
+        &mut self,
+        span: crate::BlockSpan,
+        changes: &mut Vec<Change>,
+    ) -> Result<bool, PositionError> {
+        let block = span.anchor.block;
+        if block.0 != span.focus.block.0 {
+            return Ok(false);
+        }
+        let Some(node) = self.arena.get(block) else { return Ok(false) };
+        let NodeKind::CodeBlock(data) = &node.kind else { return Ok(false) };
+        let len = data.code.chars().count();
+        let a = span.anchor.offset;
+        let b = span.focus.offset;
+        if a > len || b > len {
+            let offset = if a > len { a } else { b };
+            return Err(PositionError::OffsetOutOfBounds { offset, len });
+        }
+        if a == b {
+            return Ok(true);
+        }
+        let (start, end) = if a < b { (a, b) } else { (b, a) };
+        let target = text::text_mut(&mut self.arena, block).unwrap();
+        erase(target, start, end);
+        changes.push(Change::Delete { block, start, end });
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let m = old(self).arena.nodes@;
+            let d = choose|d: Map<u64, nat>| #[trigger] crate::forest::forest(m, d);
+            crate::trace::write_preserves(m, d, self.blocks@, block, *target);
+            crate::placement_invariant::after_write(m, self.arena.nodes@, d, block, *target);
+            direct_width(*old(self), Edit::Delete(span), span.anchor, block, d);
+            let change = Change::Delete { block, start, end };
+            crate::trace::direct_change_maps(*old(self), *self, span.anchor, block, change, d);
+            assert(changes@.skip(old(changes)@.len() as int) =~= seq![change]);
         }
         Ok(true)
     }

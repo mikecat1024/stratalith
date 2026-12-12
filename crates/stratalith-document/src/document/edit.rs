@@ -749,6 +749,9 @@ impl Document {
         selection: BlockSpan,
         cursor_position_changes: &mut Vec<Change>,
     ) -> Result<(), EditError> {
+        if self.delete_code(selection, cursor_position_changes)? {
+            return Ok(());
+        }
         let [start, end] = selection.ordered_endpoints(self)?;
         if start.block == end.block {
             if start.offset != end.offset {

@@ -663,6 +663,49 @@ mod tests {
         assert_eq!(selection, BlockSpan::new(up(2), pos(a, 6)));
     }
 
+    #[test]
+    fn code_deletion_maps_every_scalar_range_in_both_directions() {
+        let source = "a猫😀e\u{301}";
+        let original = document([
+            block(kind::CodeBlock { language: Some("rs".into()), code: source.into() }, []),
+            paragraph([text("b")]),
+        ]).unwrap();
+        let id = original.blocks()[0];
+        let other = pos(original.blocks()[1], 1);
+        let len = source.chars().count();
+        for a in 0..=len + 1 {
+            for b in 0..=len + 2 {
+                let mut doc = original.clone();
+                let span = BlockSpan::new(pos(id, a), pos(id, b));
+                let mut selection = caret(other);
+                let result = Transaction::new([Edit::Delete(span)])
+                    .apply(&mut doc, Some(&mut selection));
+                assert_eq!(selection, caret(other));
+                if a > len || b > len {
+                    assert!(matches!(result, Err(EditError::Position(
+                        PositionError::OffsetOutOfBounds { offset, len: size }
+                    )) if size == len && offset == if a > len { a } else { b }));
+                    assert_eq!(doc, original);
+                    continue;
+                }
+                let changes = result.unwrap();
+                let (start, end) = (a.min(b), a.max(b));
+                let code = source.chars().take(start).chain(source.chars().skip(end)).collect();
+                assert!(doc.node(id).unwrap().is_kind(kind::CodeBlock {
+                    language: Some("rs".into()), code,
+                }));
+                assert_eq!(changes.0.len(), usize::from(start != end));
+                for offset in 0..=len {
+                    for affinity in [Affinity::Upstream, Affinity::Downstream] {
+                        let p = TextBlockPosition { affinity, ..pos(id, offset) };
+                        let next = offset.min(start) + offset.saturating_sub(end);
+                        assert_eq!(changes.map_position(p).unwrap(), TextBlockPosition { offset: next, ..p });
+                    }
+                }
+            }
+        }
+    }
+
     fn caret(at: TextBlockPosition) -> BlockSpan {
         BlockSpan::caret(at)
     }

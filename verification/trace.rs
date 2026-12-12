@@ -1352,7 +1352,7 @@ pub(crate) proof fn replacement_log<E>(
 }
 
 verus! {
-pub(crate) proof fn direct_insert_maps(a: Document, b: Document, at: TextBlockPosition, leaf: NodeId, len: usize, d: Map<u64, nat>)
+pub(crate) proof fn direct_change_maps(a: Document, b: Document, at: TextBlockPosition, leaf: NodeId, change: Change, d: Map<u64, nat>)
     requires crate::wrap::sound(a), ({
         let m = a.arena.nodes@;
         let n = b.arena.nodes@;
@@ -1363,15 +1363,22 @@ pub(crate) proof fn direct_insert_maps(a: Document, b: Document, at: TextBlockPo
         &&& forest(m, d) && nearest(m, d, leaf) == Some(at.block)
         &&& crate::cursor::lookup(m, at.block, Some(leaf)) == Some(0nat)
         &&& crate::cursor::atomic(m[id].kind) && crate::cursor::atomic(n[id].kind)
-        &&& node_width(n[id].kind) == node_width(m[id].kind) + len
-        &&& subtree_width(m, at.block) + len <= usize::MAX
+        &&& match change {
+            Change::Insert { block, offset, len } => block == at.block && offset == at.offset
+                && node_width(n[id].kind) == node_width(m[id].kind) + len
+                && subtree_width(m, at.block) + len <= usize::MAX,
+            Change::Delete { block, start, end } => block == at.block
+                && start <= end <= subtree_width(m, block)
+                && node_width(n[id].kind) + (end - start) == node_width(m[id].kind),
+            _ => false,
+        }
         &&& forall|k: u64| k != id && m.contains_key(k) ==> #[trigger] n[k] == m[k]
     }),
-    ensures crate::mixed::maps(a, b, seq![Change::Insert { block: at.block, offset: at.offset, len }]),
+    ensures crate::mixed::maps(a, b, seq![change]),
 {
     let m = a.arena.nodes@;
     let n = b.arena.nodes@;
-    let cs = seq![Change::Insert { block: at.block, offset: at.offset, len }];
+    let cs = seq![change];
     assert(m.dom().len() > 0);
     assert forall|p: TextBlockPosition| #[trigger] in_bounds(a, p) implies {
         let q = prefix(cs, p, cs.len() as int);
