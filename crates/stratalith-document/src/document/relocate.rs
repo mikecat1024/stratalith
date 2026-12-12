@@ -194,6 +194,7 @@ impl crate::Document {
 }
 
 #[cfg_attr(verus_keep_ghost, vstd::prelude::verus_verify)]
+#[derive(Debug)]
 pub(super) enum MoveError {
     Missing(NodeId),
     Incompatible,

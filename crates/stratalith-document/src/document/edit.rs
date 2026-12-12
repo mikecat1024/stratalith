@@ -7,6 +7,14 @@ use crate::{
 };
 use std::collections::{HashMap, HashSet};
 
+fn move_error(error: super::relocate::MoveError) -> EditError {
+    use super::relocate::MoveError;
+    match error {
+        MoveError::Missing(id) => PositionError::NodeNotFound(id).into(),
+        MoveError::Incompatible => EditError::IncompatibleBlockContents,
+    }
+}
+
 impl Document {
     /// Appends the records used to remap cursor positions to a buffer shared by
     /// all edits in the transaction, avoiding a temporary vector for each edit.
@@ -121,24 +129,9 @@ impl Document {
                 self.set_block_kind(block, kind::Paragraph.into())?;
             }
             Edit::ConvertToCodeBlock(block) => self.convert_to_code_block(block)?,
-            Edit::WrapInQuote(block) => {
-                self.require_inline_block(block)?;
-                let quote = self.sibling_block(block, false, kind::BlockQuote.into());
-                self.append_existing_block(quote, block)?;
-            }
+            Edit::WrapInQuote(block) => self.wrap_block(block, None).map_err(move_error)?,
             Edit::WrapInList { block, list } => {
-                self.require_inline_block(block)?;
-                let list = match list {
-                    crate::ListTarget::New(kind) => {
-                        self.sibling_block(block, false, kind::List { kind, tight: true }.into())
-                    }
-                    crate::ListTarget::Existing(id) => id,
-                };
-                let node = self.node(list).ok_or(PositionError::NodeNotFound(list))?;
-                let item = self
-                    .insert_child(list, node.children.len(), kind::ListItem.into())
-                    .map_err(|_| EditError::IncompatibleBlockContents)?;
-                self.append_existing_block(item, block)?;
+                self.wrap_block(block, Some(list)).map_err(move_error)?;
             }
             Edit::InsertParagraphBefore {
                 block,
@@ -967,14 +960,6 @@ impl Document {
             suffix: suffix_start,
         });
         Ok(())
-    }
-
-    fn append_existing_block(&mut self, parent: NodeId, block: NodeId) -> Result<(), EditError> {
-        use super::relocate::MoveError;
-        self.append_block(parent, block).map_err(|err| match err {
-            MoveError::Missing(id) => PositionError::NodeNotFound(id).into(),
-            MoveError::Incompatible => EditError::IncompatibleBlockContents,
-        })
     }
 
     fn sibling_block(&mut self, anchor: NodeId, after: bool, kind: BlockKind) -> NodeId {

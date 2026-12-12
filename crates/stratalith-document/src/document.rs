@@ -9,6 +9,7 @@ mod walk;
 mod store;
 mod edit;
 mod placement;
+mod wrap;
 pub use placement::DocumentError;
 use placement::validate_insertion_index;
 mod extract;
@@ -93,8 +94,7 @@ impl Document {
         index: usize,
         kind: NodeKind,
     ) -> Result<NodeId, DocumentError> {
-        self.validate_node_placement(Some(parent), index, &kind)?;
-        Ok(self.arena.allocate_child(parent, index, kind))
+        self.insert_fresh(Some(parent), index, kind)
     }
 
     /// Removes a node and all its descendants, without reusing their IDs.

@@ -45,10 +45,12 @@ type NodeArena = store::Store<node::Node<NodeKind>>;
 mod tree;
 #[path = "../crates/stratalith-document/src/document/placement.rs"]
 mod placement;
+#[path = "../crates/stratalith-document/src/document/wrap.rs"]
+mod wrap;
 use tree::Document;
 #[path = "../crates/stratalith-document/src/command.rs"]
 mod command;
-use command::Edit;
+use command::{Edit, ListTarget};
 #[path = "../crates/stratalith-document/src/stage.rs"]
 mod stage;
 #[path = "../crates/stratalith-document/src/document/removals.rs"]

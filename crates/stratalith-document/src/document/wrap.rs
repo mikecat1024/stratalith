@@ -1,0 +1,264 @@
+use super::{Document, NodeId, placement::DocumentError};
+use crate::NodeKind;
+#[cfg(verus_keep_ghost)]
+use crate::{forest::{forest, roots_match, preserve_child, preserve_root}, placement_invariant as rules};
+#[cfg(verus_keep_ghost)]
+use vstd::prelude::*;
+
+#[cfg(verus_keep_ghost)]
+verus! {
+pub(super) open spec fn sound(doc: Document) -> bool {
+    &&& doc.arena.indexed()
+    &&& roots_match(doc.arena.nodes@, doc.blocks@)
+    &&& exists|d: Map<u64, nat>| #[trigger] forest(doc.arena.nodes@, d)
+    &&& rules::valid(doc.arena.nodes@)
+}
+}
+
+impl Document {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            old(self).arena.indexed(), old(self).arena.next_id < u64::MAX,
+            roots_match(old(self).arena.nodes@, old(self).blocks@),
+            exists|d: Map<u64, nat>| #[trigger] forest(old(self).arena.nodes@, d),
+        ensures
+            final(self).arena.indexed(), roots_match(final(self).arena.nodes@, final(self).blocks@),
+            exists|d: Map<u64, nat>| #[trigger] forest(final(self).arena.nodes@, d),
+            rules::valid(old(self).arena.nodes@) ==> rules::valid(final(self).arena.nodes@),
+            forall|d: Map<u64, nat>| #[trigger] forest(old(self).arena.nodes@, d) ==>
+                r == match super::placement::placement(*old(self), d, parent, index, kind) {
+                    Err(err) => Err(err),
+                    Ok(()) => Ok(NodeId(old(self).arena.next_id)),
+                },
+            r.is_err() ==> *final(self) == *old(self),
+            r.is_ok() ==> {
+                let m = old(self).arena.nodes@;
+                let n = final(self).arena.nodes@;
+                let id = r.unwrap();
+                &&& final(self).arena.next_id == old(self).arena.next_id + 1
+                &&& id.0 == old(self).arena.next_id && !m.contains_key(id.0)
+                &&& n.dom() == m.dom().insert(id.0)
+                &&& n[id.0].parent == parent && n[id.0].kind == kind
+                &&& n[id.0].children@.len() == 0
+                &&& rules::retained(m, n)
+                &&& super::relocate::siblings(n, final(self).blocks@, parent)
+                    == super::relocate::siblings(m, old(self).blocks@, parent).insert(index as int, id)
+            },
+    ))]
+    pub(super) fn insert_fresh(
+        &mut self,
+        parent: Option<NodeId>,
+        index: usize,
+        kind: NodeKind,
+    ) -> Result<NodeId, DocumentError> {
+        self.validate_node_placement(parent, index, &kind)?;
+        let id = match parent {
+            None => self.arena.allocate_root(&mut self.blocks, index, kind),
+            Some(p) => self.arena.allocate_child(p, index, kind),
+        };
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let m = old(self).arena.nodes@;
+            let n = self.arena.nodes@;
+            let d = choose|d: Map<u64, nat>| #[trigger] forest(m, d);
+            match parent {
+                None => preserve_root(m, n, d, old(self).blocks@, index as int, id),
+                Some(p) => preserve_child(m, n, d, old(self).blocks@, p, index as int, id),
+            }
+            assert(n.dom() =~= m.dom().insert(id.0));
+            assert(rules::retained(m, n));
+            if rules::valid(m) {
+                rules::after_insertion(*old(self), n, d, id, index);
+            }
+        }
+        Ok(id)
+    }
+}
+
+use super::relocate::MoveError;
+use crate::{kind, ListTarget};
+
+#[cfg(verus_keep_ghost)]
+verus! {
+pub(super) open spec fn inline_block(k: NodeKind) -> bool {
+    k is Paragraph || k is Heading
+}
+
+// The ancestors of a block are block containers, never paragraphs or headings.
+proof fn outside_inline(doc: Document, d: Map<u64, nat>, block: NodeId, container: NodeId, fuel: nat)
+    requires
+        sound(doc), forest(doc.arena.nodes@, d),
+        doc.arena.nodes@.contains_key(block.0), inline_block(doc.arena.nodes@[block.0].kind),
+        doc.arena.nodes@.contains_key(container.0), crate::kind::block_kind(doc.arena.nodes@[container.0].kind),
+        block != container,
+    ensures !crate::forest::under(doc.arena.nodes@, block, container, fuel),
+    decreases fuel,
+{
+    let m = doc.arena.nodes@;
+    if fuel > 0 && m[container.0].parent.is_some() {
+        let p = m[container.0].parent.unwrap();
+        assert(rules::allowed(m, d, Some(p), m[container.0].kind));
+        assert(crate::kind::block_kind(m[p.0].kind));
+        assert(!inline_block(m[p.0].kind));
+        outside_inline(doc, d, block, p, (fuel - 1) as nat);
+    }
+}
+}
+
+impl Document {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires sound(*old(self)), old(self).arena.next_id < u64::MAX,
+            old(self).arena.nodes@.contains_key(block.0),
+            inline_block(old(self).arena.nodes@[block.0].kind),
+            matches!(kind, NodeKind::BlockQuote(_) | NodeKind::List(_)),
+        ensures
+            sound(*final(self)), r.is_ok(),
+            final(self).arena.next_id == old(self).arena.next_id + 1,
+            rules::retained(old(self).arena.nodes@, final(self).arena.nodes@),
+            final(self).arena.nodes@.contains_key(r.unwrap().0),
+            final(self).arena.nodes@[r.unwrap().0].kind == kind,
+            final(self).arena.nodes@[r.unwrap().0].parent == old(self).arena.nodes@[block.0].parent,
+            final(self).arena.nodes@[r.unwrap().0].children@.len() == 0,
+    ))]
+    fn insert_wrapper(&mut self, block: NodeId, kind: NodeKind) -> Result<NodeId, MoveError> {
+        let parent = self.arena.get(block).expect("checked inline block").parent;
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let m = self.arena.nodes@;
+            let d = choose|d: Map<u64, nat>| #[trigger] forest(m, d);
+            crate::forest::sibling_membership(m, self.blocks@, d, parent, block);
+        }
+        let index = self.arena.index_of(self.blocks.as_slice(), block);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let m = self.arena.nodes@;
+            let d = choose|d: Map<u64, nat>| #[trigger] forest(m, d);
+            assert(rules::allowed(m, d, parent, m[block.0].kind));
+            assert(super::placement::placement(*self, d, parent, index, kind).is_ok());
+        }
+        match self.insert_fresh(parent, index, kind) {
+            Ok(id) => Ok(id),
+            Err(_) => Err(MoveError::Incompatible),
+        }
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires sound(*old(self)), old(self).arena.next_id < u64::MAX,
+        ensures
+            sound(*final(self)),
+            r.is_err() ==> *final(self) == *old(self),
+            r.is_ok() ==> {
+                let n = final(self).arena.nodes@;
+                &&& final(self).arena.next_id == old(self).arena.next_id + 1
+                &&& rules::retained(old(self).arena.nodes@, n)
+                &&& n.contains_key(r.unwrap().0)
+                &&& n[r.unwrap().0].kind is ListItem
+                &&& n[r.unwrap().0].parent == Some(list)
+                &&& n[r.unwrap().0].children@.len() == 0
+                &&& n[list.0].children@.last() == r.unwrap()
+            },
+            r.is_ok() == (old(self).arena.nodes@.contains_key(list.0)
+                && old(self).arena.nodes@[list.0].kind is List),
+    ))]
+    fn append_item(&mut self, list: NodeId) -> Result<NodeId, MoveError> {
+        let Some(node) = self.arena.get(list) else { return Err(MoveError::Missing(list)) };
+        let index = node.children.len();
+        match self.insert_fresh(Some(list), index, NodeKind::ListItem(kind::ListItem)) {
+            Ok(id) => Ok(id),
+            Err(_) => Err(MoveError::Incompatible),
+        }
+    }
+}
+
+impl Document {
+    // None wraps in a quote. A list target creates one item for the block.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires sound(*old(self)), old(self).arena.next_id
+            + (if matches!(target, Some(ListTarget::New(_))) { 2int } else { 1int }) <= u64::MAX,
+        ensures
+            sound(*final(self)),
+            r.is_err() ==> *final(self) == *old(self),
+            r.is_ok() == (old(self).arena.nodes@.contains_key(block.0)
+                && inline_block(old(self).arena.nodes@[block.0].kind)
+                && match target {
+                    Some(ListTarget::Existing(list)) => old(self).arena.nodes@.contains_key(list.0)
+                        && old(self).arena.nodes@[list.0].kind is List,
+                    _ => true,
+                }),
+            r.is_ok() ==> {
+                let m = old(self).arena.nodes@;
+                let n = final(self).arena.nodes@;
+                let p = n[block.0].parent.unwrap();
+                &&& final(self).arena.next_id == old(self).arena.next_id
+                    + (if matches!(target, Some(ListTarget::New(_))) { 2int } else { 1int })
+                &&& forall|k: u64| #[trigger] m.contains_key(k) ==> n.contains_key(k)
+                    && n[k].kind == m[k].kind && (k != block.0 ==> n[k].parent == m[k].parent)
+                &&& n.contains_key(block.0) && n[block.0].parent.is_some()
+                &&& n.contains_key(p.0) && n[p.0].children@ == seq![block]
+                &&& n[block.0].kind == m[block.0].kind
+                &&& match target {
+                    None => n[p.0].kind is BlockQuote && n[p.0].parent == m[block.0].parent,
+                    Some(ListTarget::Existing(list)) => n[p.0].kind is ListItem && n[p.0].parent == Some(list),
+                    Some(ListTarget::New(k)) => {
+                        let list = n[p.0].parent.unwrap();
+                        &&& n[p.0].kind is ListItem && n[p.0].parent.is_some()
+                        &&& n[list.0].kind == NodeKind::List(kind::List { kind: k, tight: true })
+                        &&& n[list.0].parent == m[block.0].parent
+                    },
+                }
+            },
+    ))]
+    pub(super) fn wrap_block(&mut self, block: NodeId, target: Option<ListTarget>) -> Result<(), MoveError> {
+        let Some(node) = self.arena.get(block) else { return Err(MoveError::Missing(block)) };
+        if !matches!(&node.kind, NodeKind::Paragraph(_) | NodeKind::Heading(_)) {
+            return Err(MoveError::Incompatible);
+        }
+        let parent = match target {
+            None => self.insert_wrapper(block, NodeKind::BlockQuote(kind::BlockQuote))?,
+            Some(ListTarget::Existing(list)) => self.append_item(list)?,
+            Some(ListTarget::New(kind)) => {
+                let list = self.insert_wrapper(block, NodeKind::List(kind::List { kind, tight: true }))?;
+                #[cfg(verus_keep_ghost)]
+                proof_decl! { let ghost middle = self.arena.nodes@; }
+                let item = self.append_item(list)?;
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    assert forall|k: u64| #[trigger] old(self).arena.nodes@.contains_key(k) implies
+                        self.arena.nodes@.contains_key(k)
+                        && self.arena.nodes@[k].kind == old(self).arena.nodes@[k].kind
+                        && self.arena.nodes@[k].parent == old(self).arena.nodes@[k].parent by {
+                        assert(middle.contains_key(k));
+                    }
+                }
+                item
+            }
+        };
+        #[cfg(verus_keep_ghost)]
+        proof_decl! { let ghost before = self.arena.nodes@; }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(rules::retained(old(self).arena.nodes@, before));
+            assert(before.contains_key(block.0));
+            assert(before[block.0].kind == old(self).arena.nodes@[block.0].kind);
+            let d = choose|d: Map<u64, nat>| #[trigger] forest(before, d);
+            outside_inline(*self, d, block, parent, d[parent.0]);
+            assert(crate::forest::edge(before, parent.0, block, d));
+            assert(before[block.0].parent != Some(parent));
+        }
+        self.append_block(parent, block)?;
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let n = self.arena.nodes@;
+            assert forall|k: u64| #[trigger] old(self).arena.nodes@.contains_key(k) implies
+                n.contains_key(k) && n[k].kind == old(self).arena.nodes@[k].kind
+                && (k != block.0 ==> n[k].parent == old(self).arena.nodes@[k].parent) by {
+                assert(before.contains_key(k));
+                assert(n[k].parent == if k == block.0 { Some(parent) } else { before[k].parent });
+            }
+            assert(n[block.0].parent == Some(parent));
+            assert(n[parent.0].children@ =~= seq![block]);
+            assert(n[parent.0].parent == before[parent.0].parent);
+        }
+        Ok(())
+    }
+}

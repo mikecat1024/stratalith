@@ -272,6 +272,35 @@ mod tests {
     }
 
     #[test]
+    fn wrapping_keeps_selection_and_appends_to_an_existing_list_in_order() {
+        let mut doc = document([paragraph([text("猫😀")]), paragraph([text("next")])]).unwrap();
+        let (a, b) = (doc.blocks()[0], doc.blocks()[1]);
+        let original = BlockSpan::new(pos(a, 2), pos(a, 1));
+        let mut selection = original;
+        Transaction::new([
+            Edit::WrapInQuote(a),
+            Edit::WrapInList { block: a, list: crate::ListTarget::New(kind::ListKind::Bullet) },
+        ])
+        .apply(&mut doc, Some(&mut selection))
+        .unwrap();
+        let quote = doc.blocks()[0];
+        let list = doc.node(quote).unwrap().children()[0];
+        assert!(doc.node(quote).unwrap().is_kind(kind::BlockQuote));
+        assert_eq!(selection, original);
+
+        Transaction::new([Edit::WrapInList { block: b, list: crate::ListTarget::Existing(list) }])
+            .apply(&mut doc, Some(&mut selection))
+            .unwrap();
+
+        assert_eq!(doc.blocks(), &[quote]);
+        let items = doc.node(list).unwrap().children();
+        assert_eq!(items.len(), 2);
+        assert_eq!(doc.node(items[0]).unwrap().children(), &[a]);
+        assert_eq!(doc.node(items[1]).unwrap().children(), &[b]);
+        assert_eq!(selection, original);
+    }
+
+    #[test]
     fn restored_diffs_and_deletions_follow_first_removal_order() {
         use crate::Change;
         let mut doc = document([
