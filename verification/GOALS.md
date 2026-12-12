@@ -1,0 +1,274 @@
+# Stratalith verification goals
+
+**Status — open.** Stratalith is a cross-platform engine for block editors.
+The ordered Document Tree is the source of truth. Native and WebAssembly
+share the Rust editor. Markdown is one optional import and export adapter.
+The [proof inventory](README.md) describes the smaller claims that Verus
+currently checks and the conditions they require.
+
+## Integration theorem
+
+Fix a resource model `R`. A logical editor state includes the ordered tree,
+the live ID map and issuance state, directional selection, history and
+collaboration state. It includes the correspondence between local IDs,
+replica IDs and any retained endpoints. The following are targets for the
+production API. A declaration here carries no proof credit.
+
+```text
+EditorInvariant(S) =
+    ValidDocument(S.document)
+  ∧ ValidArena(S.arena)
+  ∧ ValidTree(S.document, S.arena)
+  ∧ ValidSelection(S.document, S.selection)
+  ∧ ValidHistory(S.history, S)
+  ∧ ValidCollaborationState(S.collaboration, S)
+
+EditorInvariant(S) ∧ ValidOperation(S, op)
+  ⇒ EditorInvariant(Execute(S, op).state)
+     ∧ StepSpec(S, op, Execute(S, op))
+
+EditorInvariant(S) ⇒
+  ∀ finite O, ∀ i ∈ [0, length(O)],
+    EditorInvariant(Execute(S, O[..i]).state)
+    ∧ CorrectSemantics(S, O[..i], Execute(S, O[..i]))
+```
+
+`ValidOperation` describes inputs in terms of the previous state and the
+command contract. Include invalid requests in the sequence theorem through
+an explicit rejection branch. A rejected request produces the specified
+error and leaves the live state intact. Apply the same rule to an exceeded
+resource limit. A legal in-budget edit whose specified result changes the
+tree must succeed with that change. A no-op requires a semantic reason.
+
+Define `StepSpec` on ordered, attributed trees, scalar sequences and ordered
+events. Describe both what changes and which subtrees, identities, attributes
+and endpoints survive. Include return values, errors, changes and history.
+`CorrectSemantics` relates the execution trace to successive independent
+steps with these results, including failed requests. Defining it by running
+the implementation again would make the criterion circular.
+
+Prove the empty prefix by identity, and prove initialization separately
+for constructors, imported states and restored snapshots. In the induction
+step use the preceding prefix's invariant and the next input to prove every
+callee precondition, use its postcondition to derive the operation result,
+then extend the trace by exactly that result. The theorem quantifies over
+every valid starting state, including states beyond the default paragraph.
+No fixed command count, nesting limit or enumerated corpus establishes it.
+
+## P0 — editor core and persistence
+
+### Document and identity
+
+A document is a finite ordered forest under a virtual root. Each live ID
+occurs exactly once, with exactly the parent and ordered children recorded
+by the links. Roots have no parent. Every node is reachable. An increasing
+rank on edges excludes cycles. Enforce each node kind's placement, allowed
+children and attribute rules, including links. A new block kind must extend
+these rules, editing semantics, observation and snapshot encoding.
+
+Fresh IDs must differ from every previously issued ID in the same session.
+Deletion invalidates an ID. A history restore must establish provenance
+before restoring a retired logical identity. A stale handle must never
+identify unrelated content. The current [store](../crates/stratalith-document/src/document/store.rs)
+uses a monotonically increasing u64 and a map without a free list. Commit
+`fa60ef2` retired the old core's generational slots when local edits, remote
+operations and selective undo moved to the shared document transaction path.
+Supplied IDs below the counter require a separate caller proof. For a reusable-slot
+arena, also prove that free entries are unique, exactly cover reusable vacant
+slots, never overlap live slots and never wrap an old generation into use.
+
+### Positions, commands and transactions
+
+A text position identifies a live text block and a scalar boundary from
+zero through the cursor width, inclusive. Define the width by the projected
+cursor content of a node. Text and code contribute their scalars, breaks
+one LF, images and inline HTML one object marker, and other containers the
+ordered concatenation of exposed children. At a shared boundary use the
+upstream side for the preceding content and downstream for the following
+content, with explicit start, end and empty-block cases. Prove resolution
+and block-to-node correspondence in both directions, including affinity.
+Reject invalid, hidden or foreign endpoints. Range ordering uses document
+order and offset, retaining the original anchor and focus independently.
+A blockless tree remains a valid document. Specify the absent caret or the
+explicit creation of an initial editable block when opening such a tree.
+The current editor constructor requires a selectable block.
+
+| Public entry | Required result for a valid starting state |
+| --- | --- |
+| `EditorEngine::new`, `EditorView::track_selection`, `resolve_selection`, `set_selection` | Establish the invariant from a valid document and endpoints. Resolve owned anchors, preserve direction and reject invalid inputs without changing state. |
+| `Transaction::stage`, `apply` | Apply edits in sequence to private state. Publish a complete transition once, or preserve document, ID state, selection and history exactly on failure. A preview leaves the source unchanged. |
+| `ChangeSet::map_selection`, `get_position_after_edits` | The emitted records describe exactly the document's coordinate changes. For any initial position, composing the maps gives the specified destination or the precise loss of a destination. Derive every length bound from actual edits. |
+| `EditorEngine::execute` | Return the ordered committed operations for the dispatch selection and time. Preserve the frame outside each edit, place the caret correctly and update history and the replica consistently. Include every command, combination, repetition, failure and no-op. |
+
+For insertion and replacement, splice the requested content between the
+surviving prefix and suffix of the ordered target. Paste inserts the fragment
+with its internal order and attributes. Backspace and Delete remove the
+range or the corresponding adjacent unit and use their distinct join and
+unwrap rules at boundaries. Enter splits the block or inserts a code newline.
+Hard break has separate code-block and inline cases. Indent and outdent
+relocate the focused item while preserving sibling order. Specify empty
+ranges, URL linking, marker shortcuts and cross-block cases separately.
+Check the [command list](../crates/stratalith-core/src/engine/command.rs)
+and all low-level [edit variants](../crates/stratalith-document/src/command.rs)
+when extending this specification. These outlines still need complete case
+relations and refinements.
+
+### History and equivalence
+
+For an undoable group `G`, require `Undo(Execute(S, G)) ≡edit S`. For an
+undoable state with a corresponding redo, require `Redo(Undo(S)) ≡edit S`.
+Compare ordered content, attributes, structure, surviving logical identities
+and directional selection. Check the changed history stacks and replica log
+against separate transition rules. Monotone counters, generation advances
+and new compensating events may differ only when they preserve handle safety
+and subsequent specified behavior. Rejection uses stronger equality of all
+live state, including history, allocation state and synchronization metadata.
+
+Prove chronological grouping, restoration of pre- and post-edit selections,
+the 500 ms consecutive typing rule and its boundaries, group breaks, redo
+invalidation by a new committed edit and preservation of both stacks on
+failure or no-op. For concurrent changes compare against the merged state
+with only the local group's effect withdrawn or reapplied.
+
+### Snapshot
+
+`Restore(Snapshot(D)) ≡draft D` for every persistable valid document. Define
+persistability by the schema and resource bounds before encoding. Compare
+the entire ordered tree by a root- and edge-preserving bijection, with exact
+node kinds, attributes, strings, empty nodes, decoration boundaries and
+child order. For editor drafts also compare anchor, focus, offsets and both
+affinities under that bijection. Adjacent empty paragraphs, empty headings,
+intermediate edits and custom blocks do not need Markdown encodings.
+
+`binary::encode` and `binary::decode` handle the tree, including the empty
+forest. `EditorEngine::snapshot` and `from_snapshot` add the selection and
+open a fresh session. Drafts regenerate local IDs and start with empty undo
+history. They do not resume a replica. Reject malformed fields, illegal
+placements, incorrect arity, noncanonical flags, invalid positions, truncated
+input and trailing bytes before replacing an open editor. Save errors must
+be explicit. A collaboration checkpoint has the additional P1 obligations.
+
+## P1 — collaboration, Unicode and platform equivalence
+
+For convergence start from the same logical checkpoint and protocol
+version. Writer and operation IDs are unique, each ID denotes immutable
+content, references resolve in the common history, and causal dependencies
+are acyclic. After reconnection, require eventual delivery of the same
+finite, dependency-closed update set to each replica. Commit only when all
+dependencies are present. Buffer or retry missing dependencies. Delivery
+may reorder independent updates and repeat any update. Loss without retry,
+conflicting ID reuse and permanently missing dependencies are outside the
+convergence hypothesis and still require safe handling.
+
+Prove no effect on reapplication, causal admission, deterministic conflict
+resolution and equivalence of the resulting shared trees for every allowed
+order. Include concurrent structural changes, offline edits, local selective
+undo and redo, and remapping of local anchors and directional selections.
+Local cursors may differ and must each be valid. Loading a checkpoint with
+its causal frontier and applying the remaining deltas must be equivalent to
+full replay, including future duplicate detection and dependency handling.
+
+For a common logical input sequence and resource profile require
+
+```text
+Observe(ExecuteNative(S, O)) = Observe(ExecuteWasm(S, O))
+```
+
+Compare each prefix's ordered document and attributes, cursor, directional
+selection, edit results, persisted bytes, changes and error semantics. Include
+dispatch selections, grouping times and delivery events in the logical
+input. Prove UTF-8 byte, Unicode scalar and UTF-16 code-unit conversions
+are inverse at valid boundaries, with safe rejection inside encoded scalars.
+Prove grapheme boundary behavior in the layers that operate on graphemes,
+using an explicit Unicode version. Validate host lengths, input bytes, flags,
+indices and ownership before publishing results. For differing machine
+limits, parameterize the error by the declared resource profile and require
+equivalence at the common limit.
+
+## P2 — CommonMark 0.31.2
+
+Develop the adapter independently of P0. Use the
+[CommonMark specification](https://spec.commonmark.org/0.31.2/) to define
+a grammar and interpretation over finite Unicode inputs, including
+normalization, precedence, references, escaping, delimiter resolution and
+opaque HTML. Define the target domain by explicit format and resource rules.
+The current parser's depth limit of 128 is a separate implementation
+constraint to account for in the domain and rejection proof.
+
+```text
+Representable(D) ⇔ ∃ M in domain. CommonMarkSpec(M) ≡md D
+ParseImpl(M) ≡md CommonMarkSpec(M)
+Representable(D) ⇒ ∃ M. SerializeImpl(D) = Ok(M) ∧ ParseImpl(M) ≡md D
+SerializeImpl(D) = Ok(M) ⇒ ParseImpl(M) ≡md D
+¬Representable(D) ⇒ SerializeImpl(D) returns an explicit error
+```
+
+`≡md` compares the ordered semantic tree, attributes, formatting boundaries
+and text. Specify any normalization of adjacent literal runs independently
+and justify that it drops no semantic distinction. The current adapter
+coalesces adjacent plain text and omits empty plain text leaves. The draft
+equivalence keeps even these boundaries. A successful export cannot silently
+lose information. The serializer's reparse check needs a separate proof of
+the parser and the comparison. Keep partial clipboard formatting distinct
+from full document export. Prove shortcut triggers and effects against their
+own command rules. An empty heading may be representable. Whether an
+individual state is representable never determines document validity.
+
+## Safety and termination at every priority
+
+Use a resource model with integer widths, maximum container sizes, heap and
+stack budgets, ID and clock ranges, and host buffer limits. Account for
+temporary copies and expansion in addition to the final state. Establish
+bounds before indexing, converting, allocating or mutating live state.
+Prove progress by a decreasing measure for every loop and recursive path
+on finite input. Reject excess safely, without wrapping, invalid Unicode
+access, panic, stack exhaustion or a WASM trap. Deep trees are limited by
+the resource model, independently of Markdown.
+
+The draft format uses little-endian u32 counts, block ordinals and scalar
+offsets, and a u32 UTF-8 byte length strictly below the absence marker
+`u32::MAX`. The current draft path caps total nodes at `u32::MAX` for seed
+IDs. A record needs at least five bytes, bounding decoder iterations by
+the remaining byte count divided by five. Buffer lengths must fit the
+target's `isize`. Successful reservation of one buffer does not establish
+that all other allocations will succeed.
+
+## Proof dependencies and open obligations
+
+The [inventory](README.md) gives the per-function evidence and hypotheses.
+For every row below, replace outstanding hypotheses with proofs at reachable
+call sites, give witnesses for legal initial states and nontrivial successes,
+and cover error branches. Track each new command or block here and in the
+production dispatch proof. The final column identifies remaining work.
+
+| Required connection | Evidence so far | Still to discharge |
+| --- | --- | --- |
+| Constructors → invariant | [Empty forest](../crates/stratalith-document/src/document/tree.rs), [placement](placement.rs), [selection bounds](../crates/stratalith-document/src/document/validation.rs) | Replica seeding, history initialization, empty-editor policy, owned anchor resolution and all imported states |
+| Allocation and traversal → valid mutation | [Forest](forest.rs), [order](order.rs), [walk](traversal.rs) | ID exhaustion, provenance of supplied IDs, all move conditions, complete root iteration and preservation of untouched content |
+| Mutation → transaction → public command | [Mapping](trace.rs), [mixed stages](mixed.rs), [initial bounds](initial.rs), [plain text](plain.rs) | All handlers, size and placement premises, changes derived for every variant, editor publication and atomic rejection including failures in platform output |
+| Committed command → history → prefixes | [History boundary](../crates/stratalith-history/src/boundary.rs), [selective replay](undo_replay.rs) | Grouping, stacks, document and selection restoration, redo invalidation and every mixed trace from `EditorEngine::execute` |
+| Ordered tree → bytes → fresh session | [Header](snapshot_header_roundtrip.rs), [fields](snapshot_field.rs), [tree reconstruction](../crates/stratalith-document/src/binary/shape.rs) | All tags and payloads, UTF-8 decoding, encoder traversal correspondence, exact end of input, block ordinal lookup, selection resolution, fresh session and host replacement |
+| Delivery and checkpoints → shared tree | [Admission](admission_replay.rs), [undo](undo_saved.rs), [tail extension](chain_display.rs), [capacity](chain_capacity.rs) | Full operation validation, order independence, checkpoint replay, projection and concurrent undo for arbitrary updates |
+| Core trace → platform observations | [UTF-16](../crates/stratalith-wasm/src/utf16.rs), [patches](../crates/stratalith-wasm/src/patch.rs) | All host entry points and integer conversions, grapheme rules, end-to-end compilation and resource behavior |
+| Spec → parser → serializer | [Marker rules](../crates/stratalith-markdown/src/parser/blocks/markers.rs), [delimiters](../crates/stratalith-markdown/src/parser/inlines/delimiters.rs), [fences](../crates/stratalith-markdown/src/serialize/fence.rs) | Independent rule formalization, complete parser and serializer, equivalence, representability, explicit rejection and shortcuts |
+
+## Evidence required for completion
+
+Use the shared executable Rust sources via [check.rs](check.rs). Only
+contracts, mathematical specifications, proofs and proof harnesses may be
+verification-specific. No substitute executable, extra runtime dependency,
+`assume`, `admit` or `external_body` may close an obligation. The trust base
+currently includes Verus and its standard library contracts, SMT solving,
+Rust and WASM compilation, collection and allocator behavior outside the
+model, and the host runtime. List remaining trusted assumptions and expose
+any unresolved API precondition alongside the affected result.
+
+[CI](../.github/workflows/verify.yml) runs
+`verus --no-cheating --crate-type lib verification/check.rs`, native tests,
+the WASM build and CommonMark checks. Require passing CI for integration,
+including the [feature and browser checks](../.github/workflows/checks.yml).
+A repository ruleset must also require the verification check to block a
+merge. Completion requires all theorems above connected to public execution
+paths, documented contracts and trust boundaries, successful native and WASM
+builds, all existing tests and the complete official corpus. Passing examples
+and the number of verified functions cannot establish these theorems.

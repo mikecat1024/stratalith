@@ -1,6 +1,8 @@
 name: Verify editor
 on:
+  push:
   pull_request:
+  merge_group:
   workflow_call:
   workflow_dispatch:
 

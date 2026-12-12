@@ -1,13 +1,17 @@
 # Stratalith
 
-Stratalith is a Rust engine for WYSIWYG Markdown editing.
+Stratalith is a cross-platform Rust engine for block editors. The Document
+Tree is the source of truth for editing and draft storage. Native and
+WebAssembly clients share the editor core. Markdown is an optional import
+and export format.
 
 ![Editing a shared list in the browser and GPUI editors](docs/media/web-and-gpui.gif)
 
 [Try the browser editor](https://mikecat1024.github.io/stratalith/)
 
-See [verification coverage](verification/README.md) for the Verus contracts,
-remaining assumptions and native/WASM tests.
+The [verification goals](verification/GOALS.md) define editor correctness
+over arbitrary finite operation sequences. See [current coverage](verification/README.md)
+for checked Verus contracts, remaining assumptions and native/WASM tests.
 
 ## Run the editors
 

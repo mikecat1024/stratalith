@@ -1,5 +1,10 @@
 # Implementation proofs
 
+The [integration goals](GOALS.md) prioritize the shared editor and lossless
+Document Tree snapshots, followed by collaboration and platform equivalence,
+then CommonMark I/O. The end-to-end theorem remains open. This inventory
+records conditional results and the boundaries that still need proofs.
+
 Run from the repository root with Rust 1.100.1, Verus 0.2026.12.06.d8ac11a and Node 24.
 [CI](../.github/workflows/verify.yml) pins the Linux archive and its checksum.
 
@@ -66,6 +71,9 @@ the annotations or any Verus dependency. Keep executable logic unconditional.
 | [Change sets](../crates/stratalith-document/src/remap.rs) and [induction](trace.rs) | For any finite sequence of the six change variants satisfying the length transitions, an in-bounds cursor stays in bounds. Fragment insertion can adopt the caret's affinity. The success-only induction requires a valid removal destination. Text replacement finds the longest equal scalar prefix and longest non-overlapping equal suffix. The changed middle reconstructs the new string. The production helper assigns the requested string to the borrowed node field. Without a cursor location it preserves the change buffer. With a location it appends the corresponding deletion and insertion in order, omitting empty changes. For a replacement following any valid change trace, `map_replacement` preserves the prior records, extends the sequence of block sizes and proves the production remapping loop keeps the original cursor in bounds when the old span fits the block and the new block length is representable. |
 | [History](../crates/stratalith-history/src/boundary.rs) | For a valid history boundary, undo followed by redo targets the same group and restores the boundary. |
 | [Binary input](../crates/stratalith-codec/src/reader.rs) | Byte slices and little-endian u32 reads consume the specified bytes on success and preserve input on failure. |
+| [Draft selection header](snapshot_header_roundtrip.rs) | The [production codec](../crates/stratalith-core/src/engine/snapshot_header.rs) writes the five little-endian words exactly when both ordinals and scalar offsets fit u32. Decoding recovers ordered endpoints, both affinities and any trailing bytes. Every accepted header re-encodes identically. Short headers and reserved flag bits are rejected. |
+| [Draft strings](snapshot_field.rs) | The [checked writer](../crates/stratalith-codec/src/field.rs) preserves prior bytes on error. On success the reader recovers the exact length and UTF-8 bytes or the absence marker, distinguishing a present empty string. The proof uses byte reads and excludes the final UTF-8 validation call. |
+| [Draft tree reconstruction](../crates/stratalith-document/src/binary/shape.rs) | For a record reader callable on all input states, the production loop starts from the empty forest and fills parent and sibling positions in preorder. Each success calls the checked fresh insertion path, preserves the prior parents and kinds and updates the ordered tree at exactly that position. All successful prefixes are sound and consume one fresh ID per node. Completion requires no unfilled positions. Failure follows a successful prefix and reports exhausted budget, missing record or a placement error. The proof uses a decreasing u32 budget. |
 | [Normalization](../crates/stratalith-markdown/src/parser/normalize.rs) and [columns](../crates/stratalith-markdown/src/parser/blocks/columns.rs) | CRLF, CR and NUL normalization, indentation and tab expansion under the stated bounds. |
 | [Block markers](../crates/stratalith-markdown/src/parser/blocks/markers.rs) and [emphasis](../crates/stratalith-markdown/src/parser/inlines/delimiters.rs) | Maximal marker runs, ATX prefixes, thematic breaks, bullet and decimal list markers, fence conditions, flanking given neighbor classes, the rule of three, nearest compatible opener and delimiter consumption. Callers supply the line context and Unicode classifications. |
 | [Fence emission](../crates/stratalith-markdown/src/serialize/fence.rs) | The selected width is the smallest allowed width longer than every marker run in the body. |
@@ -75,6 +83,31 @@ The Verus total includes loop and termination obligations and generated methods.
 It is not a percentage of the editor covered by proofs.
 
 ## Remaining trust boundaries
+
+The [draft API](../crates/stratalith-core/src/engine/snapshot.rs) stores
+selection ordinals in block preorder and uses the [tree codec](../crates/stratalith-document/src/binary.rs).
+The traversal proof assumes the callback can be called on its input.
+Connecting the actual tag decoder, validating every attribute, proving
+that its records invert the encoder, deriving the byte budget and rejecting
+trailing bytes are open. So are the conversions between ordinals and
+session-owned endpoints, fresh replica initialization, allocation safety
+and publication of the final WASM state. The
+[native draft regressions](../crates/stratalith-core/tests/snapshot.rs)
+and [WASM checks](wasm.mjs) exercise these paths on finite inputs.
+A draft reopens with empty undo history. Replica checkpoint and update
+replay have distinct requirements. The browser wire reader and selection
+extraction both use explicit stacks. The [DOM renderer](../packages/browser/src/rich-text.ts)
+still has recursive paths and serializes subtrees as JSON for reuse keys.
+Reading a deep draft does not establish that a particular UI can render
+it or that every subsequent command is safe at that depth.
+
+The [replica capacity](chain_capacity.rs) and [display](chain_display.rs)
+lemmas extend the tail proof below. With valid forests before and after
+the specified tail attachment and at most `u32::MAX + 1` added scalars, the
+full sequence of IDs grows by exactly the inserted length. For a fixed
+sequence of undo records, the visible sequence extends by the inserted
+text exactly when the insertion is visible. Connecting these conditional
+claims to arbitrary interleaved public operations remains open.
 
 The production arena stores nodes under the u64 carried by NodeId. The
 proof uses the standard Verus HashMap contracts for u64 keys. It covers
