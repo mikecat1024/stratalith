@@ -2,6 +2,7 @@ mod caret;
 mod command;
 mod error;
 mod snapshot;
+mod snapshot_header;
 mod view;
 use crate::collaboration::tree::{MappedDocument, NodeMap, ROOT_PARAGRAPH, Replica};
 #[cfg(any(feature = "sync", test))]

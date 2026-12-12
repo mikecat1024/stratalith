@@ -73,6 +73,8 @@ mod transactions;
 #[path = "../crates/stratalith-document/src/transaction/dispatch.rs"]
 mod dispatch;
 use validation::PositionError;
+use placement::DocumentError;
+use tree::empty;
 #[path = "../crates/stratalith-document/src/transaction/mapping.rs"]
 mod mapping;
 mod mixed;
@@ -288,3 +290,12 @@ mod admission_prepared;
 mod admission_tail;
 mod admission_plan;
 mod admission_replay;
+
+#[path = "../crates/stratalith-core/src/engine/snapshot_header.rs"]
+mod snapshot_header;
+mod snapshot_header_roundtrip;
+#[path = "../crates/stratalith-document/src/binary/shape.rs"]
+mod snapshot_shape;
+#[path = "../crates/stratalith-codec/src/field.rs"]
+mod field;
+mod snapshot_field;

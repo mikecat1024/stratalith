@@ -1,7 +1,7 @@
 //! Byte streams with fixed-width, little-endian integers.
 
-#[derive(Default)]
-pub struct Writer(Vec<u8>);
+mod field;
+pub use field::Writer;
 
 impl Writer {
     /// Write a length-prefixed UTF-8 string, reserving the maximum u32 for absence.
@@ -16,17 +16,8 @@ impl Writer {
     /// assert_eq!(out.into_bytes(), [1, 0, 0, 0, 65, 255, 255, 255, 255]);
     /// ```
     pub fn write_optional_str(&mut self, value: Option<&str>) {
-        match value {
-            Some(s) => {
-                let len = u32::try_from(s.len())
-                    .ok()
-                    .filter(|&len| len < u32::MAX)
-                    .expect("string length must fit below the reserved length");
-                self.write_u32_le(len);
-                self.write_bytes(s.as_bytes());
-            }
-            None => self.write_u32_le(u32::MAX),
-        }
+        self.try_write_optional_str(value)
+            .expect("failed to write optional string");
     }
 
     /// ```
@@ -51,18 +42,6 @@ impl Writer {
     /// ```
     pub fn write_u8(&mut self, value: u8) {
         self.0.push(value);
-    }
-
-    /// ```
-    /// use stratalith_codec::Writer;
-    /// let mut writer = Writer::default();
-    ///
-    /// writer.write_u32_le(256);
-    ///
-    /// assert_eq!(writer.into_bytes(), [0, 1, 0, 0]);
-    /// ```
-    pub fn write_u32_le(&mut self, value: u32) {
-        self.write_bytes(&value.to_le_bytes());
     }
 
     /// ```

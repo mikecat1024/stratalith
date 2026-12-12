@@ -108,7 +108,7 @@ extern "C" fn relay_receive(
                 if report.applied == 0 {
                     return Ok(Vec::new());
                 }
-                Ok(EDITOR.with_borrow(|editor| editor.snapshot()))
+                EDITOR.with_borrow(|editor| editor.snapshot())
             }
             RelayReply::Subscribed(deltas) => {
                 peer.upload = deltas.into();

@@ -45,7 +45,7 @@ use vstd::prelude::*;
         crate::forest::roots_match(r.arena.nodes@, r.blocks@),
         crate::placement_invariant::valid(r.arena.nodes@),
 ))]
-pub(super) fn empty() -> Document {
+pub(crate) fn empty() -> Document {
     Document {
         blocks: Vec::new(),
         arena: super::store::empty(),

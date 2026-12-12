@@ -148,7 +148,10 @@ impl Editor {
                     self.rows = BlockText::rows(self.engine.document());
                     self.reveal = true;
                     if let Some(draft) = &self.draft {
-                        draft.enqueue(self.engine.snapshot());
+                        match self.engine.snapshot() {
+                            Ok(bytes) => draft.enqueue(bytes),
+                            Err(error) => self.message = Some(error),
+                        }
                     }
                 }
             }

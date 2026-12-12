@@ -14,7 +14,7 @@ pub(super) fn compare(examples: &[&str]) {
     let mut input = child.stdin.take().unwrap();
     for &source in examples {
         let document = parse(source).unwrap();
-        let bytes = tree::encode(&document);
+        let bytes = tree::encode(&document).unwrap();
         let canonical = serialize(&document).unwrap();
         assert_eq!(
             serialize(&tree::decode(&bytes).unwrap()).unwrap(),

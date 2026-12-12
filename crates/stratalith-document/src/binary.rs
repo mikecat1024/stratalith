@@ -2,8 +2,10 @@
 //! For a collaboration operation that already specifies where a node belongs,
 //! use [`write_kind`] and [`read_kind`] for just its kind and attributes.
 
-use crate::kind;
-use crate::{Document, HeadingLevel, ListKind, NodeId, NodeKind};
+mod shape;
+
+use crate::{document::tree::empty, kind};
+use crate::{Document, HeadingLevel, ListKind, NodeKind};
 use stratalith_codec::{Reader, Writer};
 
 // Each sibling list starts with its length. A node consists of its tag,
@@ -20,33 +22,62 @@ const LEVELS: [HeadingLevel; 6] = [
 
 /// Save a tree so it can be reopened with [`decode`]. The bytes preserve
 /// node attributes and child order. Node IDs and the editor selection are local state.
+/// Returns an error if a field, node count or output buffer exceeds its limit.
 ///
 /// ```
 /// use stratalith_document::{builder, binary};
 /// let doc=builder::document([builder::paragraph([builder::text("猫")])])?;
 ///
-/// let bytes=binary::encode(&doc);
+/// let bytes=binary::encode(&doc)?;
 ///
 /// let expected = [1,0,0,0, 0, 1,0,0,0, 9, 3,0,0,0, 0xe7,0x8c,0xab, 0,0,0,0];
 /// assert_eq!(bytes, expected);
 /// assert_eq!(binary::decode(&bytes)?.walk().count(),2);
 /// # Ok::<(),Box<dyn std::error::Error>>(())
 /// ```
-pub fn encode(document: &Document) -> Vec<u8> {
+pub fn encode(document: &Document) -> Result<Vec<u8>, String> {
+    encode_with_prefix(document, &[])
+}
+
+/// Write a draft header and the tree into a single buffer. The bytes after
+/// the prefix have the same format and limits as [`encode`].
+///
+/// ```
+/// use stratalith_document::{binary, Document};
+/// let bytes = binary::encode_with_prefix(&Document::new(), b"draft")?;
+/// assert_eq!(&bytes[..5], b"draft");
+/// assert!(binary::decode(&bytes[5..])?.blocks().is_empty());
+/// # Ok::<(), String>(())
+/// ```
+pub fn encode_with_prefix(document: &Document, prefix: &[u8]) -> Result<Vec<u8>, String> {
     let mut output = Writer::default();
-    write_nodes(&mut output, document, document.blocks());
-    output.into_bytes()
-}
-
-fn write_nodes(writer: &mut Writer, document: &Document, ids: &[NodeId]) {
-    writer.write_u32_le(ids.len() as u32);
-    for &id in ids {
-        let node = document.node(id).expect("linked document node");
-        write_kind(writer, node.kind());
-        write_nodes(writer, document, node.children());
+    output.try_reserve(prefix.len())?;
+    output.write_bytes(prefix);
+    write_count(&mut output, document.blocks().len())?;
+    for (index, node) in document.walk().enumerate() {
+        if index >= u32::MAX as usize {
+            return Err("Too many document nodes".into());
+        }
+        try_write_kind(&mut output, node.kind())?;
+        write_count(&mut output, node.children().len())?;
     }
+    Ok(output.into_bytes())
 }
 
+fn write_count(writer: &mut Writer, count: usize) -> Result<(), &'static str> {
+    let count = u32::try_from(count).map_err(|_| "Too many document children")?;
+    writer.try_reserve(4)?;
+    writer.write_u32_le(count);
+    Ok(())
+}
+
+/// Append a single node kind to a collaboration operation.
+///
+/// # Panics
+///
+/// Panics if a field cannot fit the operation format or the buffer cannot
+/// grow. Use [`encode`] for fallible document storage.
+///
 /// ```
 /// use stratalith_document::kind;
 /// use stratalith_codec::Writer;
@@ -59,6 +90,12 @@ fn write_nodes(writer: &mut Writer, document: &Document, ids: &[NodeId]) {
 /// assert_eq!(out.into_bytes(), [0]);
 /// ```
 pub fn write_kind(writer: &mut Writer, kind: &NodeKind) {
+    try_write_kind(writer, kind).expect("operation payload must fit the wire format");
+}
+
+fn try_write_kind(writer: &mut Writer, kind: &NodeKind) -> Result<(), &'static str> {
+    // The largest fixed part is an ordered list tag, start and tight flag.
+    writer.try_reserve(6)?;
     let tag = match kind {
         NodeKind::Paragraph(_) => 0,
         NodeKind::BlockQuote(_) => 1,
@@ -94,24 +131,29 @@ pub fn write_kind(writer: &mut Writer, kind: &NodeKind) {
             writer.write_u8(u8::from(*tight));
         }
         NodeKind::Heading(kind::Heading { level }) => {
-            writer.write_u8(LEVELS.iter().position(|item| item == level).unwrap() as u8);
+            let index = LEVELS
+                .iter()
+                .position(|item| item == level)
+                .ok_or(INVALID_DOCUMENT)?;
+            writer.write_u8(index as u8);
         }
         NodeKind::CodeBlock(kind::CodeBlock { language, code }) => {
-            writer.write_optional_str(language.as_deref());
-            writer.write_optional_str(Some(code));
+            writer.try_write_optional_str(language.as_deref())?;
+            writer.try_write_optional_str(Some(code))?;
         }
         NodeKind::BlockHtml(kind::BlockHtml(value))
         | NodeKind::Text(kind::Text(value))
         | NodeKind::Code(kind::Code(value))
         | NodeKind::InlineHtml(kind::InlineHtml(value)) => {
-            writer.write_optional_str(Some(value));
+            writer.try_write_optional_str(Some(value))?;
         }
         NodeKind::Link(kind::Link { url, title }) | NodeKind::Image(kind::Image { url, title }) => {
-            writer.write_optional_str(Some(url));
-            writer.write_optional_str(title.as_deref());
+            writer.try_write_optional_str(Some(url))?;
+            writer.try_write_optional_str(title.as_deref())?;
         }
         _ => {}
     }
+    Ok(())
 }
 
 /// Rejects malformed node payloads and illegal tree relationships.
@@ -125,8 +167,16 @@ pub fn write_kind(writer: &mut Writer, kind: &NodeKind) {
 /// ```
 pub fn decode(input: &[u8]) -> Result<Document, String> {
     let mut reader = Reader::new(input);
-    let mut document = Document::new();
-    read_nodes(&mut reader, &mut document, None, 0)?;
+    let roots = reader.read_u32_le().ok_or(INVALID_DOCUMENT)?;
+    // Every node needs at least a tag and a child count. Replica seed IDs
+    // also require that the total number of nodes fits in one u32.
+    let budget = u32::try_from(reader.remaining() / 5).unwrap_or(u32::MAX);
+    let (reader, document) = shape::read(reader, roots, budget, read_node)
+        .map_err(|error| match error {
+            crate::DocumentError::ExpectedRootBlock => INVALID_DOCUMENT.to_owned(),
+            _ => error.to_string(),
+        })?
+        .ok_or(INVALID_DOCUMENT)?;
     if reader.remaining() != 0 {
         return Err(INVALID_DOCUMENT.into());
     }
@@ -146,35 +196,10 @@ fn read_string(reader: &mut Reader<'_>) -> Result<String, &'static str> {
     read_optional_string(reader)?.ok_or(INVALID_DOCUMENT)
 }
 
-fn read_nodes(
-    reader: &mut Reader<'_>,
-    document: &mut Document,
-    parent: Option<NodeId>,
-    depth: usize,
-) -> Result<(), String> {
-    let count = reader.read_u32_le().ok_or(INVALID_DOCUMENT)?;
-    if count == 0 {
-        return Ok(());
-    }
-    // List items each add a node level beyond the parser's nesting count.
-    if depth >= 256 {
-        return Err("Editable document is nested too deeply".into());
-    }
-    for index in 0..count as usize {
-        let kind = read_kind(reader)?;
-        let id = match parent {
-            Some(parent) => document.insert_child(parent, index, kind),
-            None => {
-                let block = kind::BlockKind::try_from(kind).map_err(|_| INVALID_DOCUMENT)?;
-                kind::TopLevelBlockKind::try_from(block)
-                    .map_err(|_| crate::DocumentError::ListItemNeedsList)
-                    .and_then(|root| document.insert_top_level_block(index, root))
-            }
-        }
-        .map_err(|error| error.to_string())?;
-        read_nodes(reader, document, Some(id), depth + 1)?;
-    }
-    Ok(())
+fn read_node(mut reader: Reader<'_>) -> Option<(Reader<'_>, NodeKind, u32)> {
+    let kind = read_kind(&mut reader).ok()?;
+    let count = reader.read_u32_le()?;
+    Some((reader, kind, count))
 }
 
 /// ```
@@ -202,7 +227,11 @@ pub fn read_kind(reader: &mut Reader<'_>) -> Result<NodeKind, &'static str> {
                     start: reader.read_u32_le().ok_or(INVALID_DOCUMENT)?,
                 }
             },
-            tight: reader.read_u8().ok_or(INVALID_DOCUMENT)? != 0,
+            tight: match reader.read_u8() {
+                Some(0) => false,
+                Some(1) => true,
+                _ => return Err(INVALID_DOCUMENT),
+            },
         }
         .into(),
         4 => kind::ListItem.into(),

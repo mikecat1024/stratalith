@@ -30,7 +30,7 @@ use crate::{BlockKind, NodeKind};
 use arena::NodeArena;
 pub use arena::NodeId;
 
-mod tree;
+pub(crate) mod tree;
 mod validation;
 pub use validation::PositionError;
 pub use tree::Document;

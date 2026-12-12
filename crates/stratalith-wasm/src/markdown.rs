@@ -29,7 +29,7 @@ extern "C" fn convert_markdown(direction: u32) -> bool {
             .and_then(|source| {
                 stratalith_markdown::parse(source).map_err(|error| error.to_string())
             })
-            .map(|document| binary::encode(&document)),
+            .and_then(|document| binary::encode(&document)),
         1 => binary::decode(input).and_then(|document| {
             stratalith_markdown::serialize(&document)
                 .map(String::into_bytes)

@@ -48,7 +48,7 @@ impl Document {
                     == super::relocate::siblings(m, old(self).blocks@, parent).insert(index as int, id)
             },
     ))]
-    pub(super) fn insert_fresh(
+    pub(crate) fn insert_fresh(
         &mut self,
         parent: Option<NodeId>,
         index: usize,

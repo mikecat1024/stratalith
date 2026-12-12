@@ -89,50 +89,60 @@ class TreeReader {
   private node(kind: Kind): MarkdownNode {
     switch (kind) {
       case "bullet":
-        return { kind, tight: this.byte() !== 0, children: this.nodes() };
+        return { kind, tight: this.byte() !== 0, children: [] };
       case "ordered":
         return {
           kind,
           start: this.number(),
           tight: this.byte() !== 0,
-          children: this.nodes(),
+          children: [],
         };
       case "heading":
-        return { kind, level: this.byte() + 1, children: this.nodes() };
+        return { kind, level: this.byte() + 1, children: [] };
       case "codeBlock":
         return {
           kind,
           language: this.optionalString(),
           value: this.string(),
-          children: this.nodes(),
+          children: [],
         };
       case "htmlBlock":
       case "htmlInline":
       case "text":
       case "code":
-        return { kind, value: this.string(), children: this.nodes() };
+        return { kind, value: this.string(), children: [] };
       case "link":
       case "image":
         return {
           kind,
           url: this.string(),
           title: this.optionalString(),
-          children: this.nodes(),
+          children: [],
         };
       default:
-        return { kind, children: this.nodes() };
+        return { kind, children: [] };
     }
   }
 
   nodes(): MarkdownNode[] {
-    const count = this.number();
     const result: MarkdownNode[] = [];
-    for (let index = 0; index < count; index++) {
+    const stack = [{ nodes: result, count: this.number() }];
+    while (stack.length > 0) {
+      const frame = stack[stack.length - 1];
+      if (frame.nodes.length === frame.count) {
+        stack.pop();
+        continue;
+      }
       const kind = kinds[this.byte()];
       if (kind === undefined) {
         throw new Error("Received invalid document data from Wasm");
       }
-      result.push(this.node(kind));
+      const node = this.node(kind);
+      frame.nodes.push(node);
+      const count = this.number();
+      if (count > 0) {
+        stack.push({ nodes: node.children, count });
+      }
     }
     return result;
   }

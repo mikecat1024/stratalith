@@ -1,4 +1,4 @@
-use super::{CursorNode, Document, Node, NodeId};
+use super::{CursorNode, Document, Node};
 use crate::kind;
 use crate::{BlockSpan, CursorKind, NodeKind, PositionError, TextBlockPosition};
 use std::ops::Range;
@@ -52,41 +52,96 @@ impl Document {
             return Ok(result);
         }
         let mut phase = Phase::Before;
-        for &id in self.blocks() {
-            if let Some(fragment) = extract_block(self, self.live(id), &endpoints, &mut phase) {
-                fragment.append(self, &mut result, None);
+        let mut range = 0..0;
+        let mut offset = 0;
+        let mut work: Vec<_> = self
+            .blocks()
+            .iter()
+            .rev()
+            .map(|&id| (id, 0, Visit::Block))
+            .collect();
+
+        // The copied nodes form a prefix of the current path. Defer unselected
+        // wrappers until the first selected descendant needs them.
+        let mut path = Vec::new();
+        let mut copies = Vec::new();
+        while let Some((id, depth, visit)) = work.pop() {
+            path.truncate(depth);
+            copies.truncate(depth);
+            let node = self.live(id);
+            let (kind, child_visit) = match visit {
+                Visit::Block if matches!(phase, Phase::After) => break,
+                Visit::Block if !node.kind.is_text_block() && !atomic_block(node) => {
+                    (None, Visit::Block)
+                }
+                Visit::Block => {
+                    let starts_here = id == start.block;
+                    let ends_here = id == end.block;
+                    if starts_here {
+                        phase = Phase::Inside;
+                    }
+                    if !matches!(phase, Phase::Inside) {
+                        continue;
+                    }
+                    if ends_here {
+                        phase = Phase::After;
+                    }
+                    let from = if starts_here { start.offset } else { 0 };
+                    let to = if ends_here { end.offset } else { usize::MAX };
+                    range = from..to;
+                    offset = 0;
+                    if atomic_block(node) {
+                        (range.contains(&0).then(|| node.kind.clone()), Visit::Whole)
+                    } else if let Some(cursor) = super::cursor::from_node(node) {
+                        (excerpt(node, cursor, &range, &mut offset), Visit::Whole)
+                    } else {
+                        let keep_empty = (!starts_here && !ends_here)
+                            || (start.block != end.block && node.is_kind(kind::Paragraph));
+                        (keep_empty.then(|| node.kind.clone()), Visit::Inline)
+                    }
+                }
+                Visit::Inline => {
+                    if let Some(cursor) = super::cursor::from_node(node) {
+                        let Some(kind) = excerpt(node, cursor, &range, &mut offset) else {
+                            continue;
+                        };
+                        // An image consumes one cursor unit. Its entire description
+                        // travels with it without advancing the block offset.
+                        (Some(kind), Visit::Whole)
+                    } else if node.children.is_empty() {
+                        (range.contains(&offset).then(|| node.kind.clone()), Visit::Whole)
+                    } else {
+                        (None, Visit::Inline)
+                    }
+                }
+                Visit::Whole => (Some(node.kind.clone()), Visit::Whole),
+            };
+
+            if let Some(kind) = kind {
+                for &ancestor in &path[copies.len()..] {
+                    let parent = copies.last().copied();
+                    copies.push(result.append_copy(parent, self.live(ancestor).kind.clone()));
+                }
+                let parent = copies.last().copied();
+                copies.push(result.append_copy(parent, kind));
             }
-            if matches!(phase, Phase::After) {
-                break;
-            }
+            path.push(id);
+            work.extend(
+                node.children
+                    .iter()
+                    .rev()
+                    .map(|&child| (child, depth + 1, child_visit)),
+            );
         }
         Ok(result)
     }
 }
 
-enum Fragment {
-    Whole(NodeId),
-    Node(NodeKind, Vec<Fragment>),
-}
-
-impl Fragment {
-    fn append(self, source: &Document, result: &mut Document, parent: Option<NodeId>) {
-        match self {
-            Self::Whole(id) => {
-                let node = source.live(id);
-                let copy = result.append_copy(parent, node.kind.clone());
-                for &child in &node.children {
-                    Self::Whole(child).append(source, result, Some(copy));
-                }
-            }
-            Self::Node(kind, children) => {
-                let copy = result.append_copy(parent, kind);
-                for child in children {
-                    child.append(source, result, Some(copy));
-                }
-            }
-        }
-    }
+#[derive(Clone, Copy)]
+enum Visit {
+    Block,
+    Inline,
+    Whole,
 }
 
 enum Phase {
@@ -95,130 +150,39 @@ enum Phase {
     After,
 }
 
-fn extract_block(
-    doc: &Document,
+fn excerpt(
     node: &Node,
-    endpoints: &[TextBlockPosition; 2],
-    phase: &mut Phase,
-) -> Option<Fragment> {
-    if !node.kind.is_text_block() && !atomic_block(node) {
-        let mut children = Vec::new();
-        for &child in &node.children {
-            if let Some(fragment) = extract_block(doc, doc.live(child), endpoints, phase) {
-                children.push(fragment);
-            }
-            if matches!(phase, Phase::After) {
-                break;
-            }
-        }
-        return (!children.is_empty()).then(|| Fragment::Node(node.kind.clone(), children));
-    }
-
-    let [start, end] = endpoints;
-    let starts_here = node.id == start.block;
-    let ends_here = node.id == end.block;
-    if starts_here {
-        *phase = Phase::Inside;
-    }
-    if !matches!(phase, Phase::Inside) {
-        return None;
-    }
-    if ends_here {
-        *phase = Phase::After;
-    }
-
-    let from = if starts_here { start.offset } else { 0 };
-    let to = if ends_here { end.offset } else { usize::MAX };
-    if atomic_block(node) {
-        return (from == 0 && to > 0).then_some(Fragment::Whole(node.id));
-    }
-
-    let range = from..to;
-    let mut offset = 0;
-    if let Some(cursor) = super::cursor::from_node(node) {
-        return cursor.extract_in(&range, &mut offset);
-    }
-    let children = extract_children(doc, node, &range, &mut offset);
-    let keep_empty =
-        (!starts_here && !ends_here) || (start.block != end.block && node.is_kind(kind::Paragraph));
-    (keep_empty || !children.is_empty()).then(|| Fragment::Node(node.kind.clone(), children))
-}
-
-fn extract_children(
-    doc: &Document,
-    parent: &Node,
+    cursor: CursorNode<'_>,
     range: &Range<usize>,
     offset: &mut usize,
-) -> Vec<Fragment> {
-    parent
-        .children
-        .iter()
-        .filter_map(|&id| {
-            let node = doc.live(id);
-            if let Some(cursor) = super::cursor::from_node(node) {
-                return cursor.extract_in(range, offset);
-            }
-            if node.children.is_empty() {
-                return range.contains(offset).then_some(Fragment::Whole(id));
-            }
-            let children = extract_children(doc, node, range, offset);
-            (!children.is_empty()).then(|| Fragment::Node(node.kind.clone(), children))
-        })
-        .collect()
-}
-
-enum CursorSlice {
-    Whole,
-    Before(usize),
-    After(usize),
-    Between(Range<usize>),
-}
-
-impl CursorNode<'_> {
-    fn extract_in(&self, range: &Range<usize>, offset: &mut usize) -> Option<Fragment> {
-        let start = *offset;
-        let len = usize::from(self.cursor_len());
-        *offset += len;
-        if *offset <= range.start || start >= range.end {
-            return None;
+) -> Option<NodeKind> {
+    let start = *offset;
+    *offset += usize::from(cursor.cursor_len());
+    if *offset <= range.start || start >= range.end {
+        return None;
+    }
+    if range.start <= start && *offset <= range.end {
+        return Some(node.kind.clone());
+    }
+    let from = range.start.saturating_sub(start);
+    let to = range.end.min(*offset) - start;
+    let slice = |s: &str| -> Option<String> {
+        let part: String = s.chars().skip(from).take(to - from).collect();
+        (!part.is_empty()).then_some(part)
+    };
+    Some(match cursor.kind() {
+        CursorKind::Text(text) => kind::Text(slice(&text.0)?).into(),
+        CursorKind::Code(code) => kind::Code(slice(&code.0)?).into(),
+        CursorKind::CodeBlock(block) => kind::CodeBlock {
+            language: block.language.clone(),
+            code: slice(&block.code)?,
         }
-        let slice = match (start < range.start, range.end < *offset) {
-            (false, false) => CursorSlice::Whole,
-            (true, false) => CursorSlice::After(range.start - start),
-            (false, true) => CursorSlice::Before(range.end - start),
-            (true, true) => CursorSlice::Between(range.start - start..range.end - start),
-        };
-        self.extract_slice(slice)
-    }
-
-    fn extract_slice(&self, selection: CursorSlice) -> Option<Fragment> {
-        let range = match selection {
-            CursorSlice::Whole => return Some(Fragment::Whole(self.id())),
-            CursorSlice::Before(end) => 0..end,
-            CursorSlice::After(start) => start..usize::MAX,
-            CursorSlice::Between(range) => range,
-        };
-        let slice = |s: &str| -> Option<String> {
-            let part: String = s.chars().skip(range.start).take(range.len()).collect();
-            (!part.is_empty()).then_some(part)
-        };
-        let kind = match self.kind() {
-            CursorKind::Text(text) => kind::Text(slice(&text.0)?).into(),
-            CursorKind::Code(code) => kind::Code(slice(&code.0)?).into(),
-            CursorKind::CodeBlock(block) => kind::CodeBlock {
-                language: block.language.clone(),
-                code: slice(&block.code)?,
-            }
-            .into(),
-            CursorKind::Image(_)
-            | CursorKind::InlineHtml(_)
-            | CursorKind::SoftBreak(_)
-            | CursorKind::HardBreak(_) => {
-                return range.contains(&0).then_some(Fragment::Whole(self.id()));
-            }
-        };
-        Some(Fragment::Node(kind, Vec::new()))
-    }
+        .into(),
+        CursorKind::Image(_)
+        | CursorKind::InlineHtml(_)
+        | CursorKind::SoftBreak(_)
+        | CursorKind::HardBreak(_) => return range.contains(&start).then(|| node.kind.clone()),
+    })
 }
 
 fn atomic_block(node: &Node) -> bool {
@@ -237,7 +201,92 @@ fn atomic_block(node: &Node) -> bool {
 #[cfg(test)]
 mod tests {
     use crate::builder::{document, emphasis, inline, paragraph, strong, text};
-    use crate::{Affinity, BlockSpan, TextBlockPosition, kind};
+    use crate::{Affinity, BlockSpan, Document, TextBlockPosition, kind};
+
+    #[test]
+    fn backward_selection_keeps_deep_quotes_and_the_trailing_paragraph_break() {
+        const DEPTH: usize = 8192;
+        let mut doc = Document::new();
+        doc.append_copy(None, kind::Paragraph.into());
+        let mut parent = None;
+        for _ in 0..DEPTH {
+            parent = Some(doc.append_copy(parent, kind::BlockQuote.into()));
+        }
+        let first = doc.append_copy(parent, kind::Paragraph.into());
+        doc.append_copy(Some(first), kind::Text("a猫".into()).into());
+        let second = doc.append_copy(parent, kind::Paragraph.into());
+        doc.append_copy(Some(second), kind::Text("outside".into()).into());
+        doc.append_copy(None, kind::Paragraph.into());
+        let start = TextBlockPosition {
+            block: first,
+            offset: 1,
+            affinity: Affinity::Downstream,
+        };
+        let end = TextBlockPosition {
+            block: second,
+            offset: 0,
+            ..start
+        };
+
+        let fragment = doc.extract(BlockSpan::new(end, start)).unwrap();
+
+        assert_eq!(fragment.blocks().len(), 1);
+        let mut nodes = fragment.walk();
+        for _ in 0..DEPTH {
+            assert!(nodes.next().unwrap().is_kind(kind::BlockQuote));
+        }
+        assert!(nodes.next().unwrap().is_kind(kind::Paragraph));
+        assert!(nodes.next().unwrap().is_kind(kind::Text("猫".into())));
+        let last = nodes.next().unwrap();
+        assert!(last.is_kind(kind::Paragraph) && last.children().is_empty());
+        assert!(nodes.next().is_none());
+    }
+
+    #[test]
+    fn deep_inline_selection_copies_the_whole_image_and_part_of_the_next_run() {
+        const DEPTH: usize = 8192;
+        let mut doc = Document::new();
+        let block = doc.append_copy(None, kind::Paragraph.into());
+        let mut outer = block;
+        for _ in 0..DEPTH {
+            outer = doc.append_copy(Some(outer), kind::Strong.into());
+        }
+        doc.append_copy(Some(outer), kind::Text("skip".into()).into());
+        let image = kind::Image {
+            url: "cat.png".into(),
+            title: None,
+        };
+        let mut inner = doc.append_copy(Some(outer), image.clone().into());
+        for _ in 0..DEPTH {
+            inner = doc.append_copy(Some(inner), kind::Emphasis.into());
+        }
+        doc.append_copy(Some(inner), kind::Text("cat".into()).into());
+        doc.append_copy(Some(outer), kind::Text("😀z".into()).into());
+        let start = TextBlockPosition {
+            block,
+            offset: 4,
+            affinity: Affinity::Downstream,
+        };
+        let end = TextBlockPosition { offset: 6, ..start };
+
+        let fragment = doc.extract(BlockSpan::new(start, end)).unwrap();
+
+        let mut nodes = fragment.walk();
+        assert!(nodes.next().unwrap().is_kind(kind::Paragraph));
+        for _ in 0..DEPTH {
+            assert!(nodes.next().unwrap().is_kind(kind::Strong));
+        }
+        let copied = nodes.next().unwrap();
+        assert!(copied.is_kind(image));
+        for _ in 0..DEPTH {
+            assert!(nodes.next().unwrap().is_kind(kind::Emphasis));
+        }
+        assert!(nodes.next().unwrap().is_kind(kind::Text("cat".into())));
+        let tail = nodes.next().unwrap();
+        assert!(tail.is_kind(kind::Text("😀".into())));
+        assert_eq!(tail.parent(), copied.parent());
+        assert!(nodes.next().is_none());
+    }
 
     #[test]
     fn extracting_across_formatted_runs_keeps_the_image_description() {

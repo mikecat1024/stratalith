@@ -40,6 +40,9 @@ fn selection(document: &Document, coordinates: [usize; 5]) -> Result<BlockSpan, 
         })
     };
     let [anchor, start, focus, end, affinity] = coordinates;
+    if affinity > 3 {
+        return Err("Invalid selection affinity".into());
+    }
     Ok(BlockSpan::new(
         endpoint(anchor, start, affinity & 1 != 0)?,
         endpoint(focus, end, affinity & 2 != 0)?,
@@ -48,7 +51,7 @@ fn selection(document: &Document, coordinates: [usize; 5]) -> Result<BlockSpan, 
 
 #[unsafe(no_mangle)]
 extern "C" fn rich_text_state() -> bool {
-    convert(|_| Ok(EDITOR.with_borrow(EditorEngine::snapshot)))
+    convert(|_| EDITOR.with_borrow(EditorEngine::snapshot))
 }
 
 #[unsafe(no_mangle)]
@@ -185,7 +188,7 @@ extern "C" fn edit_rich_text(
             if count == 0 {
                 return Ok(Vec::new());
             }
-            let output = editor.snapshot();
+            let output = editor.snapshot()?;
             #[cfg(feature = "sync")]
             let output = {
                 let mut output = output;
@@ -250,7 +253,7 @@ extern "C" fn apply_document_operation(
                 )
                 .map_err(|e| e.to_string())?;
             Ok(match result {
-                stratalith_core::collaboration::ApplyOutcome::Applied => editor.snapshot(),
+                stratalith_core::collaboration::ApplyOutcome::Applied => editor.snapshot()?,
                 stratalith_core::collaboration::ApplyOutcome::Duplicate => Vec::new(),
             })
         })

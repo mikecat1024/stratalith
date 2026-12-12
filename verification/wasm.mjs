@@ -91,3 +91,58 @@ input(wasm.prepare_markdown_input, Buffer.concat([encoded, Buffer.of(0)]));
 assert.equal(wasm.convert_markdown(1), 0, 'unexpected trailing byte');
 input(wasm.prepare_markdown_input, encoded);
 assert.equal(wasm.convert_markdown(1), 1, 'valid input after invalid trees');
+
+function draft(selection, tree) {
+  const header = Buffer.alloc(20);
+  selection.forEach((value, i) => header.writeUInt32LE(value, i * 4));
+  return Buffer.concat([header, tree]);
+}
+function restore(bytes) {
+  input(wasm.prepare_markdown_input, bytes);
+  return wasm.restore_rich_text();
+}
+function state() {
+  assert.equal(wasm.rich_text_state(), 1);
+  return Buffer.from(output());
+}
+
+const backwards = [0, 2, 0, 1, 1];
+const original = draft(backwards, parse('猫🌱x'));
+assert.equal(restore(original), 1);
+input(wasm.prepare_markdown_input, '😀');
+assert.equal(wasm.edit_rich_text(0, 0, 2, 0, 1, 4), 0);
+assert.deepEqual(state(), original);
+input(wasm.prepare_markdown_input, '😀');
+assert.equal(wasm.edit_rich_text(0, ...backwards, 0, 0, 0, 0, 0, 0), 1);
+const edited = state();
+assert.deepEqual(edited.subarray(20), parse('猫😀x'));
+
+const other = parse('**別の文書**');
+for (const damaged of [
+  original.subarray(0, 19),
+  original.subarray(0, -1),
+  Buffer.concat([original, Buffer.of(0)]),
+  draft([0, 0, 0, 0, 4], other),
+  draft([0, 0, 0, 99, 0], other),
+]) {
+  assert.equal(restore(damaged), 0);
+  assert.deepEqual(state(), edited);
+}
+assert.equal(wasm.edit_rich_text(4), 1); // Undo restores the directional selection too.
+assert.deepEqual(state(), original);
+assert.equal(restore(original.subarray(0, -1)), 0);
+assert.equal(wasm.edit_rich_text(5), 1);
+assert.deepEqual(state(), edited);
+
+// Each quote is the sole child at its level. Only the innermost paragraph uses Markdown.
+const depth = 2048;
+const quotes = Buffer.alloc(depth * 5, Buffer.of(1, 0, 0, 0, 1));
+const deep = draft([depth, 2, depth, 1, 2], Buffer.concat([quotes, parse('a🌱b')]));
+assert.equal(restore(deep), 1);
+assert.deepEqual(state(), deep);
+// Markdown rejects this depth after range extraction. The editor keeps the draft.
+for (const clipboard of [0, 1]) {
+  assert.equal(wasm.selected_markdown(depth, 2, depth, 1, 2, clipboard), 0);
+  assert.match(output().toString(), /Markdown nesting exceeds/);
+  assert.deepEqual(state(), deep);
+}
