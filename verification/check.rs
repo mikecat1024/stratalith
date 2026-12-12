@@ -186,3 +186,6 @@ mod visible;
 mod visible_index;
 #[path = "../crates/stratalith-replica/src/text/element.rs"]
 mod element;
+
+#[path = "../crates/stratalith-history/src/record_index.rs"]
+mod record_index;

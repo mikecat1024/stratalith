@@ -617,3 +617,63 @@ fn chunk_sequence(ops: &[(OperationId, &str, bool)]) -> (runs: Vec<(ElementId, u
     runs
 }
 }
+
+use crate::record_index;
+use std::collections::BTreeMap;
+use vstd::laws_cmp::{obeys_cmp, obeys_cmp_concrete_eq};
+
+verus! {
+// Each boolean is the callback outcome for a previously unseen ID.
+// A failed attempt leaves the ID available to a later retry.
+fn accepted_insertions<'a>(attempts: &[(OperationId, &'a str, bool, bool)])
+    -> (accepted: Vec<(OperationId, &'a str, bool)>)
+    requires obeys_cmp::<OperationId>(), obeys_cmp_concrete_eq::<OperationId>(),
+    ensures
+        forall|i: int| 0 <= i < accepted.len() ==> (#[trigger] accepted@[i]).1@.len() <= u32::MAX as int + 1,
+        forall|i: int, j: int| 0 <= i < j < accepted.len() ==>
+            (#[trigger] accepted@[i]).0 != (#[trigger] accepted@[j]).0,
+{
+    let mut index = BTreeMap::<OperationId, usize>::new();
+    let mut records = Vec::<(OperationId, &str, bool)>::new();
+    let mut i = 0;
+    while i < attempts.len()
+        invariant
+            i <= attempts.len(), record_index::valid(&index, records.len() as int),
+            forall|j: int| 0 <= j < records.len() ==> {
+                let id = (#[trigger] records@[j]).0;
+                &&& index@.contains_key(id) && index@[id] == j
+                &&& records@[j].1@.len() <= u32::MAX as int + 1
+            },
+        decreases attempts.len() - i,
+    {
+        let (id, text, shown, success) = attempts[i];
+        if record_index::lookup(&index, &records, &id).is_none()
+            && success && element::fits(text.chars().count()) {
+            let ghost previous = records@;
+            record_index::commit(&mut index, &mut records, id, (id, text, shown));
+            proof {
+                assert forall|j: int| 0 <= j < records.len() implies {
+                    let key = (#[trigger] records@[j]).0;
+                    &&& index@.contains_key(key) && index@[key] == j
+                    &&& records@[j].1@.len() <= u32::MAX as int + 1
+                } by {
+                    if j < previous.len() {
+                        assert(previous[j].0 != id);
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
+    records
+}
+
+fn replay_insertions(attempts: &[(OperationId, &str, bool, bool)])
+    -> (runs: Vec<(ElementId, usize, bool)>)
+    requires obeys_cmp::<OperationId>(), obeys_cmp_concrete_eq::<OperationId>(),
+    ensures disjoint_runs(runs@),
+{
+    let accepted = accepted_insertions(attempts);
+    chunk_sequence(&accepted)
+}
+}

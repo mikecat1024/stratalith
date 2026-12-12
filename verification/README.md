@@ -863,8 +863,26 @@ therefore satisfies the final-ID uniqueness premise for this sequence.
 `chunk_sequence` iterates this argument from empty for any finite slice
 of distinct operation IDs and representable strings. Every emitted run
 belongs to a supplied operation, including runs hidden by undo. This
-argument concerns ID allocation before map registration. It assumes
-fresh IDs and does not establish traversal order. A Rust test replays
+argument concerns ID allocation before map registration and does not
+establish traversal order.
+
+The [record index](../crates/stratalith-history/src/record_index.rs)
+used by `OperationLog::get` and `try_record` verifies the production
+BTreeMap lookup and commit. Given a valid index, lookup returns the
+record at the stored position exactly for keys in the map. Committing
+a fresh ID appends the supplied record and maps that ID to its position,
+preserving prior mappings and index bounds. These contracts require
+Verus's ordering and concrete equality laws for the key type.
+
+`accepted_insertions` uses these helpers from an empty index for any
+finite sequence of attempts, allowing repeated IDs and failed attempts.
+It models callback success as an input and checks the scalar limit.
+Each accepted ID maps back to its unique record position. Consequently
+`replay_insertions` can invoke `chunk_sequence` without a distinct-ID
+premise on the attempts. The proof still requires the comparison laws
+for OperationId. It does not verify its derived ordering, the enclosing
+callback, record cloning or the distinction between replay and conflict.
+A Rust test replays
 and conflicts with a hidden multi-chunk insertion, checks the revision
 is unchanged, then restores the insertion and checks every scalar ID.
 
@@ -897,7 +915,7 @@ visible IDs for both visible and deleted parents with two children.
 
 Given such runs, `resolve` connects visible lookup to the insertion ID
 and exact scalar index. These harnesses do not prove the enclosing
-map insertion loop, operation-log checks or global ID uniqueness after
+map insertion loop, full operation-log control flow or global ID uniqueness after
 run-map mutations.
 
 For a valid list of inclusive deletion spans and a valid new span,

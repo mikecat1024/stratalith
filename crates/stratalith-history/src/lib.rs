@@ -3,6 +3,7 @@
 //! Discarding a redo branch does not remove records from a history.
 
 mod operation_log;
+mod record_index;
 mod boundary;
 mod undo;
 

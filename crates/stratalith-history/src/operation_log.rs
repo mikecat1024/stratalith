@@ -131,7 +131,7 @@ impl<Id: Ord, Record> OperationLog<Id, Record> {
     /// assert_eq!(record, Some(&"created"));
     /// ```
     pub fn get(&self, id: &Id) -> Option<&Record> {
-        self.by_id.get(id).map(|&index| &self.records[index])
+        crate::record_index::lookup(&self.by_id, &self.records, id)
     }
 
     /// Applies a new record and appends it on success. The callback sees the
@@ -167,9 +167,7 @@ impl<Id: Ord, Record> OperationLog<Id, Record> {
             };
         }
         apply(self).map_err(RecordError::Apply)?;
-        let index = self.records.len();
-        self.records.push(record.clone());
-        self.by_id.insert(id, index);
+        crate::record_index::commit(&mut self.by_id, &mut self.records, id, record.clone());
         Ok(ApplyOutcome::Applied)
     }
 }

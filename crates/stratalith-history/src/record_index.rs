@@ -1,0 +1,51 @@
+use std::collections::BTreeMap;
+#[cfg(verus_keep_ghost)]
+use vstd::{prelude::*, laws_cmp::{obeys_cmp, obeys_cmp_concrete_eq}, std_specs::btree::*};
+
+#[cfg(verus_keep_ghost)]
+verus! {
+pub(crate) open spec fn valid<K: Ord>(index: &BTreeMap<K, usize>, len: int) -> bool {
+    &&& obeys_cmp::<K>()
+    &&& obeys_cmp_concrete_eq::<K>()
+    &&& btree_map_inv(index)
+    &&& forall|key: K| index@.contains_key(key) ==> (#[trigger] index@[key]) < len
+}
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires valid(index, records.len() as int),
+    ensures r.is_some() == index@.contains_key(*id),
+        r.is_some() ==> *r.unwrap() == records@[index@[*id] as int],
+))]
+pub(crate) fn lookup<'a, K: Ord, R>(
+    index: &BTreeMap<K, usize>, records: &'a [R], id: &K,
+) -> Option<&'a R> {
+    let found = index.get(id);
+    #[cfg(verus_keep_ghost)]
+    proof! { lemma_btree_map_get_ensures_if_obeys_cmp_concrete_eq(index, id, found); }
+    match found {
+        Some(&i) => Some(&records[i]),
+        None => None,
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(
+    requires valid(old(index), old(records)@.len() as int), !old(index)@.contains_key(id),
+    ensures valid(final(index), final(records)@.len() as int),
+        final(records)@ == old(records)@.push(record),
+        final(index)@ == old(index)@.insert(id, old(records)@.len() as usize),
+))]
+pub(crate) fn commit<K: Ord, R>(
+    index: &mut BTreeMap<K, usize>, records: &mut Vec<R>, id: K, record: R,
+) {
+    let position = records.len();
+    records.push(record);
+    let _previous = index.insert(id, position);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        lemma_btree_map_insert_ensures_if_obeys_cmp_concrete_eq(old(index), index, id, position, _previous);
+        assert forall|k: K| index@.contains_key(k) implies (#[trigger] index@[k]) < records@.len() by {
+            if k != id { assert(old(index)@[k] < position); }
+        }
+    }
+}
