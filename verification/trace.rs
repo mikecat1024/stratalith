@@ -410,6 +410,24 @@ proof fn write_preserves(
     }
 }
 
+proof fn width_unfold(
+    m: Map<u64, Node<crate::NodeKind>>, stack: Seq<NodeId>, fuel: nat, target: NodeId, base: nat,
+)
+    requires stack.len() > 0, fuel > 0,
+    ensures ({
+        let id = stack.last();
+        let kind = m[id.0].kind;
+        let next = crate::traversal::advance(m, stack, !crate::cursor::atomic(kind));
+        let w = crate::cursor::node_width(kind);
+        let f = (fuel - 1) as nat;
+        &&& crate::cursor::pending_width(m, stack, fuel) == w + crate::cursor::pending_width(m, next, f)
+        &&& crate::cursor::pending_offset(m, stack, fuel, Some(target), base) ==
+            if id == target { Some(base) }
+            else { crate::cursor::pending_offset(m, next, f, Some(target), base + w) }
+    }),
+{
+}
+
 // A text write keeps the stack transitions unchanged. Only the visit to
 // the target can contribute a different width, and it occurs at most once.
 proof fn width_after_write(
@@ -434,9 +452,13 @@ proof fn width_after_write(
     decreases fuel,
 {
     hide(forest);
+    hide(crate::cursor::pending_width);
+    hide(crate::cursor::pending_offset);
     hide(crate::cursor::atomic);
     hide(crate::cursor::node_width);
     if stack.len() > 0 && fuel > 0 {
+        width_unfold(m, stack, fuel, target, base);
+        width_unfold(n, stack, fuel, target, base);
         let id = stack.last();
         assert(stack.contains(id));
         let expand = !crate::cursor::atomic(m[id.0].kind);
@@ -477,6 +499,16 @@ proof fn width_after_write(
             } else {
                 assert(crate::cursor::pending_width(m, next, f) == crate::cursor::pending_width(n, next, f));
             }
+        }
+    } else {
+        assert(crate::cursor::pending_width(m, stack, fuel) == 0) by {
+            reveal(crate::cursor::pending_width);
+        }
+        assert(crate::cursor::pending_width(n, stack, fuel) == 0) by {
+            reveal(crate::cursor::pending_width);
+        }
+        assert(crate::cursor::pending_offset(m, stack, fuel, Some(target), base).is_none()) by {
+            reveal(crate::cursor::pending_offset);
         }
     }
 }
@@ -933,5 +965,78 @@ fn commit_tracked<D>(
         mapping_ready(changes@, states, span.focus);
     }
     commit(document, Some(span), staged, changes)
+}
+}
+
+verus! {
+// Lift a per-edit staging invariant to every successful prefix. The
+// invariant can include deferred changes that are only flushed at finish.
+proof fn stage_invariant<S, E, X, F: Fn(S, E) -> Result<S, X>>(
+    initial: S, edits: Seq<E>, apply: F, states: Seq<S>, inv: spec_fn(S) -> bool, i: int,
+)
+    requires
+        crate::stage::prefix(initial, edits, apply, states), inv(initial),
+        0 <= i < states.len(),
+        forall|s: S, e: E, t: S| inv(s) && edits.contains(e)
+            && #[trigger] apply.ensures((s, e), Ok(t)) ==> inv(t),
+    ensures inv(states[i]),
+    decreases i,
+{
+    if i > 0 {
+        stage_invariant(initial, edits, apply, states, inv, i - 1);
+        assert(edits.contains(edits[i-1]));
+        assert(apply.ensures((states[i-1], edits[i-1]), Ok(states[i])));
+    }
+}
+
+spec fn connects<D>(
+    original: D, output: (D, Vec<Change>), sizes: spec_fn(D) -> Sizes, states: Seq<Sizes>,
+) -> bool {
+    &&& staged_trace(output.1@, states)
+    &&& states[0] == sizes(original)
+    &&& states.last() == sizes(output.0)
+}
+
+// Compose the production staging and tracked commit loops. Applying this
+// theorem to an edit family requires its own invariant and finish proof.
+fn tracked_batch<D, S, E, X, F: Fn(S, E) -> Result<S, X>, G: Fn(S) -> (D, Vec<Change>)>(
+    document: &mut D, span: &mut BlockSpan, initial: S, edits: Vec<E>, apply: F, finish: G,
+    Ghost(inv): Ghost<spec_fn(S) -> bool>, Ghost(sizes): Ghost<spec_fn(D) -> Sizes>,
+) -> (r: Result<Result<(), NodeId>, X>)
+    requires
+        inv(initial),
+        inside(sizes(*old(document)), old(span).anchor),
+        inside(sizes(*old(document)), old(span).focus),
+        forall|s: S, e: E| inv(s) && edits@.contains(e) ==> apply.requires((s, e)),
+        forall|s: S, e: E, t: S| inv(s) && edits@.contains(e)
+            && #[trigger] apply.ensures((s, e), Ok(t)) ==> inv(t),
+        forall|s: S| inv(s) ==> finish.requires((s,)),
+        forall|s: S, out: (D, Vec<Change>)| inv(s) && #[trigger] finish.ensures((s,), out) ==>
+            exists|states: Seq<Sizes>| #[trigger] connects(*old(document), out, sizes, states),
+    ensures
+        match r {
+            Err(_) | Ok(Err(_)) => *final(document) == *old(document) && *final(span) == *old(span),
+            Ok(Ok(())) => inside(sizes(*final(document)), final(span).anchor)
+                && inside(sizes(*final(document)), final(span).focus),
+        },
+{
+    proof {
+        assert forall|states: Seq<S>| #[trigger] crate::stage::prefix(initial, edits@, apply, states)
+            implies if states.len() - 1 < edits.len() {
+                apply.requires((states.last(), edits@[states.len() - 1]))
+            } else { finish.requires((states.last(),)) } by {
+            stage_invariant(initial, edits@, apply, states, inv, states.len() - 1);
+            if states.len() - 1 < edits.len() { assert(edits@.contains(edits@[states.len() - 1])); }
+        }
+    }
+    let result = crate::stage::run(initial, edits, apply, finish);
+    let output = result?;
+    proof {
+        let path = choose|path: Seq<S>| #[trigger] crate::stage::completed(initial, edits@, apply, finish, path, result);
+        stage_invariant(initial, edits@, apply, path, inv, path.len() - 1);
+        assert(finish.ensures((path.last(),), output));
+    }
+    let ghost states = choose|states: Seq<Sizes>| #[trigger] connects(*document, output, sizes, states);
+    Ok(commit_tracked(document, span, output.0, output.1.as_slice(), Ghost(states)))
 }
 }

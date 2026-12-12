@@ -247,26 +247,46 @@ impl Transaction {
     /// ```
     pub fn stage(self, document: &Document) -> Result<(Document, ChangeSet), EditError> {
         // Apply to an independent tree so a failed edit leaves the source intact.
-        let mut staged = document.clone();
-        let mut changes = Vec::new();
-        let mut removed_blocks = std::collections::HashMap::new();
-        for edit in self.edits {
-            match &edit {
-                Edit::RemoveNode(id) => staged.capture_text_before_subtree_removal(
-                    *id,
-                    changes.len(),
-                    &mut removed_blocks,
-                ),
-                Edit::InsertNode { .. } => {}
-                _ => staged.finalize_position_changes_for_removed_blocks(
-                    &mut removed_blocks,
-                    &mut changes,
-                ),
-            }
-            staged.apply(edit, &mut changes)?;
+        let initial = Staged {
+            document: document.clone(),
+            changes: Vec::new(),
+            removed_blocks: std::collections::HashMap::new(),
+        };
+        crate::stage::run(initial, self.edits, Staged::apply, Staged::finish)
+    }
+}
+
+struct Staged {
+    document: Document,
+    changes: Vec<Change>,
+    removed_blocks: std::collections::HashMap<NodeId, (usize, String)>,
+}
+
+impl Staged {
+    fn apply(mut self, edit: Edit) -> Result<Self, EditError> {
+        match &edit {
+            Edit::RemoveNode(id) => self.document.capture_text_before_subtree_removal(
+                *id,
+                self.changes.len(),
+                &mut self.removed_blocks,
+            ),
+            Edit::InsertNode { .. } => {}
+            _ => self.flush_removals(),
         }
-        staged.finalize_position_changes_for_removed_blocks(&mut removed_blocks, &mut changes);
-        Ok((staged, ChangeSet(changes)))
+        self.document.apply(edit, &mut self.changes)?;
+        Ok(self)
+    }
+
+    fn flush_removals(&mut self) {
+        self.document.finalize_position_changes_for_removed_blocks(
+            &mut self.removed_blocks,
+            &mut self.changes,
+        );
+    }
+
+    fn finish(mut self) -> (Document, ChangeSet) {
+        self.flush_removals();
+        (self.document, ChangeSet(self.changes))
     }
 }
 

@@ -43,6 +43,7 @@ mod remap;
 mod position;
 mod selection;
 mod commit;
+mod stage;
 mod transaction;
 
 pub use document::{CursorNode, Document, DocumentError, Node, NodeId, TextBlock};
