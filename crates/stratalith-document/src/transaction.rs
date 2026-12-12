@@ -379,6 +379,34 @@ mod tests {
         }
     }
 
+    #[test]
+    fn later_code_input_uses_only_committed_widths() {
+        let mut doc = document([
+            block(kind::CodeBlock { language: None, code: "a".into() }, []),
+        ]).unwrap();
+        let id = doc.blocks()[0];
+        let mut selection = caret(pos(id, 1));
+        Transaction::new([Edit::InsertText { at: pos(id, 1), text: "😀".into() }])
+            .apply(&mut doc, Some(&mut selection)).unwrap();
+        let committed = doc.clone();
+        let rejected = Transaction::new([
+            Edit::ReplaceNodeText { node: id, text: "longer".into() },
+            Edit::InsertHardBreak(pos(id, 7)),
+        ]);
+        assert!(rejected.apply(&mut doc, Some(&mut selection)).is_err());
+        assert_eq!(doc, committed);
+        assert_eq!(selection, caret(pos(id, 2)));
+        assert!(matches!(
+            Transaction::new([Edit::InsertHardBreak(pos(id, 3))])
+                .apply(&mut doc, Some(&mut selection)),
+            Err(EditError::Position(PositionError::OffsetOutOfBounds { offset: 3, len: 2 }))
+        ));
+        Transaction::new([Edit::InsertHardBreak(pos(id, 2))])
+            .apply(&mut doc, Some(&mut selection)).unwrap();
+        assert_eq!(doc.text_content(id).as_deref(), Some("a😀\n"));
+        assert_eq!(selection, caret(pos(id, 3)));
+    }
+
     fn caret(at: TextBlockPosition) -> BlockSpan {
         BlockSpan::caret(at)
     }

@@ -20,7 +20,8 @@ spec fn supported<H: EditHandler>(doc: Document, edits: Seq<Edit>) -> bool {
     if single_replace(edits) {
         exists|block: NodeId| #[trigger] replacement_block(doc, edits[0], block)
     } else {
-        &&& crate::initial::sufficient(doc, edits) || crate::mixed::supported::<H>(doc, edits)
+        &&& crate::initial::sufficient(doc, edits) || crate::mixed::code_batch(doc, edits)
+            || crate::mixed::supported::<H>(doc, edits)
         &&& doc.arena.next_id + budget(edits, edits.len() as int) <= u64::MAX
     }
 }
@@ -65,7 +66,9 @@ fn invoke<H: EditHandler>(s: State, edits: Vec<Edit>) -> (out: (State, Outcome<H
     ensures
         carries(s, out.0, records(out.1)), out.1.is_err() ==> out.0 == s,
         eligible_wraps(s.0, edits@) && (crate::initial::sufficient(s.0, edits@)
-            || crate::mixed::offsets_ok::<H>(s.0, edits@)) ==> out.1.is_ok(),
+            || crate::mixed::code_fits(s.0, edits@) || crate::mixed::offsets_ok::<H>(s.0, edits@)) ==> out.1.is_ok(),
+        !single_replace(edits@) && crate::mixed::code_batch(s.0, edits@) && out.1.is_ok()
+            ==> crate::mixed::code_result(s.0, out.0.0, edits@) && crate::mixed::code_fits(s.0, edits@),
         crate::initial::sufficient(s.0, edits@) ==> {
             &&& crate::initial::effect(s.0, out.0.0, crate::initial::remaining(edits@, 0))
             &&& out.0.0.arena.next_id == s.0.arena.next_id + used(edits@, out.1)
@@ -339,5 +342,50 @@ proof fn all_succeed<H: EditHandler>(
         assert(eligible_wraps(states[0].0, edits[i]@));
     }
     all_consumed(edits, results, n);
+}
+}
+
+verus! {
+// A rejected transaction contributes no scalar changes, even if some of its
+// staged edits succeeded before the error.
+spec fn committed_width<X>(initial: nat, id: NodeId, batches: Batches, results: Seq<Outcome<X>>, n: int) -> nat
+    decreases n,
+{
+    if n <= 0 { initial } else {
+        let prior = committed_width(initial, id, batches, results, n-1);
+        let es = batches[n-1]@;
+        if results[n-1].is_ok() { crate::mixed::width_from(prior, es, es.len() as int, id) }
+        else { prior }
+    }
+}
+
+proof fn code_transactions<H: EditHandler>(
+    states: Seq<State>, edits: Batches, results: Seq<Outcome<H::Error>>, n: int, id: NodeId,
+)
+    requires
+        states.len() == edits.len()+1, results.len() == edits.len(),
+        0 <= n <= edits.len(), ready(states[0]), crate::mixed::code_node(states[0].0, id),
+        forall|i: int| 0 <= i < edits.len() ==> {
+            let es = #[trigger] edits[i]@;
+            &&& !single_replace(es)
+            &&& crate::mixed::code_batch(states[i].0, es)
+            &&& states[i].0.arena.next_id + budget(es, es.len() as int) <= u64::MAX
+        },
+        forall|i: int| 0 <= i < edits.len() ==>
+            invoke::<H>.ensures((states[i], edits[i]), (states[i+1], #[trigger] results[i])),
+    ensures
+        carries(states[0], states[n], combined(results, n)),
+        crate::mixed::code_node(states[n].0, id),
+        crate::cursor::node_width(states[n].0.arena.nodes@[id.0].kind)
+            == committed_width(crate::cursor::node_width(states[0].0.arena.nodes@[id.0].kind), id, edits, results, n),
+    decreases n,
+{
+    transactions::<H>(states, edits, results, n);
+    if n > 0 {
+        let i = n-1;
+        code_transactions::<H>(states, edits, results, i, id);
+        assert(invoke::<H>.requires((states[i], edits[i])));
+        assert(invoke::<H>.ensures((states[i], edits[i]), (states[n], results[i])));
+    }
 }
 }

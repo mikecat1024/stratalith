@@ -233,11 +233,16 @@ verus! {
 // Compute each block's scalar width from the input alone. This prediction is
 // used only up to the first failure, since a failed batch never commits.
 pub(crate) open spec fn code_width(doc: Document, es: Seq<Edit>, i: int, id: NodeId) -> nat
+{
+    width_from(crate::cursor::node_width(doc.arena.nodes@[id.0].kind), es, i, id)
+}
+
+pub(crate) open spec fn width_from(initial: nat, es: Seq<Edit>, i: int, id: NodeId) -> nat
     decreases i,
 {
-    if i <= 0 { crate::cursor::node_width(doc.arena.nodes@[id.0].kind) }
+    if i <= 0 { initial }
     else {
-        let prior = code_width(doc, es, i-1, id);
+        let prior = width_from(initial, es, i-1, id);
         match crate::typing::insertion(es[i-1]) {
             Some((at, input)) if at.block == id => prior + input.len(),
             _ => match es[i-1] {
@@ -351,13 +356,26 @@ pub(crate) proof fn code_conditions<H: EditHandler>(doc: Document, es: Seq<Edit>
 }
 
 verus! {
+pub(crate) open spec fn code_result(a: Document, b: Document, es: Seq<Edit>) -> bool {
+    forall|id: NodeId| #[trigger] code_node(a, id) ==> code_node(b, id)
+        && crate::cursor::node_width(b.arena.nodes@[id.0].kind) == code_width(a, es, es.len() as int, id)
+}
+
 pub(crate) proof fn completed_code<H: EditHandler>(
     doc: Document, start: Staged, states: Seq<Staged>, es: Seq<Edit>,
 )
     requires code_batch(doc, es), origin(doc, start),
         staged_prefix(start, es, Staged::apply::<H>, states), states.len() == es.len() + 1,
-    ensures code_fits(doc, es),
+    ensures code_fits(doc, es), code_result(doc, states.last().document, es),
 {
+    hide(width_from);
+    hide(origin);
+    hide(typed);
+    assert forall|id: NodeId| #[trigger] code_node(doc, id) implies code_node(states.last().document, id)
+        && crate::cursor::node_width(states.last().document.arena.nodes@[id.0].kind)
+            == code_width(doc, es, es.len() as int, id) by {
+        code_prefix::<H>(doc, start, states, es, es.len() as int, id);
+    }
     assert forall|i: int| 0 <= i < es.len() implies {
         match crate::typing::insertion(#[trigger] es[i]) {
             Some((at, _)) => at.offset <= code_width(doc, es, i, at.block),

@@ -183,7 +183,8 @@ impl Document {
             (crate::initial::sufficient(*self, edits@) || mixed::code_fits(*self, edits@) || mixed::offsets_ok::<H>(*self, edits@))
             && (forall|i: int| 0 <= i < edits.len() && only_wrap(#[trigger] edits@[i])
                 ==> eligible(*self, edits@[i])) ==> r.is_ok(),
-            r.is_ok() && mixed::code_batch(*self, edits@) ==> mixed::code_fits(*self, edits@),
+            r.is_ok() && mixed::code_batch(*self, edits@) ==> mixed::code_fits(*self, edits@)
+                && mixed::code_result(*self, r.unwrap().0, edits@),
             r.is_ok() ==> {
                 let (doc, changes) = r.unwrap();
                 &&& sound(doc)
@@ -374,6 +375,7 @@ impl Document {
                     && mixed::maps(*old(self), *final(self), r.unwrap()@)
                     && final(self).arena.next_id == old(self).arena.next_id + budget(edits@, edits.len() as int)
                 &&& r.is_ok() && mixed::code_batch(*old(self), edits@) ==> mixed::code_fits(*old(self), edits@)
+                    && mixed::code_result(*old(self), *final(self), edits@)
                 &&& r.is_ok() && wraps(edits@) ==> r.unwrap()@.len() == 0
                     && retained_kinds(*old(self), *final(self))
                     && wrapping::unchanged(old(self).arena.nodes@, final(self).arena.nodes@)
