@@ -100,3 +100,43 @@ fn mapped_position(cs: &[Change], p: TextBlockPosition, Ghost(states): Ghost<Seq
     apply(cs, p)
 }
 }
+
+verus! {
+// Connect the records emitted by a single text replacement to the same
+// length transitions used by the arbitrary-trace theorem.
+fn replacement_trace(
+    location: TextBlockPosition, prefix_len: usize, removed: usize, inserted: usize,
+    suffix: usize, Ghost(s): Ghost<Sizes>,
+) -> (changes: Vec<Change>)
+    requires
+        s.contains_key(location.block),
+        suffix <= removed, suffix <= inserted,
+        location.offset + prefix_len + removed <= s[location.block],
+        s[location.block] - removed + inserted <= usize::MAX,
+    ensures
+        ({
+            let b = location.block;
+            let mid = s.insert(b, (s[b] - removed + suffix) as usize);
+            let end = s.insert(b, (s[b] - removed + inserted) as usize);
+            let n: int = if removed > suffix { 1 } else { 0 };
+            &&& changes@.len() == n + (if inserted > suffix { 1int } else { 0int })
+            &&& if removed > suffix { transition(s, changes@[0], mid) } else { s == mid }
+            &&& if inserted > suffix { transition(mid, changes@[n], end) } else { mid == end }
+        }),
+{
+    let mut changes = Vec::new();
+    record_replacement(location, prefix_len, removed, inserted, suffix, &mut changes);
+    proof {
+        let b = location.block;
+        let mid = s.insert(b, (s[b] - removed + suffix) as usize);
+        let end = s.insert(b, (s[b] - removed + inserted) as usize);
+        if removed == suffix {
+            assert(s =~= mid);
+        }
+        if inserted > suffix {
+            assert(mid.insert(b, (mid[b] + (inserted - suffix)) as usize) =~= end);
+        }
+    }
+    changes
+}
+}
