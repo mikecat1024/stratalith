@@ -777,13 +777,15 @@ mod tests {
         let code = |s: &str| block(kind::CodeBlock { language: None, code: s.into() }, []);
         let mut doc = document([code("aaa"), code("猫😀猫")]).unwrap();
         let (a, b) = (doc.blocks()[0], doc.blocks()[1]);
-        let mut selection = caret(pos(a, 3));
+        let up = |offset| TextBlockPosition { affinity: Affinity::Upstream, ..pos(b, offset) };
+        let mut selection = BlockSpan::new(up(2), pos(a, 3));
         let replace = |node, s: &str| Edit::ReplaceNodeText { node, text: s.into() };
         let first = Transaction::new([replace(a, "aa")])
             .apply(&mut doc, Some(&mut selection)).unwrap();
         assert!(matches!(first.0.as_slice(), [
             crate::Change::Delete { block, start: 2, end: 3 }
         ] if *block == a));
+        assert_eq!(selection, BlockSpan::new(up(2), pos(a, 2)));
         let before = (doc.clone(), selection);
         let rejected = Transaction::new([replace(b, "x"), Edit::InsertHardBreak(pos(b, 2))]);
         assert!(rejected.apply(&mut doc, Some(&mut selection)).is_err());
@@ -801,6 +803,7 @@ mod tests {
             crate::Change::Delete { block: y, start: 1, end: 2 },
             crate::Change::Insert { block: z, offset: 1, len: 2 },
         ] if (*w, *x, *y, *z) == (b, b, a, a)));
+        assert_eq!(selection, BlockSpan::new(up(1), pos(a, 3)));
         assert_eq!(doc.text_content(a).as_deref(), Some("aaa"));
         assert_eq!(doc.text_content(b).as_deref(), Some("猫界猫"));
     }

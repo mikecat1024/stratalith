@@ -269,6 +269,17 @@ document and input batches. It tests offsets against predicted widths before
 appending a batch's records. A rejected batch contributes no changes, even
 when some of its staged edits succeeded.
 
+`transactions::code_cursors` uses the same hypotheses and the predicted log
+to compute both selection endpoints and the mapped offset of every valid
+initial cursor. `scalar_offset` uses mathematical integers. A deletion
+subtracts the number of removed scalars strictly before the cursor. An
+insertion moves a cursor at the insertion point only for downstream
+affinity. Replacements apply these rules in deletion then insertion order.
+The proof shows that only insertion and deletion records occur, that the
+integer offsets agree with production offsets at every record boundary,
+and that block and affinity are preserved. Document bounds hold at every
+transaction boundary.
+
 `predicted_ids` counts two IDs per new list and one per other wrap in
 successful batches only. Each batch must have room for all its wraps during
 staging, even if an insertion or deletion will fail. The next batch can use all IDs

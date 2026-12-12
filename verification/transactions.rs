@@ -658,6 +658,120 @@ proof fn exact_sequence<H: EditHandler>(
         }
     }
 }
+
+spec fn text_log(cs: Log) -> bool {
+    forall|i: int| 0 <= i < cs.len() ==> (#[trigger] cs[i] is Insert || cs[i] is Delete)
+}
+
+proof fn append_text(a: Log, b: Log)
+    requires text_log(a), text_log(b),
+    ensures text_log(a + b),
+{
+    assert forall|i: int| 0 <= i < (a + b).len() implies
+        (#[trigger] (a + b)[i] is Insert || (a + b)[i] is Delete) by {
+        if i < a.len() { assert((a + b)[i] == a[i]); }
+        else { assert((a + b)[i] == b[i-a.len()]); }
+    }
+}
+
+proof fn batch_records(v: crate::mixed::Texts, es: Seq<Edit>, n: int)
+    requires 0 <= n <= es.len(),
+    ensures text_log(crate::mixed::code_history(v, es, n).1),
+    decreases n,
+{
+    if n > 0 {
+        batch_records(v, es, n-1);
+        let (prior, log) = crate::mixed::code_history(v, es, n-1);
+        let delta = match es[n-1] {
+            Edit::ReplaceNodeText { node, text } => crate::replacement::log(node, prior[node], text@),
+            _ => crate::mixed::code_delta(es[n-1]),
+        };
+        assert forall|i: int| 0 <= i < delta.len() implies
+            (#[trigger] delta[i] is Insert || delta[i] is Delete) by {
+            assert(i == 0 || i == 1);
+        }
+        append_text(log, delta);
+    }
+}
+
+proof fn history_records(doc: Document, edits: Batches, n: int)
+    requires 0 <= n <= edits.len(),
+    ensures text_log(predicted_history(doc, edits, n).1),
+    decreases n,
+{
+    if n > 0 {
+        history_records(doc, edits, n-1);
+        let prior = predicted_history(doc, edits, n-1);
+        let es = edits[n-1]@;
+        batch_records(prior.0, es, es.len() as int);
+        append_text(prior.1, crate::mixed::code_history(prior.0, es, es.len() as int).1);
+    }
+}
+
+// Use mathematical offsets throughout, including between the delete and
+// insert records of a replacement. A deletion removes only the part to
+// the left of this cursor.
+spec fn scalar_offset(cs: Log, p: TextBlockPosition, n: int) -> int
+    decreases n,
+{
+    if n <= 0 { p.offset as int } else {
+        let x = scalar_offset(cs, p, n-1);
+        match cs[n-1] {
+            Change::Insert { block, offset, len } if block == p.block
+                && (offset < x || (offset == x && p.affinity == crate::Affinity::Downstream)) => x + len,
+            Change::Delete { block, start, end } if block == p.block && start < x =>
+                x - (if end < x { end as int } else { x }) + start,
+            _ => x,
+        }
+    }
+}
+
+proof fn scalar_prefix(cs: Log, p: TextBlockPosition, n: int)
+    requires text_log(cs), admissible(cs, p), 0 <= n <= cs.len(),
+    ensures prefix(cs, p, n).block == p.block, prefix(cs, p, n).affinity == p.affinity,
+        prefix(cs, p, n).offset == scalar_offset(cs, p, n),
+    decreases n,
+{
+    if n > 0 {
+        scalar_prefix(cs, p, n-1);
+        assert(crate::remap::valid(prefix(cs, p, n-1), cs[n-1]));
+    }
+}
+
+proof fn code_cursors<H: EditHandler>(
+    states: Seq<State>, edits: Batches, results: Seq<Outcome<H::Error>>, n: int, id: NodeId,
+)
+    requires code_node(states[0].0, id),
+        states.len() == edits.len()+1, results.len() == edits.len(),
+        0 <= n <= edits.len(), ready(states[0]),
+        forall|i: int| 0 <= i < edits.len() ==> {
+            let es = #[trigger] edits[i]@;
+            let doc = states[0].0;
+            &&& planned(predicted(doc, edits, i), es)
+            &&& eligible_wraps(doc, es)
+            &&& doc.arena.next_id + predicted_ids(doc, edits, i) + budget(es, es.len() as int) <= u64::MAX
+        },
+        forall|i: int| 0 <= i < edits.len() ==>
+            invoke::<H>.ensures((states[i], edits[i]), (states[i+1], #[trigger] results[i])),
+    ensures ({
+        let cs = predicted_history(states[0].0, edits, n).1;
+        &&& carries(states[0], states[n], cs)
+        &&& states[n].1.anchor.offset == scalar_offset(cs, states[0].1.anchor, cs.len() as int)
+        &&& states[n].1.focus.offset == scalar_offset(cs, states[0].1.focus, cs.len() as int)
+        &&& forall|p: TextBlockPosition| #[trigger] in_bounds(states[0].0, p) ==>
+            end(cs, p).offset == scalar_offset(cs, p, cs.len() as int)
+    }),
+{
+    exact_sequence::<H>(states, edits, results, n, id);
+    predict_sequence::<H>(states, edits, results, n);
+    history_records(states[0].0, edits, n);
+    let cs = predicted_history(states[0].0, edits, n).1;
+    assert(carries(states[0], states[n], cs));
+    assert forall|p: TextBlockPosition| #[trigger] in_bounds(states[0].0, p) implies
+        end(cs, p).offset == scalar_offset(cs, p, cs.len() as int) by {
+        scalar_prefix(cs, p, cs.len() as int);
+    }
+}
 }
 
 use crate::plain;
