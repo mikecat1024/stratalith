@@ -205,6 +205,7 @@ impl Document {
                 }
             },
     ))]
+    #[cfg_attr(verus_keep_ghost, verifier::rlimit(20))]
     pub(crate) fn stage_edits<H: super::wrap::EditHandler>(
         &self,
         edits: Vec<crate::Edit>,

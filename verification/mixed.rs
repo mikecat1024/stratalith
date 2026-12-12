@@ -274,6 +274,18 @@ pub(crate) open spec fn code_width(doc: Document, es: Seq<Edit>, i: int, id: Nod
     width_from(crate::cursor::node_width(doc.arena.nodes@[id.0].kind), es, i, id)
 }
 
+pub(crate) open spec fn range_fits(span: crate::BlockSpan, width: nat) -> bool {
+    span.anchor.offset <= width && span.focus.offset <= width
+}
+
+pub(crate) open spec fn remaining_width(span: crate::BlockSpan, width: nat) -> nat {
+    let a = span.anchor.offset;
+    let b = span.focus.offset;
+    if !range_fits(span, width) { width }
+    else if a <= b { (width - (b - a)) as nat }
+    else { (width - (a - b)) as nat }
+}
+
 pub(crate) open spec fn width_from(initial: nat, es: Seq<Edit>, i: int, id: NodeId) -> nat
     decreases i,
 {
@@ -284,6 +296,7 @@ pub(crate) open spec fn width_from(initial: nat, es: Seq<Edit>, i: int, id: Node
             Some((at, input)) if at.block == id => prior + input.len(),
             _ => match es[i-1] {
                 Edit::ReplaceNodeText { node, text } if node == id => text@.len(),
+                Edit::Delete(span) if span.anchor.block == id => remaining_width(span, prior),
                 _ => prior,
             },
         }
@@ -300,6 +313,7 @@ pub(crate) open spec fn code_batch(doc: Document, es: Seq<Edit>) -> bool {
         None => match es[i] {
             Edit::ReplaceNodeText { node, text } => code_node(doc, node)
                 && code_width(doc, es, i, node) <= usize::MAX && text@.len() <= usize::MAX,
+            Edit::Delete(span) => code_range(doc, span),
             _ => only_wrap(es[i]),
         },
     }
@@ -309,7 +323,10 @@ pub(crate) open spec fn code_fits(doc: Document, es: Seq<Edit>) -> bool {
     code_batch(doc, es) && forall|i: int| 0 <= i < es.len() ==> {
         match crate::typing::insertion(#[trigger] es[i]) {
             Some((at, _)) => at.offset <= code_width(doc, es, i, at.block),
-            None => true,
+            None => match es[i] {
+                Edit::Delete(span) => range_fits(span, code_width(doc, es, i, span.anchor.block)),
+                _ => true,
+            },
         }
     }
 }
@@ -339,6 +356,14 @@ proof fn code_prefix<H: EditHandler>(
             assert(typed(a.document, b.document, edit, b.changes@.skip(a.changes@.len() as int)));
             assert(code_width(doc, es, i, block) == code_width(doc, es, i-1, block)
                 + if at.block == block { input.len() } else { 0nat });
+        } else if let Edit::Delete(span) = edit {
+            let target = span.anchor.block;
+            code_prefix::<H>(doc, start, states, es, i-1, target);
+            assert(deleted(a.document, b.document, span, b.changes@.skip(a.changes@.len() as int)));
+            let prior = code_width(doc, es, i-1, block);
+            assert(code_width(doc, es, i, block) == if target == block {
+                remaining_width(span, prior)
+            } else { prior });
         } else if let Edit::ReplaceNodeText { node, text } = edit {
             code_prefix::<H>(doc, start, states, es, i-1, node);
             assert(crate::trace::write_result(a.document, b.document, edit,
@@ -381,6 +406,8 @@ pub(crate) proof fn code_conditions<H: EditHandler>(doc: Document, es: Seq<Edit>
         let i = states.len()-1;
         if let Some((at, _)) = crate::typing::insertion(es[i]) {
             code_prefix::<H>(doc, start, states, es, i, at.block);
+        } else if let Edit::Delete(span) = es[i] {
+            code_prefix::<H>(doc, start, states, es, i, span.anchor.block);
         } else if let Edit::ReplaceNodeText { node, text } = es[i] {
             code_prefix::<H>(doc, start, states, es, i, node);
             if i > 0 {
@@ -416,13 +443,20 @@ pub(crate) proof fn completed_code<H: EditHandler>(
     assert forall|i: int| 0 <= i < es.len() implies {
         match crate::typing::insertion(#[trigger] es[i]) {
             Some((at, _)) => at.offset <= code_width(doc, es, i, at.block),
-            None => true,
+            None => match es[i] {
+                Edit::Delete(span) => range_fits(span, code_width(doc, es, i, span.anchor.block)),
+                _ => true,
+            },
         }
     } by {
         if let Some((at, _)) = crate::typing::insertion(es[i]) {
             code_prefix::<H>(doc, start, states, es, i, at.block);
             assert(Staged::apply::<H>.ensures((states[i], es[i]), Ok(states[i+1])));
             assert(can_type(states[i].document, es[i]));
+        } else if let Edit::Delete(span) = es[i] {
+            code_prefix::<H>(doc, start, states, es, i, span.anchor.block);
+            assert(Staged::apply::<H>.ensures((states[i], es[i]), Ok(states[i+1])));
+            assert(offsets_valid(states[i].document, es[i]));
         }
     }
 }

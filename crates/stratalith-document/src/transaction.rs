@@ -742,6 +742,36 @@ mod tests {
         }
     }
 
+    #[test]
+    fn code_delete_sequence_uses_the_last_committed_width() {
+        let mut doc = document([
+            block(kind::CodeBlock { language: None, code: "a猫😀b".into() }, []),
+            paragraph([text("p")]),
+        ]).unwrap();
+        let id = doc.blocks()[0];
+        let p = doc.blocks()[1];
+        let delete = |a, b| Edit::Delete(BlockSpan::new(pos(id, a), pos(id, b)));
+        let mut selection = caret(pos(id, 4));
+        Transaction::new([delete(3, 1), delete(2, 2)])
+            .apply(&mut doc, Some(&mut selection)).unwrap();
+        assert_eq!(doc.text_content(id).as_deref(), Some("ab"));
+        assert_eq!(selection, caret(pos(id, 2)));
+        let committed = doc.clone();
+        let next = doc.unissued_node_ids().next().unwrap();
+        let rejected = Transaction::new([Edit::WrapInQuote(p), delete(0, 1), delete(2, 0)]);
+        assert!(matches!(
+            rejected.apply(&mut doc, Some(&mut selection)),
+            Err(EditError::Position(PositionError::OffsetOutOfBounds { offset: 2, len: 1 }))
+        ));
+        assert_eq!(doc, committed);
+        assert_eq!(selection, caret(pos(id, 2)));
+        Transaction::new([delete(2, 0), Edit::WrapInQuote(p), Edit::InsertHardBreak(pos(id, 0))])
+            .apply(&mut doc, Some(&mut selection)).unwrap();
+        assert_eq!(doc.blocks()[1], next);
+        assert_eq!(doc.text_content(id).as_deref(), Some("\n"));
+        assert_eq!(selection, caret(pos(id, 1)));
+    }
+
     fn caret(at: TextBlockPosition) -> BlockSpan {
         BlockSpan::caret(at)
     }

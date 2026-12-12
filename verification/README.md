@@ -26,7 +26,7 @@ the annotations or any Verus dependency. Keep executable logic unconditional.
 | [Quote and list wrapping](../crates/stratalith-document/src/document/wrap.rs) | On an indexed forest with matching roots and valid placements, the production helper accepts a paragraph or heading and requires a live list for an existing-list target. With one available ID for a quote or existing list and two for a new list, errors leave the document unchanged. Success consumes exactly that many IDs, preserves all prior IDs and kinds, and changes only the wrapped block’s parent among existing nodes. The block becomes the sole child of a quote or list item. A new list has the requested kind and is tight. |
 | [Transaction initialization](../crates/stratalith-document/src/document/tree.rs) | For an indexed forest with matching roots and valid placements, the production staging constructor uses the derived Clone implementation. The copy preserves root order, the next ID, the exact set of live keys and every node’s ID, parent, kind and ordered child IDs. All original in-bounds positions remain in bounds. Both the change log and deferred removal buffer start empty. |
 | [Selection validation](../crates/stratalith-document/src/document/validation.rs) | On a sound document where each referenced text block has a cursor width representable by `usize`, `BlockSpan::validate` succeeds exactly when both endpoints refer to live text blocks and their offsets are within the inclusive bounds. The scan may stop at the requested offset. A failed check reports the first invalid endpoint (anchor before focus), distinguishing a missing node, a non-text block and an excessive offset with the exact block length. |
-| [Code block deletion](../crates/stratalith-document/src/document/typing.rs) | On a sound document, `delete_code` validates the anchor before the focus and orders same-block endpoints by scalar offset. A nonempty deletion preserves the prefix and suffix, language, tree and next ID, and appends one matching `Change::Delete`. All valid cursors map to valid positions with the same block and affinity. Equal offsets and invalid ranges leave the document and log unchanged. Cross-block and non-code cases fall back unchanged. The production `Staged::apply` calls the helper for `Delete`. The input-only prediction theorems do not cover deletions. |
+| [Code block deletion](../crates/stratalith-document/src/document/typing.rs) | On a sound document, `delete_code` validates the anchor before the focus and orders same-block endpoints by scalar offset. A nonempty deletion preserves the prefix and suffix, language, tree and next ID, and appends one matching `Change::Delete`. All valid cursors map to valid positions with the same block and affinity. Equal offsets and invalid ranges leave the document and log unchanged. Cross-block and non-code cases fall back unchanged. The production `Staged::apply` calls the helper for `Delete`. The width and success predictions include deletions. Exact text and log predictions across transactions still cover insertion batches only. |
 | [Direct text insertion](../crates/stratalith-document/src/document/typing.rs) | On a sound document, `insert_direct` splices the input at the Unicode scalar offset, preserves the language and tree, and appends exactly one matching insert record for nonempty input. Empty input at a valid offset is a no-op. Invalid offsets fail without mutation. The resulting scalar width fits in `usize` because it is bounded by the UTF-8 byte length. The new records map every valid cursor to a valid cursor in the same block with the same affinity. The verified dispatch accepts `InsertText` in code blocks and in paragraphs or headings with exactly one direct `Text` or inline `Code` child. At the downstream end of inline code the helper returns control without mutation so the existing handler can create a plain text sibling. The child starts at offset zero and accounts for the full block width. The edit retains the child ID and the complete parent node, including the heading level. Only code blocks accept `InsertHardBreak` here, inserting one LF. Other cases leave the document and log untouched for fallback handling. |
 | [Plain text batches](plain.rs) | For insertions into code blocks or paragraphs and headings with a single text or inline code child, including hard breaks in code blocks, the initial tree and inputs determine the exact final Unicode scalar sequence for every such block. Successful batches preserve the heading level, code language and text node ID. |
 | [Transaction application](../crates/stratalith-document/src/document/tree.rs) | The production `Document::apply_edits` used by `Transaction::apply` covers the following cases on a sound document. Batches of direct text insertions, replacements and quote/list wraps use staging with or without a selection, except for the direct path below. One `ReplaceNodeText` without a selection takes the direct path. The latter requires a representable nearest block width when present and enough offset headroom for the replacement (`text::fits`). It succeeds exactly for live text, inline code and code block targets. On success it changes only the specified field, preserves the forest, roots, placements and allocator, and emits the common-prefix/suffix replacement records at the visible position or an empty log for a hidden target. On failure the node map, roots and next ID are unchanged. |
@@ -201,12 +201,16 @@ it agrees with the production mapping and the actual tracked endpoints.
 The proof derives representability of the recorded length from the
 successful insertion before relating it to the mathematical count.
 
-For staged batches interleaving `InsertText`, `InsertHardBreak` and
+For staged batches interleaving `InsertText`, `InsertHardBreak`, same-block `Delete` and
 `ReplaceNodeText` on initially live code blocks with quote and list wraps,
 `mixed::code_conditions` derives support from the initial tree and edit list.
 Each block starts at its own Unicode scalar count. Insertions add the input
 length, a hard break adds one, and a replacement resets only its target to
-the new string's scalar count. Wraps preserve each code block's text and ID.
+the new string's scalar count. A valid deletion subtracts the absolute
+difference between the two scalar offsets, regardless of direction or
+affinity. Equal offsets leave the width unchanged. An invalid range leaves
+the tentative width unchanged for checking later replacement bounds.
+Wraps preserve each code block's text and ID.
 At each replacement the predicted prior width and the replacement length must
 fit in `usize`. This input-only proof condition applies even to edits after
 a predicted failure. The editor stops at the first error.
@@ -214,7 +218,8 @@ a predicted failure. The editor stops at the first error.
 Given these conditions, sufficient fresh IDs, initially eligible wraps and
 a valid selection or no selection, the staged batch succeeds exactly when
 `mixed::code_fits` holds. Each insertion offset must be at most the predicted
-width of its block immediately before that edit. A lone replacement uses the
+width of its block immediately before that edit. Both deletion endpoints
+must satisfy the same bound on their shared block. A lone replacement uses the
 separate direct path described above.
 
 For any finite sequence of these batches with a tracked selection,
@@ -231,12 +236,12 @@ outcomes, so it does not
 predict every call's success from the original document alone.
 
 `transactions::predict_sequence` derives each call's success from the initial
-document and commands. It covers code block insertions, hard breaks and
+document and commands. It covers code block insertions, hard breaks, same-block deletions and
 whole-field replacements interleaved with quote and list wraps. The initial
 document and tracked selection must be valid. Text operations must target
 initial code blocks, and wrap targets must be initially eligible. The
 predicted old width and new scalar count at each replacement must fit in
-`usize`. For each batch, `offsets_fit` checks insertion offsets against the
+`usize`. For each batch, `offsets_fit` checks insertion offsets and both deletion endpoints against the
 predicted widths after preceding edits in that batch. If any check fails,
 the next batch starts with the same widths, document, selection and next ID.
 The combined log maps the original selection to the actual selection at
@@ -244,7 +249,7 @@ every prefix.
 
 `predicted_ids` counts two IDs per new list and one per other wrap in
 successful batches only. Each batch must have room for all its wraps during
-staging, even if an insertion will fail. The next batch can use all IDs
+staging, even if an insertion or deletion will fail. The next batch can use all IDs
 released by rollback. The proof establishes the exact next ID at every
 prefix without using the runtime results to compute the prediction.
 

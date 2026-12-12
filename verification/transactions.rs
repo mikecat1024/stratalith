@@ -435,7 +435,11 @@ type Widths = IMap<NodeId, nat>;
 spec fn offsets_fit(w: Widths, es: Seq<Edit>) -> bool {
     forall|i: int| 0 <= i < es.len() ==> match insertion(#[trigger] es[i]) {
         Some((at, _)) => at.offset <= width_from(w[at.block], es, i, at.block),
-        None => true,
+        None => match es[i] {
+            Edit::Delete(span) => crate::mixed::range_fits(span,
+                width_from(w[span.anchor.block], es, i, span.anchor.block)),
+            _ => true,
+        },
     }
 }
 
@@ -462,6 +466,7 @@ spec fn planned(w: Widths, es: Seq<Edit>) -> bool {
         None => match es[i] {
             Edit::ReplaceNodeText { node, text } => w.contains_key(node)
                 && width_from(w[node], es, i, node) <= usize::MAX && text@.len() <= usize::MAX,
+            Edit::Delete(span) => span.anchor.block == span.focus.block && w.contains_key(span.anchor.block),
             _ => only_wrap(es[i]),
         },
     }
@@ -499,12 +504,16 @@ proof fn predict_call(doc: Document, w: Widths, es: Seq<Edit>)
             None => match edit {
                 Edit::ReplaceNodeText { node, text } => code_node(doc, node)
                     && code_width(doc, es, i, node) <= usize::MAX && text@.len() <= usize::MAX,
+                Edit::Delete(span) => crate::mixed::code_range(doc, span)
+                    && code_width(doc, es, i, span.anchor.block)
+                        == width_from(w[span.anchor.block], es, i, span.anchor.block),
                 _ => only_wrap(edit),
             },
         }
     } by {
         if let Some((at, _)) = insertion(es[i]) { assert(w.contains_key(at.block)); }
         if let Edit::ReplaceNodeText { node, .. } = es[i] { assert(w.contains_key(node)); }
+        if let Edit::Delete(span) = es[i] { assert(w.contains_key(span.anchor.block)); }
     }
 }
 
