@@ -73,7 +73,8 @@ fn invoke<H: EditHandler>(s: State, edits: Vec<Edit>) -> (out: (State, Outcome<H
         eligible_wraps(s.0, edits@) && (crate::initial::sufficient(s.0, edits@)
             || crate::mixed::code_fits(s.0, edits@) || crate::mixed::offsets_ok::<H>(s.0, edits@)) ==> out.1.is_ok(),
         crate::mixed::code_batch(s.0, edits@) && out.1.is_ok()
-            ==> crate::mixed::code_result(s.0, out.0.0, edits@) && crate::mixed::code_fits(s.0, edits@),
+            ==> crate::mixed::code_result(s.0, out.0.0, edits@) && crate::mixed::code_fits(s.0, edits@)
+                && crate::mixed::exact_result(s.0, out.0.0, edits@, out.1.unwrap()@),
         crate::mixed::code_batch(s.0, edits@) ==> targets(s.0, out.0.0)
             && out.0.0.arena.next_id == s.0.arena.next_id + used(edits@, out.1),
         crate::initial::sufficient(s.0, edits@) ==> {
@@ -82,6 +83,7 @@ fn invoke<H: EditHandler>(s: State, edits: Vec<Edit>) -> (out: (State, Outcome<H
         },
 {
     // Use the verified transaction contract without unfolding tree internals.
+    hide(crate::mixed::exact_result);
     hide(crate::mixed::code_batch);
     hide(crate::mixed::code_fits);
     hide(crate::mixed::code_result);
@@ -125,6 +127,10 @@ fn invoke<H: EditHandler>(s: State, edits: Vec<Edit>) -> (out: (State, Outcome<H
         }
         if result.is_ok() && single_replace(edits@) && crate::mixed::code_batch(s.0, edits@) {
             crate::mixed::single_widths(s.0, doc, edits@, result);
+            assert(crate::mixed::exact_result(s.0, doc, edits@, result.unwrap()@)) by {
+                reveal(crate::mixed::exact_result);
+                assert(!crate::mixed::no_replace(edits@));
+            }
         }
         let cs = records(result);
         assert forall|p: TextBlockPosition| #[trigger] in_bounds(s.0, p) implies {
@@ -543,6 +549,7 @@ proof fn predict_sequence<H: EditHandler>(
     decreases n,
 {
     hide(planned);
+    hide(crate::mixed::exact_result);
     hide(crate::mixed::supported);
     hide(crate::mixed::available);
     hide(sound);
@@ -576,6 +583,66 @@ proof fn predict_sequence<H: EditHandler>(
             && node_width(states[n].0.arena.nodes@[id.0].kind) == next[id] by {
             assert(w.contains_key(id));
             assert(code_node(states[i].0, id));
+        }
+    }
+}
+
+spec fn predicted_history(doc: Document, edits: Batches, n: int, id: NodeId) -> (Seq<char>, Log)
+    decreases n,
+{
+    if n <= 0 { (crate::plain::content(doc, id), seq![]) } else {
+        let prior = predicted_history(doc, edits, n-1, id);
+        let es = edits[n-1]@;
+        if offsets_fit(predicted(doc, edits, n-1), es) {
+            let next = crate::mixed::code_history(prior.0, id, es, es.len() as int);
+            (next.0, prior.1 + next.1)
+        } else { prior }
+    }
+}
+
+proof fn exact_sequence<H: EditHandler>(
+    states: Seq<State>, edits: Batches, results: Seq<Outcome<H::Error>>, n: int, id: NodeId,
+)
+    requires code_node(states[0].0, id),
+        forall|j: int| 0 <= j < n ==> crate::mixed::no_replace(#[trigger] edits[j]@),
+        states.len() == edits.len()+1, results.len() == edits.len(),
+        0 <= n <= edits.len(), ready(states[0]),
+        forall|i: int| 0 <= i < edits.len() ==> {
+            let es = #[trigger] edits[i]@;
+            let doc = states[0].0;
+            &&& planned(predicted(doc, edits, i), es)
+            &&& eligible_wraps(doc, es)
+            &&& doc.arena.next_id + predicted_ids(doc, edits, i) + budget(es, es.len() as int) <= u64::MAX
+        },
+        forall|i: int| 0 <= i < edits.len() ==>
+            invoke::<H>.ensures((states[i], edits[i]), (states[i+1], #[trigger] results[i])),
+    ensures
+        predicted(states[0].0, edits, n).contains_key(id),
+        (crate::plain::content(states[n].0, id), combined(results, n))
+            == predicted_history(states[0].0, edits, n, id),
+    decreases n,
+{
+    hide(offsets_fit);
+    hide(code_batch);
+    hide(planned);
+    hide(crate::mixed::code_history);
+    hide(crate::mixed::no_replace);
+    hide(crate::plain::content);
+    if n > 0 {
+        let i = n-1;
+        let doc = states[0].0;
+        exact_sequence::<H>(states, edits, results, i, id);
+        predict_sequence::<H>(states, edits, results, n);
+        predict_sequence::<H>(states, edits, results, i);
+        let w = predicted(doc, edits, i);
+        let es = edits[i]@;
+        predict_call(states[i].0, w, es);
+        assert(code_node(states[i].0, id));
+        assert(invoke::<H>.ensures((states[i], edits[i]), (states[n], results[i])));
+        if results[i].is_ok() {
+            assert(crate::mixed::exact_result(states[i].0, states[n].0, es, results[i].unwrap()@));
+        } else {
+            assert(combined(results, n) =~= combined(results, i));
         }
     }
 }

@@ -500,16 +500,34 @@ pub(crate) open spec fn code_result(a: Document, b: Document, es: Seq<Edit>) -> 
         && crate::cursor::node_width(b.arena.nodes@[id.0].kind) == code_width(a, es, es.len() as int, id)
 }
 
+pub(crate) open spec fn no_replace(es: Seq<Edit>) -> bool {
+    forall|j: int| 0 <= j < es.len() ==> !(#[trigger] es[j] is ReplaceNodeText)
+}
+
+pub(crate) open spec fn exact_result(a: Document, b: Document, es: Seq<Edit>, log: Seq<Change>) -> bool {
+    no_replace(es) ==> forall|id: NodeId| #[trigger] code_node(a, id) ==>
+        (crate::plain::content(b, id), log)
+            == code_history(crate::plain::content(a, id), id, es, es.len() as int)
+}
+
 pub(crate) proof fn completed_code<H: EditHandler>(
     doc: Document, start: Staged, states: Seq<Staged>, es: Seq<Edit>,
 )
     requires code_batch(doc, es), origin(doc, start),
         staged_prefix(start, es, Staged::apply::<H>, states), states.len() == es.len() + 1,
     ensures code_fits(doc, es), code_result(doc, states.last().document, es),
+        exact_result(doc, states.last().document, es, states.last().changes@),
 {
     hide(width_from);
     hide(origin);
     hide(typed);
+    if no_replace(es) {
+        assert forall|id: NodeId| #[trigger] code_node(doc, id) implies
+            (crate::plain::content(states.last().document, id), states.last().changes@)
+                == code_history(crate::plain::content(doc, id), id, es, es.len() as int) by {
+            exact_prefix::<H>(doc, start, states, es, es.len() as int, id);
+        }
+    }
     assert forall|id: NodeId| #[trigger] code_node(doc, id) implies code_node(states.last().document, id)
         && crate::cursor::node_width(states.last().document.arena.nodes@[id.0].kind)
             == code_width(doc, es, es.len() as int, id) by {

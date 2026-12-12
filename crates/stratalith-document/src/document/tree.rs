@@ -188,7 +188,8 @@ impl Document {
             r.is_ok() && crate::plain::batch(*self, edits@) ==> crate::plain::result(*self, r.unwrap().0, edits@)
                 && r.unwrap().1@ == crate::plain::log(edits@, edits.len() as int),
             r.is_ok() && mixed::code_batch(*self, edits@) ==> mixed::code_fits(*self, edits@)
-                && mixed::code_result(*self, r.unwrap().0, edits@),
+                && mixed::code_result(*self, r.unwrap().0, edits@)
+                && mixed::exact_result(*self, r.unwrap().0, edits@, r.unwrap().1@),
             r.is_ok() ==> {
                 let (doc, changes) = r.unwrap();
                 &&& sound(doc)
@@ -394,6 +395,7 @@ impl Document {
                         && r.unwrap()@ == crate::plain::log(edits@, edits.len() as int)
                 &&& r.is_ok() && mixed::code_batch(*old(self), edits@) ==> mixed::code_fits(*old(self), edits@)
                     && mixed::code_result(*old(self), *final(self), edits@)
+                    && mixed::exact_result(*old(self), *final(self), edits@, r.unwrap()@)
                 &&& r.is_ok() && wraps(edits@) ==> r.unwrap()@.len() == 0
                     && retained_kinds(*old(self), *final(self))
                     && wrapping::unchanged(old(self).arena.nodes@, final(self).arena.nodes@)
