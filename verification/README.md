@@ -362,6 +362,20 @@ On rejection the document and selection are unchanged and there are no
 committed records. Replay here uses each transaction's starting document
 and its own returned log.
 
+`transactions::replay_sequence` carries the reconstructed code texts
+across any finite prefix of a planned run. The specification starts with
+the initial code texts and uses the requested batches and each outcome
+(success with a flat log, or rejection). It reads no later document.
+At each transaction boundary the reconstructed map has exactly the
+actual code block IDs and Unicode scalar sequences. The number of records
+consumed equals the length of the cumulative committed log. Failed
+batches leave both values unchanged. Transaction boundaries and success
+flags are inputs. This theorem does not replay the tree or selection.
+
+The Rust test `replay_across_commits_skips_a_failed_batch_between_writes`
+checks two code blocks across five transactions, including a failed
+staged batch, wrapping, single replacements and an unchanged replacement.
+
 The Rust test `replay_code_batch_prefixes_without_reading_intermediate_text`
 checks two code blocks after each step of a batch with typing, replacements,
 an empty deletion, a hard break, forward and reversed deletion, and quote

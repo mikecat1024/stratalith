@@ -1385,6 +1385,51 @@ mod tests {
         assert_eq!(final_doc.text_content(other).as_deref(), Some("猫y"));
     }
 
+    #[test]
+    fn replay_across_commits_skips_a_failed_batch_between_writes() {
+        let code = |s: &str| block(kind::CodeBlock { language: None, code: s.into() }, []);
+        let mut doc = document([code("abc"), code("xy"), paragraph([text("p")])]).unwrap();
+        let [a, b, p] = *doc.blocks() else { panic!() };
+        let mut span = BlockSpan::new(pos(a, 1), pos(b, 2));
+        let mut texts = std::collections::HashMap::from([
+            (a, "abc".chars().collect::<Vec<_>>()),
+            (b, "xy".chars().collect()),
+        ]);
+        let replace = |node, s: &str| Edit::ReplaceNodeText { node, text: s.into() };
+        let mut consumed = 0;
+        for (i, (batch, target, value)) in [
+            (vec![replace(a, "a😀c")], a, "a😀c"),
+            (vec![replace(a, "lost"), Edit::InsertHardBreak(pos(b, 3))], a, "lost"),
+            (vec![Edit::WrapInQuote(p), replace(b, "猫xy")], b, "猫xy"),
+            (vec![replace(a, "a😀")], a, "a😀"),
+            (vec![replace(b, "猫xy")], b, "猫xy"),
+        ].into_iter().enumerate() {
+            let result = Transaction::new(batch).apply(&mut doc, Some(&mut span));
+            assert_eq!(result.is_err(), i == 1);
+            if let Ok(changes) = result {
+                let replay = texts.get_mut(&target).unwrap();
+                for change in changes.changes() {
+                    match *change {
+                        crate::Change::Delete { block, start, end } => {
+                            assert_eq!(block, target);
+                            replay.drain(start..end);
+                        }
+                        crate::Change::Insert { block, offset, len } => {
+                            assert_eq!(block, target);
+                            replay.splice(offset..offset, value.chars().skip(offset).take(len));
+                        }
+                        _ => panic!("unexpected replacement record"),
+                    }
+                    consumed += 1;
+                }
+            }
+            assert_eq!(consumed, [2, 2, 3, 4, 4][i]);
+            for (&id, chars) in &texts {
+                assert_eq!(chars.iter().collect::<String>(), doc.text_content(id).unwrap());
+            }
+        }
+    }
+
     fn caret(at: TextBlockPosition) -> BlockSpan {
         BlockSpan::caret(at)
     }

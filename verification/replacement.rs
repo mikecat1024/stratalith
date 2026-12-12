@@ -471,7 +471,7 @@ use crate::mixed::{Texts, code_node, code_history, code_batch, origin, exact_pre
 use crate::plain::content;
 
 verus! {
-spec fn initial_texts(doc: Document) -> Texts {
+pub(crate) closed spec fn initial_texts(doc: Document) -> Texts {
     IMap::new(|id: NodeId| code_node(doc, id), |id: NodeId| content(doc, id))
 }
 
@@ -486,7 +486,7 @@ spec fn destination(e: Edit) -> Option<NodeId> {
     }
 }
 
-spec fn read_blocks(v: Texts, es: Seq<Edit>, cs: Seq<Change>, n: int) -> (Texts, int)
+pub(crate) closed spec fn read_blocks(v: Texts, es: Seq<Edit>, cs: Seq<Change>, n: int) -> (Texts, int)
     decreases n,
 {
     if n <= 0 { (v, 0int) } else {
@@ -732,5 +732,67 @@ pub(crate) proof fn commit_single(
             assert(copy.arena.nodes@.contains_key(id.0));
         }
     }
+}
+}
+
+verus! {
+// A committed wrap can allocate a quote, list or item, never a code block.
+proof fn code_domain(a: Document, b: Document, es: Seq<Edit>, id: NodeId)
+    requires crate::mixed::code_result(a, b, es),
+        b.arena.next_id == a.arena.next_id + crate::wrapping::budget(es, es.len() as int),
+    ensures code_node(a, id) == code_node(b, id),
+{
+    hide(crate::order::batch);
+    hide(crate::mixed::parent_batch);
+    if a.arena.nodes@.contains_key(id.0) {
+        assert(crate::mixed::kept(a, b, id.0));
+    } else if code_node(b, id) {
+        let j = crate::mixed::allocation_index(es, es.len() as int, id.0 - a.arena.next_id);
+        let base = a.arena.next_id + crate::wrapping::budget(es, j);
+        assert(crate::mixed::created(b, es[j], base));
+        match es[j] {
+            Edit::WrapInQuote(_) => {},
+            Edit::WrapInList { .. } => {},
+            _ => { assert(false); },
+        }
+    }
+}
+
+proof fn read_domain(a: Document, es: Seq<Edit>, cs: Seq<Change>, n: int, id: NodeId)
+    requires code_batch(a, es), 0 <= n <= es.len(),
+    ensures read_blocks(initial_texts(a), es, cs, n).0.contains_key(id) == code_node(a, id),
+    decreases n,
+{
+    hide(from_input);
+    hide(record_count);
+    if n > 0 {
+        read_domain(a, es, cs, n-1, id);
+        if destination(es[n-1]) == Some(id) {
+            assert(code_node(a, id));
+        }
+    }
+}
+
+pub(crate) proof fn committed_texts(a: Document, b: Document, es: Seq<Edit>, cs: Seq<Change>)
+    requires committed(a, b, es, cs), code_batch(a, es), crate::mixed::code_result(a, b, es),
+        b.arena.next_id == a.arena.next_id + crate::wrapping::budget(es, es.len() as int),
+    ensures read_blocks(initial_texts(a), es, cs, es.len() as int)
+        == (initial_texts(b), cs.len() as int),
+{
+    hide(read_blocks);
+    hide(code_batch);
+    hide(crate::mixed::code_result);
+    reveal(committed);
+    let output = read_blocks(initial_texts(a), es, cs, es.len() as int).0;
+    assert forall|id: NodeId| #[trigger] output.contains_key(id)
+        == initial_texts(b).contains_key(id) by {
+        code_domain(a, b, es, id);
+        read_domain(a, es, cs, es.len() as int, id);
+    }
+    assert forall|id: NodeId| #[trigger] output.contains_key(id) implies
+        output[id] == initial_texts(b)[id] by {
+        read_domain(a, es, cs, es.len() as int, id);
+    }
+    assert(output =~= initial_texts(b));
 }
 }

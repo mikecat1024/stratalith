@@ -2258,3 +2258,49 @@ proof fn replay_transaction<H: EditHandler>(
     assert(invoke::<H>.ensures((xs[i], edits[i]), (xs[i+1], rx[i])));
 }
 }
+
+verus! {
+// Carry only the reconstructed texts and record count between calls.
+// An error has no committed log and leaves both components untouched.
+spec fn replay_run<X>(
+    initial: Document, edits: Batches, rx: Seq<Outcome<X>>, n: int,
+) -> (crate::mixed::Texts, int)
+    decreases n,
+{
+    if n <= 0 { (crate::replacement::initial_texts(initial), 0int) } else {
+        let prior = replay_run(initial, edits, rx, n-1);
+        if rx[n-1].is_ok() {
+            let es = edits[n-1]@;
+            let next = crate::replacement::read_blocks(prior.0, es, records(rx[n-1]), es.len() as int);
+            (next.0, prior.1 + next.1)
+        } else { prior }
+    }
+}
+
+proof fn replay_sequence<H: EditHandler>(
+    xs: Seq<State>, edits: Batches, rx: Seq<Outcome<H::Error>>, n: int,
+)
+    requires code_run::<H>(xs, edits, rx), 0 <= n <= edits.len(),
+    ensures replay_run(xs[0].0, edits, rx, n)
+        == (crate::replacement::initial_texts(xs[n].0), combined(rx, n).len() as int),
+    decreases n,
+{
+    hide(code_batch);
+    hide(crate::mixed::code_result);
+    hide(crate::mixed::exact_result);
+    hide(planned);
+    hide(predicted);
+    hide(budget);
+    if n > 0 {
+        let i = n-1;
+        replay_sequence::<H>(xs, edits, rx, i);
+        replay_transaction::<H>(xs, edits, rx, i);
+        if rx[i].is_ok() {
+            predict_sequence::<H>(xs, edits, rx, i);
+            predict_call(xs[i].0, predicted(xs[0].0, edits, i), edits[i]@);
+            assert(invoke::<H>.ensures((xs[i], edits[i]), (xs[n], rx[i])));
+            crate::replacement::committed_texts(xs[i].0, xs[n].0, edits[i]@, records(rx[i]));
+        }
+    }
+}
+}
