@@ -1,0 +1,186 @@
+use crate::{Document, Edit, NodeId, TextBlockPosition, remap::{Change, prefix, admissible, mappable},
+    tree::Staged, wrap::sound, wrapping::{in_bounds, only_wrap}, trace::replacement_block};
+use vstd::prelude::*;
+
+verus! {
+pub(crate) open spec fn available(doc: Document, edit: Edit) -> bool {
+    exists|block: NodeId| #[trigger] replacement_block(doc, edit, block)
+}
+
+pub(crate) open spec fn targets(a: Document, b: Document) -> bool {
+    let m = a.arena.nodes@;
+    let n = b.arena.nodes@;
+    forall|k: u64| #[trigger] m.contains_key(k) && (crate::wrap::inline_block(m[k].kind)
+        || m[k].kind is List) ==> n.contains_key(k) && n[k].kind == m[k].kind
+}
+
+pub(crate) open spec fn pending_empty(s: Staged) -> bool {
+    sound(s.document) && s.removed_blocks.bounded(s.changes@.len())
+        && s.removed_blocks.snapshots@.len() == 0
+}
+
+pub(crate) open spec fn maps(a: Document, b: Document, cs: Seq<Change>) -> bool {
+    forall|p: TextBlockPosition| #[trigger] in_bounds(a, p) ==> {
+        let q = prefix(cs, p, cs.len() as int);
+        &&& admissible(cs, p) && mappable(cs, p)
+        &&& in_bounds(b, q) && q.block == p.block && q.affinity == p.affinity
+    }
+}
+
+pub(crate) proof fn delta(
+    at: Option<TextBlockPosition>, a: Seq<char>, b: Seq<char>, prior: Seq<Change>, result: Seq<Change>,
+)
+    requires crate::text::recorded(at, a, b, prior, result),
+    ensures result == prior + result.skip(prior.len() as int), prior.len() <= result.len(),
+        crate::text::recorded(at, a, b, seq![], result.skip(prior.len() as int)),
+{
+    if let Some(pos) = at {
+        let (p, s) = choose|p: usize, s: usize|
+            #[trigger] crate::remap::common_ends(a, b, p as int, s as int)
+            && result == crate::remap::replacement_records(prior, pos, p,
+                (a.len()-p) as usize, (b.len()-p) as usize, s);
+        let tail = crate::remap::replacement_records(seq![], pos, p,
+            (a.len()-p) as usize, (b.len()-p) as usize, s);
+        assert(result =~= prior + tail);
+        assert(result.skip(prior.len() as int) =~= tail);
+    } else {
+        assert(result.skip(prior.len() as int) =~= Seq::<Change>::empty());
+    }
+}
+
+pub(crate) proof fn logged_write(
+    a: Document, b: Document, id: NodeId, text: String, old_log: Seq<Change>, log: Seq<Change>,
+)
+    requires sound(a), b.arena.indexed(), a.blocks@ == b.blocks@, a.arena.next_id == b.arena.next_id,
+        available(a, Edit::ReplaceNodeText { node: id, text }),
+        ({
+            let m = a.arena.nodes@;
+            let n = b.arena.nodes@;
+            let v = crate::text::field(n[id.0].kind);
+            &&& v.is_some() && v.unwrap()@ == text@
+            &&& n == m.insert(id.0, crate::text::written(m[id.0], v.unwrap()))
+            &&& forall|d: Map<u64, nat>| #[trigger] crate::forest::forest(m, d) ==>
+                crate::text::recorded(crate::offset::location(m, d, id),
+                    crate::text::field(m[id.0].kind).unwrap()@, text@, old_log, log)
+        }),
+    ensures sound(b), log == old_log + log.skip(old_log.len() as int), old_log.len() <= log.len(),
+        maps(a, b, log.skip(old_log.len() as int)),
+        crate::trace::write_result(a, b, Edit::ReplaceNodeText { node: id, text },
+            Some(log.skip(old_log.len() as int))),
+{
+    let m = a.arena.nodes@;
+    let n = b.arena.nodes@;
+    let v = crate::text::field(n[id.0].kind).unwrap();
+    let edit = Edit::ReplaceNodeText { node: id, text };
+    let target = choose|block: NodeId| #[trigger] replacement_block(a, edit, block);
+    let d = choose|d: Map<u64, nat>| #[trigger] crate::forest::forest(m, d);
+    let tail = log.skip(old_log.len() as int);
+    crate::trace::write_preserves(m, d, a.blocks@, id, v);
+    crate::placement_invariant::after_write(m, n, d, id, v);
+    assert forall|e: Map<u64, nat>| #[trigger] crate::forest::forest(m, e) implies
+        crate::forest::forest(n, e) && crate::text::recorded(crate::offset::location(m, e, id),
+            crate::text::field(m[id.0].kind).unwrap()@, text@, seq![], tail) by {
+        crate::trace::write_preserves(m, e, a.blocks@, id, v);
+        delta(crate::offset::location(m, e, id), crate::text::field(m[id.0].kind).unwrap()@,
+            text@, old_log, log);
+    }
+    delta(crate::offset::location(m, d, id), crate::text::field(m[id.0].kind).unwrap()@,
+        text@, old_log, log);
+    assert(crate::trace::write_result(a, b, edit, Some(tail)));
+    assert forall|p: TextBlockPosition| #[trigger] in_bounds(a, p) implies {
+        let q = prefix(tail, p, tail.len() as int);
+        &&& admissible(tail, p) && mappable(tail, p)
+        &&& in_bounds(b, q) && q.block == p.block && q.affinity == p.affinity
+    } by {
+        crate::trace::selected_endpoint(a, b, edit, target, p, tail);
+    }
+}
+}
+
+use crate::{wrap::EditHandler, stage::prefix as staged_prefix, transactions::{end, left, right},
+    wrapping::{budget, monotone, cost, clean}, remap::valid};
+
+verus! {
+pub(crate) open spec fn wraps(es: Seq<Edit>) -> bool {
+    forall|i: int| 0 <= i < es.len() ==> only_wrap(#[trigger] es[i])
+}
+
+pub(crate) open spec fn origin(doc: Document, s: Staged) -> bool {
+    clean(s) && crate::tree::same_nodes(doc, s.document) && s.document.blocks@ == doc.blocks@
+        && s.document.arena.next_id == doc.arena.next_id
+}
+
+// Check replacement targets against the tree at the time of the write.
+// No cursor mapping or document invariant is assumed for intermediate states.
+#[verifier::prophetic]
+pub(crate) open spec fn supported<H: EditHandler>(doc: Document, es: Seq<Edit>) -> bool {
+    forall|start: Staged, states: Seq<Staged>|
+        #[trigger] staged_prefix(start, es, Staged::apply::<H>, states) && origin(doc, start)
+        && states.len()-1 < es.len() ==> {
+            let edit = es[states.len()-1];
+            only_wrap(edit) || available(states.last().document, edit)
+        }
+}
+
+pub(crate) proof fn compose(a: Document, b: Document, c: Document, x: Seq<Change>, y: Seq<Change>)
+    requires maps(a, b, x), maps(b, c, y),
+    ensures maps(a, c, x+y),
+{
+    assert forall|p: TextBlockPosition| #[trigger] in_bounds(a, p) implies {
+        let z = end(x+y, p);
+        &&& admissible(x+y, p) && mappable(x+y, p)
+        &&& in_bounds(c, z) && z.block == p.block && z.affinity == p.affinity
+    } by {
+        let q = end(x, p);
+        assert(in_bounds(b, q));
+        right(x, y, p, y.len() as int);
+        assert forall|i: int| 0 <= i < (x+y).len() implies
+            #[trigger] valid(prefix(x+y, p, i), (x+y)[i]) by {
+            if i < x.len() {
+                left(x, y, p, i);
+                assert(valid(prefix(x, p, i), x[i]));
+            } else {
+                right(x, y, p, i-x.len());
+                assert(valid(prefix(y, q, i-x.len()), y[i-x.len()]));
+            }
+        }
+    }
+}
+
+pub(crate) proof fn path<H: EditHandler>(doc: Document, start: Staged, es: Seq<Edit>, states: Seq<Staged>)
+    requires
+        origin(doc, start), supported::<H>(doc, es),
+        staged_prefix(start, es, Staged::apply::<H>, states),
+        doc.arena.next_id + budget(es, es.len() as int) <= u64::MAX,
+    ensures
+        pending_empty(states.last()), targets(doc, states.last().document),
+        states.last().document.arena.next_id == doc.arena.next_id + budget(es, states.len()-1),
+        maps(start.document, states.last().document, states.last().changes@),
+        states.len()-1 < es.len() ==>
+            Staged::apply::<H>.requires((states.last(), es[states.len()-1])),
+    decreases states.len(),
+{
+    hide(sound);
+    hide(available);
+    let i = states.len()-1;
+    let apply = Staged::apply::<H>;
+    if i > 0 {
+        let prior = states.drop_last();
+        assert forall|j: int| 0 <= j < prior.len()-1 implies
+            apply.ensures((prior[j], #[trigger] es[j]), Ok(prior[j+1])) by {
+            assert(apply.ensures((states[j], es[j]), Ok(states[j+1])));
+        }
+        path::<H>(doc, start, es, prior);
+        let s = prior.last();
+        let t = states.last();
+        assert(apply.ensures((s, es[i-1]), Ok(t)));
+        let delta = t.changes@.skip(s.changes@.len() as int);
+        compose(start.document, s.document, t.document, s.changes@, delta);
+        assert(targets(s.document, t.document));
+    }
+    if i < es.len() {
+        monotone(es, i+1, es.len() as int);
+        assert(budget(es, i+1) == budget(es, i) + cost(es[i]));
+    }
+}
+}

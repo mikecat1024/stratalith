@@ -280,7 +280,7 @@ impl Document {
 }
 
 #[cfg(verus_keep_ghost)]
-use crate::wrapping::{clean, cost, only_wrap, in_bounds};
+use crate::{mixed::{available, maps, pending_empty}, wrapping::{cost, only_wrap, in_bounds}};
 
 // Wrapping has no cursor records. Other edits share the same preparation
 // step but may append records to the transaction log.
@@ -296,27 +296,52 @@ pub(crate) trait EditHandler {
 
 impl super::tree::Staged {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires clean(self), only_wrap(edit),
+        requires pending_empty(self), only_wrap(edit) || available(self.document, edit),
             self.document.arena.next_id + cost(edit) <= u64::MAX,
         ensures
-            r.is_ok() == crate::wrapping::eligible(self.document, edit),
+            r.is_ok() == (!only_wrap(edit) || crate::wrapping::eligible(self.document, edit)),
             r.is_ok() ==> {
                 let next = r.unwrap();
-                &&& crate::wrapping::retained_kinds(self.document, next.document)
-                &&& crate::wrapping::unchanged(self.document.arena.nodes@, next.document.arena.nodes@)
-                &&& clean(next)
+                let delta = next.changes@.skip(self.changes@.len() as int);
+                &&& pending_empty(next)
+                &&& crate::mixed::targets(self.document, next.document)
                 &&& next.document.arena.next_id == self.document.arena.next_id + cost(edit)
-                &&& forall|p: crate::TextBlockPosition| #[trigger] in_bounds(self.document, p)
-                    ==> in_bounds(next.document, p)
+                &&& next.changes@ == self.changes@ + delta
+                &&& maps(self.document, next.document, delta)
+                &&& if only_wrap(edit) {
+                    &&& next.changes@ == self.changes@
+                    &&& crate::wrapping::retained_kinds(self.document, next.document)
+                    &&& crate::wrapping::unchanged(self.document.arena.nodes@, next.document.arena.nodes@)
+                    &&& forall|p: crate::TextBlockPosition| #[trigger] in_bounds(self.document, p)
+                        ==> in_bounds(next.document, p)
+                } else {
+                    crate::trace::write_result(self.document, next.document, edit, Some(delta))
+                }
             },
     ))]
     pub(crate) fn apply<H: EditHandler>(mut self, edit: crate::Edit) -> Result<Self, H::Error> {
         self.removed_blocks.prepare(&self.document, &edit, &mut self.changes);
         #[cfg(verus_keep_ghost)]
-        proof_decl! { let ghost before = self.document; }
+        proof_decl! { let ghost before = self.document; let ghost prior = self.changes@; }
         let result = match edit {
             crate::Edit::WrapInQuote(block) => self.document.wrap_block(block, None),
             crate::Edit::WrapInList { block, list } => self.document.wrap_block(block, Some(list)),
+            crate::Edit::ReplaceNodeText { node, text } => {
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    let block = choose|b: NodeId| #[trigger] crate::trace::replacement_block(before, edit, b);
+                    crate::trace::block_fits(before, edit, block);
+                }
+                if let Err(error) = super::text::replace(&mut self.document.arena, node, text, &mut self.changes) {
+                    return Err(H::replace_error(error));
+                }
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    crate::mixed::logged_write(before, self.document, node, text,
+                        prior, self.changes@);
+                }
+                return Ok(self);
+            }
             other => {
                 H::other(&mut self.document, other, &mut self.changes)?;
                 return Ok(self);
@@ -326,7 +351,11 @@ impl super::tree::Staged {
             return Err(H::wrap_error(error));
         }
         #[cfg(verus_keep_ghost)]
-        proof! { crate::wrapping::preserve_positions(before, self.document); }
+        proof! {
+            crate::wrapping::preserve_positions(before, self.document);
+            assert(self.changes@.skip(prior.len() as int) =~= Seq::<crate::remap::Change>::empty());
+            assert(prior + seq![] =~= prior);
+        }
         Ok(self)
     }
 }

@@ -1059,23 +1059,32 @@ pub(crate) open spec fn replacement_fits(doc: Document, e: Edit) -> bool {
 pub(crate) open spec fn replaced<E>(
     before: Document, after: Document, e: Edit, result: Result<Vec<Change>, E>,
 ) -> bool {
+    write_result(before, after, e, match result {
+        Ok(cs) => Some(cs@),
+        Err(_) => None,
+    })
+}
+
+pub(crate) open spec fn write_result(
+    before: Document, after: Document, e: Edit, result: Option<Seq<Change>>,
+) -> bool {
     let m = before.arena.nodes@;
     let n = after.arena.nodes@;
     &&& after.blocks@ == before.blocks@
     &&& after.arena.indexed() && after.arena.next_id == before.arena.next_id
     &&& match e {
         Edit::ReplaceNodeText { node, text } => {
-            &&& result.is_ok() == (m.contains_key(node.0) && crate::text::field(m[node.0].kind).is_some())
+            &&& result.is_some() == (m.contains_key(node.0) && crate::text::field(m[node.0].kind).is_some())
             &&& match result {
-                Err(_) => n == m,
-                Ok(cs) => {
+                None => n == m,
+                Some(cs) => {
                     let value = crate::text::field(n[node.0].kind);
                     &&& value.is_some() && value.unwrap()@ == text@
                     &&& n == m.insert(node.0, crate::text::written(m[node.0], value.unwrap()))
                     &&& same_tree(m, n) && roots_match(n, after.blocks@)
                     &&& forall|d: Map<u64, nat>| #[trigger] forest(m, d) ==>
                         forest(n, d) && crate::text::recorded(crate::offset::location(m, d, node),
-                            crate::text::field(m[node.0].kind).unwrap()@, text@, seq![], cs@)
+                            crate::text::field(m[node.0].kind).unwrap()@, text@, seq![], cs)
                 },
             }
         },
@@ -1243,16 +1252,16 @@ proof fn other_records(p: TextBlockPosition, at: TextBlockPosition,
     }
 }
 
-pub(crate) proof fn selected_endpoint<E>(
-    before: Document, after: Document, e: Edit, target: NodeId, p: TextBlockPosition, cs: Vec<Change>,
+pub(crate) proof fn selected_endpoint(
+    before: Document, after: Document, e: Edit, target: NodeId, p: TextBlockPosition, cs: Seq<Change>,
 )
-    requires crate::wrap::sound(before), replacement_block(before, e, target), replaced::<E>(before, after, e, Ok(cs)),
+    requires crate::wrap::sound(before), replacement_block(before, e, target), write_result(before, after, e, Some(cs)),
         in_bounds(before, p),
-    ensures admissible(cs@, p), mappable(cs@, p),
-        in_bounds(after, prefix(cs@, p, cs.len() as int)),
-        prefix(cs@, p, cs.len() as int).block == p.block,
-        prefix(cs@, p, cs.len() as int).affinity == p.affinity,
-        p.block != target ==> prefix(cs@, p, cs.len() as int) == p
+    ensures admissible(cs, p), mappable(cs, p),
+        in_bounds(after, prefix(cs, p, cs.len() as int)),
+        prefix(cs, p, cs.len() as int).block == p.block,
+        prefix(cs, p, cs.len() as int).affinity == p.affinity,
+        p.block != target ==> prefix(cs, p, cs.len() as int) == p
             && subtree_width(before.arena.nodes@, p.block) == subtree_width(after.arena.nodes@, p.block),
 {
     let m = before.arena.nodes@;
@@ -1262,8 +1271,8 @@ pub(crate) proof fn selected_endpoint<E>(
         let d = choose|d: Map<u64, nat>| #[trigger] forest(m, d) && nearest(m, d, node) == Some(target);
         let a = crate::text::field(m[node.0].kind).unwrap()@;
         let loc = crate::offset::location(m, d, node);
-        assert(crate::text::recorded(loc, a, text@, seq![], cs@));
-        replacement_affinity(p, loc, a, text@, cs@);
+        assert(crate::text::recorded(loc, a, text@, seq![], cs));
+        replacement_affinity(p, loc, a, text@, cs);
         assert(crate::ancestor::is_block(n[block.0].kind));
         assert(node_width(n[node.0].kind) == text@.len());
         width_after_write(m, n, d, block, node, seq![], seq![block], m.dom().len(), 0);
@@ -1276,12 +1285,12 @@ pub(crate) proof fn selected_endpoint<E>(
         if let Some(at) = loc {
             hit_bound(m, seq![target], m.dom().len(), node, 0);
             if block == target {
-                endpoint_after_records(p, at, a, text@, cs@, subtree_width(m, block) as usize);
+                endpoint_after_records(p, at, a, text@, cs, subtree_width(m, block) as usize);
             } else {
-                other_records(p, at, a, text@, cs@);
+                other_records(p, at, a, text@, cs);
             }
         } else {
-            assert(cs@.len() == 0);
+            assert(cs.len() == 0);
         }
     }
 }
@@ -1354,7 +1363,7 @@ pub(crate) proof fn replacement_log<E>(
     assert forall|p: TextBlockPosition| #[trigger] in_bounds(doc, p) implies
         mapped_replacement(doc, after, edit, cs@, p) by {
         crate::wrapping::widths(m, n, d, e, p.block);
-        selected_endpoint::<E>(copy, after, edit, target, p, cs);
+        selected_endpoint(copy, after, edit, target, p, cs@);
     }
 }
 }

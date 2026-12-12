@@ -428,6 +428,54 @@ mod tests {
     }
 
     #[test]
+    fn mixed_batch_keeps_each_replacement_and_rolls_back_on_late_failure() {
+        let (mut left, mut right) = (None, None);
+        let original = document([
+            paragraph([strong([text("ab").capture(&mut left)])]),
+            paragraph([text("猫").capture(&mut right)]),
+        ])
+        .unwrap();
+        let (a, b) = (original.blocks()[0], original.blocks()[1]);
+        let edits = || vec![
+            Edit::ReplaceNodeText { node: left.unwrap(), text: "a😀界b".into() },
+            Edit::WrapInQuote(a),
+            Edit::ReplaceNodeText { node: right.unwrap(), text: "黒猫".into() },
+            Edit::WrapInList { block: a, list: crate::ListTarget::New(kind::ListKind::Bullet) },
+            Edit::ReplaceNodeText { node: left.unwrap(), text: "😀界b".into() },
+        ];
+        let before = BlockSpan::new(pos(b, 1), pos(a, 1));
+        let mut doc = original.clone();
+        let mut selection = before;
+        let mut rejected = edits();
+        rejected.push(Edit::WrapInList { block: b, list: crate::ListTarget::Existing(a) });
+        assert!(matches!(
+            Transaction::new(rejected).apply(&mut doc, Some(&mut selection)),
+            Err(EditError::IncompatibleBlockContents)
+        ));
+        assert_eq!(doc, original);
+        assert_eq!(doc.blocks(), &[a, b]);
+        assert_eq!(selection, before);
+
+        let changes = Transaction::new(edits()).apply(&mut doc, Some(&mut selection)).unwrap();
+        assert_eq!(selection, BlockSpan::new(pos(b, 2), pos(a, 2)));
+        assert_eq!(doc.text_content(a).as_deref(), Some("😀界b"));
+        assert_eq!(doc.text_content(b).as_deref(), Some("黒猫"));
+        let mut untracked = original.clone();
+        let log = Transaction::new(edits()).apply(&mut untracked, None).unwrap();
+        assert_eq!(doc, untracked);
+        assert_eq!(doc.blocks(), untracked.blocks());
+        assert_eq!(log.map_selection(before).unwrap(), selection);
+        let mut sequential = original;
+        let mut saved = pos(a, 2);
+        for edit in edits() {
+            let step = Transaction::new([edit]).apply(&mut sequential, None).unwrap();
+            saved = step.map_position(saved).unwrap();
+        }
+        assert_eq!(doc, sequential);
+        assert_eq!(changes.map_position(pos(a, 2)).unwrap(), saved);
+    }
+
+    #[test]
     fn invalid_list_after_quote_leaves_selection_tree_and_next_id_intact() {
         let mut doc = document([paragraph([text("猫😀")])]).unwrap();
         let mut control = doc.clone();

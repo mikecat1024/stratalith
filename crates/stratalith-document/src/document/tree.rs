@@ -170,25 +170,29 @@ impl Staged {
 }
 
 #[cfg(verus_keep_ghost)]
-use crate::{stage::{prefix, completed}, wrapping::{budget, cost, eligible, in_bounds, monotone,
-    only_wrap, path, retained_kinds}};
+use crate::{mixed::{self, wraps}, stage::{prefix, completed}, wrapping::{budget, eligible, in_bounds, only_wrap,
+    path, retained_kinds}};
 
 impl Document {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires
             sound(*self),
-            forall|i: int| 0 <= i < edits.len() ==> only_wrap(#[trigger] edits@[i]),
+            mixed::supported::<H>(*self, edits@),
             self.arena.next_id + budget(edits@, edits.len() as int) <= u64::MAX,
         ensures
-            (forall|i: int| 0 <= i < edits.len() ==> eligible(*self, #[trigger] edits@[i])) ==> r.is_ok(),
+            (forall|i: int| 0 <= i < edits.len() && only_wrap(#[trigger] edits@[i])
+                ==> eligible(*self, edits@[i])) ==> r.is_ok(),
             r.is_ok() ==> {
                 let (doc, changes) = r.unwrap();
                 &&& sound(doc)
-                &&& retained_kinds(*self, doc)
-                &&& wrapping::unchanged(self.arena.nodes@, doc.arena.nodes@)
-                &&& changes@.len() == 0
+                &&& mixed::maps(*self, doc, changes@)
                 &&& doc.arena.next_id == self.arena.next_id + budget(edits@, edits.len() as int)
-                &&& forall|p: crate::TextBlockPosition| #[trigger] in_bounds(*self, p) ==> in_bounds(doc, p)
+                &&& wraps(edits@) ==> {
+                    &&& retained_kinds(*self, doc)
+                    &&& wrapping::unchanged(self.arena.nodes@, doc.arena.nodes@)
+                    &&& changes@.len() == 0
+                    &&& forall|p: crate::TextBlockPosition| #[trigger] in_bounds(*self, p) ==> in_bounds(doc, p)
+                }
             },
     ))]
     pub(crate) fn stage_edits<H: super::wrap::EditHandler>(
@@ -204,12 +208,7 @@ impl Document {
                 if states.len() - 1 < edits.len() {
                     apply.requires((states.last(), edits@[states.len() - 1]))
                 } else { finish.requires((states.last(),)) } by {
-                let i = states.len()-1;
-                path::<H>(initial, edits@, states, i);
-                if i < edits.len() {
-                    monotone(edits@, i+1, edits.len() as int);
-                    assert(budget(edits@, i+1) == budget(edits@, i) + cost(edits@[i]));
-                }
+                mixed::path::<H>(*self, initial, edits@, states);
             }
         }
         let output = crate::stage::run(initial, edits, apply, finish);
@@ -218,14 +217,13 @@ impl Document {
             Err(error) => {
                 #[cfg(verus_keep_ghost)]
                 proof! {
-                    let states = choose|states: Seq<Staged>| #[trigger] completed(initial, edits@, apply, finish, states, output);
+                    let states = choose|states: Seq<Staged>|
+                        #[trigger] completed(initial, edits@, apply, finish, states, output);
+                    mixed::path::<H>(*self, initial, edits@, states);
                     let i = states.len()-1;
-                    path::<H>(initial, edits@, states, i);
-                    monotone(edits@, i+1, edits.len() as int);
-                    assert(budget(edits@, i+1) == budget(edits@, i) + cost(edits@[i]));
-                    assert(apply.requires((states.last(), edits@[i])));
+                    assert(apply.ensures((states.last(), edits@[i]), Err(error)));
+                    assert(only_wrap(edits@[i]));
                     assert(!eligible(states.last().document, edits@[i]));
-                    assert(retained_kinds(*self, initial.document));
                     assert(!eligible(*self, edits@[i]));
                 }
                 return Err(error);
@@ -234,15 +232,21 @@ impl Document {
         #[cfg(verus_keep_ghost)]
         proof! {
             let states = choose|states: Seq<Staged>| #[trigger] completed(initial, edits@, apply, finish, states, output);
-            path::<H>(initial, edits@, states, states.len()-1);
+            mixed::path::<H>(*self, initial, edits@, states);
             assert(finish.ensures((states.last(),), (staged, changes)));
-            assert(changes@.len() == 0);
-            assert(retained_kinds(*self, initial.document));
-            assert(wrapping::unchanged(self.arena.nodes@, initial.document.arena.nodes@));
-            wrapping::compose(self.arena.nodes@, initial.document.arena.nodes@, staged.arena.nodes@);
-            assert forall|p: crate::TextBlockPosition| #[trigger] in_bounds(*self, p)
-                implies in_bounds(staged, p) by {
+            assert(changes@ == states.last().changes@);
+            assert forall|p: crate::TextBlockPosition| #[trigger] in_bounds(*self, p) implies {
+                let q = crate::transactions::end(changes@, p);
+                &&& crate::remap::admissible(changes@, p) && crate::remap::mappable(changes@, p)
+                &&& in_bounds(staged, q) && q.block == p.block && q.affinity == p.affinity
+            } by {
                 assert(in_bounds(initial.document, p));
+            }
+            if wraps(edits@) {
+                path::<H>(initial, edits@, states, states.len()-1);
+                assert(retained_kinds(*self, initial.document));
+                assert(wrapping::unchanged(self.arena.nodes@, initial.document.arena.nodes@));
+                wrapping::compose(self.arena.nodes@, initial.document.arena.nodes@, staged.arena.nodes@);
             }
         }
         Ok((staged, changes))
@@ -298,7 +302,7 @@ impl Document {
                         #[trigger] crate::trace::replacement_block(*old(self), edits@[0], block),
                 }
             } else {
-                &&& forall|i: int| 0 <= i < edits.len() ==> only_wrap(#[trigger] edits@[i])
+                &&& mixed::supported::<H>(*old(self), edits@)
                 &&& old(self).arena.next_id + budget(edits@, edits.len() as int) <= u64::MAX
             },
             match selection {
@@ -309,7 +313,7 @@ impl Document {
             match selection {
                 Some(span) => {
                     &&& r.is_ok() ==> valid_span(*old(self), *span) && valid_span(*final(self), *final(span))
-                    &&& (r.is_err() || !single_replace(edits@)) ==> *final(span) == *span
+                    &&& (r.is_err() || wraps(edits@)) ==> *final(span) == *span
                     &&& final(span).anchor.block == span.anchor.block
                     &&& final(span).focus.block == span.focus.block
                     &&& final(span).anchor.affinity == span.anchor.affinity
@@ -338,13 +342,15 @@ impl Document {
                 &&& (match selection {
                     Some(span) => valid_span(*old(self), *span),
                     None => true,
-                }) && (forall|i: int| 0 <= i < edits.len() ==>
-                    eligible(*old(self), #[trigger] edits@[i])) ==> r.is_ok()
+                }) && (forall|i: int| 0 <= i < edits.len() && only_wrap(#[trigger] edits@[i])
+                    ==> eligible(*old(self), edits@[i])) ==> r.is_ok()
                 &&& r.is_err() ==> *final(self) == *old(self)
-                &&& r.is_ok() ==> r.unwrap()@.len() == 0 && sound(*final(self))
+                &&& r.is_ok() ==> sound(*final(self))
+                    && mixed::maps(*old(self), *final(self), r.unwrap()@)
+                    && final(self).arena.next_id == old(self).arena.next_id + budget(edits@, edits.len() as int)
+                &&& r.is_ok() && wraps(edits@) ==> r.unwrap()@.len() == 0
                     && retained_kinds(*old(self), *final(self))
                     && wrapping::unchanged(old(self).arena.nodes@, final(self).arena.nodes@)
-                    && final(self).arena.next_id == old(self).arena.next_id + budget(edits@, edits.len() as int)
             },
     ))]
     pub(crate) fn apply_edits<H: super::wrap::EditHandler>(
@@ -409,13 +415,18 @@ impl Document {
         #[cfg(verus_keep_ghost)]
         proof! {
             if let Some(span) = &selection {
-                span_bounds(staged, **span);
-                assert(in_bounds(staged, span.anchor));
-                assert(in_bounds(staged, span.focus));
+                assert(in_bounds(*self, span.anchor));
+                assert(in_bounds(*self, span.focus));
             }
         }
-        if let Err(id) = crate::commit::commit(self, selection, staged, changes.as_slice()) {
-            return Err(H::position_error(PositionError::NoCursorPosition(id)));
+        if let Some(span) = selection {
+            if let Err(id) = crate::commit::commit(self, Some(span), staged, changes.as_slice()) {
+                return Err(H::position_error(PositionError::NoCursorPosition(id)));
+            }
+            #[cfg(verus_keep_ghost)]
+            proof! { span_bounds(*self, *span); }
+        } else {
+            *self = staged;
         }
         Ok(changes)
     }

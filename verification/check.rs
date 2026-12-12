@@ -68,6 +68,7 @@ use remap::{Affinity, TextBlockPosition};
 mod utf16;
 mod trace;
 mod transactions;
+mod mixed;
 mod traversal;
 
 verus! {

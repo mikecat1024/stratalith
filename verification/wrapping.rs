@@ -186,7 +186,11 @@ pub(crate) open spec fn eligible(doc: Document, e: Edit) -> bool {
 }
 
 pub(crate) open spec fn cost(e: Edit) -> nat {
-    if matches!(e, Edit::WrapInList { list: ListTarget::New(_), .. }) { 2 } else { 1 }
+    match e {
+        Edit::WrapInList { list: ListTarget::New(_), .. } => 2,
+        Edit::WrapInQuote(_) | Edit::WrapInList { .. } => 1,
+        _ => 0,
+    }
 }
 
 pub(crate) open spec fn budget(es: Seq<Edit>, i: int) -> nat

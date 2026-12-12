@@ -244,7 +244,33 @@ pub(super) fn scan(
     root: NodeId,
     target: Option<NodeId>,
 ) -> (usize, bool) {
+    #[cfg(verus_keep_ghost)]
+    proof! { reveal(exhausted); }
     scan_until(arena, root, target, None)
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+#[verifier::opaque]
+pub(super) open spec fn exhausted(
+    m: Map<u64, Node<NodeKind>>, root: NodeId, total: usize, target: Option<NodeId>,
+) -> bool {
+    exists|ids: Seq<NodeId>, path: Seq<Seq<NodeId>>, steps: Seq<bool>|
+        #[trigger] finished(m, root, total, ids, path, steps)
+            && (target.is_some() ==> !ids.contains(target.unwrap()))
+}
+
+proof fn completed_scan(
+    m: Map<u64, Node<NodeKind>>, root: NodeId, total: usize, target: Option<NodeId>,
+    seen: Seq<NodeId>, stacks: Seq<Seq<NodeId>>, choices: Seq<bool>,
+)
+    requires finished(m, root, total, seen, stacks, choices),
+        target.is_some() ==> !seen.contains(target.unwrap()),
+    ensures exhausted(m, root, total, target),
+{
+    reveal(exhausted);
+    assert(finished(m, root, total, seen, stacks, choices));
+}
 }
 
 // Bounds checks can stop as soon as the requested offset is reachable.
@@ -264,9 +290,7 @@ pub(super) fn scan(
             #[trigger] before_target(arena.nodes@, root, target.unwrap(), r.0, seen, stacks, choices),
         !r.1 ==> r.0 <= subtree_width(arena.nodes@, root),
         !r.1 && r.0 < subtree_width(arena.nodes@, root) ==> limit.is_some() && r.0 >= limit.unwrap(),
-        !r.1 && limit.is_none() ==> exists|seen: Seq<NodeId>, stacks: Seq<Seq<NodeId>>, choices: Seq<bool>|
-            #[trigger] finished(arena.nodes@, root, r.0, seen, stacks, choices)
-            && (target.is_some() ==> !seen.contains(target.unwrap())),
+        !r.1 && limit.is_none() ==> exhausted(arena.nodes@, root, r.0, target),
 ))]
 pub(super) fn scan_until(
     arena: &Store<Node<NodeKind>>,
@@ -350,7 +374,7 @@ pub(super) fn scan_until(
     proof! {
         crate::traversal::coverage(m, d, root, seen, stacks, choices);
         crate::traversal::remaining_bound(m, d, root, seen, stacks, choices);
-        assert(finished(m, root, total, seen, stacks, choices));
+        completed_scan(m, root, total, target, seen, stacks, choices);
     }
     (total, false)
 }
