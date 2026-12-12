@@ -298,6 +298,10 @@ mod tests {
                 Edit::InsertText { at: pos(id, 1), text: "😀".into() },
                 Edit::WrapInQuote(second),
                 Edit::InsertHardBreak(pos(id, 2)),
+                Edit::WrapInList {
+                    block: second,
+                    list: crate::ListTarget::New(kind::ListKind::Bullet),
+                },
                 Edit::InsertText { at: pos(id, end), text: "猫".into() },
             ]).apply(&mut doc, Some(&mut selection));
             if end == 3 {

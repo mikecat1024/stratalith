@@ -143,9 +143,11 @@ For a mixed batch there are two ways to establish the replacement preconditions.
   selection. No insertion width budget is required. The input-only
   `initial::sufficient` and `from_initial` results cover replacements and wraps.
 
-For batches consisting solely of `InsertText` and `InsertHardBreak` targeting
-initially live code blocks, `mixed::code_conditions` derives support directly
-from the initial tree. Given a valid selection or no selection, the batch
+For batches interleaving `InsertText` and `InsertHardBreak` on initially live
+code blocks with quote and list wraps, `mixed::code_conditions` derives
+support from the initial tree. Wraps preserve each code block's text and ID.
+Given sufficient fresh IDs, initially eligible wraps and a valid selection
+or no selection, the batch
 succeeds exactly when `mixed::code_fits` holds. At each insertion the offset
 must be at most the initial scalar count of its block plus all preceding
 insertions into that same block, counting a hard break as one scalar. The
