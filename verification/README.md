@@ -143,16 +143,21 @@ For a mixed batch there are two ways to establish the replacement preconditions.
   selection. No insertion width budget is required. The input-only
   `initial::sufficient` and `from_initial` results cover replacements and wraps.
 
-For batches interleaving `InsertText` and `InsertHardBreak` on initially live
-code blocks with quote and list wraps, `mixed::code_conditions` derives
-support from the initial tree. Wraps preserve each code block's text and ID.
-Given sufficient fresh IDs, initially eligible wraps and a valid selection
-or no selection, the batch
-succeeds exactly when `mixed::code_fits` holds. At each insertion the offset
-must be at most the initial scalar count of its block plus all preceding
-insertions into that same block, counting a hard break as one scalar. The
-prediction uses mathematical integers and imposes no checks after a failure
-on the running editor.
+For staged batches interleaving `InsertText`, `InsertHardBreak` and
+`ReplaceNodeText` on initially live code blocks with quote and list wraps,
+`mixed::code_conditions` derives support from the initial tree and edit list.
+Each block starts at its own Unicode scalar count. Insertions add the input
+length, a hard break adds one, and a replacement resets only its target to
+the new string's scalar count. Wraps preserve each code block's text and ID.
+At each replacement the predicted prior width and the replacement length must
+fit in `usize`. This input-only proof condition applies even to edits after
+a predicted failure. The editor stops at the first error.
+
+Given these conditions, sufficient fresh IDs, initially eligible wraps and
+a valid selection or no selection, the staged batch succeeds exactly when
+`mixed::code_fits` holds. Each insertion offset must be at most the predicted
+width of its block immediately before that edit. A lone replacement uses the
+separate direct path described above.
 
 `initial::discharge` proves support from `initial::sufficient` given the
 structural invariants and ID budget. For an initially valid selection or

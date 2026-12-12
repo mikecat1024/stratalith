@@ -347,6 +347,38 @@ mod tests {
         }
     }
 
+    #[test]
+    fn code_replacement_resets_only_the_target_width_in_a_batch() {
+        let code = || block(kind::CodeBlock { language: None, code: "abc".into() }, []);
+        let original = document([code(), code()]).unwrap();
+        let a = original.blocks()[0];
+        let b = original.blocks()[1];
+        for offset in [1, 2] {
+            let mut doc = original.clone();
+            let before = caret(pos(b, 3));
+            let mut selection = before;
+            let result = Transaction::new([
+                Edit::InsertHardBreak(pos(a, 3)),
+                Edit::ReplaceNodeText { node: a, text: "😀".into() },
+                Edit::InsertHardBreak(pos(b, 3)),
+                Edit::InsertText { at: pos(a, offset), text: "猫".into() },
+            ]).apply(&mut doc, Some(&mut selection));
+            if offset == 1 {
+                let changes = result.unwrap();
+                assert_eq!(doc.text_content(a).as_deref(), Some("😀猫"));
+                assert_eq!(doc.text_content(b).as_deref(), Some("abc\n"));
+                assert_eq!(selection, caret(pos(b, 4)));
+                assert_eq!(changes.map_selection(before).unwrap(), selection);
+            } else {
+                assert!(matches!(result, Err(EditError::Position(
+                    PositionError::OffsetOutOfBounds { offset: 2, len: 1 }
+                ))));
+                assert_eq!(doc, original);
+                assert_eq!(selection, before);
+            }
+        }
+    }
+
     fn caret(at: TextBlockPosition) -> BlockSpan {
         BlockSpan::caret(at)
     }

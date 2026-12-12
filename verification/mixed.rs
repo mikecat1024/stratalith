@@ -240,15 +240,26 @@ pub(crate) open spec fn code_width(doc: Document, es: Seq<Edit>, i: int, id: Nod
         let prior = code_width(doc, es, i-1, id);
         match crate::typing::insertion(es[i-1]) {
             Some((at, input)) if at.block == id => prior + input.len(),
-            _ => prior,
+            _ => match es[i-1] {
+                Edit::ReplaceNodeText { node, text } if node == id => text@.len(),
+                _ => prior,
+            },
         }
     }
+}
+
+pub(crate) open spec fn code_node(doc: Document, node: NodeId) -> bool {
+    doc.arena.nodes@.contains_key(node.0) && doc.arena.nodes@[node.0].kind is CodeBlock
 }
 
 pub(crate) open spec fn code_batch(doc: Document, es: Seq<Edit>) -> bool {
     forall|i: int| 0 <= i < es.len() ==> match crate::typing::insertion(#[trigger] es[i]) {
         Some((at, _)) => crate::typing::code(doc, at),
-        None => only_wrap(es[i]),
+        None => match es[i] {
+            Edit::ReplaceNodeText { node, text } => code_node(doc, node)
+                && code_width(doc, es, i, node) <= usize::MAX && text@.len() <= usize::MAX,
+            _ => only_wrap(es[i]),
+        },
     }
 }
 
@@ -262,36 +273,56 @@ pub(crate) open spec fn code_fits(doc: Document, es: Seq<Edit>) -> bool {
 }
 
 proof fn code_prefix<H: EditHandler>(
-    doc: Document, start: Staged, states: Seq<Staged>, es: Seq<Edit>, i: int, pos: TextBlockPosition,
+    doc: Document, start: Staged, states: Seq<Staged>, es: Seq<Edit>, i: int, block: NodeId,
 )
-    requires code_batch(doc, es), origin(doc, start), crate::typing::code(doc, pos),
+    requires code_batch(doc, es), origin(doc, start), code_node(doc, block),
         staged_prefix(start, es, Staged::apply::<H>, states), 0 <= i < states.len(),
-    ensures crate::typing::code(states[i].document, pos),
-        crate::cursor::node_width(states[i].document.arena.nodes@[pos.block.0].kind)
-            == code_width(doc, es, i, pos.block),
+    ensures code_node(states[i].document, block),
+        crate::cursor::node_width(states[i].document.arena.nodes@[block.0].kind)
+            == code_width(doc, es, i, block),
     decreases i,
 {
-    let id = pos.block.0;
+    let id = block.0;
     if i == 0 {
         assert(start.document.arena.nodes@.contains_key(id));
     } else {
-        code_prefix::<H>(doc, start, states, es, i-1, pos);
+        code_prefix::<H>(doc, start, states, es, i-1, block);
         let a = states[i-1];
         let b = states[i];
         let edit = es[i-1];
         assert(Staged::apply::<H>.ensures((a, edit), Ok(b)));
         if let Some((at, input)) = crate::typing::insertion(edit) {
-            code_prefix::<H>(doc, start, states, es, i-1, at);
+            code_prefix::<H>(doc, start, states, es, i-1, at.block);
             assert(can_type(a.document, edit));
             assert(typed(a.document, b.document, edit, b.changes@.skip(a.changes@.len() as int)));
-            assert(code_width(doc, es, i, pos.block) == code_width(doc, es, i-1, pos.block)
-                + if at.block == pos.block { input.len() } else { 0nat });
+            assert(code_width(doc, es, i, block) == code_width(doc, es, i-1, block)
+                + if at.block == block { input.len() } else { 0nat });
+        } else if let Edit::ReplaceNodeText { node, text } = edit {
+            code_prefix::<H>(doc, start, states, es, i-1, node);
+            assert(crate::trace::write_result(a.document, b.document, edit,
+                Some(b.changes@.skip(a.changes@.len() as int))));
+            assert(code_width(doc, es, i, block) == if node == block { text@.len() }
+                else { code_width(doc, es, i-1, block) });
         } else {
             assert(only_wrap(edit));
             assert(crate::wrapping::retained_kinds(a.document, b.document));
-            assert(code_width(doc, es, i, pos.block) == code_width(doc, es, i-1, pos.block));
+            assert(code_width(doc, es, i, block) == code_width(doc, es, i-1, block));
         }
     }
+}
+
+proof fn code_replacement(doc: Document, node: NodeId, text: String)
+    requires sound(doc), code_node(doc, node), text@.len() <= usize::MAX,
+        crate::cursor::node_width(doc.arena.nodes@[node.0].kind) <= usize::MAX,
+    ensures available(doc, Edit::ReplaceNodeText { node, text }),
+{
+    let m = doc.arena.nodes@;
+    let d = choose|d: Map<u64, nat>| #[trigger] crate::forest::forest(m, d);
+    assert(m.dom().len() > 0);
+    assert(crate::traversal::advance(m, seq![node], false) =~= Seq::<NodeId>::empty());
+    reveal_with_fuel(crate::cursor::pending_width, 2);
+    assert(crate::ancestor::nearest(m, d, node) == Some(node));
+    assert(replacement_block(doc, Edit::ReplaceNodeText { node, text }, node));
 }
 
 pub(crate) proof fn code_conditions<H: EditHandler>(doc: Document, es: Seq<Edit>)
@@ -303,11 +334,17 @@ pub(crate) proof fn code_conditions<H: EditHandler>(doc: Document, es: Seq<Edit>
         && states.len()-1 < es.len() implies {
             let edit = es[states.len()-1];
             &&& accepts(states.last().document, edit)
-            &&& code_fits(doc, es) && !only_wrap(edit) ==> can_type(states.last().document, edit)
+            &&& code_fits(doc, es) && crate::typing::insertion(edit).is_some() ==> can_type(states.last().document, edit)
         } by {
         let i = states.len()-1;
         if let Some((at, _)) = crate::typing::insertion(es[i]) {
-            code_prefix::<H>(doc, start, states, es, i, at);
+            code_prefix::<H>(doc, start, states, es, i, at.block);
+        } else if let Edit::ReplaceNodeText { node, text } = es[i] {
+            code_prefix::<H>(doc, start, states, es, i, node);
+            if i > 0 {
+                assert(Staged::apply::<H>.ensures((states[i-1], es[i-1]), Ok(states[i])));
+            }
+            code_replacement(states[i].document, node, text);
         }
     }
 }
@@ -328,7 +365,7 @@ pub(crate) proof fn completed_code<H: EditHandler>(
         }
     } by {
         if let Some((at, _)) = crate::typing::insertion(es[i]) {
-            code_prefix::<H>(doc, start, states, es, i, at);
+            code_prefix::<H>(doc, start, states, es, i, at.block);
             assert(Staged::apply::<H>.ensures((states[i], es[i]), Ok(states[i+1])));
             assert(can_type(states[i].document, es[i]));
         }
