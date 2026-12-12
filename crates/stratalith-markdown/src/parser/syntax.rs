@@ -6,7 +6,8 @@ use super::{
     links::{LinkTarget, References},
 };
 use crate::MarkdownError;
-use stratalith_core::{BlockKind, Document, DocumentError, HeadingLevel, InlineKind, ListKind, NodeId};
+use stratalith_document::kind;
+use stratalith_document::{BlockKind, Document, HeadingLevel, InlineKind, ListKind, builder};
 
 #[cfg_attr(test, derive(Debug, PartialEq))]
 pub(super) enum Block {
@@ -93,84 +94,74 @@ pub(super) struct ParsedBlocks {
 impl ParsedBlocks {
     // The complete reference table is needed even for the first paragraph.
     pub(super) fn into_document(self) -> Result<Document, MarkdownError> {
-        let mut doc = Document::new();
-        insert_blocks(&mut doc, None, self.roots, &self.references, 0)?;
-        Ok(doc)
+        let roots = build_blocks(self.roots, &self.references, 0)?;
+        Ok(builder::document(roots)?)
     }
 }
 
-fn insert_blocks(
-    doc: &mut Document,
-    parent: Option<NodeId>,
+fn build_blocks(
     blocks: Vec<Block>,
     refs: &References,
     depth: usize,
-) -> Result<(), MarkdownError> {
-    for (index, block) in blocks.into_iter().enumerate() {
-        let mut insert = |kind| match parent {
-            Some(id) => doc.insert_child_block(id, index, kind),
-            None => doc.insert_block(index, kind),
-        };
-        match block {
-            Block::Paragraph(text) => {
-                let id = insert(BlockKind::Paragraph)?;
-                insert_inlines(doc, id, inlines::parse(&text, refs, depth)?)?;
-            }
-            Block::Heading(level, text) => {
-                let id = insert(BlockKind::Heading { level })?;
-                insert_inlines(doc, id, inlines::parse(&text, refs, depth)?)?;
-            }
-            Block::Quote(blocks) => {
-                let id = insert(BlockKind::BlockQuote)?;
-                insert_blocks(doc, Some(id), blocks, refs, depth + 1)?;
-            }
-            Block::List { kind, tight, items } => {
-                let id = insert(BlockKind::List { kind, tight })?;
-                for (index, item) in items.into_iter().enumerate() {
-                    let parent = doc.insert_child_block(id, index, BlockKind::ListItem)?;
-                    insert_blocks(doc, Some(parent), item, refs, depth + 1)?;
+) -> Result<Vec<builder::NodeBuilder<'static, BlockKind>>, MarkdownError> {
+    blocks
+        .into_iter()
+        .map(|block| {
+            Ok(match block {
+                Block::Paragraph(text) => {
+                    builder::paragraph(build_inlines(inlines::parse(&text, refs, depth)?))
                 }
-            }
-            Block::Code { info, body } => {
-                insert(BlockKind::CodeBlock {
-                    language: info,
-                    code: body,
-                })?;
-            }
-            Block::Html(html) => {
-                insert(BlockKind::Html(html))?;
-            }
-            Block::Rule => {
-                insert(BlockKind::ThematicBreak)?;
-            }
-        }
-    }
-    Ok(())
+                Block::Heading(level, text) => builder::text_block(
+                    kind::Heading { level },
+                    build_inlines(inlines::parse(&text, refs, depth)?),
+                ),
+                Block::Quote(blocks) => {
+                    builder::block(kind::BlockQuote, build_blocks(blocks, refs, depth + 1)?)
+                }
+                Block::List { kind, tight, items } => {
+                    let mut children = Vec::with_capacity(items.len());
+                    for item in items {
+                        children.push(builder::block(
+                            kind::ListItem,
+                            build_blocks(item, refs, depth + 1)?,
+                        ));
+                    }
+                    builder::block(kind::List { kind, tight }, children)
+                }
+                Block::Code { info, body } => builder::block(
+                    kind::CodeBlock {
+                        language: info,
+                        code: body,
+                    },
+                    [],
+                ),
+                Block::Html(html) => builder::block(kind::BlockHtml(html), []),
+                Block::Rule => builder::block(kind::ThematicBreak, []),
+            })
+        })
+        .collect()
 }
 
-fn insert_inlines(
-    doc: &mut Document,
-    parent: NodeId,
-    nodes: Vec<Inline>,
-) -> Result<(), DocumentError> {
-    for (index, node) in nodes.into_iter().enumerate() {
-        let (kind, children) = match node {
-            Inline::Text(s) => (InlineKind::Text(s), vec![]),
-            Inline::Html(s) => (InlineKind::Html(s), vec![]),
-            Inline::Code(s) => (InlineKind::Code(s), vec![]),
-            Inline::SoftBreak => (InlineKind::SoftBreak, vec![]),
-            Inline::HardBreak => (InlineKind::HardBreak, vec![]),
-            Inline::Strong(nodes) => (InlineKind::Strong, nodes.into_nodes()),
-            Inline::Emphasis(nodes) => (InlineKind::Emphasis, nodes.into_nodes()),
-            Inline::Link(LinkTarget { url, title }, nodes) => {
-                (InlineKind::Link { url, title }, nodes.into_nodes())
-            }
-            Inline::Image(LinkTarget { url, title }, nodes) => {
-                (InlineKind::Image { url, title }, nodes.into_nodes())
-            }
-        };
-        let id = doc.insert_inline(parent, index, kind)?;
-        insert_inlines(doc, id, children)?;
-    }
-    Ok(())
+fn build_inlines(nodes: Vec<Inline>) -> Vec<builder::NodeBuilder<'static, InlineKind>> {
+    nodes
+        .into_iter()
+        .map(|node| {
+            let (kind, children): (InlineKind, _) = match node {
+                Inline::Text(s) => (kind::Text(s).into(), vec![]),
+                Inline::Html(s) => (kind::InlineHtml(s).into(), vec![]),
+                Inline::Code(s) => (kind::Code(s).into(), vec![]),
+                Inline::SoftBreak => (kind::SoftBreak.into(), vec![]),
+                Inline::HardBreak => (kind::HardBreak.into(), vec![]),
+                Inline::Strong(nodes) => (kind::Strong.into(), nodes.into_nodes()),
+                Inline::Emphasis(nodes) => (kind::Emphasis.into(), nodes.into_nodes()),
+                Inline::Link(LinkTarget { url, title }, nodes) => {
+                    (kind::Link { url, title }.into(), nodes.into_nodes())
+                }
+                Inline::Image(LinkTarget { url, title }, nodes) => {
+                    (kind::Image { url, title }.into(), nodes.into_nodes())
+                }
+            };
+            builder::inline(kind, build_inlines(children))
+        })
+        .collect()
 }

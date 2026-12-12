@@ -2,7 +2,8 @@
 //! checking a document must therefore see the same sequence of text runs.
 
 use std::borrow::Cow;
-use stratalith_core::{Document, InlineKind, Node, NodeId, NodeKind};
+use stratalith_document::kind;
+use stratalith_document::{Document, Node, NodeId, NodeKind};
 
 pub(super) enum Child<'a> {
     Text(Cow<'a, str>),
@@ -12,7 +13,7 @@ pub(super) enum Child<'a> {
 impl Child<'_> {
     pub(super) fn is_break(&self) -> bool {
         matches!(self, Self::Node(node) if matches!(node.kind(),
-            NodeKind::Inline(InlineKind::HardBreak | InlineKind::SoftBreak)))
+            NodeKind::HardBreak(_) | NodeKind::SoftBreak(_)))
     }
 }
 
@@ -27,7 +28,7 @@ pub(super) fn visible_nodes<'a>(
 
 fn text(node: &Node) -> Option<&str> {
     match node.kind() {
-        NodeKind::Inline(InlineKind::Text(text)) => Some(text),
+        NodeKind::Text(kind::Text(text)) => Some(text),
         _ => None,
     }
 }

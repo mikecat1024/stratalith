@@ -1,37 +1,38 @@
 use std::borrow::Borrow;
 use std::fmt::Write as _;
+use stratalith_document::kind;
 
-use super::block_position;
+use super::{block_position, tree};
 use crate::builder::{
-    BlockBuilder, block, document, emphasis, inline, paragraph, strong, text, text_block,
+    NodeBuilder, block, document, emphasis, inline, paragraph, strong, text, text_block,
 };
 use crate::{
-    Affinity, BlockKind, BlockPosition, Command, Document, EditorEngine, HeadingLevel, InlineKind,
-    ListKind, NodeId, NodeKind, Selection,
+    Affinity, BlockKind, BlockSpan, Command, Document, EditorEngine, HeadingLevel, InlineKind,
+    ListKind, NodeId, NodeKind, TextBlockPosition,
 };
 
 struct Scenario<D = Document> {
     document: D,
-    selection: Selection,
+    selection: BlockSpan,
 }
 
 impl Scenario {
-    fn new<'a>(blocks: impl IntoIterator<Item = BlockBuilder<'a>>) -> Self {
+    fn new<'a>(blocks: impl IntoIterator<Item = NodeBuilder<'a, BlockKind>>) -> Self {
         let document = document(blocks).unwrap();
-        let last_node = document.nodes().last().unwrap();
-        let selection = Selection::caret(block_position(last_node.id(), 0));
+        let last_node = document.walk().last().unwrap();
+        let selection = BlockSpan::caret(block_position(last_node.id(), 0));
         Self {
             document,
             selection,
         }
     }
 
-    fn with_selection(mut self, selection: Selection) -> Self {
+    fn with_selection(mut self, selection: BlockSpan) -> Self {
         self.selection = selection;
         self
     }
 
-    fn position(&self, path: &[usize], offset: usize) -> BlockPosition {
+    fn position(&self, path: &[usize], offset: usize) -> TextBlockPosition {
         let mut siblings = self.document.blocks();
         let (&index, parents) = path.split_last().expect("a block path cannot be empty");
         for &parent in parents {
@@ -42,30 +43,30 @@ impl Scenario {
 
     fn at(self, path: &[usize], offset: usize) -> Self {
         let position = self.position(path, offset);
-        self.with_selection(Selection::caret(position))
+        self.with_selection(BlockSpan::caret(position))
     }
 
     fn with_caret_affinity(self, affinity: Affinity) -> Self {
-        let position = BlockPosition {
+        let position = TextBlockPosition {
             affinity,
-            ..self.selection.focus
+            ..self.selection.focus()
         };
-        self.with_selection(Selection::caret(position))
+        self.with_selection(BlockSpan::caret(position))
     }
 
     fn select(self, path: &[usize], range: std::ops::Range<usize>) -> Self {
         let anchor = self.position(path, range.start);
         let focus = self.position(path, range.end);
-        self.with_selection(Selection { anchor, focus })
+        self.with_selection(BlockSpan::new(anchor, focus))
     }
 }
 
 impl<D: Borrow<Document>> Scenario<D> {
     fn selection_positions(&self) -> [(usize, usize, Affinity); 2] {
         let document = self.document.borrow();
-        [self.selection.anchor, self.selection.focus].map(|position| {
+        [self.selection.anchor(), self.selection.focus()].map(|position| {
             let index = document
-                .nodes()
+                .walk()
                 .position(|node| node.id() == position.block)
                 .expect("selection block should belong to the document");
             (index, position.offset, position.affinity)
@@ -77,17 +78,16 @@ impl<D: Borrow<Document>> Scenario<D> {
             lines: &mut Vec<String>,
             document: &Document,
             nodes: &[NodeId],
-            positions: &[(&str, BlockPosition)],
+            positions: &[(&str, TextBlockPosition)],
             depth: usize,
         ) {
             for &id in nodes {
                 let node = document.node(id).unwrap();
                 let label = match node.kind() {
-                    NodeKind::Block(BlockKind::Paragraph) if node.children().is_empty() => {
+                    NodeKind::Paragraph(_) if node.children().is_empty() => {
                         "Paragraph (empty)".into()
                     }
-                    NodeKind::Block(kind) => format!("{kind:?}"),
-                    NodeKind::Inline(kind) => format!("{kind:?}"),
+                    kind => format!("{kind:?}"),
                 };
                 lines.push(format!("{:width$}{label}", "", width = depth * 2));
                 collect_nodes(lines, document, node.children(), positions, depth + 1);
@@ -107,8 +107,8 @@ impl<D: Borrow<Document>> Scenario<D> {
         }
 
         let document = self.document.borrow();
-        let Selection { anchor, focus } = self.selection;
-        let positions: &[(&str, BlockPosition)] = match anchor == focus {
+        let (anchor, focus) = (self.selection.anchor(), self.selection.focus());
+        let positions: &[(&str, TextBlockPosition)] = match anchor == focus {
             true => &[("caret", anchor)],
             false => &[("anchor", anchor), ("focus", focus)],
         };
@@ -147,14 +147,14 @@ impl<D: Borrow<Document>> Scenario<D> {
 
 impl<D: Borrow<Document>, E: Borrow<Document>> PartialEq<Scenario<E>> for Scenario<D> {
     fn eq(&self, other: &Scenario<E>) -> bool {
-        self.document.borrow() == other.document.borrow()
+        tree(self.document.borrow()) == tree(other.document.borrow())
             && self.selection_positions() == other.selection_positions()
     }
 }
 
-fn rust_code(code: &str) -> BlockBuilder<'static> {
+fn rust_code(code: &str) -> NodeBuilder<'static, BlockKind> {
     block(
-        BlockKind::CodeBlock {
+        kind::CodeBlock {
             language: Some("rust".into()),
             code: code.into(),
         },
@@ -165,10 +165,10 @@ fn rust_code(code: &str) -> BlockBuilder<'static> {
 const WEB_URL: &str = "https://example.com/";
 
 fn web_link<'a>(
-    children: impl IntoIterator<Item = crate::builder::InlineBuilder<'a>>,
-) -> crate::builder::InlineBuilder<'a> {
+    children: impl IntoIterator<Item = NodeBuilder<'a, InlineKind>>,
+) -> NodeBuilder<'a, InlineKind> {
     inline(
-        InlineKind::Link {
+        kind::Link {
             url: WEB_URL.into(),
             title: None,
         },
@@ -186,21 +186,21 @@ fn web_link<'a>(
     Scenario::new(
         [
             block(
-                BlockKind::List {
+                BlockKind::List(kind::List{
                     kind: ListKind::Ordered { start: 1 },
                     tight: true,
-                },
+                }),
                 [
                     block(
-                        BlockKind::ListItem,
+                        BlockKind::ListItem(kind::ListItem),
                         [
                             paragraph([text("Hello")]),
                             block(
-                                BlockKind::List {
+                                BlockKind::List(kind::List{
                                     kind: ListKind::Ordered { start: 1 },
                                     tight: true,
-                                },
-                                [block(BlockKind::ListItem, [paragraph([])])],
+                                }),
+                                [block(BlockKind::ListItem(kind::ListItem), [paragraph([])])],
                             ),
                         ],
                     )
@@ -219,13 +219,13 @@ fn web_link<'a>(
             Scenario::new(
                 [
                     block(
-                        BlockKind::List {
+                        BlockKind::List(kind::List{
                             kind: ListKind::Ordered { start: 1 },
                             tight: true,
-                        },
+                        }),
                         [
                             block(
-                                BlockKind::ListItem,
+                                BlockKind::ListItem(kind::ListItem),
                                 [paragraph([text("Hello")]), paragraph([])],
                             )
                         ],
@@ -257,9 +257,9 @@ fn web_link<'a>(
             // # $$
             // ```
             Scenario::new([text_block(
-                BlockKind::Heading {
+                BlockKind::Heading(kind::Heading{
                     level: HeadingLevel::H1,
-                },
+                }),
                 [],
             )])
             .at(&[0], 0),
@@ -296,9 +296,9 @@ fn web_link<'a>(
             // ## $$
             // ```
             Scenario::new([text_block(
-                BlockKind::Heading {
+                BlockKind::Heading(kind::Heading{
                     level: HeadingLevel::H2,
-                },
+                }),
                 [],
             )])
             .at(&[0], 0),
@@ -344,9 +344,9 @@ fn web_link<'a>(
             // ### $$
             // ```
             Scenario::new([text_block(
-                BlockKind::Heading {
+                BlockKind::Heading(kind::Heading{
                     level: HeadingLevel::H3,
-                },
+                }),
                 [],
             )])
             .at(&[0], 0),
@@ -375,9 +375,9 @@ fn web_link<'a>(
             // #### $$
             // ```
             Scenario::new([text_block(
-                BlockKind::Heading {
+                BlockKind::Heading(kind::Heading{
                     level: HeadingLevel::H4,
-                },
+                }),
                 [],
             )])
             .at(&[0], 0),
@@ -470,9 +470,9 @@ fn web_link<'a>(
             // # $$
             // ```
             Scenario::new([text_block(
-                BlockKind::Heading {
+                BlockKind::Heading(kind::Heading{
                     level: HeadingLevel::H1,
-                },
+                }),
                 [],
             )])
             .at(&[0], 0),
@@ -519,11 +519,11 @@ fn web_link<'a>(
             // - $$
             // ```
             Scenario::new([block(
-                BlockKind::List {
+                BlockKind::List(kind::List{
                     kind: ListKind::Bullet,
                     tight: true,
-                },
-                [block(BlockKind::ListItem, [paragraph([])])],
+                }),
+                [block(BlockKind::ListItem(kind::ListItem), [paragraph([])])],
             )])
             .at(&[0, 0, 0], 0),
         ),
@@ -550,11 +550,11 @@ fn web_link<'a>(
             // - $$
             // ```
             Scenario::new([block(
-                BlockKind::List {
+                BlockKind::List(kind::List{
                     kind: ListKind::Bullet,
                     tight: true,
-                },
-                [block(BlockKind::ListItem, [paragraph([])])],
+                }),
+                [block(BlockKind::ListItem(kind::ListItem), [paragraph([])])],
             )])
             .at(&[0, 0, 0], 0),
         ),
@@ -581,11 +581,11 @@ fn web_link<'a>(
             // - $$
             // ```
             Scenario::new([block(
-                BlockKind::List {
+                BlockKind::List(kind::List{
                     kind: ListKind::Bullet,
                     tight: true,
-                },
-                [block(BlockKind::ListItem, [paragraph([])])],
+                }),
+                [block(BlockKind::ListItem(kind::ListItem), [paragraph([])])],
             )])
             .at(&[0, 0, 0], 0),
         ),
@@ -621,11 +621,11 @@ fn web_link<'a>(
             // 1. $$
             // ```
             Scenario::new([block(
-                BlockKind::List {
+                BlockKind::List(kind::List{
                     kind: ListKind::Ordered { start: 1 },
                     tight: true,
-                },
-                [block(BlockKind::ListItem, [paragraph([])])],
+                }),
+                [block(BlockKind::ListItem(kind::ListItem), [paragraph([])])],
             )])
             .at(&[0, 0, 0], 0),
         ),
@@ -661,11 +661,11 @@ fn web_link<'a>(
             // 3. $$
             // ```
             Scenario::new([block(
-                BlockKind::List {
+                BlockKind::List(kind::List{
                     kind: ListKind::Ordered { start: 3 },
                     tight: true,
-                },
-                [block(BlockKind::ListItem, [paragraph([])])],
+                }),
+                [block(BlockKind::ListItem(kind::ListItem), [paragraph([])])],
             )])
             .at(&[0, 0, 0], 0),
         ),
@@ -701,11 +701,11 @@ fn web_link<'a>(
             // 0. $$
             // ```
             Scenario::new([block(
-                BlockKind::List {
+                BlockKind::List(kind::List{
                     kind: ListKind::Ordered { start: 0 },
                     tight: true,
-                },
-                [block(BlockKind::ListItem, [paragraph([])])],
+                }),
+                [block(BlockKind::ListItem(kind::ListItem), [paragraph([])])],
             )])
             .at(&[0, 0, 0], 0),
         ),
@@ -741,11 +741,11 @@ fn web_link<'a>(
             // 1. $$
             // ```
             Scenario::new([block(
-                BlockKind::List {
+                BlockKind::List(kind::List{
                     kind: ListKind::Ordered { start: 1 },
                     tight: true,
-                },
-                [block(BlockKind::ListItem, [paragraph([])])],
+                }),
+                [block(BlockKind::ListItem(kind::ListItem), [paragraph([])])],
             )])
             .at(&[0, 0, 0], 0),
         ),
@@ -773,11 +773,11 @@ fn web_link<'a>(
             // 123456789. $$
             // ```
             Scenario::new([block(
-                BlockKind::List {
+                BlockKind::List(kind::List{
                     kind: ListKind::Ordered { start: 123_456_789 },
                     tight: true,
-                },
-                [block(BlockKind::ListItem, [paragraph([])])],
+                }),
+                [block(BlockKind::ListItem(kind::ListItem), [paragraph([])])],
             )])
             .at(&[0, 0, 0], 0),
         )]),
@@ -814,10 +814,10 @@ fn web_link<'a>(
             // ```
             // ````
             Scenario::new([block(
-                BlockKind::CodeBlock {
+                BlockKind::CodeBlock(kind::CodeBlock{
                     language: None,
                     code: String::new(),
-                },
+                }),
                 [],
             )])
             .at(&[0], 0),
@@ -929,7 +929,7 @@ fn web_link<'a>(
         // ```markdown
         // > $$
         // ```
-        Scenario::new([block(BlockKind::BlockQuote, [paragraph([])])]).at(&[0, 0], 0),
+        Scenario::new([block(BlockKind::BlockQuote(kind::BlockQuote), [paragraph([])])]).at(&[0, 0], 0),
     )],
 )]
 #[case::straight_quote_then_space_starts_quote(
@@ -944,7 +944,7 @@ fn web_link<'a>(
         // ```markdown
         // > $$
         // ```
-        Scenario::new([block(BlockKind::BlockQuote, [paragraph([])])]).at(&[0, 0], 0),
+        Scenario::new([block(BlockKind::BlockQuote(kind::BlockQuote), [paragraph([])])]).at(&[0, 0], 0),
     )],
 )]
 #[case::emdash_then_hyphen_creates_divider_and_opens_new_paragraph(
@@ -961,7 +961,7 @@ fn web_link<'a>(
         //
         // $$
         // ```
-        Scenario::new([block(BlockKind::ThematicBreak, []), paragraph([])]).at(&[1], 0),
+        Scenario::new([block(BlockKind::ThematicBreak(kind::ThematicBreak), []), paragraph([])]).at(&[1], 0),
     )],
 )]
 #[case::two_hyphens_then_third_create_divider_and_open_new_paragraph(
@@ -978,12 +978,12 @@ fn web_link<'a>(
         //
         // $$
         // ```
-        Scenario::new([block(BlockKind::ThematicBreak, []), paragraph([])]).at(&[1], 0),
+        Scenario::new([block(BlockKind::ThematicBreak(kind::ThematicBreak), []), paragraph([])]).at(&[1], 0),
     )],
 )]
 #[case::hash_without_space_stays_text(
     // ```markdown
-    // 10710
+    // #$$
     // ```
     Scenario::new([paragraph([text("#")])])
         .at(&[0], 1)
@@ -1076,7 +1076,7 @@ fn web_link<'a>(
             //
             // $$
             // ```
-            Scenario::new([block(BlockKind::ThematicBreak, []), paragraph([])]).at(&[1], 0),
+            Scenario::new([block(BlockKind::ThematicBreak(kind::ThematicBreak), []), paragraph([])]).at(&[1], 0),
         ),
         (
             Command::InsertText("-".into()),
@@ -1085,7 +1085,7 @@ fn web_link<'a>(
             //
             // -$$
             // ```
-            Scenario::new([block(BlockKind::ThematicBreak, []), paragraph([text("-")])])
+            Scenario::new([block(BlockKind::ThematicBreak(kind::ThematicBreak), []), paragraph([text("-")])])
                 .at(&[1], 1)
                 .with_caret_affinity(Affinity::Upstream),
         ),
@@ -1109,7 +1109,7 @@ fn web_link<'a>(
         // ```
         Scenario::new([
             paragraph([text("above")]),
-            block(BlockKind::ThematicBreak, []),
+            block(BlockKind::ThematicBreak(kind::ThematicBreak), []),
             paragraph([]),
         ])
         .at(&[2], 0),
@@ -1126,9 +1126,9 @@ fn web_link<'a>(
         // # $$
         // ```
         Scenario::new([text_block(
-            BlockKind::Heading {
+            BlockKind::Heading(kind::Heading{
                 level: HeadingLevel::H1,
-            },
+            }),
             [],
         )])
         .at(&[0], 0),
@@ -1136,7 +1136,7 @@ fn web_link<'a>(
 )]
 #[case::undo_and_redo_heading_shortcut_keep_the_trigger_space(
     // ```markdown
-    // 10710
+    // #$$
     // ```
     Scenario::new([paragraph([text("#")])])
         .at(&[0], 1)
@@ -1148,9 +1148,9 @@ fn web_link<'a>(
             // # $$
             // ```
             Scenario::new([text_block(
-                BlockKind::Heading {
+                BlockKind::Heading(kind::Heading{
                     level: HeadingLevel::H1,
-                },
+                }),
                 [],
             )])
             .at(&[0], 0),
@@ -1166,14 +1166,32 @@ fn web_link<'a>(
                 .with_caret_affinity(Affinity::Upstream),
         ),
         (
+            Command::Undo,
+            // ```markdown
+            // #$$
+            // ```
+            Scenario::new([paragraph([text("#")])])
+                .at(&[0], 1)
+                .with_caret_affinity(Affinity::Upstream),
+        ),
+        (
+            Command::Redo,
+            // ```markdown
+            // # $$
+            // ```
+            Scenario::new([paragraph([text("# ")])])
+                .at(&[0], 2)
+                .with_caret_affinity(Affinity::Upstream),
+        ),
+        (
             Command::Redo,
             // ```markdown
             // # $$
             // ```
             Scenario::new([text_block(
-                BlockKind::Heading {
+                BlockKind::Heading(kind::Heading{
                     level: HeadingLevel::H1,
-                },
+                }),
                 [],
             )])
             .at(&[0], 0),
@@ -1191,9 +1209,9 @@ fn web_link<'a>(
         // # $$body
         // ```
         Scenario::new([text_block(
-            BlockKind::Heading {
+            BlockKind::Heading(kind::Heading{
                 level: HeadingLevel::H1,
-            },
+            }),
             [text("body")],
         )])
         .at(&[0], 0),
@@ -1210,11 +1228,11 @@ fn web_link<'a>(
         // - $$body
         // ```
         Scenario::new([block(
-            BlockKind::List {
+            BlockKind::List(kind::List{
                 kind: ListKind::Bullet,
                 tight: true,
-            },
-            [block(BlockKind::ListItem, [paragraph([text("body")])])],
+            }),
+            [block(BlockKind::ListItem(kind::ListItem), [paragraph([text("body")])])],
         )])
         .at(&[0, 0, 0], 0),
     )],
@@ -1230,9 +1248,9 @@ fn web_link<'a>(
         // # $$body
         // ```
         Scenario::new([text_block(
-            BlockKind::Heading {
+            BlockKind::Heading(kind::Heading{
                 level: HeadingLevel::H1,
-            },
+            }),
             [text("body")],
         )])
         .at(&[0], 0),
@@ -1241,11 +1259,11 @@ fn web_link<'a>(
 #[case::hash_space_after_hard_break_stays_literal(
     // ```markdown
     // prefix\
-    // 10710
+    // #$$
     // ```
     Scenario::new([paragraph([
         text("prefix"),
-        inline(InlineKind::HardBreak, []),
+        inline(InlineKind::HardBreak(kind::HardBreak), []),
         text("#"),
     ])])
     .at(&[0], 8),
@@ -1258,7 +1276,7 @@ fn web_link<'a>(
         // ```
         Scenario::new([paragraph([
             text("prefix"),
-            inline(InlineKind::HardBreak, []),
+            inline(InlineKind::HardBreak(kind::HardBreak), []),
             text("# "),
         ])])
         .at(&[0], 9)
@@ -1273,11 +1291,11 @@ fn web_link<'a>(
     // ```
     Scenario::new([
         block(
-            BlockKind::List {
+            BlockKind::List(kind::List{
                 kind: ListKind::Ordered { start: 1 },
                 tight: true,
-            },
-            [block(BlockKind::ListItem, [paragraph([text("first")])])],
+            }),
+            [block(BlockKind::ListItem(kind::ListItem), [paragraph([text("first")])])],
         ),
         paragraph([text("3.")]),
     ])
@@ -1292,11 +1310,11 @@ fn web_link<'a>(
         // ```
         Scenario::new([
             block(
-                BlockKind::List {
+                BlockKind::List(kind::List{
                     kind: ListKind::Ordered { start: 1 },
                     tight: true,
-                },
-                [block(BlockKind::ListItem, [paragraph([text("first")])])],
+                }),
+                [block(BlockKind::ListItem(kind::ListItem), [paragraph([text("first")])])],
             ),
             paragraph([text("3. ")]),
         ])
@@ -1312,11 +1330,11 @@ fn web_link<'a>(
     // ```
     Scenario::new([
         block(
-            BlockKind::List {
+            BlockKind::List(kind::List{
                 kind: ListKind::Ordered { start: 1 },
                 tight: true,
-            },
-            [block(BlockKind::ListItem, [paragraph([text("first")])])],
+            }),
+            [block(BlockKind::ListItem(kind::ListItem), [paragraph([text("first")])])],
         ),
         paragraph([text("2.")]),
     ])
@@ -1328,13 +1346,13 @@ fn web_link<'a>(
         // 2. $$
         // ```
         Scenario::new([block(
-            BlockKind::List {
+            BlockKind::List(kind::List{
                 kind: ListKind::Ordered { start: 1 },
                 tight: true,
-            },
+            }),
             [
-                block(BlockKind::ListItem, [paragraph([text("first")])]),
-                block(BlockKind::ListItem, [paragraph([])]),
+                block(BlockKind::ListItem(kind::ListItem), [paragraph([text("first")])]),
+                block(BlockKind::ListItem(kind::ListItem), [paragraph([])]),
             ],
         )])
         .at(&[0, 1, 0], 0),
@@ -1348,11 +1366,11 @@ fn web_link<'a>(
     // ```
     Scenario::new([
         block(
-            BlockKind::List {
+            BlockKind::List(kind::List{
                 kind: ListKind::Bullet,
                 tight: true,
-            },
-            [block(BlockKind::ListItem, [paragraph([text("first")])])],
+            }),
+            [block(BlockKind::ListItem(kind::ListItem), [paragraph([text("first")])])],
         ),
         paragraph([text("*")]),
     ])
@@ -1364,13 +1382,13 @@ fn web_link<'a>(
         // - $$
         // ```
         Scenario::new([block(
-            BlockKind::List {
+            BlockKind::List(kind::List{
                 kind: ListKind::Bullet,
                 tight: true,
-            },
+            }),
             [
-                block(BlockKind::ListItem, [paragraph([text("first")])]),
-                block(BlockKind::ListItem, [paragraph([])]),
+                block(BlockKind::ListItem(kind::ListItem), [paragraph([text("first")])]),
+                block(BlockKind::ListItem(kind::ListItem), [paragraph([])]),
             ],
         )])
         .at(&[0, 1, 0], 0),
@@ -1383,14 +1401,14 @@ fn web_link<'a>(
     // 3. ``$$
     // ```
     Scenario::new([block(
-        BlockKind::List {
+        BlockKind::List(kind::List{
             kind: ListKind::Ordered { start: 1 },
             tight: true,
-        },
+        }),
         [
-            block(BlockKind::ListItem, [paragraph([text("first")])]),
-            block(BlockKind::ListItem, [paragraph([text("second")])]),
-            block(BlockKind::ListItem, [paragraph([text("``")])]),
+            block(BlockKind::ListItem(kind::ListItem), [paragraph([text("first")])]),
+            block(BlockKind::ListItem(kind::ListItem), [paragraph([text("second")])]),
+            block(BlockKind::ListItem(kind::ListItem), [paragraph([text("``")])]),
         ],
     )])
     .at(&[0, 2, 0], 2),
@@ -1406,20 +1424,20 @@ fn web_link<'a>(
         // ````
         Scenario::new([
             block(
-                BlockKind::List {
+                BlockKind::List(kind::List{
                     kind: ListKind::Ordered { start: 1 },
                     tight: true,
-                },
+                }),
                 [
-                    block(BlockKind::ListItem, [paragraph([text("first")])]),
-                    block(BlockKind::ListItem, [paragraph([text("second")])]),
+                    block(BlockKind::ListItem(kind::ListItem), [paragraph([text("first")])]),
+                    block(BlockKind::ListItem(kind::ListItem), [paragraph([text("second")])]),
                 ],
             ),
             block(
-                BlockKind::CodeBlock {
+                BlockKind::CodeBlock(kind::CodeBlock{
                     language: None,
                     code: String::new(),
-                },
+                }),
                 [],
             ),
         ])
@@ -1549,7 +1567,7 @@ fn web_link<'a>(
                 (
                     Command::InsertText(character.to_string()),
                     Scenario::new([paragraph([
-                        inline(InlineKind::Code("code".into()), []),
+                        inline(InlineKind::Code(kind::Code("code".into())), []),
                         text(prefix),
                     ])]).at(&[0], 4 + index + 1).with_caret_affinity(Affinity::Upstream),
                 )
@@ -1560,7 +1578,7 @@ fn web_link<'a>(
                 // ```markdown
                 // `code`$$
                 // ```
-                Scenario::new([paragraph([inline(InlineKind::Code("code".into()), [])])]).at(&[0], 4),
+                Scenario::new([paragraph([inline(InlineKind::Code(kind::Code("code".into())), [])])]).at(&[0], 4),
             )])
             .chain(tail)
     },
@@ -1636,7 +1654,7 @@ fn web_link<'a>(
                     Command::InsertText(character.to_string()),
                     Scenario::new([paragraph([
                         text("pre "),
-                        inline(InlineKind::Code("x".into()), []),
+                        inline(InlineKind::Code(kind::Code("x".into())), []),
                         text(prefix),
                     ])]).at(&[0], 5 + index + 1).with_caret_affinity(Affinity::Upstream),
                 )
@@ -1647,7 +1665,7 @@ fn web_link<'a>(
                 // ```markdown
                 // pre `x`$$
                 // ```
-                Scenario::new([paragraph([text("pre "), inline(InlineKind::Code("x".into()), [])])]).at(&[0], 5),
+                Scenario::new([paragraph([text("pre "), inline(InlineKind::Code(kind::Code("x".into())), [])])]).at(&[0], 5),
             )])
             .chain(tail)
     },
@@ -1691,7 +1709,7 @@ fn web_link<'a>(
     // ```markdown
     // # \*\*head\*$$
     // ```
-    Scenario::new([text_block(BlockKind::Heading { level: HeadingLevel::H1 }, [text("**head*")])])
+    Scenario::new([text_block(BlockKind::Heading(kind::Heading{ level: HeadingLevel::H1 }), [text("**head*")])])
     .at(&[0], 7)
     .with_caret_affinity(Affinity::Upstream),
     [
@@ -1700,7 +1718,7 @@ fn web_link<'a>(
             // ```markdown
             // # **head**$$
             // ```
-            Scenario::new([text_block(BlockKind::Heading { level: HeadingLevel::H1 }, [strong([text("head")])])])
+            Scenario::new([text_block(BlockKind::Heading(kind::Heading{ level: HeadingLevel::H1 }), [strong([text("head")])])])
             .at(&[0], 4),
         ),
         (
@@ -1708,7 +1726,7 @@ fn web_link<'a>(
             // ```markdown
             // # **head**tail$$
             // ```
-            Scenario::new([text_block(BlockKind::Heading { level: HeadingLevel::H1 }, [strong([text("head")]), text("tail")])])
+            Scenario::new([text_block(BlockKind::Heading(kind::Heading{ level: HeadingLevel::H1 }), [strong([text("head")]), text("tail")])])
             .at(&[0], 8)
             .with_caret_affinity(Affinity::Upstream),
         ),
@@ -1718,7 +1736,7 @@ fn web_link<'a>(
     // ```markdown
     // > \*quote$$
     // ```
-    Scenario::new([block(BlockKind::BlockQuote, [paragraph([text("*quote")])])])
+    Scenario::new([block(BlockKind::BlockQuote(kind::BlockQuote), [paragraph([text("*quote")])])])
     .at(&[0, 0], 6)
     .with_caret_affinity(Affinity::Upstream),
     [
@@ -1727,7 +1745,7 @@ fn web_link<'a>(
             // ```markdown
             // > *quote*$$
             // ```
-            Scenario::new([block(BlockKind::BlockQuote, [paragraph([emphasis([text("quote")])])])])
+            Scenario::new([block(BlockKind::BlockQuote(kind::BlockQuote), [paragraph([emphasis([text("quote")])])])])
             .at(&[0, 0], 5),
         ),
         (
@@ -1735,7 +1753,7 @@ fn web_link<'a>(
             // ```markdown
             // > *quote*tail$$
             // ```
-            Scenario::new([block(BlockKind::BlockQuote, [paragraph([emphasis([text("quote")]), text("tail")])])])
+            Scenario::new([block(BlockKind::BlockQuote(kind::BlockQuote), [paragraph([emphasis([text("quote")]), text("tail")])])])
             .at(&[0, 0], 9)
             .with_caret_affinity(Affinity::Upstream),
         ),
@@ -1746,11 +1764,11 @@ fn web_link<'a>(
     // - \`list$$
     // ```
     Scenario::new([block(
-        BlockKind::List {
+        BlockKind::List(kind::List{
             kind: ListKind::Bullet,
             tight: true,
-        },
-        [block(BlockKind::ListItem, [paragraph([text("`list")])])],
+        }),
+        [block(BlockKind::ListItem(kind::ListItem), [paragraph([text("`list")])])],
     )])
     .at(&[0, 0, 0], 5)
     .with_caret_affinity(Affinity::Upstream),
@@ -1761,11 +1779,11 @@ fn web_link<'a>(
             // - `list`$$
             // ```
             Scenario::new([block(
-                BlockKind::List {
+                BlockKind::List(kind::List{
                     kind: ListKind::Bullet,
                     tight: true,
-                },
-                [block(BlockKind::ListItem, [paragraph([inline(InlineKind::Code("list".into()), [])])])],
+                }),
+                [block(BlockKind::ListItem(kind::ListItem), [paragraph([inline(InlineKind::Code(kind::Code("list".into())), [])])])],
             )])
             .at(&[0, 0, 0], 4),
         ),
@@ -1775,11 +1793,11 @@ fn web_link<'a>(
             // - `list`tail$$
             // ```
             Scenario::new([block(
-                BlockKind::List {
+                BlockKind::List(kind::List{
                     kind: ListKind::Bullet,
                     tight: true,
-                },
-                [block(BlockKind::ListItem, [paragraph([inline(InlineKind::Code("list".into()), []), text("tail")])])],
+                }),
+                [block(BlockKind::ListItem(kind::ListItem), [paragraph([inline(InlineKind::Code(kind::Code("list".into())), []), text("tail")])])],
             )])
             .at(&[0, 0, 0], 8)
             .with_caret_affinity(Affinity::Upstream),
@@ -1791,11 +1809,11 @@ fn web_link<'a>(
     // - \_one$$
     // ```
     Scenario::new([block(
-        BlockKind::List {
+        BlockKind::List(kind::List{
             kind: ListKind::Bullet,
             tight: true,
-        },
-        [block(BlockKind::ListItem, [paragraph([text("_one")])])],
+        }),
+        [block(BlockKind::ListItem(kind::ListItem), [paragraph([text("_one")])])],
     )])
     .at(&[0, 0, 0], 4)
     .with_caret_affinity(Affinity::Upstream),
@@ -1806,11 +1824,11 @@ fn web_link<'a>(
             // - *one*$$
             // ```
             Scenario::new([block(
-                BlockKind::List {
+                BlockKind::List(kind::List{
                     kind: ListKind::Bullet,
                     tight: true,
-                },
-                [block(BlockKind::ListItem, [paragraph([emphasis([text("one")])])])],
+                }),
+                [block(BlockKind::ListItem(kind::ListItem), [paragraph([emphasis([text("one")])])])],
             )])
             .at(&[0, 0, 0], 3),
         ),
@@ -1820,11 +1838,11 @@ fn web_link<'a>(
             // - *one*tail$$
             // ```
             Scenario::new([block(
-                BlockKind::List {
+                BlockKind::List(kind::List{
                     kind: ListKind::Bullet,
                     tight: true,
-                },
-                [block(BlockKind::ListItem, [paragraph([emphasis([text("one")]), text("tail")])])],
+                }),
+                [block(BlockKind::ListItem(kind::ListItem), [paragraph([emphasis([text("one")]), text("tail")])])],
             )])
             .at(&[0, 0, 0], 7)
             .with_caret_affinity(Affinity::Upstream),
@@ -1836,11 +1854,11 @@ fn web_link<'a>(
     // - \_\_two\_$$
     // ```
     Scenario::new([block(
-        BlockKind::List {
+        BlockKind::List(kind::List{
             kind: ListKind::Bullet,
             tight: true,
-        },
-        [block(BlockKind::ListItem, [paragraph([text("__two_")])])],
+        }),
+        [block(BlockKind::ListItem(kind::ListItem), [paragraph([text("__two_")])])],
     )])
     .at(&[0, 0, 0], 6)
     .with_caret_affinity(Affinity::Upstream),
@@ -1851,11 +1869,11 @@ fn web_link<'a>(
             // - **two**$$
             // ```
             Scenario::new([block(
-                BlockKind::List {
+                BlockKind::List(kind::List{
                     kind: ListKind::Bullet,
                     tight: true,
-                },
-                [block(BlockKind::ListItem, [paragraph([strong([text("two")])])])],
+                }),
+                [block(BlockKind::ListItem(kind::ListItem), [paragraph([strong([text("two")])])])],
             )])
             .at(&[0, 0, 0], 3),
         ),
@@ -1865,11 +1883,11 @@ fn web_link<'a>(
             // - **two**tail$$
             // ```
             Scenario::new([block(
-                BlockKind::List {
+                BlockKind::List(kind::List{
                     kind: ListKind::Bullet,
                     tight: true,
-                },
-                [block(BlockKind::ListItem, [paragraph([strong([text("two")]), text("tail")])])],
+                }),
+                [block(BlockKind::ListItem(kind::ListItem), [paragraph([strong([text("two")]), text("tail")])])],
             )])
             .at(&[0, 0, 0], 7)
             .with_caret_affinity(Affinity::Upstream),
@@ -2297,7 +2315,7 @@ fn web_link<'a>(
                     Command::InsertText(character.to_string()),
                     Scenario::new([paragraph([
                         text("**between two"),
-                        inline(InlineKind::HardBreak, []),
+                        inline(InlineKind::HardBreak(kind::HardBreak), []),
                         text(prefix),
                     ])]).at(&[0], 15 + index).with_caret_affinity(Affinity::Upstream),
                 )
@@ -2309,7 +2327,7 @@ fn web_link<'a>(
                 // \*\*between two\
                 // $$
                 // ```
-                Scenario::new([paragraph([text("**between two"), inline(InlineKind::HardBreak, [])])]).at(&[0], 14),
+                Scenario::new([paragraph([text("**between two"), inline(InlineKind::HardBreak(kind::HardBreak), [])])]).at(&[0], 14),
             )])
             .chain(after_break)
             .chain([(
@@ -2320,7 +2338,7 @@ fn web_link<'a>(
                 // ```
                 Scenario::new([paragraph([strong([
                     text("between two"),
-                    inline(InlineKind::HardBreak, []),
+                    inline(InlineKind::HardBreak(kind::HardBreak), []),
                     text("lines"),
                 ])])]).at(&[0], 17),
             )])
@@ -2409,11 +2427,11 @@ fn web_link<'a>(
     // - ab$$CD
     // ```
     Scenario::new([block(
-        BlockKind::List {
+        BlockKind::List(kind::List{
             kind: ListKind::Bullet,
             tight: true,
-        },
-        [block(BlockKind::ListItem, [paragraph([text("abCD")])])],
+        }),
+        [block(BlockKind::ListItem(kind::ListItem), [paragraph([text("abCD")])])],
     )])
     .at(&[0, 0, 0], 2),
     [(
@@ -2423,15 +2441,15 @@ fn web_link<'a>(
         //   $$CD
         // ```
         Scenario::new([block(
-            BlockKind::List {
+            BlockKind::List(kind::List{
                 kind: ListKind::Bullet,
                 tight: true,
-            },
+            }),
             [block(
-                BlockKind::ListItem,
+                BlockKind::ListItem(kind::ListItem),
                 [paragraph([
                     text("ab"),
-                    inline(InlineKind::HardBreak, []),
+                    inline(InlineKind::HardBreak(kind::HardBreak), []),
                     text("CD"),
                 ])],
             )],
@@ -2443,7 +2461,7 @@ fn web_link<'a>(
     // ```markdown
     // > ab$$CD
     // ```
-    Scenario::new([block(BlockKind::BlockQuote, [paragraph([text("abCD")])])]).at(&[0, 0], 2),
+    Scenario::new([block(BlockKind::BlockQuote(kind::BlockQuote), [paragraph([text("abCD")])])]).at(&[0, 0], 2),
     [(
         Command::InsertHardBreak,
         // ```markdown
@@ -2451,10 +2469,10 @@ fn web_link<'a>(
         // > $$CD
         // ```
         Scenario::new([block(
-            BlockKind::BlockQuote,
+            BlockKind::BlockQuote(kind::BlockQuote),
             [paragraph([
                 text("ab"),
-                inline(InlineKind::HardBreak, []),
+                inline(InlineKind::HardBreak(kind::HardBreak), []),
                 text("CD"),
             ])],
         )])
@@ -2467,13 +2485,13 @@ fn web_link<'a>(
     // - ch$$ild
     // ```
     Scenario::new([block(
-        BlockKind::List {
+        BlockKind::List(kind::List{
             kind: ListKind::Bullet,
             tight: true,
-        },
+        }),
         [
-            block(BlockKind::ListItem, [paragraph([text("parent")])]),
-            block(BlockKind::ListItem, [paragraph([text("child")])]),
+            block(BlockKind::ListItem(kind::ListItem), [paragraph([text("parent")])]),
+            block(BlockKind::ListItem(kind::ListItem), [paragraph([text("child")])]),
         ],
     )])
     .at(&[0, 1, 0], 2),
@@ -2484,20 +2502,20 @@ fn web_link<'a>(
         //   - ch$$ild
         // ```
         Scenario::new([block(
-            BlockKind::List {
+            BlockKind::List(kind::List{
                 kind: ListKind::Bullet,
                 tight: true,
-            },
+            }),
             [block(
-                BlockKind::ListItem,
+                BlockKind::ListItem(kind::ListItem),
                 [
                     paragraph([text("parent")]),
                     block(
-                        BlockKind::List {
+                        BlockKind::List(kind::List{
                             kind: ListKind::Bullet,
                             tight: true,
-                        },
-                        [block(BlockKind::ListItem, [paragraph([text("child")])])],
+                        }),
+                        [block(BlockKind::ListItem(kind::ListItem), [paragraph([text("child")])])],
                     ),
                 ],
             )],
@@ -2513,26 +2531,26 @@ fn web_link<'a>(
     // - after
     // ```
     Scenario::new([block(
-        BlockKind::List {
+        BlockKind::List(kind::List{
             kind: ListKind::Bullet,
             tight: true,
-        },
+        }),
         [
-            block(BlockKind::ListItem, [paragraph([text("before")])]),
+            block(BlockKind::ListItem(kind::ListItem), [paragraph([text("before")])]),
             block(
-                BlockKind::ListItem,
+                BlockKind::ListItem(kind::ListItem),
                 [
                     paragraph([text("target")]),
                     block(
-                        BlockKind::List {
+                        BlockKind::List(kind::List{
                             kind: ListKind::Bullet,
                             tight: true,
-                        },
-                        [block(BlockKind::ListItem, [paragraph([text("child")])])],
+                        }),
+                        [block(BlockKind::ListItem(kind::ListItem), [paragraph([text("child")])])],
                     ),
                 ],
             ),
-            block(BlockKind::ListItem, [paragraph([text("after")])]),
+            block(BlockKind::ListItem(kind::ListItem), [paragraph([text("after")])]),
         ],
     )])
     .at(&[0, 1, 0], 2),
@@ -2545,28 +2563,28 @@ fn web_link<'a>(
         // - after
         // ```
         Scenario::new([block(
-            BlockKind::List {
+            BlockKind::List(kind::List{
                 kind: ListKind::Bullet,
                 tight: true,
-            },
+            }),
             [
                 block(
-                    BlockKind::ListItem,
+                    BlockKind::ListItem(kind::ListItem),
                     [
                         paragraph([text("before")]),
                         block(
-                            BlockKind::List {
+                            BlockKind::List(kind::List{
                                 kind: ListKind::Bullet,
                                 tight: true,
-                            },
+                            }),
                             [
-                                block(BlockKind::ListItem, [paragraph([text("target")])]),
-                                block(BlockKind::ListItem, [paragraph([text("child")])]),
+                                block(BlockKind::ListItem(kind::ListItem), [paragraph([text("target")])]),
+                                block(BlockKind::ListItem(kind::ListItem), [paragraph([text("child")])]),
                             ],
                         ),
                     ],
                 ),
-                block(BlockKind::ListItem, [paragraph([text("after")])]),
+                block(BlockKind::ListItem(kind::ListItem), [paragraph([text("after")])]),
             ],
         )])
         .at(&[0, 0, 1, 0, 0], 2),
@@ -2579,14 +2597,14 @@ fn web_link<'a>(
     // - after
     // ```
     Scenario::new([block(
-        BlockKind::List {
+        BlockKind::List(kind::List{
             kind: ListKind::Bullet,
             tight: true,
-        },
+        }),
         [
-            block(BlockKind::ListItem, [paragraph([text("before")])]),
-            block(BlockKind::ListItem, [paragraph([text("target")])]),
-            block(BlockKind::ListItem, [paragraph([text("after")])]),
+            block(BlockKind::ListItem(kind::ListItem), [paragraph([text("before")])]),
+            block(BlockKind::ListItem(kind::ListItem), [paragraph([text("target")])]),
+            block(BlockKind::ListItem(kind::ListItem), [paragraph([text("after")])]),
         ],
     )])
     .at(&[0, 1, 0], 2),
@@ -2598,25 +2616,25 @@ fn web_link<'a>(
         // - after
         // ```
         Scenario::new([block(
-            BlockKind::List {
+            BlockKind::List(kind::List{
                 kind: ListKind::Bullet,
                 tight: true,
-            },
+            }),
             [
                 block(
-                    BlockKind::ListItem,
+                    BlockKind::ListItem(kind::ListItem),
                     [
                         paragraph([text("before")]),
                         block(
-                            BlockKind::List {
+                            BlockKind::List(kind::List{
                                 kind: ListKind::Bullet,
                                 tight: true,
-                            },
-                            [block(BlockKind::ListItem, [paragraph([text("target")])])],
+                            }),
+                            [block(BlockKind::ListItem(kind::ListItem), [paragraph([text("target")])])],
                         ),
                     ],
                 ),
-                block(BlockKind::ListItem, [paragraph([text("after")])]),
+                block(BlockKind::ListItem(kind::ListItem), [paragraph([text("after")])]),
             ],
         )])
         .at(&[0, 0, 1, 0, 0], 2),
@@ -2629,25 +2647,25 @@ fn web_link<'a>(
     // - after
     // ```
     Scenario::new([block(
-        BlockKind::List {
+        BlockKind::List(kind::List{
             kind: ListKind::Bullet,
             tight: true,
-        },
+        }),
         [
             block(
-                BlockKind::ListItem,
+                BlockKind::ListItem(kind::ListItem),
                 [
                     paragraph([text("before")]),
                     block(
-                        BlockKind::List {
+                        BlockKind::List(kind::List{
                             kind: ListKind::Bullet,
                             tight: true,
-                        },
-                        [block(BlockKind::ListItem, [paragraph([text("target")])])],
+                        }),
+                        [block(BlockKind::ListItem(kind::ListItem), [paragraph([text("target")])])],
                     ),
                 ],
             ),
-            block(BlockKind::ListItem, [paragraph([text("after")])]),
+            block(BlockKind::ListItem(kind::ListItem), [paragraph([text("after")])]),
         ],
     )])
     .at(&[0, 0, 1, 0, 0], 2),
@@ -2659,25 +2677,25 @@ fn web_link<'a>(
         // - after
         // ```
         Scenario::new([block(
-            BlockKind::List {
+            BlockKind::List(kind::List{
                 kind: ListKind::Bullet,
                 tight: true,
-            },
+            }),
             [
                 block(
-                    BlockKind::ListItem,
+                    BlockKind::ListItem(kind::ListItem),
                     [
                         paragraph([text("before")]),
                         block(
-                            BlockKind::List {
+                            BlockKind::List(kind::List{
                                 kind: ListKind::Bullet,
                                 tight: true,
-                            },
-                            [block(BlockKind::ListItem, [paragraph([text("target")])])],
+                            }),
+                            [block(BlockKind::ListItem(kind::ListItem), [paragraph([text("target")])])],
                         ),
                     ],
                 ),
-                block(BlockKind::ListItem, [paragraph([text("after")])]),
+                block(BlockKind::ListItem(kind::ListItem), [paragraph([text("after")])]),
             ],
         )])
         .at(&[0, 0, 1, 0, 0], 2),
@@ -2690,22 +2708,22 @@ fn web_link<'a>(
     //   - after
     // ```
     Scenario::new([block(
-        BlockKind::List {
+        BlockKind::List(kind::List{
             kind: ListKind::Bullet,
             tight: true,
-        },
+        }),
         [block(
-        BlockKind::ListItem,
+        BlockKind::ListItem(kind::ListItem),
         [
             paragraph([text("before")]),
             block(
-                BlockKind::List {
+                BlockKind::List(kind::List{
                     kind: ListKind::Bullet,
                     tight: true,
-                },
+                }),
                 [
-                    block(BlockKind::ListItem, [paragraph([text("target")])]),
-                    block(BlockKind::ListItem, [paragraph([text("after")])]),
+                    block(BlockKind::ListItem(kind::ListItem), [paragraph([text("target")])]),
+                    block(BlockKind::ListItem(kind::ListItem), [paragraph([text("after")])]),
                 ],
             ),
         ],
@@ -2720,22 +2738,22 @@ fn web_link<'a>(
         //   - after
         // ```
         Scenario::new([block(
-            BlockKind::List {
+            BlockKind::List(kind::List{
                 kind: ListKind::Bullet,
                 tight: true,
-            },
+            }),
             [
-                block(BlockKind::ListItem, [paragraph([text("before")])]),
+                block(BlockKind::ListItem(kind::ListItem), [paragraph([text("before")])]),
                 block(
-                    BlockKind::ListItem,
+                    BlockKind::ListItem(kind::ListItem),
                     [
                         paragraph([text("target")]),
                         block(
-                            BlockKind::List {
+                            BlockKind::List(kind::List{
                                 kind: ListKind::Bullet,
                                 tight: true,
-                            },
-                            [block(BlockKind::ListItem, [paragraph([text("after")])])],
+                            }),
+                            [block(BlockKind::ListItem(kind::ListItem), [paragraph([text("after")])])],
                         ),
                     ],
                 ),
@@ -2750,20 +2768,20 @@ fn web_link<'a>(
     //    1. ch$$ild
     // ```
     Scenario::new([block(
-        BlockKind::List {
+        BlockKind::List(kind::List{
             kind: ListKind::Ordered { start: 1 },
             tight: true,
-        },
+        }),
         [block(
-            BlockKind::ListItem,
+            BlockKind::ListItem(kind::ListItem),
             [
                 paragraph([text("parent")]),
                 block(
-                    BlockKind::List {
+                    BlockKind::List(kind::List{
                         kind: ListKind::Ordered { start: 1 },
                         tight: true,
-                    },
-                    [block(BlockKind::ListItem, [paragraph([text("child")])])],
+                    }),
+                    [block(BlockKind::ListItem(kind::ListItem), [paragraph([text("child")])])],
                 ),
             ],
         )],
@@ -2776,13 +2794,13 @@ fn web_link<'a>(
         // 2. ch$$ild
         // ```
         Scenario::new([block(
-            BlockKind::List {
+            BlockKind::List(kind::List{
                 kind: ListKind::Ordered { start: 1 },
                 tight: true,
-            },
+            }),
             [
-                block(BlockKind::ListItem, [paragraph([text("parent")])]),
-                block(BlockKind::ListItem, [paragraph([text("child")])]),
+                block(BlockKind::ListItem(kind::ListItem), [paragraph([text("parent")])]),
+                block(BlockKind::ListItem(kind::ListItem), [paragraph([text("child")])]),
             ],
         )])
         .at(&[0, 1, 0], 2),
@@ -2793,9 +2811,9 @@ fn web_link<'a>(
     // # Heading$$
     // ```
     Scenario::new([text_block(
-        BlockKind::Heading {
+        BlockKind::Heading(kind::Heading{
             level: HeadingLevel::H1,
-        },
+        }),
         [text("Heading")],
     )])
     .at(&[0], 7),
@@ -2808,9 +2826,9 @@ fn web_link<'a>(
         // ```
         Scenario::new([
             text_block(
-                BlockKind::Heading {
+                BlockKind::Heading(kind::Heading{
                     level: HeadingLevel::H1,
-                },
+                }),
                 [text("Heading")],
             ),
             paragraph([]),
@@ -2823,9 +2841,9 @@ fn web_link<'a>(
     // # ab$$CD
     // ```
     Scenario::new([text_block(
-        BlockKind::Heading {
+        BlockKind::Heading(kind::Heading{
             level: HeadingLevel::H1,
-        },
+        }),
         [text("abCD")],
     )])
     .at(&[0], 2),
@@ -2838,9 +2856,9 @@ fn web_link<'a>(
         // ```
         Scenario::new([
             text_block(
-                BlockKind::Heading {
+                BlockKind::Heading(kind::Heading{
                     level: HeadingLevel::H1,
-                },
+                }),
                 [text("ab")],
             ),
             paragraph([text("CD")]),
@@ -2853,9 +2871,9 @@ fn web_link<'a>(
     // # $$abcd
     // ```
     Scenario::new([text_block(
-        BlockKind::Heading {
+        BlockKind::Heading(kind::Heading{
             level: HeadingLevel::H1,
-        },
+        }),
         [text("abcd")],
     )])
     .at(&[0], 0),
@@ -2869,9 +2887,9 @@ fn web_link<'a>(
         Scenario::new([
             paragraph([]),
             text_block(
-                BlockKind::Heading {
+                BlockKind::Heading(kind::Heading{
                     level: HeadingLevel::H1,
-                },
+                }),
                 [text("abcd")],
             ),
         ])
@@ -2881,9 +2899,9 @@ fn web_link<'a>(
 #[case::enter_on_empty_heading_turns_it_into_a_paragraph(
     Scenario::new([
         text_block(
-            BlockKind::Heading {
+            BlockKind::Heading(kind::Heading{
                 level: HeadingLevel::H1,
-            },
+            }),
             [],
         ),
         paragraph([text("after")]),
@@ -2896,9 +2914,9 @@ fn web_link<'a>(
 )]
 #[case::backspace_on_only_empty_heading_leaves_empty_paragraph(
     Scenario::new([text_block(
-        BlockKind::Heading {
+        BlockKind::Heading(kind::Heading{
             level: HeadingLevel::H1,
-        },
+        }),
         [],
     )])
     .at(&[0], 0),
@@ -2916,9 +2934,9 @@ fn web_link<'a>(
     Scenario::new([
         paragraph([text("before")]),
         text_block(
-            BlockKind::Heading {
+            BlockKind::Heading(kind::Heading{
                 level: HeadingLevel::H1,
-            },
+            }),
             [text("abcd")],
         ),
     ])
@@ -2935,7 +2953,7 @@ fn web_link<'a>(
     // ```markdown
     // > abcd$$
     // ```
-    Scenario::new([block(BlockKind::BlockQuote, [paragraph([text("abcd")])])]).at(&[0, 0], 4),
+    Scenario::new([block(BlockKind::BlockQuote(kind::BlockQuote), [paragraph([text("abcd")])])]).at(&[0, 0], 4),
     [(
         Command::Enter,
         // ```markdown
@@ -2944,7 +2962,7 @@ fn web_link<'a>(
         // $$
         // ```
         Scenario::new([
-            block(BlockKind::BlockQuote, [paragraph([text("abcd")])]),
+            block(BlockKind::BlockQuote(kind::BlockQuote), [paragraph([text("abcd")])]),
             paragraph([]),
         ])
         .at(&[1], 0),
@@ -2954,7 +2972,7 @@ fn web_link<'a>(
     // ```markdown
     // > ab$$cd
     // ```
-    Scenario::new([block(BlockKind::BlockQuote, [paragraph([text("abcd")])])]).at(&[0, 0], 2),
+    Scenario::new([block(BlockKind::BlockQuote(kind::BlockQuote), [paragraph([text("abcd")])])]).at(&[0, 0], 2),
     [(
         Command::Enter,
         // ```markdown
@@ -2963,7 +2981,7 @@ fn web_link<'a>(
         // $$cd
         // ```
         Scenario::new([
-            block(BlockKind::BlockQuote, [paragraph([text("ab")])]),
+            block(BlockKind::BlockQuote(kind::BlockQuote), [paragraph([text("ab")])]),
             paragraph([text("cd")]),
         ])
         .at(&[1], 0),
@@ -2977,7 +2995,7 @@ fn web_link<'a>(
     // ```
     Scenario::new([
         paragraph([text("before")]),
-        block(BlockKind::BlockQuote, [paragraph([text("abcd")])]),
+        block(BlockKind::BlockQuote(kind::BlockQuote), [paragraph([text("abcd")])]),
     ])
     .at(&[1, 0], 0),
     [(
@@ -2993,11 +3011,11 @@ fn web_link<'a>(
     // - alpha$$
     // ```
     Scenario::new([block(
-        BlockKind::List {
+        BlockKind::List(kind::List{
             kind: ListKind::Bullet,
             tight: true,
-        },
-        [block(BlockKind::ListItem, [paragraph([text("alpha")])])],
+        }),
+        [block(BlockKind::ListItem(kind::ListItem), [paragraph([text("alpha")])])],
     )])
     .at(&[0, 0, 0], 5),
     [(
@@ -3007,13 +3025,13 @@ fn web_link<'a>(
         // - $$
         // ```
         Scenario::new([block(
-            BlockKind::List {
+            BlockKind::List(kind::List{
                 kind: ListKind::Bullet,
                 tight: true,
-            },
+            }),
             [
-                block(BlockKind::ListItem, [paragraph([text("alpha")])]),
-                block(BlockKind::ListItem, [paragraph([])]),
+                block(BlockKind::ListItem(kind::ListItem), [paragraph([text("alpha")])]),
+                block(BlockKind::ListItem(kind::ListItem), [paragraph([])]),
             ],
         )])
         .at(&[0, 1, 0], 0),
@@ -3024,11 +3042,11 @@ fn web_link<'a>(
     // - ab$$CD
     // ```
     Scenario::new([block(
-        BlockKind::List {
+        BlockKind::List(kind::List{
             kind: ListKind::Bullet,
             tight: true,
-        },
-        [block(BlockKind::ListItem, [paragraph([text("abCD")])])],
+        }),
+        [block(BlockKind::ListItem(kind::ListItem), [paragraph([text("abCD")])])],
     )])
     .at(&[0, 0, 0], 2),
     [(
@@ -3038,13 +3056,13 @@ fn web_link<'a>(
         // - $$CD
         // ```
         Scenario::new([block(
-            BlockKind::List {
+            BlockKind::List(kind::List{
                 kind: ListKind::Bullet,
                 tight: true,
-            },
+            }),
             [
-                block(BlockKind::ListItem, [paragraph([text("ab")])]),
-                block(BlockKind::ListItem, [paragraph([text("CD")])]),
+                block(BlockKind::ListItem(kind::ListItem), [paragraph([text("ab")])]),
+                block(BlockKind::ListItem(kind::ListItem), [paragraph([text("CD")])]),
             ],
         )])
         .at(&[0, 1, 0], 0),
@@ -3056,13 +3074,13 @@ fn web_link<'a>(
     // - $$
     // ```
     Scenario::new([block(
-        BlockKind::List {
+        BlockKind::List(kind::List{
             kind: ListKind::Bullet,
             tight: true,
-        },
+        }),
         [
-            block(BlockKind::ListItem, [paragraph([text("alpha")])]),
-            block(BlockKind::ListItem, [paragraph([])]),
+            block(BlockKind::ListItem(kind::ListItem), [paragraph([text("alpha")])]),
+            block(BlockKind::ListItem(kind::ListItem), [paragraph([])]),
         ],
     )]),
     [(
@@ -3074,11 +3092,11 @@ fn web_link<'a>(
         // ```
         Scenario::new([
             block(
-                BlockKind::List {
+                BlockKind::List(kind::List{
                     kind: ListKind::Bullet,
                     tight: true,
-                },
-                [block(BlockKind::ListItem, [paragraph([text("alpha")])])],
+                }),
+                [block(BlockKind::ListItem(kind::ListItem), [paragraph([text("alpha")])])],
             ),
             paragraph([]),
         ])
@@ -3090,11 +3108,11 @@ fn web_link<'a>(
     // - $$abcd
     // ```
     Scenario::new([block(
-        BlockKind::List {
+        BlockKind::List(kind::List{
             kind: ListKind::Bullet,
             tight: true,
-        },
-        [block(BlockKind::ListItem, [paragraph([text("abcd")])])],
+        }),
+        [block(BlockKind::ListItem(kind::ListItem), [paragraph([text("abcd")])])],
     )])
     .at(&[0, 0, 0], 0),
     [(
@@ -3104,13 +3122,13 @@ fn web_link<'a>(
         // - $$abcd
         // ```
         Scenario::new([block(
-            BlockKind::List {
+            BlockKind::List(kind::List{
                 kind: ListKind::Bullet,
                 tight: true,
-            },
+            }),
             [
-                block(BlockKind::ListItem, [paragraph([])]),
-                block(BlockKind::ListItem, [paragraph([text("abcd")])]),
+                block(BlockKind::ListItem(kind::ListItem), [paragraph([])]),
+                block(BlockKind::ListItem(kind::ListItem), [paragraph([text("abcd")])]),
             ],
         )])
         .at(&[0, 1, 0], 0),
@@ -3125,11 +3143,11 @@ fn web_link<'a>(
     Scenario::new([
         paragraph([text("before")]),
         block(
-            BlockKind::List {
+            BlockKind::List(kind::List{
                 kind: ListKind::Bullet,
                 tight: true,
-            },
-            [block(BlockKind::ListItem, [paragraph([text("abcd")])])],
+            }),
+            [block(BlockKind::ListItem(kind::ListItem), [paragraph([text("abcd")])])],
         ),
     ])
     .at(&[1, 0, 0], 0),
@@ -3149,13 +3167,13 @@ fn web_link<'a>(
     // - $$abcd
     // ```
     Scenario::new([block(
-        BlockKind::List {
+        BlockKind::List(kind::List{
             kind: ListKind::Bullet,
             tight: true,
-        },
+        }),
         [
-            block(BlockKind::ListItem, [paragraph([text("before")])]),
-            block(BlockKind::ListItem, [paragraph([text("abcd")])]),
+            block(BlockKind::ListItem(kind::ListItem), [paragraph([text("before")])]),
+            block(BlockKind::ListItem(kind::ListItem), [paragraph([text("abcd")])]),
         ],
     )])
     .at(&[0, 1, 0], 0),
@@ -3168,11 +3186,11 @@ fn web_link<'a>(
         // ```
         Scenario::new([
             block(
-                BlockKind::List {
+                BlockKind::List(kind::List{
                     kind: ListKind::Bullet,
                     tight: true,
-                },
-                [block(BlockKind::ListItem, [paragraph([text("before")])])],
+                }),
+                [block(BlockKind::ListItem(kind::ListItem), [paragraph([text("before")])])],
             ),
             paragraph([text("abcd")]),
         ])
@@ -3186,10 +3204,10 @@ fn web_link<'a>(
     // ```
     // ````
     Scenario::new([block(
-        BlockKind::CodeBlock {
+        BlockKind::CodeBlock(kind::CodeBlock{
             language: None,
             code: "abCD".into(),
-        },
+        }),
         [],
     )])
     .at(&[0], 2),
@@ -3202,10 +3220,10 @@ fn web_link<'a>(
         // ```
         // ````
         Scenario::new([block(
-            BlockKind::CodeBlock {
+            BlockKind::CodeBlock(kind::CodeBlock{
                 language: None,
                 code: "ab\nCD".into(),
-            },
+            }),
             [],
         )])
         .at(&[0], 3),
@@ -3217,20 +3235,20 @@ fn web_link<'a>(
     //    1. child$$
     // ```
     Scenario::new([block(
-        BlockKind::List {
+        BlockKind::List(kind::List{
             kind: ListKind::Ordered { start: 1 },
             tight: true,
-        },
+        }),
         [block(
-            BlockKind::ListItem,
+            BlockKind::ListItem(kind::ListItem),
             [
                 paragraph([text("parent")]),
                 block(
-                    BlockKind::List {
+                    BlockKind::List(kind::List{
                         kind: ListKind::Ordered { start: 1 },
                         tight: true,
-                    },
-                    [block(BlockKind::ListItem, [paragraph([text("child")])])],
+                    }),
+                    [block(BlockKind::ListItem(kind::ListItem), [paragraph([text("child")])])],
                 ),
             ],
         )],
@@ -3244,22 +3262,22 @@ fn web_link<'a>(
         //    2. $$
         // ```
         Scenario::new([block(
-            BlockKind::List {
+            BlockKind::List(kind::List{
                 kind: ListKind::Ordered { start: 1 },
                 tight: true,
-            },
+            }),
             [block(
-                BlockKind::ListItem,
+                BlockKind::ListItem(kind::ListItem),
                 [
                     paragraph([text("parent")]),
                     block(
-                        BlockKind::List {
+                        BlockKind::List(kind::List{
                             kind: ListKind::Ordered { start: 1 },
                             tight: true,
-                        },
+                        }),
                         [
-                            block(BlockKind::ListItem, [paragraph([text("child")])]),
-                            block(BlockKind::ListItem, [paragraph([])]),
+                            block(BlockKind::ListItem(kind::ListItem), [paragraph([text("child")])]),
+                            block(BlockKind::ListItem(kind::ListItem), [paragraph([])]),
                         ],
                     ),
                 ],
@@ -3275,22 +3293,22 @@ fn web_link<'a>(
     //    2. $$
     // ```
     Scenario::new([block(
-        BlockKind::List {
+        BlockKind::List(kind::List{
             kind: ListKind::Ordered { start: 1 },
             tight: true,
-        },
+        }),
         [block(
-            BlockKind::ListItem,
+            BlockKind::ListItem(kind::ListItem),
             [
                 paragraph([text("parent")]),
                 block(
-                    BlockKind::List {
+                    BlockKind::List(kind::List{
                         kind: ListKind::Ordered { start: 1 },
                         tight: true,
-                    },
+                    }),
                     [
-                        block(BlockKind::ListItem, [paragraph([text("child")])]),
-                        block(BlockKind::ListItem, [paragraph([])]),
+                        block(BlockKind::ListItem(kind::ListItem), [paragraph([text("child")])]),
+                        block(BlockKind::ListItem(kind::ListItem), [paragraph([])]),
                     ],
                 ),
             ],
@@ -3305,25 +3323,25 @@ fn web_link<'a>(
         // 2. $$
         // ```
         Scenario::new([block(
-            BlockKind::List {
+            BlockKind::List(kind::List{
                 kind: ListKind::Ordered { start: 1 },
                 tight: true,
-            },
+            }),
             [
                 block(
-                    BlockKind::ListItem,
+                    BlockKind::ListItem(kind::ListItem),
                     [
                         paragraph([text("parent")]),
                         block(
-                            BlockKind::List {
+                            BlockKind::List(kind::List{
                                 kind: ListKind::Ordered { start: 1 },
                                 tight: true,
-                            },
-                            [block(BlockKind::ListItem, [paragraph([text("child")])])],
+                            }),
+                            [block(BlockKind::ListItem(kind::ListItem), [paragraph([text("child")])])],
                         ),
                     ],
                 ),
-                block(BlockKind::ListItem, [paragraph([])]),
+                block(BlockKind::ListItem(kind::ListItem), [paragraph([])]),
             ],
         )])
         .at(&[0, 1, 0], 0),
@@ -3337,23 +3355,23 @@ fn web_link<'a>(
     //    3. third
     // ```
     Scenario::new([block(
-        BlockKind::List {
+        BlockKind::List(kind::List{
             kind: ListKind::Ordered { start: 1 },
             tight: true,
-        },
+        }),
         [block(
-            BlockKind::ListItem,
+            BlockKind::ListItem(kind::ListItem),
             [
                 paragraph([text("parent")]),
                 block(
-                    BlockKind::List {
+                    BlockKind::List(kind::List{
                         kind: ListKind::Ordered { start: 1 },
                         tight: true,
-                    },
+                    }),
                     [
-                        block(BlockKind::ListItem, [paragraph([text("child")])]),
-                        block(BlockKind::ListItem, [paragraph([])]),
-                        block(BlockKind::ListItem, [paragraph([text("third")])]),
+                        block(BlockKind::ListItem(kind::ListItem), [paragraph([text("child")])]),
+                        block(BlockKind::ListItem(kind::ListItem), [paragraph([])]),
+                        block(BlockKind::ListItem(kind::ListItem), [paragraph([text("third")])]),
                     ],
                 ),
             ],
@@ -3371,28 +3389,28 @@ fn web_link<'a>(
         //    1. third
         // ```
         Scenario::new([block(
-            BlockKind::List {
+            BlockKind::List(kind::List{
                 kind: ListKind::Ordered { start: 1 },
                 tight: true,
-            },
+            }),
             [block(
-                BlockKind::ListItem,
+                BlockKind::ListItem(kind::ListItem),
                 [
                     paragraph([text("parent")]),
                     block(
-                        BlockKind::List {
+                        BlockKind::List(kind::List{
                             kind: ListKind::Ordered { start: 1 },
                             tight: true,
-                        },
-                        [block(BlockKind::ListItem, [paragraph([text("child")])])],
+                        }),
+                        [block(BlockKind::ListItem(kind::ListItem), [paragraph([text("child")])])],
                     ),
                     paragraph([]),
                     block(
-                        BlockKind::List {
+                        BlockKind::List(kind::List{
                             kind: ListKind::Ordered { start: 1 },
                             tight: true,
-                        },
-                        [block(BlockKind::ListItem, [paragraph([text("third")])])],
+                        }),
+                        [block(BlockKind::ListItem(kind::ListItem), [paragraph([text("third")])])],
                     ),
                 ],
             )],
@@ -3406,13 +3424,13 @@ fn web_link<'a>(
     // 2. third$$
     // ```
     Scenario::new([block(
-        BlockKind::List {
+        BlockKind::List(kind::List{
             kind: ListKind::Ordered { start: 1 },
             tight: true,
-        },
+        }),
         [
-            block(BlockKind::ListItem, [paragraph([text("first")])]),
-            block(BlockKind::ListItem, [paragraph([text("third")])]),
+            block(BlockKind::ListItem(kind::ListItem), [paragraph([text("first")])]),
+            block(BlockKind::ListItem(kind::ListItem), [paragraph([text("third")])]),
         ],
     )])
     .at(&[0, 1, 0], 5),
@@ -3424,14 +3442,14 @@ fn web_link<'a>(
         // 3. $$
         // ```
         Scenario::new([block(
-            BlockKind::List {
+            BlockKind::List(kind::List{
                 kind: ListKind::Ordered { start: 1 },
                 tight: true,
-            },
+            }),
             [
-                block(BlockKind::ListItem, [paragraph([text("first")])]),
-                block(BlockKind::ListItem, [paragraph([text("third")])]),
-                block(BlockKind::ListItem, [paragraph([])]),
+                block(BlockKind::ListItem(kind::ListItem), [paragraph([text("first")])]),
+                block(BlockKind::ListItem(kind::ListItem), [paragraph([text("third")])]),
+                block(BlockKind::ListItem(kind::ListItem), [paragraph([])]),
             ],
         )])
         .at(&[0, 2, 0], 0),
@@ -3444,14 +3462,14 @@ fn web_link<'a>(
     // 3. $$
     // ```
     Scenario::new([block(
-        BlockKind::List {
+        BlockKind::List(kind::List{
             kind: ListKind::Ordered { start: 1 },
             tight: true,
-        },
+        }),
         [
-            block(BlockKind::ListItem, [paragraph([text("first")])]),
-            block(BlockKind::ListItem, [paragraph([text("third")])]),
-            block(BlockKind::ListItem, [paragraph([])]),
+            block(BlockKind::ListItem(kind::ListItem), [paragraph([text("first")])]),
+            block(BlockKind::ListItem(kind::ListItem), [paragraph([text("third")])]),
+            block(BlockKind::ListItem(kind::ListItem), [paragraph([])]),
         ],
     )])
     .at(&[0, 2, 0], 0),
@@ -3465,13 +3483,13 @@ fn web_link<'a>(
         // ```
         Scenario::new([
             block(
-                BlockKind::List {
+                BlockKind::List(kind::List{
                     kind: ListKind::Ordered { start: 1 },
                     tight: true,
-                },
+                }),
                 [
-                    block(BlockKind::ListItem, [paragraph([text("first")])]),
-                    block(BlockKind::ListItem, [paragraph([text("third")])]),
+                    block(BlockKind::ListItem(kind::ListItem), [paragraph([text("first")])]),
+                    block(BlockKind::ListItem(kind::ListItem), [paragraph([text("third")])]),
                 ],
             ),
             paragraph([]),
@@ -3488,9 +3506,9 @@ fn web_link<'a>(
     Scenario::new([
         paragraph([text("before")]),
         text_block(
-            BlockKind::Heading {
+            BlockKind::Heading(kind::Heading{
                 level: HeadingLevel::H1,
-            },
+            }),
             [text("abcd")],
         ),
     ])
@@ -3511,7 +3529,7 @@ fn web_link<'a>(
     // ```
     Scenario::new([
         paragraph([text("before")]),
-        block(BlockKind::BlockQuote, [paragraph([text("abcd")])]),
+        block(BlockKind::BlockQuote(kind::BlockQuote), [paragraph([text("abcd")])]),
     ])
     .at(&[0], 6),
     [(
@@ -3532,13 +3550,13 @@ fn web_link<'a>(
     Scenario::new([
         paragraph([text("before")]),
         block(
-            BlockKind::List {
+            BlockKind::List(kind::List{
                 kind: ListKind::Bullet,
                 tight: true,
-            },
+            }),
             [
-                block(BlockKind::ListItem, [paragraph([text("abcd")])]),
-                block(BlockKind::ListItem, [paragraph([text("next")])]),
+                block(BlockKind::ListItem(kind::ListItem), [paragraph([text("abcd")])]),
+                block(BlockKind::ListItem(kind::ListItem), [paragraph([text("next")])]),
             ],
         ),
     ])
@@ -3553,11 +3571,11 @@ fn web_link<'a>(
         Scenario::new([
             paragraph([text("beforeabcd")]),
             block(
-                BlockKind::List {
+                BlockKind::List(kind::List{
                     kind: ListKind::Bullet,
                     tight: true,
-                },
-                [block(BlockKind::ListItem, [paragraph([text("next")])])],
+                }),
+                [block(BlockKind::ListItem(kind::ListItem), [paragraph([text("next")])])],
             ),
         ])
         .at(&[0], 6),
@@ -3568,9 +3586,9 @@ fn web_link<'a>(
     // # ab[|kill|]xy
     // ```
     Scenario::new([text_block(
-        BlockKind::Heading {
+        BlockKind::Heading(kind::Heading{
             level: HeadingLevel::H1,
-        },
+        }),
         [text("abkillxy")],
     )])
     .select(&[0], 2..6),
@@ -3583,9 +3601,9 @@ fn web_link<'a>(
         // ```
         Scenario::new([
             text_block(
-                BlockKind::Heading {
+                BlockKind::Heading(kind::Heading{
                     level: HeadingLevel::H1,
-                },
+                }),
                 [text("ab")],
             ),
             paragraph([text("xy")]),
@@ -3598,11 +3616,11 @@ fn web_link<'a>(
     // - cd[|mark|]uv
     // ```
     Scenario::new([block(
-        BlockKind::List {
+        BlockKind::List(kind::List{
             kind: ListKind::Bullet,
             tight: true,
-        },
-        [block(BlockKind::ListItem, [paragraph([text("cdmarkuv")])])],
+        }),
+        [block(BlockKind::ListItem(kind::ListItem), [paragraph([text("cdmarkuv")])])],
     )])
     .select(&[0, 0, 0], 2..6),
     [(
@@ -3612,13 +3630,13 @@ fn web_link<'a>(
         // - $$uv
         // ```
         Scenario::new([block(
-            BlockKind::List {
+            BlockKind::List(kind::List{
                 kind: ListKind::Bullet,
                 tight: true,
-            },
+            }),
             [
-                block(BlockKind::ListItem, [paragraph([text("cd")])]),
-                block(BlockKind::ListItem, [paragraph([text("uv")])]),
+                block(BlockKind::ListItem(kind::ListItem), [paragraph([text("cd")])]),
+                block(BlockKind::ListItem(kind::ListItem), [paragraph([text("uv")])]),
             ],
         )])
         .at(&[0, 1, 0], 0),
@@ -3628,7 +3646,7 @@ fn web_link<'a>(
     // ```markdown
     // > $$anchor
     // ```
-    Scenario::new([block(BlockKind::BlockQuote, [paragraph([text("anchor")])])]).at(&[0, 0], 0),
+    Scenario::new([block(BlockKind::BlockQuote(kind::BlockQuote), [paragraph([text("anchor")])])]).at(&[0, 0], 0),
     [(
         Command::Enter,
         // The first block is an empty paragraph.
@@ -3638,7 +3656,7 @@ fn web_link<'a>(
         // ```
         Scenario::new([
             paragraph([]),
-            block(BlockKind::BlockQuote, [paragraph([text("anchor")])]),
+            block(BlockKind::BlockQuote(kind::BlockQuote), [paragraph([text("anchor")])]),
         ])
         .at(&[1, 0], 0),
     )],
@@ -3647,7 +3665,7 @@ fn web_link<'a>(
     // ```markdown
     // > $$
     // ```
-    Scenario::new([block(BlockKind::BlockQuote, [paragraph([])])]).at(&[0, 0], 0),
+    Scenario::new([block(BlockKind::BlockQuote(kind::BlockQuote), [paragraph([])])]).at(&[0, 0], 0),
     [(
         Command::Enter,
         // ```markdown
@@ -3667,10 +3685,10 @@ fn web_link<'a>(
     Scenario::new([
         paragraph([text("before")]),
         block(
-            BlockKind::CodeBlock {
+            BlockKind::CodeBlock(kind::CodeBlock{
                 language: None,
                 code: "program".into(),
-            },
+            }),
             [],
         ),
     ])
@@ -3687,10 +3705,10 @@ fn web_link<'a>(
         Scenario::new([
             paragraph([text("before")]),
             block(
-                BlockKind::CodeBlock {
+                BlockKind::CodeBlock(kind::CodeBlock{
                     language: None,
                     code: "program".into(),
-                },
+                }),
                 [],
             ),
         ])
@@ -3704,10 +3722,10 @@ fn web_link<'a>(
     // ```
     // ````
     Scenario::new([block(
-        BlockKind::CodeBlock {
+        BlockKind::CodeBlock(kind::CodeBlock{
             language: None,
             code: "**bold*".into(),
-        },
+        }),
         [],
     )])
     .at(&[0], 7),
@@ -3719,10 +3737,10 @@ fn web_link<'a>(
         // ```
         // ````
         Scenario::new([block(
-            BlockKind::CodeBlock {
+            BlockKind::CodeBlock(kind::CodeBlock{
                 language: None,
                 code: "**bold**".into(),
-            },
+            }),
             [],
         )])
         .at(&[0], 8)
@@ -3735,9 +3753,9 @@ fn web_link<'a>(
     // ===
     // ```
     Scenario::new([text_block(
-        BlockKind::Heading {
+        BlockKind::Heading(kind::Heading{
             level: HeadingLevel::H1,
-        },
+        }),
         [text("alphabeta")],
     )])
     .at(&[0], 5),
@@ -3749,12 +3767,12 @@ fn web_link<'a>(
         // ===
         // ```
         Scenario::new([text_block(
-            BlockKind::Heading {
+            BlockKind::Heading(kind::Heading{
                 level: HeadingLevel::H1,
-            },
+            }),
             [
                 text("alpha"),
-                inline(InlineKind::HardBreak, []),
+                inline(InlineKind::HardBreak(kind::HardBreak), []),
                 text("beta"),
             ],
         )])
@@ -3767,9 +3785,9 @@ fn web_link<'a>(
     // ---
     // ```
     Scenario::new([text_block(
-        BlockKind::Heading {
+        BlockKind::Heading(kind::Heading{
             level: HeadingLevel::H2,
-        },
+        }),
         [text("alphabeta")],
     )])
     .at(&[0], 5),
@@ -3781,12 +3799,12 @@ fn web_link<'a>(
         // ---
         // ```
         Scenario::new([text_block(
-            BlockKind::Heading {
+            BlockKind::Heading(kind::Heading{
                 level: HeadingLevel::H2,
-            },
+            }),
             [
                 text("alpha"),
-                inline(InlineKind::HardBreak, []),
+                inline(InlineKind::HardBreak(kind::HardBreak), []),
                 text("beta"),
             ],
         )])
@@ -3823,25 +3841,25 @@ fn web_link<'a>(
     ],
 )]
 #[case::hard_break_exits_selected_code_inside_quote(
-    Scenario::new([block(BlockKind::BlockQuote, [rust_code("abcde")])]).select(&[0, 0], 1..3),
+    Scenario::new([block(BlockKind::BlockQuote(kind::BlockQuote), [rust_code("abcde")])]).select(&[0, 0], 1..3),
     [
         (
             Command::InsertHardBreak,
             Scenario::new([block(
-                BlockKind::BlockQuote,
+                BlockKind::BlockQuote(kind::BlockQuote),
                 [rust_code("a"), paragraph([text("de")])],
             )])
             .at(&[0, 1], 0),
         ),
         (
             Command::Undo,
-            Scenario::new([block(BlockKind::BlockQuote, [rust_code("abcde")])])
+            Scenario::new([block(BlockKind::BlockQuote(kind::BlockQuote), [rust_code("abcde")])])
                 .select(&[0, 0], 1..3),
         ),
         (
             Command::Redo,
             Scenario::new([block(
-                BlockKind::BlockQuote,
+                BlockKind::BlockQuote(kind::BlockQuote),
                 [rust_code("a"), paragraph([text("de")])],
             )])
             .at(&[0, 1], 0),
@@ -3854,7 +3872,7 @@ fn web_link<'a>(
         Command::InsertHardBreak,
         Scenario::new([
             rust_code("a"),
-            paragraph([text("b"), inline(InlineKind::HardBreak, []), text("cd")]),
+            paragraph([text("b"), inline(InlineKind::HardBreak(kind::HardBreak), []), text("cd")]),
         ])
         .at(&[1], 0),
     )],
@@ -3947,15 +3965,30 @@ fn web_link<'a>(
 fn scenario(#[case] input: Scenario, #[case] steps: impl IntoIterator<Item = (Command, Scenario)>) {
     let mut editor = EditorEngine::new(input.document, input.selection).unwrap();
 
+    let mut peer = super::empty_editor();
+    peer.start_sharing([2; 16]).unwrap();
+    editor.start_sharing([1; 16]).unwrap();
+    super::receive(&mut peer, &editor);
+    assert_eq!(tree(peer.document()), tree(editor.document()));
+
     for (index, (command, expected)) in steps.into_iter().enumerate() {
         let step = index + 1;
 
         let result = editor.execute(command, editor.selection(), None);
 
-        result.unwrap_or_else(|error| panic!("step {step}: {error}"));
+        let committed = result.unwrap_or_else(|error| panic!("step {step}: {error}"));
+        for operation in committed {
+            peer.apply_remote(operation).unwrap();
+        }
+
+        assert_eq!(
+            tree(peer.document()),
+            tree(editor.document()),
+            "replicated AST after step {step}"
+        );
         let actual = Scenario {
             document: editor.document(),
-            selection: editor.selection(),
+            selection: editor.view().selection_positions(),
         };
         assert!(
             actual == expected,

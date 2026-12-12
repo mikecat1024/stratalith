@@ -4,7 +4,7 @@ mod dedent;
 mod marked_markdown;
 
 use dedent::dedent;
-use stratalith_core::{Command, Document, EditorEngine, Selection};
+use stratalith_core::{BlockSpan, Command, Document, EditorEngine};
 use stratalith_macros::stratest;
 use stratalith_markdown::{parse, serialize};
 
@@ -163,6 +163,22 @@ fn restore(#[case] input: &str, #[case] expected: &str) {
         "
     )]
 )]
+#[case::indent_merges_compatible_child_items_and_restores_selection_through_history(
+    "- before\n  - existing\n- ta$$rget\n  - child\n    - grandchild\n  - next\n- after\n",
+    vec![
+        (Command::IndentListItem,
+            "- before\n  - existing\n  - ta$$rget\n  - child\n    - grandchild\n  - next\n- after\n"),
+        (Command::Undo,
+            "- before\n  - existing\n- ta$$rget\n  - child\n    - grandchild\n  - next\n- after\n"),
+        (Command::Redo,
+            "- before\n  - existing\n  - ta$$rget\n  - child\n    - grandchild\n  - next\n- after\n"),
+    ]
+)]
+#[case::indent_keeps_incompatible_child_list_kind(
+    "- before\n- ta$$rget\n  1. child\n  2. next\n- after\n",
+    vec![(Command::IndentListItem,
+        "- before\n  - ta$$rget\n  1) child\n  2) next\n- after\n")]
+)]
 #[case::outdent_only_child(
     "
         - A
@@ -242,16 +258,16 @@ fn assert_editor_state(editor: &EditorEngine, expected: &str, step: usize) {
         let expected_doc = markers.editable_document(&expected);
         let expected_selection = markers.resolve(&expected, &expected_doc);
         // Node IDs are local to each document. Compare endpoints in document order.
-        let endpoints = |doc: &Document, selection: Selection| {
-            [selection.anchor, selection.focus].map(|pos| {
+        let endpoints = |doc: &Document, selection: BlockSpan| {
+            [selection.anchor(), selection.focus()].map(|pos| {
                 (
-                    doc.nodes().position(|node| node.id() == pos.block).unwrap(),
+                    doc.walk().position(|node| node.id() == pos.block).unwrap(),
                     pos.offset,
                 )
             })
         };
         assert_eq!(
-            endpoints(editor.document(), editor.selection()),
+            endpoints(editor.document(), editor.view().selection_positions()),
             endpoints(&expected_doc, expected_selection),
             "selection after step {step}"
         );

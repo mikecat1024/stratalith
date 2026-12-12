@@ -1,7 +1,7 @@
 use super::{
     Block, BlockParser, BlockStart, Line, LineAction, MarkdownError, References, start::ListMarker,
 };
-use stratalith_core::ListKind;
+use stratalith_document::ListKind;
 
 pub(super) struct OpenList {
     kind: ListKind,

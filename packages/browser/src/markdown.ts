@@ -1,4 +1,4 @@
-// Keep the tag order and field layout in sync with stratalith-wasm/src/tree.rs.
+// Keep the tag order and field layout in sync with stratalith-document/src/binary.rs.
 const kinds = [
   "paragraph",
   "quote",
@@ -48,9 +48,11 @@ const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
 class TreeReader {
   private offset = 0;
+  private readonly bytes: Uint8Array;
   private readonly view: DataView;
 
-  constructor(private readonly bytes: Uint8Array) {
+  constructor(bytes: Uint8Array) {
+    this.bytes = bytes;
     this.view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   }
 
@@ -139,12 +141,14 @@ class TreeReader {
 interface MarkdownExports extends WebAssembly.Exports {
   memory: WebAssembly.Memory;
   prepare_markdown_input(length: number): number;
-  selected_markdown(...selection: DocumentSelection): number;
+  document_markdown(): number;
+  selected_markdown(...arguments_: [...DocumentSelection, number]): number;
   edit_rich_text(
     command: number,
     ...arguments_: [...DocumentSelection, number, ...DocumentSelection]
   ): number;
   rich_text_state(): number;
+  restore_rich_text(): number;
   markdown_output_pointer(): number;
   markdown_output_length(): number;
 }
@@ -152,31 +156,61 @@ interface MarkdownExports extends WebAssembly.Exports {
 function isMarkdownApi(api: WebAssembly.Exports): api is MarkdownExports {
   return (
     api.memory instanceof WebAssembly.Memory &&
-    typeof api.prepare_markdown_input === "function" &&
-    typeof api.selected_markdown === "function" &&
-    typeof api.edit_rich_text === "function" &&
-    typeof api.rich_text_state === "function" &&
-    typeof api.markdown_output_pointer === "function" &&
-    typeof api.markdown_output_length === "function"
+    [
+      "prepare_markdown_input",
+      "document_markdown",
+      "selected_markdown",
+      "edit_rich_text",
+      "rich_text_state",
+      "restore_rich_text",
+      "markdown_output_pointer",
+      "markdown_output_length",
+    ].every((name) => typeof api[name] === "function")
   );
+}
+
+interface SyncExports extends MarkdownExports {
+  join_relay(): number;
+  relay_subscribe(): number;
+  relay_publish(): number;
+  relay_receive(...selection: DocumentSelection): number;
+  relay_next_upload(): number;
+  start_sharing(): number;
+  document_operation(index: number): number;
+  apply_document_operation(...selection: DocumentSelection): number;
+}
+
+function isSyncApi(api: MarkdownExports): api is SyncExports {
+  return [
+    "start_sharing",
+    "document_operation",
+    "apply_document_operation",
+    "join_relay",
+    "relay_subscribe",
+    "relay_publish",
+    "relay_receive",
+    "relay_next_upload",
+  ].every((name) => typeof api[name] === "function");
 }
 
 /** Anchor and focus block indices and scalar offsets, followed by the upstream-affinity bit for each endpoint. */
 export type DocumentSelection = [number, number, number, number, number];
 
-export const enum EditCommand {
-  InsertText = 0,
-  Backspace = 1,
-  Delete,
-  Enter,
-  Undo,
-  Redo,
-  HardBreak,
-  Indent,
-  Outdent,
-  ReplaceRange,
-  Paste,
-}
+export const EditCommand = {
+  InsertText: 0,
+  Backspace: 1,
+  Delete: 2,
+  Enter: 3,
+  Undo: 4,
+  Redo: 5,
+  HardBreak: 6,
+  Indent: 7,
+  Outdent: 8,
+  ReplaceRange: 9,
+  Paste: 10,
+} as const;
+
+export type EditCommand = (typeof EditCommand)[keyof typeof EditCommand];
 
 function readEditorState(output: Uint8Array) {
   const view = new DataView(output.buffer, output.byteOffset, output.byteLength);
@@ -191,7 +225,67 @@ function readEditorState(output: Uint8Array) {
   return { nodes: new TreeReader(output.subarray(20)).nodes(), selection };
 }
 
-export async function loadMarkdown(wasmUrl: string | URL) {
+function bindSharing(
+  api: MarkdownExports,
+  convert: (input: Uint8Array, run: () => number) => Uint8Array,
+  changed: (bytes: Uint8Array) => ReturnType<typeof readEditorState>,
+) {
+  if (!isSyncApi(api)) {
+    return undefined;
+  }
+  return {
+    joinRelay(target: Uint8Array, writer: Uint8Array) {
+      if (target.length !== 16 || writer.length !== 16) {
+        throw new Error("Expected 16-byte target and writer IDs");
+      }
+      convert(new Uint8Array([...target, ...writer]), () => api.join_relay());
+      return {
+        subscribe: () => convert(new Uint8Array(), () => api.relay_subscribe()).slice(),
+        publish: (operation: Uint8Array) =>
+          convert(operation, () => api.relay_publish()).slice(),
+        receive(frame: Uint8Array, cursor: DocumentSelection) {
+          const output = convert(frame, () => api.relay_receive(...cursor));
+          if (output.length > 1) {
+            return { subscribed: false, state: changed(output) };
+          }
+          return { subscribed: output.length === 1, state: undefined };
+        },
+        nextUpload: () =>
+          convert(new Uint8Array(), () => api.relay_next_upload()).slice(),
+      };
+    },
+    startSharing(this: void, writer: Uint8Array) {
+      convert(writer, () => api.start_sharing());
+    },
+    /** Read a log entry by zero-based index, including imported entries. */
+    operation(this: void, index: number) {
+      if (!Number.isInteger(index) || index < 0 || index > 0xffffffff) {
+        throw new RangeError("Invalid operation index");
+      }
+      const bytes = convert(new Uint8Array(), () => api.document_operation(index));
+      if (!bytes.length) {
+        return null;
+      }
+      return bytes.slice();
+    },
+    applyRemote(operation: Uint8Array, selection?: DocumentSelection) {
+      const cursor =
+        selection ??
+        readEditorState(convert(new Uint8Array(), () => api.rich_text_state()))
+          .selection;
+      const output = convert(operation, () => api.apply_document_operation(...cursor));
+      if (!output.length) {
+        return null;
+      }
+      return changed(output);
+    },
+  };
+}
+
+export async function loadMarkdown(
+  wasmUrl: string | URL,
+  onChange?: (snapshot: Uint8Array, nodes: MarkdownNode[]) => void,
+) {
   const response = await fetch(wasmUrl);
   if (!response.ok) {
     throw new Error(response.statusText);
@@ -223,7 +317,21 @@ export async function loadMarkdown(wasmUrl: string | URL) {
     return output;
   };
 
+  const changed = (bytes: Uint8Array) => {
+    const state = readEditorState(bytes);
+    onChange?.(bytes.slice(), state.nodes);
+    return state;
+  };
+
+  const sharing = bindSharing(api, convert, changed);
   return {
+    sharing,
+    restoreDraft(snapshot: Uint8Array) {
+      convert(snapshot, () => api.restore_rich_text());
+    },
+    toMarkdown(this: void) {
+      return decoder.decode(convert(new Uint8Array(), () => api.document_markdown()));
+    },
     current() {
       return readEditorState(convert(new Uint8Array(), () => api.rich_text_state()));
     },
@@ -240,11 +348,33 @@ export async function loadMarkdown(wasmUrl: string | URL) {
       if (!output.length) {
         return null;
       }
-      return readEditorState(output);
+      if (!sharing) {
+        return { ...changed(output), operations: undefined };
+      }
+      const range = new DataView(
+        output.buffer,
+        output.byteOffset + output.length - 8,
+        8,
+      );
+      const first = range.getUint32(0, true);
+      const count = range.getUint32(4, true);
+      return {
+        ...changed(output.subarray(0, -8)),
+        /** Materialize this command's operations from the append-only log when sharing. */
+        operations() {
+          return Array.from({ length: count }, (_, offset) => {
+            const bytes = sharing.operation(first + offset);
+            if (!bytes) {
+              throw new Error("Missing committed document operation");
+            }
+            return bytes;
+          });
+        },
+      };
     },
-    selected(selection: DocumentSelection): string {
+    selected(selection: DocumentSelection, { clipboard = false } = {}): string {
       return decoder.decode(
-        convert(new Uint8Array(), () => api.selected_markdown(...selection)),
+        convert(new Uint8Array(), () => api.selected_markdown(...selection, Number(clipboard))),
       );
     },
   };

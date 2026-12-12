@@ -87,7 +87,7 @@ pub(super) enum End {
     RawTag,
 }
 impl End {
-    pub fn closes(&self, line: &str) -> bool {
+    pub(super) fn closes(&self, line: &str) -> bool {
         match self {
             Self::Blank => false,
             Self::Literal(end) => line.contains(end),

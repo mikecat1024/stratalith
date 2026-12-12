@@ -4,9 +4,9 @@ use text::byte_for_utf16;
 /// The OS may replace marked text repeatedly. Keep it outside the engine until
 /// commit so an IME conversion occupies a single undo step.
 pub(super) struct Composition {
-    pub target: Range<usize>,
-    pub text: String,
-    pub selected: Range<usize>,
+    pub(super) target: Range<usize>,
+    pub(super) text: String,
+    pub(super) selected: Range<usize>,
 }
 
 impl Editor {
@@ -26,12 +26,12 @@ impl Editor {
         text
     }
 
-    pub(super) fn global_byte(&self, pos: BlockPosition) -> usize {
+    pub(super) fn global_byte(&self, pos: TextBlockPosition) -> usize {
         let index = self.row_index(pos);
         self.rows[index].start + self.rows[index].boundaries[pos.offset]
     }
 
-    fn position_at_byte(&self, mut byte: usize) -> BlockPosition {
+    fn position_at_byte(&self, mut byte: usize) -> TextBlockPosition {
         for row in &self.rows {
             if byte <= row.text.len() {
                 return row.position(byte);
@@ -42,13 +42,16 @@ impl Editor {
     }
 
     pub(super) fn selected_bytes(&self) -> Range<usize> {
-        let selection = self.engine.selection();
-        let a = self.global_byte(selection.anchor);
-        let b = self.global_byte(selection.focus);
+        let selection = self.engine.view().selection_positions();
+        let a = self.global_byte(selection.anchor());
+        let b = self.global_byte(selection.focus());
         a.min(b)..a.max(b)
     }
 
     fn replacement(&self, range: Option<Range<usize>>, new: &str) -> (Range<usize>, String, usize) {
+        if range.is_none() && self.composition.is_none() {
+            return (self.selected_bytes(), new.into(), 0);
+        }
         let text = self.input_text();
         let requested = range.map(|r| byte_for_utf16(&text, r.start)..byte_for_utf16(&text, r.end));
         let Some(mark) = &self.composition else {
@@ -77,10 +80,13 @@ impl Editor {
         let target = if range == self.selected_bytes() {
             self.engine.selection()
         } else {
-            Selection {
-                anchor: self.position_at_byte(range.start),
-                focus: self.position_at_byte(range.end),
-            }
+            self.engine
+                .view()
+                .track_selection(BlockSpan::new(
+                    self.position_at_byte(range.start),
+                    self.position_at_byte(range.end),
+                ))
+                .unwrap()
         };
         self.edit(Command::ReplaceRange { target, text });
     }
@@ -121,10 +127,10 @@ impl EntityInputHandler for Editor {
                 false,
             )
         } else {
-            let sel = self.engine.selection();
+            let sel = self.engine.view().selection_positions();
             (
                 self.selected_bytes(),
-                self.global_byte(sel.anchor) > self.global_byte(sel.focus),
+                self.global_byte(sel.anchor()) > self.global_byte(sel.focus()),
             )
         };
         Some(UTF16Selection {
@@ -154,8 +160,15 @@ impl EntityInputHandler for Editor {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let (target, text, _) = self.replacement(range, new);
-        self.commit(target, text);
+        if range.is_none() && self.composition.is_none() {
+            self.edit(Command::ReplaceRange {
+                target: self.engine.selection(),
+                text: new.into(),
+            });
+        } else {
+            let (target, text, _) = self.replacement(range, new);
+            self.commit(target, text);
+        }
         cx.notify();
     }
 

@@ -1,105 +1,186 @@
 mod images;
 mod input;
+mod notes;
+#[cfg(feature = "sync")]
+mod relay;
+mod save;
 mod text;
 
 use gpui::prelude::*;
 use gpui::*;
-use std::ops::Range;
+use std::ops::{Deref, DerefMut, Range};
 use std::time::Instant;
-use stratalith_core::builder::{document, paragraph};
-use stratalith_core::{
-    Affinity, BlockKind, BlockPosition, Command, EditorEngine, ListKind, NodeId, NodeKind,
-    Selection,
+use stratalith::builder::{document, paragraph};
+use stratalith::kind;
+use stratalith::markdown::{paste_command, serialize_selection};
+use stratalith::{
+    Affinity, BlockSpan, Command, EditorEngine, ListKind, NodeId, NodeKind, TextBlockPosition,
 };
-use stratalith_markdown::{paste_command, serialize_fragment};
-use text::BlockText;
+use text::{BlockText, EditorText};
 
 const PLACEHOLDER: &str =
     "Start typing. Type # followed by a space for a heading, or **text** for bold.";
 const BODY_SIZE: f32 = 16.;
 const LINE_HEIGHT: f32 = 1.65;
 
+enum EditingSession {
+    Local(EditorEngine),
+    #[cfg(feature = "sync")]
+    Shared(relay::Peer),
+}
+
+impl Deref for EditingSession {
+    type Target = EditorEngine;
+    fn deref(&self) -> &EditorEngine {
+        match self {
+            Self::Local(engine) => engine,
+            #[cfg(feature = "sync")]
+            Self::Shared(peer) => &peer.session.replica,
+        }
+    }
+}
+
+impl DerefMut for EditingSession {
+    fn deref_mut(&mut self) -> &mut EditorEngine {
+        match self {
+            Self::Local(engine) => engine,
+            #[cfg(feature = "sync")]
+            Self::Shared(peer) => &mut peer.session.replica,
+        }
+    }
+}
+
+impl EditingSession {
+    fn edit(&mut self, command: Command, now: std::time::Duration) -> Result<bool, String> {
+        match self {
+            Self::Local(engine) => engine
+                .execute(command, engine.selection(), Some(now))
+                .map(|ops| !ops.is_empty())
+                .map_err(|e| e.to_string()),
+            #[cfg(feature = "sync")]
+            Self::Shared(peer) => peer.edit(command, now),
+        }
+    }
+}
+
 struct Editor {
-    engine: EditorEngine,
+    engine: EditingSession,
     focus: FocusHandle,
     rows: Vec<BlockText>,
     started: Instant,
     message: Option<String>,
+    draft: Option<save::Autosave>,
+    draft_status: String,
+    saving: bool,
     composition: Option<input::Composition>,
     scroll: ScrollHandle,
     reveal: bool,
+    vertical_origin: Option<TextBlockPosition>,
 }
 
 impl Editor {
-    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(
+        storage: std::io::Result<save::Draft>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let (engine, draft, draft_status) =
+            match storage.and_then(|draft| Ok((draft.restore()?, draft))) {
+                Ok((engine, draft)) => match draft.start(cx) {
+                    Ok(draft) => (engine, Some(draft), String::new()),
+                    Err(error) => (engine, None, format!("Autosave unavailable: {error}")),
+                },
+                Err(error) => (None, None, format!("Autosave unavailable: {error}")),
+            };
+        let engine = engine.unwrap_or_else(Self::empty_engine);
+        Self::with_session(
+            EditingSession::Local(engine),
+            draft,
+            draft_status,
+            window,
+            cx,
+        )
+    }
+
+    fn empty_engine() -> EditorEngine {
         let doc = document([paragraph([])]).unwrap();
-        let at = BlockPosition {
+        let at = TextBlockPosition {
             block: doc.blocks()[0],
             offset: 0,
             affinity: Affinity::Downstream,
         };
+        EditorEngine::new(doc, BlockSpan::caret(at)).unwrap()
+    }
+
+    fn with_session(
+        engine: EditingSession,
+        draft: Option<save::Autosave>,
+        draft_status: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let focus = cx.focus_handle();
         window.focus(&focus);
-        let rows = vec![BlockText::new(&doc, at.block).unwrap()];
+        let rows = BlockText::rows(engine.document());
         Self {
-            engine: EditorEngine::new(doc, Selection::caret(at)).unwrap(),
+            engine,
+            draft,
+            draft_status,
             focus,
             rows,
             started: Instant::now(),
             message: None,
+            saving: false,
             composition: None,
             scroll: ScrollHandle::new(),
             reveal: false,
+            vertical_origin: None,
         }
     }
 
     fn edit(&mut self, command: Command) {
         self.composition = None;
-        match self.engine.execute(
-            command,
-            self.engine.selection(),
-            Some(self.started.elapsed()),
-        ) {
+        self.vertical_origin = None;
+        match self.engine.edit(command, self.started.elapsed()) {
             Ok(changed) => {
                 self.message = None;
                 if changed {
-                    let doc = self.engine.document();
-                    let mut start = 0;
-                    self.rows = doc
-                        .nodes()
-                        .filter_map(|n| BlockText::new(doc, n.id()))
-                        .map(|mut row| {
-                            row.start = start;
-                            start += row.text.len() + 1;
-                            row
-                        })
-                        .collect();
+                    self.rows = BlockText::rows(self.engine.document());
                     self.reveal = true;
+                    if let Some(draft) = &self.draft {
+                        draft.enqueue(self.engine.snapshot());
+                    }
                 }
             }
             Err(e) => self.message = Some(e.to_string()),
         }
     }
 
-    fn select(&mut self, pos: BlockPosition, extend: bool) {
+    fn select(&mut self, pos: TextBlockPosition, extend: bool) {
+        self.vertical_origin = None;
         let anchor = if extend {
-            self.engine.selection().anchor
+            self.engine.view().selection_positions().anchor()
         } else {
             pos
         };
-        if let Err(e) = self.engine.set_selection(Selection { anchor, focus: pos }) {
+        if let Err(e) = self
+            .engine
+            .view()
+            .track_selection(BlockSpan::new(anchor, pos))
+            .and_then(|s| self.engine.set_selection(s))
+        {
             self.message = Some(e.to_string());
         }
     }
 
-    fn row_index(&self, pos: BlockPosition) -> usize {
+    fn row_index(&self, pos: TextBlockPosition) -> usize {
         self.rows.iter().position(|r| r.id == pos.block).unwrap()
     }
 
-    fn hit(&self, point: Point<Pixels>) -> Option<BlockPosition> {
+    fn hit(&self, point: Point<Pixels>) -> Option<TextBlockPosition> {
         let mut nearest = None;
         for row in &self.rows {
-            let layout = row.layout.as_ref()?;
+            let Some(layout) = &row.layout else { continue };
             let byte = layout.index_for_position(point).unwrap_or_else(|i| i);
             let bounds = layout.bounds();
             let distance = (bounds.top() - point.y)
@@ -113,66 +194,99 @@ impl Editor {
     }
 
     fn navigate(&mut self, key: &str, shift: bool, edge: bool, word: bool) {
-        let selection = self.engine.selection();
-        let pos = selection.focus;
+        let selection = self.engine.view().selection_positions();
+        let pos = selection.focus();
         let index = self.row_index(pos);
         let row = &self.rows[index];
         let byte = row.boundaries[pos.offset];
+        let vertical = matches!(key, "up" | "down") && !edge;
+        let origin = self.vertical_origin.unwrap_or(pos);
         let next = match key {
-            "left" | "right" if !shift && selection.anchor != pos => {
-                let range = selection.range(self.engine.document()).unwrap();
-                if key == "left" {
-                    range.start()
-                } else {
-                    range.end()
-                }
+            "left" | "right" if !shift && selection.anchor() != pos => {
+                let [start, end] = selection.ordered_endpoints(self.engine.document()).unwrap();
+                if key == "left" { start } else { end }
             }
-            "home" => row.position(0),
-            "end" => row.position(row.text.len()),
-            "left" if edge => row.position(0),
-            "right" if edge => row.position(row.text.len()),
+            "home" if edge || word => self.rows[0].position(0),
+            "end" if edge || word => self.rows.last().unwrap().position(usize::MAX),
+            "home" => row.line_edge(byte, false),
+            "end" => row.line_edge(byte, true),
+            "left" if edge => row.line_edge(byte, false),
+            "right" if edge => row.line_edge(byte, true),
             "left" if word && byte > 0 => row.word_edge(byte, true),
             "right" if word && byte < row.text.len() => row.word_edge(byte, false),
-            "left" if pos.offset > 0 => row.position(row.boundaries[pos.offset - 1]),
+            "left" if pos.offset > 0 => row.grapheme_edge(byte, true),
             "right" if pos.offset + 1 < row.boundaries.len() => {
-                row.position(row.boundaries[pos.offset + 1])
+                row.grapheme_edge(byte, false)
             }
             "left" if index > 0 => self.rows[index - 1].position(usize::MAX),
             "right" if index + 1 < self.rows.len() => self.rows[index + 1].position(0),
-            "up" | "down" => {
-                if edge {
-                    if key == "up" {
-                        self.rows[0].position(0)
-                    } else {
-                        self.rows.last().unwrap().position(usize::MAX)
-                    }
-                } else {
-                    let Some(layout) = &row.layout else { return };
-                    let Some(mut p) = layout.position_for_index(byte) else {
-                        return;
-                    };
-                    p.y += if key == "up" {
-                        -layout.line_height() * 0.5
-                    } else {
-                        layout.line_height() * 1.5
-                    };
-                    if p.y < layout.bounds().top() && index > 0 {
-                        if let Some(previous) = &self.rows[index - 1].layout {
-                            p.y = previous.bounds().bottom() - px(1.);
-                        }
-                    } else if p.y >= layout.bounds().bottom()
-                        && index + 1 < self.rows.len()
-                        && let Some(next) = &self.rows[index + 1].layout
-                    {
-                        p.y = next.bounds().top() + px(1.);
-                    }
-                    self.hit(p).unwrap_or(pos)
-                }
-            }
+            "up" if edge => self.rows[0].position(0),
+            "down" if edge => self.rows.last().unwrap().position(usize::MAX),
+            "up" | "down" => self.vertical_position(index, pos, origin, key == "up"),
             _ => pos,
         };
         self.select(next, shift);
+        if vertical {
+            self.vertical_origin = Some(origin);
+        }
         self.reveal = true;
+    }
+
+    fn vertical_position(
+        &self,
+        index: usize,
+        pos: TextBlockPosition,
+        origin: TextBlockPosition,
+        up: bool,
+    ) -> TextBlockPosition {
+        let row = &self.rows[index];
+        let source = &self.rows[self.row_index(origin)];
+        let byte = row.boundaries[pos.offset];
+        let source_byte = source.boundaries[origin.offset];
+        let neighbor = if up { index.checked_sub(1) } else { Some(index + 1) }
+            .and_then(|i| self.rows.get(i));
+        if let Some(layout) = &row.layout
+            && let Some(mut point) = layout.position_for_index(byte)
+            && let Some(goal) = source.layout.as_ref().and_then(|l| l.position_for_index(source_byte))
+        {
+            point.x = goal.x;
+            point.y += layout.line_height() * if up { -0.5 } else { 1.5 };
+            let target = if point.y < layout.bounds().top() || point.y >= layout.bounds().bottom() {
+                neighbor.and_then(|row| row.layout.as_ref().map(|layout| (row, layout)))
+            } else {
+                Some((row, layout))
+            };
+            if let Some((target, target_layout)) = target {
+                if target.id != row.id {
+                    let bounds = target_layout.bounds();
+                    point.y = if up { bounds.bottom() - px(1.) } else { bounds.top() + px(1.) };
+                }
+                return target.position(target_layout.index_for_position(point).unwrap_or_else(|i| i));
+            }
+        }
+
+        // After an edit the rows exist before their layouts are measured again.
+        let column = origin.offset - source.position(source.logical_line(source_byte).start).offset;
+        let current = row.logical_line(byte);
+        let destination = if up && current.start > 0 {
+            Some((row, row.logical_line(current.start - 1)))
+        } else if !up && current.end < row.text.len() {
+            Some((row, row.logical_line(current.end + 1)))
+        } else {
+            neighbor.map(|row| (row, row.logical_line(if up { row.text.len() } else { 0 })))
+        };
+        destination.map_or(pos, |(row, line)| {
+            let offset = (row.position(line.start).offset + column).min(row.position(line.end).offset);
+            row.position(row.boundaries[offset])
+        })
+    }
+
+    fn paste(&mut self, text: &str) {
+        match paste_command(&self.engine, self.engine.selection(), text) {
+            Ok(Some(command)) => self.edit(command),
+            Ok(None) => (),
+            Err(error) => self.message = Some(error.to_string()),
+        }
     }
 
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -187,41 +301,36 @@ impl Editor {
         } else {
             mods.control
         };
-        let sel = self.engine.selection();
+        let sel = self.engine.view().selection_positions();
         match (key, shortcut) {
+            ("s", true) if !mods.shift && !mods.alt => {
+                if !event.is_held {
+                    self.save_markdown(cx);
+                }
+            }
             ("z", true) if !mods.shift => self.edit(Command::Undo),
             ("z" | "y", true) => self.edit(Command::Redo),
             ("a", true) => {
                 self.select(self.rows[0].position(0), false);
                 self.select(self.rows.last().unwrap().position(usize::MAX), true);
             }
-            ("c" | "x", true) if sel.anchor != sel.focus => {
-                match self
-                    .engine
-                    .document()
-                    .extract(sel)
-                    .map_err(|e| e.to_string())
-                    .and_then(|doc| serialize_fragment(&doc).map_err(|e| e.to_string()))
-                {
+            ("c" | "x", true) if sel.anchor() != sel.focus() => {
+                match serialize_selection(self.engine.document(), sel) {
                     Ok(text) => {
                         cx.write_to_clipboard(ClipboardItem::new_string(text));
                         if key == "x" {
                             self.edit(Command::ReplaceRange {
-                                target: sel,
+                                target: self.engine.selection(),
                                 text: String::new(),
                             });
                         }
                     }
-                    Err(e) => self.message = Some(e),
+                    Err(e) => self.message = Some(e.to_string()),
                 }
             }
             ("v", true) => {
                 if let Some(text) = cx.read_from_clipboard().and_then(|i| i.text()) {
-                    match paste_command(self.engine.document(), sel, &text) {
-                        Ok(Some(command)) => self.edit(command),
-                        Ok(None) => (),
-                        Err(e) => self.message = Some(e.to_string()),
-                    }
+                    self.paste(&text);
                 }
             }
             ("left" | "right" | "up" | "down" | "home" | "end", _) => {
@@ -230,15 +339,15 @@ impl Editor {
             ("backspace" | "delete", _)
                 if (word || mods.platform) && self.selected_bytes().is_empty() =>
             {
-                let row = &self.rows[self.row_index(sel.focus)];
+                let row = &self.rows[self.row_index(sel.focus())];
                 let backward = key == "backspace";
-                let byte = row.boundaries[sel.focus.offset];
+                let byte = row.boundaries[sel.focus().offset];
                 let focus = if mods.platform {
                     row.position(if backward { 0 } else { row.text.len() })
                 } else {
                     row.word_edge(byte, backward)
                 };
-                if focus.offset == sel.focus.offset {
+                if focus.offset == sel.focus().offset {
                     self.edit(if backward {
                         Command::Backspace
                     } else {
@@ -246,10 +355,11 @@ impl Editor {
                     });
                 } else {
                     self.edit(Command::ReplaceRange {
-                        target: Selection {
-                            anchor: sel.focus,
-                            focus,
-                        },
+                        target: self
+                            .engine
+                            .view()
+                            .track_selection(BlockSpan::new(sel.focus(), focus))
+                            .unwrap(),
                         text: String::new(),
                     });
                 }
@@ -268,21 +378,25 @@ impl Editor {
     }
 }
 
+struct RenderSelection {
+    bytes: Range<usize>,
+    caret: Option<TextBlockPosition>,
+}
+
 impl Editor {
     fn text_element(
         &mut self,
         index: usize,
-        selection: &Range<usize>,
+        selection: &RenderSelection,
         placeholder: bool,
         foreground: Hsla,
         window: &Window,
     ) -> Div {
         let start = self.rows[index].start;
-        let focus = self.engine.selection().focus;
         let row = &mut self.rows[index];
         let len = row.text.len();
         let local = |byte: usize| byte.saturating_sub(start).min(len);
-        let selected = local(selection.start)..local(selection.end);
+        let selected = local(selection.bytes.start)..local(selection.bytes.end);
         let mut highlights = Vec::new();
         for (range, style) in &row.styles {
             for (slice, active) in [
@@ -303,8 +417,10 @@ impl Editor {
             }
         }
         let mut text = row.text.clone();
-        let mut caret =
-            (row.id == focus.block && selection.is_empty()).then(|| row.boundaries[focus.offset]);
+        let mut caret = selection
+            .caret
+            .filter(|focus| row.id == focus.block)
+            .map(|focus| row.boundaries[focus.offset]);
         if let Some(mark) = &self.composition {
             let replaced = local(mark.target.start)..local(mark.target.end);
             let first = (start..=start + len).contains(&mark.target.start);
@@ -342,7 +458,7 @@ impl Editor {
         let styled = StyledText::new(text).with_highlights(highlights);
         let layout = styled.layout().clone();
         row.layout = Some(layout.clone());
-        let mut element = div().relative().w_full().child(styled);
+        let mut element = div().relative().w_full().child(EditorText(styled));
         if let Some(caret) = caret
             && self.focus.is_focused(window)
         {
@@ -359,11 +475,11 @@ impl Editor {
                                 foreground,
                             ));
                             if reveal {
-                                let bottom = window.viewport_size().height;
-                                let delta = if origin.y < px(0.) {
-                                    -origin.y
+                                let viewport = scroll.bounds();
+                                let delta = if origin.y < viewport.top() {
+                                    viewport.top() - origin.y
                                 } else {
-                                    (bottom - origin.y - h).min(px(0.))
+                                    (viewport.bottom() - origin.y - h).min(px(0.))
                                 };
                                 if delta != px(0.) {
                                     let mut offset = scroll.offset();
@@ -387,24 +503,23 @@ impl Editor {
         id: NodeId,
         list_depth: usize,
         next: &mut usize,
-        selection: &Range<usize>,
+        selection: &RenderSelection,
         foreground: Hsla,
         window: &Window,
     ) -> Div {
         let doc = self.engine.document();
         let node = doc.node(id).unwrap();
-        let NodeKind::Block(kind) = node.kind() else {
-            unreachable!()
-        };
+        let kind = node.kind();
+        assert!(kind.is_block(), "expected a block");
         let panel = rgba(0x88888822);
         match kind {
-            BlockKind::Paragraph | BlockKind::Heading { .. } | BlockKind::CodeBlock { .. } => {
-                let placeholder = matches!(kind, BlockKind::Paragraph)
+            NodeKind::Paragraph(_) | NodeKind::Heading(_) | NodeKind::CodeBlock(_) => {
+                let placeholder = matches!(kind, NodeKind::Paragraph(_))
                     && doc.blocks() == [id]
                     && self.rows[*next].text.is_empty();
                 let mut frame = div().w_full();
                 match kind {
-                    BlockKind::Heading { level } => {
+                    NodeKind::Heading(kind::Heading { level }) => {
                         let font_size = [32., 24., 18.72, 16., 13.28, 10.72][*level as usize];
                         frame = frame
                             .text_size(px(font_size))
@@ -412,7 +527,7 @@ impl Editor {
                             .when(*level as usize == 0, |s| s.mb(px(32. * 0.67 - 16.)))
                             .font_weight(FontWeight::BOLD);
                     }
-                    BlockKind::CodeBlock { .. } => {
+                    NodeKind::CodeBlock(_) => {
                         frame = frame.p_3().rounded_sm().bg(panel).font_family("monospace")
                     }
                     _ => (),
@@ -425,8 +540,8 @@ impl Editor {
                 *next += 1;
                 frame
             }
-            BlockKind::ThematicBreak => div().w_full().h_px().bg(rgb(0x808080)),
-            BlockKind::Html(value) => div()
+            NodeKind::ThematicBreak(_) => div().w_full().h_px().bg(rgb(0x808080)),
+            NodeKind::BlockHtml(kind::BlockHtml(value)) => div()
                 .p_3()
                 .bg(panel)
                 .font_family("monospace")
@@ -435,18 +550,18 @@ impl Editor {
                 let mut frame = div().flex().flex_col().w_full().gap_4();
                 let mut list = None;
                 match kind {
-                    BlockKind::BlockQuote => {
+                    NodeKind::BlockQuote(_) => {
                         frame = frame.border_l_3().border_color(rgb(0x808080)).pl_4()
                     }
-                    BlockKind::List { kind, tight } => {
+                    NodeKind::List(kind::List { kind, tight }) => {
                         list = Some(*kind);
                         frame = frame.when(*tight, |s| s.gap_0());
                     }
-                    BlockKind::ListItem => {
+                    NodeKind::ListItem(_) => {
                         let parent = node.parent().and_then(|id| doc.node(id));
                         if matches!(
                             parent.map(|n| n.kind()),
-                            Some(NodeKind::Block(BlockKind::List { tight: true, .. }))
+                            Some(NodeKind::List(kind::List { tight: true, .. }))
                         ) {
                             frame = frame.gap_0();
                         }
@@ -516,22 +631,27 @@ impl Render for Editor {
             .py(padding)
             .children(self.message.clone());
         let mut next = 0;
-        let selection = self.selected_bytes();
+        let bytes = self.selected_bytes();
+        let selection = RenderSelection {
+            caret: bytes
+                .is_empty()
+                .then(|| self.engine.view().selection_positions().focus()),
+            bytes,
+        };
         for id in self.engine.document().blocks().to_vec() {
             column = column.child(self.block(id, 0, &mut next, &selection, foreground, window));
         }
         self.reveal = false;
         let entity = cx.entity();
         let focus = self.focus.clone();
-        div()
+        let editor = div()
             .id("editor")
-            .size_full()
+            .flex_1()
+            .min_h_0()
             .relative()
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
             .px_5()
-            .bg(if dark { black() } else { white() })
-            .text_color(foreground)
             .text_size(px(BODY_SIZE))
             .line_height(px(BODY_SIZE * LINE_HEIGHT))
             .cursor_text()
@@ -595,20 +715,54 @@ impl Render for Editor {
                 )
                 .absolute()
                 .inset_0(),
+            );
+        let save = div()
+            .id("save-markdown")
+            .cursor_pointer()
+            .px_3()
+            .py_1()
+            .on_click(cx.listener(|view, _, _, cx| view.save_markdown(cx)))
+            .child("Export Markdown…");
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(if dark { black() } else { white() })
+            .text_color(foreground)
+            .child(editor)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .child(self.draft_status.clone())
+                    .child(save),
             )
     }
 }
 
 fn main() {
+    #[cfg(feature = "sync")]
+    let relay = match std::env::args().skip(1).collect::<Vec<_>>().as_slice() {
+        [] => None,
+        [flag, address] if flag == "--relay" => Some(address.clone()),
+        _ => {
+            eprintln!("Usage: stratalith-gpui-example [--relay HOST:PORT]");
+            std::process::exit(2);
+        }
+    };
     let app = Application::new();
     let client = images::ImageClient(app.background_executor());
-    app.with_http_client(std::sync::Arc::new(client)).run(|cx| {
-        cx.on_window_closed(|cx| cx.quit()).detach();
-        cx.open_window(WindowOptions::default(), |window, cx| {
-            window.set_window_title("Stratalith Editor");
-            cx.new(|cx| Editor::new(window, cx))
-        })
-        .expect("open the Markdown editor window");
-        cx.activate(true);
-    });
+    app.with_http_client(std::sync::Arc::new(client))
+        .run(move |cx| {
+            cx.on_window_closed(|cx| cx.quit()).detach();
+            cx.open_window(WindowOptions::default(), move |window, cx| {
+                #[cfg(not(feature = "sync"))]
+                let relay = None;
+                window.set_window_title("Stratalith Notes");
+                cx.new(|cx| notes::Notebook::new(relay, window, cx))
+            })
+            .expect("open the Markdown editor window");
+            cx.activate(true);
+        });
 }

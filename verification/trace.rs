@@ -6,7 +6,7 @@ use vstd::prelude::*;
 verus! {
 type Sizes = Map<NodeId, usize>;
 
-spec fn inside(s: Sizes, p: BlockPosition) -> bool {
+spec fn inside(s: Sizes, p: TextBlockPosition) -> bool {
     s.contains_key(p.block) && p.offset <= s[p.block]
 }
 
@@ -38,17 +38,26 @@ spec fn transition(s: Sizes, c: Change, t: Sizes) -> bool {
         Change::RemoveBlock { block, into } => {
             // Removed containers have no text coordinate entry.
             &&& t == s.remove(block)
-            &&& inside(t, into)
+            &&& into.is_some() && inside(t, into.unwrap())
+        },
+        Change::InsertFragment { at, prefix, caret, suffix } => {
+            &&& inside(s, at)
+            &&& inside(t, caret)
+            &&& t.contains_key(prefix) && at.offset <= t[prefix]
+            &&& t.contains_key(suffix.block)
+            &&& suffix.offset + s[at.block] - at.offset <= t[suffix.block]
+            &&& forall|b: NodeId| b != at.block && #[trigger] s.contains_key(b) ==>
+                t.contains_key(b) && s[b] <= t[b]
         },
     }
 }
 
-proof fn preserve(s: Sizes, c: Change, t: Sizes, p: BlockPosition)
+proof fn preserve(s: Sizes, c: Change, t: Sizes, p: TextBlockPosition)
     requires inside(s, p), transition(s, c, t),
     ensures
         valid(p, c),
         0 <= step(p, c).1 <= usize::MAX,
-        inside(t, BlockPosition { block: step(p, c).0, offset: step(p, c).1 as usize, ..p }),
+        inside(t, TextBlockPosition { block: step(p, c).0, offset: step(p, c).1 as usize, affinity: affinity(p, c) }),
 {
     match c {
         Change::Insert { .. } => {},
@@ -56,10 +65,11 @@ proof fn preserve(s: Sizes, c: Change, t: Sizes, p: BlockPosition)
         Change::Split { .. } => {},
         Change::Join { .. } => {},
         Change::RemoveBlock { .. } => {},
+        Change::InsertFragment { .. } => {},
     }
 }
 
-proof fn induct(cs: Seq<Change>, states: Seq<Sizes>, p: BlockPosition, n: int)
+proof fn induct(cs: Seq<Change>, states: Seq<Sizes>, p: TextBlockPosition, n: int)
     requires
         states.len() == cs.len() + 1,
         0 <= n <= cs.len(),
@@ -76,13 +86,13 @@ proof fn induct(cs: Seq<Change>, states: Seq<Sizes>, p: BlockPosition, n: int)
     }
 }
 
-fn mapped_position(cs: &[Change], p: BlockPosition, Ghost(states): Ghost<Seq<Sizes>>)
-    -> (r: BlockPosition)
+fn mapped_position(cs: &[Change], p: TextBlockPosition, Ghost(states): Ghost<Seq<Sizes>>)
+    -> (r: Result<TextBlockPosition, NodeId>)
     requires
         states.len() == cs.len() + 1,
         inside(states[0], p),
         forall|i: int| 0 <= i < cs.len() ==> transition(states[i], #[trigger] cs@[i], states[i+1]),
-    ensures inside(states.last(), r), r.affinity == p.affinity,
+    ensures r.is_ok(), inside(states.last(), r.unwrap()),
 {
     proof {
         induct(cs@, states, p, cs.len() as int);

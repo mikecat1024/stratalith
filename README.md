@@ -1,15 +1,37 @@
 # Stratalith
 
-Stratalith is a portable, zero-dependency Rust engine for WYSIWYG Markdown editing.
+Stratalith is a Rust engine for WYSIWYG Markdown editing.
 
-![The browser and native GPUI editors indent the same list item, add another item, and outdent it.](docs/media/web-and-gpui.gif)
+![Editing a shared list in the browser and GPUI editors](docs/media/web-and-gpui.gif)
 
-[Try the Markdown editor in your browser](https://mikecat1024.github.io/stratalith/)
+[Try the browser editor](https://mikecat1024.github.io/stratalith/)
 
-- Portable. The [browser example](example/web) runs the engine as a single WebAssembly module. The [GPUI example](example/gpui) embeds the same engine natively.
-- Zero dependencies. The editor core and Markdown implementation use no external crates at runtime.
-- CommonMark support. The Markdown parser passes all 652 examples in the [CommonMark 0.31.2 specification](https://spec.commonmark.org/0.31.2/).
+See [verification coverage](verification/README.md) for the Verus contracts,
+remaining assumptions and native/WASM tests.
 
-See [Editor input bindings](docs/input-bindings.md) for recommended shortcuts, their Rust commands, and the input handled by the browser adapter.
+## Run the editors
 
-[Implementation proofs](verification/README.md) cover cursor resolution, change sets, history and selected Markdown operations. CI also compares the native and WebAssembly builds on all 652 CommonMark examples.
+With Task, rustup and Node.js 24 or later, run `task web:run` and open
+<http://localhost:8081>. To reopen a draft from port 8080, run
+`task web:run PORT=8080` and open it with the hostname you used before.
+
+With Docker Compose installed, run `task demo` and open
+<http://127.0.0.1:8080> to edit the same document in the browser and native
+GPUI window. Wait for **Shared document · Connected** in both editors. When
+finished, close the native window and run `docker compose down`.
+
+Use **New note** to start a document and the sidebar to reopen earlier notes.
+The first level-one heading becomes the note's label. The note list is stored
+on each client. In the synced demo, edits to each note are stored in the
+relay's SQLite database, and both clients start on the same shared note.
+
+Use **Export Markdown** to save a separate Markdown file. Run `task --list`
+for build and test commands.
+
+## Embed the editor
+
+The [browser adapter](packages/browser/src/index.ts) and
+[GPUI example](example/gpui) show how to bind platform input. The
+[Rust crate](crates/stratalith) declares the optional Markdown and sync features.
+The [sync examples](crates/stratalith-sync/examples) include a relay and a
+two-replica demo.

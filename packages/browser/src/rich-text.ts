@@ -336,18 +336,30 @@ function nativePoints(selection: Selection | StaticRange) {
   };
 }
 
+interface RenderedRoot {
+  key: string;
+  element: Node;
+  firstIndex: number;
+  nextIndex: number;
+  leaves: RenderedBlock[];
+}
+
+const renderedRoots = new WeakMap<HTMLElement, RenderedRoot[]>();
+
 /** Coordinates refer to this render only. A browser mutation never becomes an editor document. */
 export function renderEditableDocument(
   editor: HTMLElement,
   nodes: MarkdownNode[],
   coordinates: DocumentSelection,
+  reuse = false,
 ) {
-  renderDocument(editor, nodes);
+  const previous = reuse ? renderedRoots.get(editor) : undefined;
+  const roots: RenderedRoot[] = [];
   const leaves: RenderedBlock[] = [];
   const blocks = new Map<Node, RenderedBlock>();
   const byIndex = new Map<number, RenderedBlock>();
   let nextIndex = 0;
-  const visit = (node: MarkdownNode, element: Element) => {
+  const visit = (node: MarkdownNode, element: Node) => {
     if (!(element instanceof HTMLElement)) {
       throw new Error("Missing rendered block");
     }
@@ -362,11 +374,59 @@ export function renderEditableDocument(
       return;
     }
     const block = prepareBlock(node, element, index);
-    blocks.set(element, block);
-    byIndex.set(index, block);
     leaves.push(block);
   };
-  nodes.forEach((node, index) => visit(node, editor.children[index]));
+  if (!previous) {
+    editor.replaceChildren();
+  }
+  let current = editor.firstChild;
+  nodes.forEach((node, index) => {
+    const key = JSON.stringify(node);
+    const old = previous?.[index];
+    if (
+      old &&
+      old.key === key &&
+      old.element === current &&
+      old.firstIndex === nextIndex
+    ) {
+      roots.push(old);
+      nextIndex = old.nextIndex;
+      for (const leaf of old.leaves) {
+        leaves.push(leaf);
+      }
+      current = current.nextSibling;
+      return;
+    }
+
+    const element = renderNode(node);
+    const firstIndex = nextIndex;
+    const firstLeaf = leaves.length;
+    if (current) {
+      const next = current.nextSibling;
+      editor.replaceChild(element, current);
+      current = next;
+    } else {
+      editor.appendChild(element);
+    }
+    visit(node, element);
+    roots.push({
+      key,
+      element,
+      firstIndex,
+      nextIndex,
+      leaves: leaves.slice(firstLeaf),
+    });
+  });
+  while (current) {
+    const next = current.nextSibling;
+    editor.removeChild(current);
+    current = next;
+  }
+  for (const block of leaves) {
+    blocks.set(block.element, block);
+    byIndex.set(block.index, block);
+  }
+  renderedRoots.set(editor, roots);
   const blockAt = (index: number) => {
     const block = byIndex.get(index);
     if (!block) {

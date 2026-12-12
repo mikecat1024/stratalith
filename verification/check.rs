@@ -1,42 +1,22 @@
 // Attribute macros on loops are used only in this verification crate.
 #![feature(proc_macro_hygiene)]
-use arena::{Document, NodeId};
-use kind::{BlockKind, InlineKind, NodeKind};
-use remap::{Affinity, BlockPosition};
+use id::NodeId;
 use vstd::prelude::*;
 
-use position::PositionError;
-
-#[path = "../crates/stratalith-core/src/document/arena.rs"]
-mod arena;
-#[path = "../crates/stratalith-wasm/src/binary.rs"]
-mod binary;
-#[path = "../crates/stratalith-core/src/coordinates.rs"]
+#[path = "../crates/stratalith-document/src/document/id.rs"]
+mod id;
+#[path = "../crates/stratalith-document/src/coordinates.rs"]
 mod coordinates;
 #[path = "../crates/stratalith-markdown/src/parser/inlines/delimiters.rs"]
 mod delimiters;
 #[path = "../crates/stratalith-markdown/src/serialize/fence.rs"]
 mod fence;
-#[path = "../crates/stratalith-core/src/history.rs"]
-mod history;
-#[path = "../crates/stratalith-core/src/document/insert.rs"]
-mod insert;
-#[path = "../crates/stratalith-core/src/kind.rs"]
-mod kind;
 #[path = "../crates/stratalith-markdown/src/parser/blocks/markers.rs"]
 mod markers;
 #[path = "../crates/stratalith-wasm/src/patch.rs"]
 mod patch;
-#[path = "../crates/stratalith-core/src/position.rs"]
-mod position;
-#[path = "../crates/stratalith-core/src/remap.rs"]
+#[path = "../crates/stratalith-document/src/remap.rs"]
 mod remap;
-#[path = "../crates/stratalith-core/src/document/remove.rs"]
-mod remove;
-#[path = "../crates/stratalith-core/src/document/resolve.rs"]
-mod resolve;
-#[path = "../crates/stratalith-core/src/selection.rs"]
-mod selection;
 #[path = "../crates/stratalith-wasm/src/utf16.rs"]
 mod utf16;
 mod trace;
@@ -87,3 +67,18 @@ fn unicode_round_trip(text: &str, n: usize) -> (r: usize)
 
 #[path = "../crates/stratalith-markdown/src/parser/blocks/columns.rs"]
 mod columns;
+
+#[path = "../crates/stratalith-codec/src/reader.rs"]
+mod reader;
+#[path = "../crates/stratalith-history/src/boundary.rs"]
+mod boundary;
+
+verus! {
+fn undo_redo_boundary(applied: usize, len: usize)
+    requires 0 < applied <= len,
+{
+    let (index, next) = boundary::HistoryCommand::Undo.target(applied, len).unwrap();
+    let (redo, restored) = boundary::HistoryCommand::Redo.target(next, len).unwrap();
+    assert(redo == index && restored == applied);
+}
+}

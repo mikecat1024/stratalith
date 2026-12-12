@@ -9,25 +9,25 @@ pub(super) struct Line<'a> {
 }
 
 impl<'a> Line<'a> {
-    pub fn new(rest: &'a str) -> Self {
+    pub(super) fn new(rest: &'a str) -> Self {
         Self {
             rest,
             column: 0,
             spaces: 0,
         }
     }
-    pub fn content(self) -> &'a str {
+    pub(super) fn content(self) -> &'a str {
         self.rest.trim_start_matches([' ', '\t'])
     }
-    pub fn blank(self) -> bool {
+    pub(super) fn blank(self) -> bool {
         self.content().is_empty()
     }
 
-    pub fn indent(self) -> usize {
+    pub(super) fn indent(self) -> usize {
         super::columns::indentation(self.rest.as_bytes(), self.column, self.spaces)
     }
 
-    pub fn skip(self, n: usize) -> Self {
+    pub(super) fn skip(self, n: usize) -> Self {
         let (bytes, spaces) =
             super::columns::skip(self.rest.as_bytes(), self.column, self.spaces, n);
         Self {
@@ -37,7 +37,7 @@ impl<'a> Line<'a> {
         }
     }
 
-    pub fn write(self, output: &mut String) {
+    pub(super) fn write(self, output: &mut String) {
         output.extend(std::iter::repeat_n(' ', self.spaces));
         output.push_str(self.rest);
         output.push('\n');

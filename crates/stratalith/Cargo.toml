@@ -1,0 +1,16 @@
+[package]
+name = "stratalith"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[features]
+default = []
+markdown = ["dep:stratalith-markdown"]
+sync = ["stratalith-core/sync", "dep:stratalith-sync"]
+
+[dependencies]
+stratalith-core.workspace = true
+stratalith-markdown = { workspace = true, optional = true }
+stratalith-sync = { workspace = true, optional = true }

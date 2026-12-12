@@ -1,19 +1,12 @@
-pub mod builder;
-mod coordinates;
-mod document;
-mod engine;
-mod history;
-mod kind;
-mod remap;
-mod transaction;
+//! Start an editing session with [`EditorEngine::new`], then dispatch [`Command`]s.
+//! Enable `sync` to exchange committed operations with peers.
 
-pub use document::{
-    Document, DocumentError, DocumentNodes, Node, NodeId, NodePosition, PositionError, Range,
-    Selection,
+pub mod collaboration;
+mod engine;
+
+pub use engine::{Command, EditorEngine, EditorError, EditorView, Selection};
+pub use stratalith_document::{
+    Affinity, BlockKind, BlockSpan, Document, HeadingLevel, InlineKind, ListKind, NodeId, NodeKind,
+    TextBlockPosition, builder, kind,
 };
-pub use engine::{Command, EditorEngine};
-pub use kind::{BlockKind, HeadingLevel, InlineKind, ListKind, NodeKind};
-pub use remap::{Affinity, BlockPosition, Change};
-pub use transaction::{
-    AfterEditPosition, BeforeEditPosition, ChangeSet, Edit, EditError, Transaction,
-};
+use stratalith_document::{Edit, EditError, PositionError, Transaction};

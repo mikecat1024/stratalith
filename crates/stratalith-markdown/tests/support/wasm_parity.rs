@@ -2,8 +2,7 @@ use std::io::Write;
 use std::process::{Command, Stdio};
 use stratalith_markdown::{parse, serialize};
 
-#[path = "../../../stratalith-wasm/src/tree.rs"]
-mod tree;
+use stratalith_document::binary as tree;
 
 pub(super) fn compare(examples: &[&str]) {
     let mut child = Command::new("node")

@@ -4,8 +4,8 @@ use std::collections::HashMap;
 #[cfg_attr(test, derive(Debug, PartialEq))]
 #[derive(Clone)]
 pub(super) struct LinkTarget {
-    pub url: String,
-    pub title: Option<String>,
+    pub(super) url: String,
+    pub(super) title: Option<String>,
 }
 
 #[derive(Default)]

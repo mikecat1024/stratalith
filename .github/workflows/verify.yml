@@ -27,6 +27,7 @@ jobs:
           unzip -q verus.zip
           echo "$RUNNER_TEMP/verus-x86-linux" >> "$GITHUB_PATH"
       - run: verus --no-cheating --crate-type lib verification/check.rs
+      - run: sudo apt-get install -y libsqlite3-dev
       - run: cargo test --locked --workspace
       - run: cargo build --locked --profile wasm-release --target wasm32-unknown-unknown -p stratalith-wasm
       - run: cargo test --locked -p stratalith-markdown --test common_mark wasm_commonmark -- --ignored --exact

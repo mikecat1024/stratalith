@@ -79,7 +79,7 @@ pub(super) enum LabelKind {
 }
 
 pub(super) struct LabelOpening {
-    pub kind: LabelKind,
+    pub(super) kind: LabelKind,
     start: usize,
 }
 
@@ -124,7 +124,7 @@ pub(super) struct Lexer<'a> {
 }
 
 impl<'a> Lexer<'a> {
-    pub fn new(source: &'a str) -> Self {
+    pub(super) fn new(source: &'a str) -> Self {
         Self {
             source,
             offset: 0,

@@ -1,6 +1,6 @@
 use super::{line::Line, markers};
 use crate::{heading::LEVELS, parser::html};
-use stratalith_core::{HeadingLevel, ListKind};
+use stratalith_document::{HeadingLevel, ListKind};
 
 fn heading(line: &str) -> Option<(HeadingLevel, &str)> {
     let width = markers::atx(line.as_bytes())?;

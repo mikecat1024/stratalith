@@ -7,9 +7,20 @@ edition = "2024"
 license = "MIT"
 
 [workspace.dependencies]
+stratalith = { path = "crates/stratalith" }
+stratalith-codec = { path = "crates/stratalith-codec" }
 stratalith-core = { path = "crates/stratalith-core" }
+stratalith-crdt = { path = "crates/stratalith-crdt" }
+stratalith-document = { path = "crates/stratalith-document" }
+stratalith-history = { path = "crates/stratalith-history" }
 stratalith-macros = { path = "crates/stratalith-macros" }
 stratalith-markdown = { path = "crates/stratalith-markdown" }
+stratalith-replica = { path = "crates/stratalith-replica" }
+stratalith-store = { path = "crates/stratalith-store" }
+stratalith-sync = { path = "crates/stratalith-sync" }
+stratalith-websocket = { path = "crates/stratalith-websocket" }
+stratalith-websocket-client = { path = "crates/stratalith-websocket-client" }
+stratalith-websocket-server = { path = "crates/stratalith-websocket-server" }
 
 [profile.wasm-release]
 inherits = "release"

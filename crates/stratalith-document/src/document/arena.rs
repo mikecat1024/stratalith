@@ -1,0 +1,146 @@
+use crate::Node;
+use std::collections::HashMap;
+
+pub use super::id::NodeId;
+
+#[derive(Clone, Default)]
+pub(super) struct NodeArena {
+    nodes: HashMap<NodeId, Node>,
+    next_id: u64,
+}
+
+impl NodeArena {
+    fn issue_next_id(&mut self) -> NodeId {
+        super::id::issue(&mut self.next_id).expect("node IDs exhausted")
+    }
+
+    pub(super) fn insert_with_new_id(&mut self, create: impl FnOnce(NodeId) -> Node) -> NodeId {
+        let id = self.issue_next_id();
+        self.nodes.insert(id, create(id));
+        id
+    }
+
+    pub(super) fn unissued_ids(&self) -> impl Iterator<Item = NodeId> + use<> {
+        (self.next_id..u64::MAX).map(NodeId)
+    }
+
+    pub(super) fn insert_with_supplied_id(
+        &mut self,
+        node: Node,
+    ) -> Result<(), super::DocumentError> {
+        let id = node.id();
+        if id.0 > self.next_id || self.nodes.contains_key(&id) {
+            return Err(super::DocumentError::NodeUnavailable(id));
+        }
+        if id.0 == self.next_id {
+            self.issue_next_id();
+        }
+        self.nodes.insert(id, node);
+        Ok(())
+    }
+
+    pub(super) fn get(&self, id: NodeId) -> Option<&Node> {
+        self.nodes.get(&id)
+    }
+
+    pub(super) fn get_mut(&mut self, id: NodeId) -> Option<&mut Node> {
+        self.nodes.get_mut(&id)
+    }
+
+    pub(super) fn remove(&mut self, id: NodeId) -> Option<Node> {
+        self.nodes.remove(&id)
+    }
+
+    #[cfg(test)]
+    pub(super) fn len(&self) -> usize {
+        self.nodes.len()
+    }
+
+    #[cfg(test)]
+    pub(super) fn is_empty(&self) -> bool {
+        self.nodes.is_empty()
+    }
+
+    #[cfg(test)]
+    pub(super) fn capacity(&self) -> usize {
+        self.nodes.capacity()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{NodeArena, NodeId};
+    use crate::kind;
+    use crate::{Node, NodeKind};
+
+    fn node(id: NodeId) -> Node {
+        Node {
+            id,
+            parent: None,
+            kind: NodeKind::from(kind::Paragraph),
+            children: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn stale_key_cannot_mutate_or_remove_replacement() {
+        let mut arena = NodeArena::default();
+        let old = arena.insert_with_new_id(node);
+        arena.remove(old).unwrap();
+        let new = arena.insert_with_new_id(node);
+
+        let stale_mutation = arena.get_mut(old).is_some();
+        let stale_removal = arena.remove(old);
+
+        assert!(!stale_mutation);
+        assert!(stale_removal.is_none());
+        assert_eq!(arena.get(new).unwrap().id(), new);
+        assert_eq!(arena.len(), 1);
+    }
+
+    #[test]
+    fn live_key_allows_mutation() {
+        let mut arena = NodeArena::default();
+        let id = arena.insert_with_new_id(node);
+
+        arena.get_mut(id).unwrap().kind = NodeKind::from(kind::Heading {
+            level: crate::HeadingLevel::H2,
+        });
+
+        assert_eq!(
+            arena.get(id).unwrap().kind(),
+            &NodeKind::Heading(kind::Heading {
+                level: crate::HeadingLevel::H2
+            })
+        );
+    }
+
+    #[test]
+    fn unknown_index_is_rejected() {
+        let mut arena = NodeArena::default();
+        let id = NodeId(u64::MAX);
+
+        let found = arena.get(id).is_some();
+        let mutable = arena.get_mut(id).is_some();
+        let removed = arena.remove(id);
+
+        assert!(!found);
+        assert!(!mutable);
+        assert!(removed.is_none());
+        assert!(arena.is_empty());
+    }
+
+    #[test]
+    fn removal_invalidates_key() {
+        let mut arena = NodeArena::default();
+        let id = arena.insert_with_new_id(node);
+
+        let removed = arena.remove(id).unwrap();
+
+        assert_eq!(removed.id(), id);
+        assert!(arena.get(id).is_none());
+        assert!(arena.get_mut(id).is_none());
+        assert!(arena.remove(id).is_none());
+        assert!(arena.is_empty());
+    }
+}

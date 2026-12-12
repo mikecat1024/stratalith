@@ -6,7 +6,8 @@ mod inlines;
 use crate::{MarkdownError, error::check_depth, heading::LEVELS};
 use children::equivalent;
 use std::fmt::Write;
-use stratalith_core::{BlockKind, Document, ListKind, Node, NodeId, NodeKind};
+use stratalith_document::kind;
+use stratalith_document::{BlockSpan, Document, ListKind, Node, NodeId, NodeKind};
 
 /// Emits canonical Markdown using LF line endings. Returns an error for Core
 /// states whose content or structure cannot be preserved by the rendering,
@@ -35,10 +36,27 @@ pub fn serialize(doc: &Document) -> Result<String, MarkdownError> {
 ///
 /// let fragment = parse("😀**O**").unwrap();
 ///
-/// assert_eq!(serialize_fragment(&fragment).unwrap(), "😀**O**");
+/// let markdown = serialize_fragment(&fragment).unwrap();
+///
+/// assert_eq!(markdown, "😀**O**");
 /// ```
 pub fn serialize_fragment(doc: &Document) -> Result<String, MarkdownError> {
     Renderer(doc).blocks(doc.blocks(), "\n\n", 0)
+}
+
+/// Formats a selection for the clipboard. A selection inside one code block
+/// copies its literal text so it can be pasted back into code without fences.
+pub fn serialize_selection(doc: &Document, selection: BlockSpan) -> Result<String, MarkdownError> {
+    let fragment = doc.extract(selection).map_err(MarkdownError::Position)?;
+    if selection.anchor().block == selection.focus().block
+        && let Some(code) = fragment.walk().find_map(|node| match node.kind() {
+            NodeKind::CodeBlock(kind::CodeBlock { code, .. }) => Some(code),
+            _ => None,
+        })
+    {
+        return Ok(code.clone());
+    }
+    serialize_fragment(&fragment)
 }
 
 struct Renderer<'a>(&'a Document);
@@ -79,12 +97,10 @@ impl Renderer<'_> {
             }
             let node = self.node(id);
             let children = node.children();
-            let NodeKind::Block(kind) = node.kind() else {
-                unreachable!()
-            };
+            let kind = node.kind();
             match kind {
-                BlockKind::Paragraph => self.write_inlines(&mut output, children, None, depth)?,
-                BlockKind::Heading { level } => {
+                NodeKind::Paragraph(_) => self.write_inlines(&mut output, children, None, depth)?,
+                NodeKind::Heading(kind::Heading { level }) => {
                     let n = LEVELS.iter().position(|v| v == level).unwrap() + 1;
                     let mut text = String::new();
                     self.write_inlines(&mut text, children, None, depth)?;
@@ -97,8 +113,8 @@ impl Renderer<'_> {
                         output.push_str(&text);
                     }
                 }
-                BlockKind::ThematicBreak => output.push_str("***"),
-                BlockKind::CodeBlock { language, code } => {
+                NodeKind::ThematicBreak(_) => output.push_str("***"),
+                NodeKind::CodeBlock(kind::CodeBlock { language, code }) => {
                     let info = language.as_deref().unwrap_or_default();
                     let mark = if info.contains('`') { '~' } else { '`' };
                     let fence =
@@ -113,7 +129,7 @@ impl Renderer<'_> {
                     let space = if info.starts_with(mark) { " " } else { "" };
                     write!(output, "{fence}{space}{info}\n{code}{newline}{fence}").unwrap();
                 }
-                BlockKind::BlockQuote => {
+                NodeKind::BlockQuote(_) => {
                     let body = self.blocks(children, "\n\n", depth + 1)?;
                     output.push_str("> ");
                     for (index, line) in body.split('\n').enumerate() {
@@ -123,13 +139,24 @@ impl Renderer<'_> {
                         output.push_str(line);
                     }
                 }
-                BlockKind::List { kind, tight } => {
+                NodeKind::List(kind::List { kind, tight }) => {
                     self.write_list(&mut output, children, *kind, *tight, alternate, depth + 1)?
                 }
-                BlockKind::Html(html) => output.push_str(html.strip_suffix('\n').unwrap_or(html)),
-                BlockKind::ListItem => unreachable!("list renders its items"),
+                NodeKind::BlockHtml(kind::BlockHtml(html)) => {
+                    output.push_str(html.strip_suffix('\n').unwrap_or(html))
+                }
+                NodeKind::ListItem(_) => unreachable!("list renders its items"),
+                NodeKind::Text(_)
+                | NodeKind::Code(_)
+                | NodeKind::SoftBreak(_)
+                | NodeKind::HardBreak(_)
+                | NodeKind::InlineHtml(_)
+                | NodeKind::Strong(_)
+                | NodeKind::Emphasis(_)
+                | NodeKind::Link(_)
+                | NodeKind::Image(_) => unreachable!("expected a block"),
             };
-            alternate = matches!(kind, BlockKind::List { .. }) && !alternate;
+            alternate = matches!(kind, NodeKind::List(_)) && !alternate;
         }
         Ok(output)
     }
@@ -144,15 +171,24 @@ impl Renderer<'_> {
         depth: usize,
     ) -> Result<(), MarkdownError> {
         let separator = if tight { "\n" } else { "\n\n" };
-        let marker = match kind {
-            ListKind::Bullet => if alternate { "+" } else { "-" }.to_owned(),
-            ListKind::Ordered { start } => format!("{start}{}", if alternate { ')' } else { '.' }),
-        };
-        let indent = " ".repeat(marker.len() + 1);
         for (index, &item) in items.iter().enumerate() {
             if index > 0 {
                 out.push_str(separator);
             }
+            let marker = match kind {
+                ListKind::Bullet => if alternate { "+" } else { "-" }.to_owned(),
+                ListKind::Ordered { start } => {
+                    let number = u64::from(start).saturating_add(index as u64);
+                    // CommonMark accepts at most nine digits. Only the first marker sets the start.
+                    let number = if index > 0 && number > 999_999_999 {
+                        1
+                    } else {
+                        number
+                    };
+                    format!("{number}{}", if alternate { ')' } else { '.' })
+                }
+            };
+            let indent = " ".repeat(marker.len() + 1);
             out.push_str(&marker);
             out.push(' ');
             let body = self.blocks(self.node(item).children(), separator, depth)?;
@@ -173,13 +209,31 @@ impl Renderer<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use stratalith_core::HeadingLevel;
-    use stratalith_core::builder::{block, document, paragraph, text, text_block};
+    use stratalith_document::HeadingLevel;
+    use stratalith_document::builder::{block, document, paragraph, text, text_block};
+    use stratalith_document::kind;
+
+    #[test]
+    fn numbers_ordered_list_items_and_aligns_their_continuation_lines() {
+        let markdown = "9. first\n10. second\n    - nested\n11. third";
+        let doc = crate::parse(markdown).unwrap();
+
+        assert_eq!(serialize_fragment(&doc).unwrap(), markdown);
+        assert_eq!(serialize(&doc).unwrap(), format!("{markdown}\n"));
+    }
+
+    #[test]
+    fn keeps_ordered_list_markers_within_commonmark_digit_limit() {
+        let markdown = "999999998. first\n999999999. second\n1. third";
+        let doc = crate::parse(markdown).unwrap();
+
+        assert_eq!(serialize(&doc).unwrap(), format!("{markdown}\n"));
+    }
 
     #[test]
     fn serializes_editor_created_nodes_with_literal_markup() {
         let doc = document([text_block(
-            BlockKind::Heading {
+            kind::Heading {
                 level: HeadingLevel::H4,
             },
             [text("a * b")],
@@ -194,7 +248,7 @@ mod tests {
     #[test]
     fn serializes_editor_created_html_verbatim() {
         let html = "<section>\n";
-        let doc = document([block(BlockKind::Html(html.into()), [])]).unwrap();
+        let doc = document([block(kind::BlockHtml(html.into()), [])]).unwrap();
 
         let markdown = serialize(&doc).unwrap();
 
@@ -204,9 +258,9 @@ mod tests {
     #[test]
     fn refuses_to_drop_an_empty_paragraph_between_blocks() {
         let doc = document([
-            text_block(BlockKind::Paragraph, [text("first")]),
-            block(BlockKind::Paragraph, []),
-            text_block(BlockKind::Paragraph, [text("last")]),
+            text_block(kind::Paragraph, [text("first")]),
+            block(kind::Paragraph, []),
+            text_block(kind::Paragraph, [text("last")]),
         ])
         .unwrap();
 

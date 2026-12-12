@@ -1,68 +1,46 @@
 use stratalith_core::{
-    Affinity, BlockKind, BlockPosition, Command, Document, EditError, EditorEngine, InlineKind,
-    NodeId, NodeKind, Selection,
+    Affinity, BlockSpan, Command, Document, EditorEngine, EditorError, NodeId, NodeKind,
+    TextBlockPosition,
 };
+use stratalith_document::{EditError, TextBlock};
 use stratalith_markdown::parse;
 
 fn same_tree(a: &Document, b: &Document) -> bool {
     fn nodes(
         doc: &Document,
     ) -> impl Iterator<Item = (NodeId, Option<NodeId>, &[NodeId], &NodeKind)> {
-        doc.nodes()
+        doc.walk()
             .map(|n| (n.id(), n.parent(), n.children(), n.kind()))
     }
     a.blocks() == b.blocks() && nodes(a).eq(nodes(b))
-}
-
-fn width(doc: &Document, ids: &[NodeId]) -> usize {
-    ids.iter()
-        .map(|&id| {
-            let node = doc.node(id).unwrap();
-            match node.kind() {
-                NodeKind::Inline(InlineKind::Text(s) | InlineKind::Code(s)) => s.chars().count(),
-                NodeKind::Inline(
-                    InlineKind::Emphasis | InlineKind::Strong | InlineKind::Link { .. },
-                ) => width(doc, node.children()),
-                NodeKind::Inline(_) => 1,
-                NodeKind::Block(_) => unreachable!(),
-            }
-        })
-        .sum()
 }
 
 // Exercise complete command dispatch, including paths still outside the proofs.
 pub(super) fn exercise(source: &str) {
     let original = parse(source).unwrap();
     let mut positions = Vec::new();
-    for node in original.nodes() {
-        let len = match node.kind() {
-            NodeKind::Block(BlockKind::Paragraph | BlockKind::Heading { .. }) => {
-                width(&original, node.children())
-            }
-            NodeKind::Block(BlockKind::CodeBlock { code, .. }) => code.chars().count(),
-            _ => continue,
-        };
+    for node in original.walk() {
+        if !node.kind().is_text_block() {
+            continue;
+        }
+        let len = TextBlock::new(&original, node.id()).unwrap().cursor_len();
         for offset in 0..=len {
-            let at = BlockPosition {
+            let at = TextBlockPosition {
                 block: node.id(),
                 offset,
                 affinity: Affinity::Upstream,
             };
 
             positions.push(at);
-            positions.push(BlockPosition {
+            positions.push(TextBlockPosition {
                 affinity: Affinity::Downstream,
                 ..at
             });
         }
     }
-    let Some(&first) = positions.first() else {
-        return;
-    };
-    let mut engine = EditorEngine::new(parse(source).unwrap(), Selection::caret(first)).unwrap();
     for at in positions {
-        let before = Selection::caret(at);
-        engine.set_selection(before).unwrap();
+        let mut engine = EditorEngine::new(original.clone(), BlockSpan::caret(at)).unwrap();
+        let before = engine.selection();
         for command in [
             Command::InsertText("😀".into()),
             Command::ReplaceRange {
@@ -83,25 +61,28 @@ pub(super) fn exercise(source: &str) {
             let paste_into_code = matches!(command, Command::Paste { .. })
                 && matches!(
                     original.node(at.block).unwrap().kind(),
-                    NodeKind::Block(BlockKind::CodeBlock { .. })
+                    NodeKind::CodeBlock(_)
                 );
             let result = engine.execute(command, before, None);
             let changed = if paste_into_code {
-                assert!(matches!(result, Err(EditError::IncompatibleBlockContents)));
+                assert!(matches!(
+                    result,
+                    Err(EditorError::Edit(EditError::IncompatibleBlockContents))
+                ));
                 false
             } else {
-                result.unwrap()
+                !result.unwrap().is_empty()
             };
             let after = engine.selection();
-            after.range(engine.document()).unwrap();
+            engine.view().resolve_selection(after).unwrap();
             if changed {
-                assert!(engine.execute(Command::Undo, after, None).unwrap());
+                assert!(!engine.execute(Command::Undo, after, None).unwrap().is_empty());
                 assert_eq!(engine.selection(), before);
                 assert!(same_tree(&original, engine.document()));
-                assert!(engine.execute(Command::Redo, before, None).unwrap());
+                assert!(!engine.execute(Command::Redo, before, None).unwrap().is_empty());
                 assert_eq!(engine.selection(), after);
-                after.range(engine.document()).unwrap();
-                assert!(engine.execute(Command::Undo, after, None).unwrap());
+                engine.view().resolve_selection(after).unwrap();
+                assert!(!engine.execute(Command::Undo, after, None).unwrap().is_empty());
             }
             assert_eq!(engine.selection(), before);
             assert!(same_tree(&original, engine.document()));

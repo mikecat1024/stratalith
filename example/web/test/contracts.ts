@@ -151,6 +151,79 @@ async function backspace() {
   checkHistory(editor, host, direct, before);
 }
 
+async function enterBindings(inputType: string, command: EditCommand) {
+  const { host, direct, editor } = await fixture((markdown) =>
+    insert(markdown, "line"),
+  );
+  const text = nodeAt(editor, "p");
+  document.getSelection()?.collapse(text, text.length);
+  const before = direct.current().selection;
+
+  input(editor, inputType);
+  direct.edit(command, before);
+
+  checkHistory(editor, host, direct, before);
+}
+
+async function tabBindings() {
+  const { editor } = await fixture((markdown) =>
+    markdown.edit(
+      EditCommand.Paste,
+      markdown.current().selection,
+      "- before\n- target",
+    ),
+  );
+  const first = nodeAt(editor, "li:first-child p");
+  const second = nodeAt(editor, "li:nth-child(2) p");
+  const tab = (shiftKey = false) => {
+    const event = new KeyboardEvent("keydown", {
+      key: "Tab",
+      shiftKey,
+      cancelable: true,
+    });
+    editor.dispatchEvent(event);
+    return event.defaultPrevented;
+  };
+  document.getSelection()?.collapse(first, 0);
+
+  const consumedAtFirstItem = tab();
+
+  equal(consumedAtFirstItem, false);
+  document.getSelection()?.collapse(second, 2);
+
+  const consumedOnIndent = tab();
+
+  equal(consumedOnIndent, true);
+  equal(editor.querySelector("li li p")?.textContent, "target");
+  equal(document.getSelection()?.anchorOffset, 2);
+
+  const consumedOnOutdent = tab(true);
+
+  equal(consumedOnOutdent, true);
+  equal(editor.querySelector("li:nth-child(2) p")?.textContent, "target");
+  equal(editor.querySelector("li li"), null);
+}
+
+async function incrementalRender() {
+  const { editor } = await fixture((markdown) => {
+    insert(markdown, "keep");
+    markdown.edit(EditCommand.Enter, markdown.current().selection);
+    insert(markdown, "edit");
+  });
+  const first = editor.firstElementChild!;
+  const unchanged = nodeAt(editor, "p");
+  const edited = nodeAt(editor, "p:last-child");
+  document.getSelection()?.setBaseAndExtent(edited, 4, edited, 4);
+  input(editor, "insertText", "字");
+  equal(editor.textContent, "keepedit字");
+  equal(editor.firstElementChild === first && first.firstChild === unchanged, true);
+
+  // When the browser applies a mutation itself, restore all affected DOM from the engine.
+  unchanged.data = "outside the engine";
+  editor.dispatchEvent(new InputEvent("input", { inputType: "insertText", data: "!" }));
+  equal(editor.textContent, "keepedit字!");
+}
+
 async function cancellation() {
   const { host, direct, editor } = await fixture((markdown) => {
     insert(markdown, "a");
@@ -315,6 +388,64 @@ async function formattedCut() {
   equal(editor.querySelector("strong")?.textContent, "bold");
 }
 
+async function orderedListClipboard() {
+  const { editor } = await fixture((markdown) =>
+    markdown.edit(EditCommand.Paste, markdown.current().selection, "1. First\n2. Second\n3. Third"),
+  );
+  const first = nodeAt(editor, "li:first-child p");
+  const last = nodeAt(editor, "li:last-child p");
+  document.getSelection()?.setBaseAndExtent(last, last.length, first, 0);
+
+  const copied = clipboard(editor, "copy");
+  const cut = clipboard(editor, "cut");
+
+  equal(copied, "1. First\n2. Second\n3. Third");
+  equal(cut, "1. First\n2. Second\n3. Third");
+  clipboard(editor, "paste", cut);
+  const items = () => Array.from(editor.querySelectorAll("ol > li"), (item) => item.textContent);
+  const expected = ["First", "Second", "Third"];
+  equal(items(), expected);
+
+  input(editor, "historyUndo");
+  equal(items(), [""]);
+
+  input(editor, "historyRedo");
+  equal(items(), expected);
+}
+
+async function codeClipboard() {
+  const { direct, editor } = await fixture((markdown) =>
+    markdown.edit(EditCommand.Paste, markdown.current().selection, "```rs\na😀z\n```"),
+  );
+  const text = nodeAt(editor, "pre");
+  document.getSelection()?.setBaseAndExtent(text, 3, text, 1);
+
+  const cut = clipboard(editor, "cut");
+
+  equal(cut, "😀");
+  equal(direct.selected([0, 1, 0, 2, 0]), "```rs\n😀\n```");
+  clipboard(editor, "paste", cut);
+  equal(editor.querySelector("pre")?.textContent, "a😀z\n");
+}
+
+async function editAcrossCodeAndParagraph() {
+  const { host, direct, editor } = await fixture((markdown) =>
+    markdown.edit(EditCommand.Paste, markdown.current().selection, "Before\n\n```rs\na😀z\n```"),
+  );
+  const paragraph = nodeAt(editor, "p");
+  const code = nodeAt(editor, "pre");
+  document.getSelection()?.setBaseAndExtent(code, 3, paragraph, 2);
+  const before: DocumentSelection = [1, 2, 0, 2, 0];
+
+  input(editor, "insertText", "猫");
+  direct.edit(EditCommand.ReplaceRange, before, "猫");
+
+  equal(editor.querySelector("p")?.textContent, "Be猫");
+  equal(editor.querySelector("pre")?.textContent, "z\n");
+  equal(editor.querySelector("pre")?.dataset.language, "rs");
+  checkHistory(editor, host, direct, before);
+}
+
 async function destroyDetachesInput() {
   const element = document.createElement("div");
   element.contentEditable = "false";
@@ -343,13 +474,139 @@ async function remountAcceptsInput() {
   second.destroy();
 }
 
+async function headingShortcutHistory() {
+  const { editor } = await fixture((markdown) => insert(markdown, "#"));
+
+  input(editor, "insertText", " ");
+  const heading = editor.innerHTML;
+  input(editor, "historyUndo");
+  const literal = editor.innerHTML;
+  input(editor, "historyUndo");
+  const beforeSpace = editor.innerHTML;
+  input(editor, "historyRedo");
+  const restoredLiteral = editor.innerHTML;
+  input(editor, "historyRedo");
+
+  equal(heading, "<h1><br></h1>");
+  equal(literal, "<p># </p>");
+  equal(beforeSpace, "<p>#</p>");
+  equal(restoredLiteral, literal);
+  equal(editor.innerHTML, heading);
+}
+
+function requireSharing<Sharing>(editor: { sharing: Sharing | undefined }): Sharing {
+  if (!editor.sharing) {
+    throw new Error("Expected a sync-enabled Wasm module");
+  }
+  return editor.sharing;
+}
+
+async function sharedHeading() {
+  const source = await loadMarkdown("./stratalith-sync.wasm");
+  const element = document.createElement("div");
+  document.body.replaceChildren(element);
+  const peer = await mountEditor(element, { wasmUrl: "./stratalith-sync.wasm" });
+  const receiver = requireSharing(peer);
+  requireSharing(source).startSharing(new Uint8Array(16).fill(1));
+  receiver.startSharing(new Uint8Array(16).fill(2));
+  const pasted = source.edit(EditCommand.Paste, source.current().selection, "# **猫**");
+  if (!pasted?.operations) {
+    throw new Error("Expected a committed paste");
+  }
+
+  for (const operation of pasted.operations()) {
+    await receiver.applyRemote(operation);
+    await receiver.applyRemote(operation);
+  }
+
+  equal(element.querySelector("h1 strong")?.textContent, "猫");
+  peer.destroy();
+}
+
+async function remoteSplitPreservesCaret() {
+  const source = await loadMarkdown("./stratalith-sync.wasm");
+  const element = document.createElement("div");
+  document.body.replaceChildren(element);
+  const peer = await mountEditor(element, { wasmUrl: "./stratalith-sync.wasm" });
+  const origin = requireSharing(source);
+  const receiver = requireSharing(peer);
+  origin.startSharing(new Uint8Array(16).fill(1));
+  const batches: (readonly Uint8Array[])[] = [];
+  receiver.startSharing(new Uint8Array(16).fill(2), (batch) => batches.push(batch));
+  insert(source, "abcd");
+  const seed = origin.operation(0);
+  if (!seed) {
+    throw new Error("Missing initial insertion");
+  }
+  await receiver.applyRemote(seed);
+  document.getSelection()?.collapse(nodeAt(element, "p"), 3);
+
+  source.edit(EditCommand.Enter, [0, 2, 0, 2, 0]);
+  const split = origin.operation(1);
+  if (!split) {
+    throw new Error("Missing paragraph split");
+  }
+  await receiver.applyRemote(split);
+  input(element, "insertText", "X");
+
+  const paragraphs = Array.from(
+    element.querySelectorAll("p"),
+    (paragraph) => paragraph.textContent,
+  );
+  equal(paragraphs, ["ab", "cXd"]);
+  equal(
+    batches.map((batch) => batch.length),
+    [1],
+  );
+  for (const operation of batches[0]) {
+    origin.applyRemote(operation);
+  }
+  equal(
+    source.current().nodes.map((node) => node.children[0]),
+    [
+      { kind: "text", value: "ab", children: [] },
+      { kind: "text", value: "cXd", children: [] },
+    ],
+  );
+  peer.destroy();
+}
+
+async function sharedShortcutPublishesEveryLocalOperation() {
+  const element = document.createElement("div");
+  document.body.replaceChildren(element);
+  const editor = await mountEditor(element, { wasmUrl: "./stratalith-sync.wasm" });
+  const batches: number[] = [];
+  requireSharing(editor).startSharing(new Uint8Array(16).fill(1), (batch) =>
+    batches.push(batch.length),
+  );
+
+  input(element, "historyUndo");
+  input(element, "insertText", "# ");
+  input(element, "historyUndo");
+  input(element, "historyRedo");
+
+  equal(batches, [2, 1, 1]);
+  equal(element.querySelector("h1")?.textContent, "");
+  editor.destroy();
+}
+
 async function run() {
+  const local = await loadMarkdown("./stratalith.wasm");
+  equal(local.sharing, undefined);
+  await sharedShortcutPublishesEveryLocalOperation();
+  await remoteSplitPreservesCaret();
+
+  await sharedHeading();
+  await headingShortcutHistory();
   await destroyDetachesInput();
   await remountAcceptsInput();
   await emojiDeletion("deleteContentBackward", 5);
   await emojiDeletion("deleteContentForward", 1);
   await emojiDeletion("deleteContentBackward", 5, () => []);
   await formattedCut();
+  await orderedListClipboard();
+  await codeClipboard();
+  await editAcrossCodeAndParagraph();
   await structuredPaste((editor, text) => clipboard(editor, "paste", text));
   await structuredPaste((editor, text) => input(editor, "insertFromPaste", text));
   await nonCancelableReplacement();
@@ -360,7 +617,11 @@ async function run() {
   await deletion("deleteWordBackward");
   await deletion("deleteSoftLineBackward");
   await backspace();
+  await enterBindings("insertParagraph", EditCommand.Enter);
+  await enterBindings("insertLineBreak", EditCommand.HardBreak);
+  await tabBindings();
   await cancellation();
+  await incrementalRender();
   await copy(
     (markdown) => {
       insert(markdown, "#");

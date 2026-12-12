@@ -190,9 +190,9 @@ export function attachEditor(
     | { before: DocumentSelection; target?: DocumentSelection }
     | undefined;
 
-  const restore = ({ nodes, selection }: State) => {
+  const restore = ({ nodes, selection }: State, reuse = false) => {
     renderedSelection = selection;
-    read = renderEditableDocument(editor, nodes, selection);
+    read = renderEditableDocument(editor, nodes, selection, reuse);
   };
   const selectionNow = () => read(document.getSelection()) ?? renderedSelection;
   const restoreAt = (selection: DocumentSelection) =>
@@ -203,20 +203,36 @@ export function attachEditor(
     listener: (event: HTMLElementEventMap[EventName]) => void,
   ) => editor.addEventListener(type, listener, { signal: listeners.signal });
   const previousEditable = editor.getAttribute("contenteditable");
-  const edit = (...args: InputEdit) => {
+  let publish: ((operations: readonly Uint8Array[]) => void) | undefined;
+  const commit = (reuse: boolean, args: InputEdit) => {
+    let result;
     try {
-      const result = markdown.edit(...args);
-      if (result) {
-        restore(result);
+      result = markdown.edit(...args);
+      if (!result) {
+        return false;
       }
-      return Boolean(result);
+      restore(result, reuse);
     } catch (error) {
       showError(error);
       return false;
     }
+    try {
+      if (publish && result.operations) {
+        publish(result.operations());
+      }
+    } catch (error) {
+      showError(error);
+    }
+    return true;
   };
 
-  const applyInput = (operation: InputEdit | null, event: InputEvent) => {
+  const edit = (...args: InputEdit) => commit(true, args);
+
+  const applyInput = (
+    operation: InputEdit | null,
+    event: InputEvent,
+    reuse: boolean,
+  ) => {
     if (!operation) {
       return false;
     }
@@ -234,9 +250,11 @@ export function attachEditor(
       if (text === null) {
         return false;
       }
-      return edit(operation[0], operation[1], text, operation[3], operation[4]);
+      return commit(reuse, [
+        operation[0], operation[1], text, operation[3], operation[4],
+      ]);
     }
-    return edit(...operation);
+    return commit(reuse, operation);
   };
 
   listen("beforeinput", (event) => {
@@ -252,7 +270,7 @@ export function attachEditor(
     const operation = inputEdit(event, before, read);
     if (event.cancelable) {
       event.preventDefault();
-      applyInput(operation, event);
+      applyInput(operation, event, true);
     } else {
       pending = { edit: operation, before };
     }
@@ -272,7 +290,7 @@ export function attachEditor(
       operation = inputEdit(event, before, read);
     }
     pending = undefined;
-    if (!applyInput(operation, event)) {
+    if (!applyInput(operation, event, false)) {
       restoreAt(before);
     }
   });
@@ -286,13 +304,13 @@ export function attachEditor(
     if (
       current &&
       (!event.data ||
-        !edit(
+        !commit(false, [
           EditCommand.ReplaceRange,
           current.before,
           event.data,
           undefined,
           current.target ?? current.before,
-        ))
+        ]))
     ) {
       restoreAt(current.before);
     }
@@ -319,7 +337,7 @@ export function attachEditor(
       return;
     }
     try {
-      const text = markdown.selected(range);
+      const text = markdown.selected(range, { clipboard: true });
       event.clipboardData.setData("text/plain", text);
       event.preventDefault();
       if (event.type === "cut") {
@@ -366,5 +384,80 @@ export function attachEditor(
     destroy();
     throw error;
   }
-  return { destroy };
+  const focus = () => {
+    editor.focus();
+    restore({ ...markdown.current(), selection: renderedSelection }, true);
+  };
+  const sync = markdown.sharing;
+  if (!sync) {
+    return { destroy, focus, sharing: undefined };
+  }
+  const finishComposition = async () => {
+    if (composition && !listeners.signal.aborted) {
+      await new Promise<void>((resolve, reject) => {
+        const abort = () => reject(new Error("Editor destroyed during composition"));
+        listeners.signal.addEventListener("abort", abort, { once: true });
+        editor.addEventListener(
+          "compositionend",
+          () => {
+            listeners.signal.removeEventListener("abort", abort);
+            resolve();
+          },
+          { once: true, signal: listeners.signal },
+        );
+      });
+    }
+    if (listeners.signal.aborted) {
+      throw new Error("Editor has been destroyed");
+    }
+  };
+  const sharing = {
+    operation: sync.operation,
+    /** Publish one batch per committed local command, after rendering it. */
+    startSharing(this: void, writer: Uint8Array, onLocalOperations?: typeof publish) {
+      sync.startSharing(writer);
+      publish = onLocalOperations;
+    },
+    joinRelay(
+      this: void,
+      target: Uint8Array,
+      writer: Uint8Array,
+      send: (frame: Uint8Array<ArrayBuffer>) => void,
+    ) {
+      const peer = sync.joinRelay(target, writer);
+      publish = (operations) => {
+        for (const operation of operations) {
+          send(peer.publish(operation));
+        }
+      };
+      return {
+        subscribe: peer.subscribe,
+        async receive(frame: Uint8Array) {
+          await finishComposition();
+          const { state, subscribed } = peer.receive(frame, selectionNow());
+          if (state) {
+            restore(state, true);
+          }
+          if (subscribed) {
+            for (
+              let upload = peer.nextUpload();
+              upload.length;
+              upload = peer.nextUpload()
+            ) {
+              send(upload);
+            }
+          }
+          return subscribed;
+        },
+      };
+    },
+    async applyRemote(this: void, operation: Uint8Array) {
+      await finishComposition();
+      const state = sync.applyRemote(operation, selectionNow());
+      if (state) {
+        restore(state, true);
+      }
+    },
+  };
+  return { destroy, focus, sharing };
 }

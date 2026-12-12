@@ -27,7 +27,7 @@ mod serialize;
 pub use error::MarkdownError;
 pub use parser::parse;
 pub use paste::paste_command;
-pub use serialize::{serialize, serialize_fragment};
+pub use serialize::{serialize, serialize_fragment, serialize_selection};
 
 #[cfg(test)]
 mod spec;
