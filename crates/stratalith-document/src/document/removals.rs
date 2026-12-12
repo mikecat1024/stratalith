@@ -1,0 +1,302 @@
+use super::id::NodeId;
+use crate::remap::{self, Affinity, Change, TextBlockPosition};
+use std::collections::HashMap;
+#[cfg(verus_keep_ghost)]
+use vstd::{prelude::*, std_specs::{hash::*, iter::IteratorSpec}};
+
+// Keep the first snapshot in encounter order. The map is only an index,
+// so its iteration order never affects the public change sequence.
+#[cfg_attr(verus_keep_ghost, vstd::prelude::verus_verify)]
+pub(crate) struct Pending {
+    pub(super) starts: HashMap<u64, usize>,
+    pub(super) snapshots: Vec<(NodeId, String)>,
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+broadcast use vstd::std_specs::hash::group_hash_axioms;
+
+impl Pending {
+    pub(super) open spec fn valid(&self) -> bool {
+        &&& hash_map_inv(&self.starts)
+        &&& forall|k: u64| #[trigger] self.starts@.contains_key(k) ==
+            (exists|i: int| 0 <= i < self.snapshots.len() && #[trigger] self.snapshots@[i].0.0 == k)
+        &&& forall|i: int, j: int| 0 <= i < j < self.snapshots.len() ==>
+            #[trigger] self.snapshots@[i].0 != #[trigger] self.snapshots@[j].0
+    }
+}
+
+pub(super) open spec fn keep(starts: Map<u64, usize>, c: Change, i: int) -> bool {
+    match c {
+        Change::Insert { block, .. } | Change::Delete { block, .. } =>
+            !starts.contains_key(block.0) || i < starts[block.0],
+        _ => true,
+    }
+}
+
+pub(super) open spec fn retained(starts: Map<u64, usize>, cs: Seq<Change>, n: int) -> Seq<Change>
+    decreases n,
+{
+    if n <= 0 { Seq::empty() }
+    else {
+        let prior = retained(starts, cs, n - 1);
+        if keep(starts, cs[n-1], n-1) { prior.push(cs[n-1]) } else { prior }
+    }
+}
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r.valid(), r.starts@.len() == 0, r.snapshots@.len() == 0,
+))]
+pub(crate) fn empty() -> Pending {
+    Pending { starts: HashMap::new(), snapshots: Vec::new() }
+}
+
+impl Pending {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures r == (self.snapshots@.len() == 0),
+    ))]
+    pub(super) fn is_empty(&self) -> bool {
+        self.snapshots.is_empty()
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires self.valid(),
+        ensures r == self.starts@.contains_key(id.0),
+    ))]
+    fn contains(&self, id: NodeId) -> bool {
+        self.starts.contains_key(&id.0)
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        requires old(self).valid(), snapshot.requires(()),
+        ensures
+            final(self).valid(),
+            if old(self).starts@.contains_key(id.0) {
+                final(self).starts@ == old(self).starts@ && final(self).snapshots@ == old(self).snapshots@
+            } else {
+                &&& final(self).starts@ == old(self).starts@.insert(id.0, index)
+                &&& snapshot.ensures((), final(self).snapshots@.last().1)
+                &&& final(self).snapshots@ == old(self).snapshots@.push((id, final(self).snapshots@.last().1))
+            },
+    ))]
+    pub(super) fn remember<F: Fn() -> String>(&mut self, id: NodeId, index: usize, snapshot: F) {
+        if !self.contains(id) {
+            self.capture(id, index, snapshot());
+        }
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        requires old(self).valid(), !old(self).starts@.contains_key(id.0),
+        ensures
+            final(self).valid(),
+            final(self).starts@ == old(self).starts@.insert(id.0, index),
+            final(self).snapshots@ == old(self).snapshots@.push((id, text)),
+    ))]
+    fn capture(&mut self, id: NodeId, index: usize, text: String) {
+        self.starts.insert(id.0, index);
+        self.snapshots.push((id, text));
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let old_list = old(self).snapshots@;
+            let list = self.snapshots@;
+            assert forall|k: u64| #[trigger] self.starts@.contains_key(k) ==
+                (exists|i: int| 0 <= i < list.len() && #[trigger] list[i].0.0 == k) by {
+                if k == id.0 {
+                    assert(list[old_list.len() as int].0.0 == k);
+                } else if old(self).starts@.contains_key(k) {
+                    let i = choose|i: int| 0 <= i < old_list.len() && #[trigger] old_list[i].0.0 == k;
+                    assert(list[i].0.0 == k);
+                } else {
+                    assert forall|i: int| 0 <= i < list.len() implies #[trigger] list[i].0.0 != k by {
+                        if i < old_list.len() { assert(old_list[i].0.0 != k); }
+                    }
+                }
+            }
+            assert forall|i: int, j: int| 0 <= i < j < list.len() implies
+                #[trigger] list[i].0 != #[trigger] list[j].0 by {
+                if j == old_list.len() { assert(old_list[i].0.0 != id.0); }
+                else { assert(old_list[i].0 != old_list[j].0); }
+            }
+        }
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires self.valid(),
+        ensures r == keep(self.starts@, *change, index as int),
+    ))]
+    fn keep(&self, change: &Change, index: usize) -> bool {
+        match change {
+            Change::Insert { block, .. } | Change::Delete { block, .. } => {
+                match self.starts.get(&block.0) {
+                    None => true,
+                    Some(start) => index < *start,
+                }
+            }
+            _ => true,
+        }
+    }
+
+    // Read indices refer to the original buffer even after earlier drops.
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        requires self.valid(),
+        ensures final(changes)@ == retained(self.starts@, old(changes)@, old(changes)@.len() as int),
+    ))]
+    fn filter(&self, changes: &mut Vec<Change>) {
+        let mut read = 0usize;
+        let mut write = 0usize;
+        #[cfg_attr(verus_keep_ghost, verus_spec(
+            invariant
+                self.valid(), write <= read <= changes.len(), changes.len() == old(changes)@.len(),
+                changes@.take(write as int) == retained(self.starts@, old(changes)@, read as int),
+                forall|i: int| read <= i < changes.len() ==> #[trigger] changes@[i] == old(changes)@[i],
+            decreases changes.len() - read,
+        ))]
+        while read < changes.len() {
+            if self.keep(&changes[read], read) {
+                if write != read {
+                    changes.swap(write, read);
+                }
+                write += 1;
+            }
+            read += 1;
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert(changes@.take(write as int) =~= retained(self.starts@, old(changes)@, read as int));
+            }
+        }
+        changes.truncate(write);
+    }
+}
+
+impl Pending {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires old(self).valid(),
+        ensures final(self).valid(), final(self).snapshots@.len() == 0,
+            r@ == old(self).snapshots@,
+    ))]
+    fn take(&mut self) -> Vec<(NodeId, String)> {
+        self.starts.clear();
+        let mut snapshots = Vec::new();
+        std::mem::swap(&mut self.snapshots, &mut snapshots);
+        snapshots
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r.block == block, r.offset == 0, r.affinity == Affinity::Downstream,
+))]
+pub(super) fn start(block: NodeId) -> TextBlockPosition {
+    TextBlockPosition { block, offset: 0, affinity: Affinity::Downstream }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(
+    ensures match restored {
+        Some(after) => {
+            let at = TextBlockPosition { block, offset: 0, affinity: Affinity::Downstream };
+            &&& crate::text::recorded(Some(at), before@, after@, old(changes)@, final(changes)@)
+            &&& final(deleted)@ == old(deleted)@
+        },
+        None => final(changes)@ == old(changes)@
+            && final(deleted)@ == old(deleted)@.push(Change::RemoveBlock { block, into: fallback }),
+    },
+))]
+fn record(
+    block: NodeId,
+    before: &str,
+    restored: Option<&str>,
+    fallback: Option<TextBlockPosition>,
+    changes: &mut Vec<Change>,
+    deleted: &mut Vec<Change>,
+) {
+    if let Some(after) = restored {
+        remap::record_position_changes_for_text_replacement(start(block), before, after, changes);
+    } else {
+        deleted.push(Change::RemoveBlock { block, into: fallback });
+    }
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+#[verifier::prophetic]
+pub(super) open spec fn batch<F: Fn(NodeId) -> Option<String>>(
+    snapshots: Seq<(NodeId, String)>, lookup: F, fallback: Option<TextBlockPosition>,
+    initial: Seq<Change>, updates: Seq<Seq<Change>>, deletions: Seq<Seq<Change>>,
+) -> bool {
+    &&& 1 <= updates.len() <= snapshots.len() + 1
+    &&& deletions.len() == updates.len()
+    &&& updates[0] == initial && deletions[0] == Seq::<Change>::empty()
+    &&& forall|i: int| 0 <= i < updates.len() - 1 ==> {
+        let (block, before) = #[trigger] snapshots[i];
+        let at = TextBlockPosition { block, offset: 0, affinity: Affinity::Downstream };
+        ||| (lookup.ensures((block,), None)
+            && updates[i+1] == updates[i]
+            && deletions[i+1] == deletions[i].push(Change::RemoveBlock { block, into: fallback }))
+        ||| (exists|after: String| #[trigger] lookup.ensures((block,), Some(after))
+            && crate::text::recorded(Some(at), before@, after@, updates[i], updates[i+1])
+            && deletions[i+1] == deletions[i])
+    }
+}
+}
+
+impl Pending {
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        requires old(self).valid(), forall|id: NodeId| lookup.requires((id,)),
+        ensures
+            final(self).valid(), final(self).snapshots@.len() == 0,
+            exists|updates: Seq<Seq<Change>>, deletions: Seq<Seq<Change>>|
+                #[trigger] batch(old(self).snapshots@, lookup, fallback,
+                    retained(old(self).starts@, old(changes)@, old(changes)@.len() as int), updates, deletions)
+                && updates.len() == old(self).snapshots@.len() + 1
+                && final(changes)@ == updates.last() + deletions.last(),
+    ))]
+    pub(super) fn finish<F: Fn(NodeId) -> Option<String>>(
+        &mut self,
+        changes: &mut Vec<Change>,
+        fallback: Option<TextBlockPosition>,
+        lookup: F,
+    ) {
+        self.filter(changes);
+        let mut deleted = Vec::new();
+        let snapshots = self.take();
+        let mut iter = snapshots.into_iter();
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost initial = changes@;
+            let ghost mut updates = seq![initial];
+            let ghost mut deletions = seq![deleted@];
+            let ghost mut left = snapshots@.len() as int;
+        }
+        #[cfg_attr(verus_keep_ghost, verus_spec(
+            invariant
+                self.valid(), self.snapshots@.len() == 0, snapshots@ == old(self).snapshots@,
+                initial == retained(old(self).starts@, old(changes)@, old(changes)@.len() as int),
+                iter.obeys_prophetic_iter_laws(),
+                left == snapshots@.len() + 1 - updates.len(),
+                iter.remaining() == snapshots@.skip(updates.len() - 1),
+                batch(snapshots@, lookup, fallback, initial, updates, deletions),
+                changes@ == updates.last(), deleted@ == deletions.last(),
+                forall|id: NodeId| lookup.requires((id,)),
+            decreases left,
+        ))]
+        loop {
+            let Some((block, before)) = iter.next() else {
+                changes.append(&mut deleted);
+                return;
+            };
+            let restored = lookup(block);
+            let after = match &restored {
+                Some(s) => Some(s.as_str()),
+                None => None,
+            };
+            record(block, &before, after, fallback, changes, &mut deleted);
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert(iter.remaining() =~= snapshots@.skip(updates.len() as int));
+                updates = updates.push(changes@);
+                deletions = deletions.push(deleted@);
+                left = left - 1;
+            }
+        }
+    }
+}

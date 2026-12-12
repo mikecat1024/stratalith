@@ -1,7 +1,7 @@
 use super::{Document, NodeId, TextBlock};
 use crate::coordinates::{byte_offset, cut};
 use crate::kind;
-use crate::remap::record_position_changes_for_text_replacement;
+use super::removals;
 use crate::{
     Affinity, BlockKind, BlockSpan, Change, CursorKind, Edit, EditError, InlineFormat, InlineKind,
     NodeKind, PositionError, TextBlockPosition,
@@ -270,23 +270,21 @@ impl Document {
         &self,
         root: NodeId,
         change_index_at_removal: usize,
-        removed: &mut HashMap<NodeId, (usize, String)>,
+        removed: &mut removals::Pending,
     ) {
         if !self.node(root).is_some_and(|n| n.kind().is_block()) {
             return;
         }
         for n in self.walk_with(vec![root], super::WalkStep::Descend) {
             if let Ok(block) = TextBlock::new(self, n.id()) {
-                removed
-                    .entry(n.id())
-                    .or_insert_with(|| (change_index_at_removal, block.text_in_cursor_units()));
+                removed.remember(n.id(), change_index_at_removal, || block.text_in_cursor_units());
             }
         }
     }
 
     pub(crate) fn finalize_position_changes_for_removed_blocks(
         &self,
-        removed: &mut HashMap<NodeId, (usize, String)>,
+        removed: &mut removals::Pending,
         changes: &mut Vec<Change>,
     ) {
         if removed.is_empty() {
@@ -294,43 +292,15 @@ impl Document {
         }
         // Inserts that repopulate a restored block would move its old caret
         // twice. Compare that block's contents across the move instead.
-        let mut index = 0;
-        changes.retain(|change| {
-            let keep = match change {
-                Change::Insert { block, .. } | Change::Delete { block, .. } => removed
-                    .get(block)
-                    .is_none_or(|(change_index_at_removal, _)| index < *change_index_at_removal),
-                _ => true,
-            };
-            index += 1;
-            keep
-        });
-        let start = |block| crate::TextBlockPosition {
-            block,
-            offset: 0,
-            affinity: Affinity::Downstream,
-        };
         let fallback = self
             .walk()
             .find(|n| n.kind().is_text_block())
-            .map(|n| start(n.id()));
-        let mut deleted_block_changes = Vec::new();
-        for (block, (_, text_before_removal)) in removed.drain() {
-            if let Ok(restored) = TextBlock::new(self, block) {
-                record_position_changes_for_text_replacement(
-                    start(block),
-                    &text_before_removal,
-                    &restored.text_in_cursor_units(),
-                    changes,
-                );
-            } else {
-                deleted_block_changes.push(Change::RemoveBlock {
-                    block,
-                    into: fallback,
-                });
-            }
-        }
-        changes.extend(deleted_block_changes);
+            .map(|n| removals::start(n.id()));
+        removed.finish(changes, fallback, |block| {
+            TextBlock::new(self, block)
+                .ok()
+                .map(|b| b.text_in_cursor_units())
+        });
     }
 
     fn text_mut(&mut self, id: NodeId) -> Option<&mut String> {

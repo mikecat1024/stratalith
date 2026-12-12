@@ -13,6 +13,7 @@ mod navigation;
 mod cursor;
 mod offset;
 mod ancestor;
+pub(crate) mod removals;
 mod text;
 pub use cursor::CursorNode;
 pub use navigation::TextBlock;

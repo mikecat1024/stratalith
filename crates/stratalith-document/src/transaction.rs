@@ -250,7 +250,7 @@ impl Transaction {
         let initial = Staged {
             document: document.clone(),
             changes: Vec::new(),
-            removed_blocks: std::collections::HashMap::new(),
+            removed_blocks: crate::document::removals::empty(),
         };
         crate::stage::run(initial, self.edits, Staged::apply, Staged::finish)
     }
@@ -259,7 +259,7 @@ impl Transaction {
 struct Staged {
     document: Document,
     changes: Vec<Change>,
-    removed_blocks: std::collections::HashMap<NodeId, (usize, String)>,
+    removed_blocks: crate::document::removals::Pending,
 }
 
 impl Staged {
@@ -420,6 +420,58 @@ mod tests {
 
     fn caret(at: TextBlockPosition) -> BlockSpan {
         BlockSpan::caret(at)
+    }
+
+    #[test]
+    fn restored_diffs_and_deletions_follow_first_removal_order() {
+        use crate::Change;
+        let mut doc = document([
+            paragraph([text("a")]),
+            paragraph([text("b")]),
+            paragraph([]),
+            paragraph([]),
+        ])
+        .unwrap();
+        let ids = doc.blocks();
+        let (a, b, c, d) = (ids[0], ids[1], ids[2], ids[3]);
+        let leaf_a = doc.node(a).unwrap().children()[0];
+        let leaf_b = doc.node(b).unwrap().children()[0];
+        let mut edits = vec![
+            Edit::RemoveNode(d),
+            Edit::RemoveNode(b),
+            Edit::RemoveNode(c),
+            Edit::RemoveNode(a),
+        ];
+        for (index, (id, leaf, value)) in [(a, leaf_a, "a猫"), (b, leaf_b, "b🐈")]
+            .into_iter()
+            .enumerate()
+        {
+            edits.push(Edit::InsertNode {
+                id,
+                parent: None,
+                index,
+                kind: kind::Paragraph.into(),
+            });
+            edits.push(Edit::InsertNode {
+                id: leaf,
+                parent: Some(id),
+                index: 0,
+                kind: kind::Text(value.into()).into(),
+            });
+        }
+        let mut span = BlockSpan::new(pos(b, 1), pos(d, 0));
+        let changes = Transaction::new(edits).apply(&mut doc, Some(&mut span)).unwrap();
+        assert!(matches!(
+            changes.changes(),
+            [
+                Change::Insert { block: first, offset: 1, len: 1 },
+                Change::Insert { block: second, offset: 1, len: 1 },
+                Change::RemoveBlock { block: third, into: Some(x) },
+                Change::RemoveBlock { block: fourth, into: Some(y) },
+            ] if (*first, *second, *third, *fourth) == (b, a, d, c)
+                && *x == pos(a, 0) && *y == pos(a, 0)
+        ));
+        assert_eq!(span, BlockSpan::new(pos(b, 2), pos(a, 0)));
     }
 
     #[test]

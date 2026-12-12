@@ -417,8 +417,8 @@ fn matching_ends(a: &str, b: &str, m: usize, n: usize) -> (usize, usize) {
 
 #[cfg_attr(verus_keep_ghost, verus_spec(
     requires
-        location.offset + before@.len() <= usize::MAX,
-        location.offset + after@.len() <= usize::MAX,
+        location.offset != 0 ==> location.offset + before@.len() <= usize::MAX,
+        location.offset != 0 ==> location.offset + after@.len() <= usize::MAX,
     ensures
         exists|p: usize, s: usize|
             #[trigger] common_ends(before@, after@, p as int, s as int)
