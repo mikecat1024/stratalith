@@ -69,6 +69,7 @@ mod utf16;
 mod trace;
 mod transactions;
 mod mixed;
+mod initial;
 mod traversal;
 
 verus! {

@@ -20,7 +20,7 @@ spec fn supported<H: EditHandler>(doc: Document, edits: Seq<Edit>) -> bool {
     if single_replace(edits) {
         exists|block: NodeId| #[trigger] replacement_block(doc, edits[0], block)
     } else {
-        &&& crate::mixed::supported::<H>(doc, edits)
+        &&& crate::initial::sufficient(doc, edits) || crate::mixed::supported::<H>(doc, edits)
         &&& doc.arena.next_id + budget(edits, edits.len() as int) <= u64::MAX
     }
 }

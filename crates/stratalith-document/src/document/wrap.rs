@@ -305,6 +305,7 @@ impl super::tree::Staged {
                 let delta = next.changes@.skip(self.changes@.len() as int);
                 &&& pending_empty(next)
                 &&& crate::mixed::targets(self.document, next.document)
+                &&& crate::initial::stable(self.document, next.document)
                 &&& next.document.arena.next_id == self.document.arena.next_id + cost(edit)
                 &&& next.changes@ == self.changes@ + delta
                 &&& maps(self.document, next.document, delta)

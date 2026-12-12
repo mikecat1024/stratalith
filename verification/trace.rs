@@ -430,7 +430,7 @@ proof fn width_unfold(
 
 // A text write keeps the stack transitions unchanged. Only the visit to
 // the target can contribute a different width, and it occurs at most once.
-proof fn width_after_write(
+pub(crate) proof fn width_after_write(
     m: Map<u64, Node<crate::NodeKind>>, n: Map<u64, Node<crate::NodeKind>>,
     d: Map<u64, nat>, root: NodeId, target: NodeId,
     seen: Seq<NodeId>, stack: Seq<NodeId>, fuel: nat, base: nat,
@@ -1297,24 +1297,6 @@ pub(crate) proof fn selected_endpoint(
 }
 
 verus! {
-proof fn copy_nearest(
-    a: Document, b: Document, d: Map<u64, nat>, e: Map<u64, nat>, id: NodeId,
-)
-    requires crate::tree::same_nodes(a, b),
-        forest(a.arena.nodes@, d), forest(b.arena.nodes@, e), a.arena.nodes@.contains_key(id.0),
-    ensures nearest(a.arena.nodes@, d, id) == nearest(b.arena.nodes@, e, id),
-    decreases d[id.0],
-{
-    let m = a.arena.nodes@;
-    let n = b.arena.nodes@;
-    assert(n.contains_key(id.0));
-    if let Some(p) = m[id.0].parent {
-        assert(crate::forest::edge(m, p.0, id, d));
-        assert(crate::forest::edge(n, p.0, id, e));
-        copy_nearest(a, b, d, e, p);
-    }
-}
-
 pub(crate) proof fn copy_block(a: Document, b: Document, edit: Edit, block: NodeId)
     requires crate::wrap::sound(a), crate::wrap::sound(b), crate::tree::same_nodes(a, b),
         crate::wrapping::unchanged(a.arena.nodes@, b.arena.nodes@), replacement_block(a, edit, block),
@@ -1325,7 +1307,8 @@ pub(crate) proof fn copy_block(a: Document, b: Document, edit: Edit, block: Node
     if let Edit::ReplaceNodeText { node, .. } = edit {
         let d = choose|d: Map<u64, nat>| #[trigger] forest(m, d) && nearest(m, d, node) == Some(block);
         let e = choose|e: Map<u64, nat>| #[trigger] forest(n, e);
-        copy_nearest(a, b, d, e, node);
+        assert(crate::initial::stable(a, b));
+        crate::initial::same_block(a, b, d, e, node);
         assert(n.contains_key(node.0));
         crate::wrapping::widths(m, n, d, e, block);
     }

@@ -27,6 +27,7 @@ the annotations or any Verus dependency. Keep executable logic unconditional.
 | [Transaction initialization](../crates/stratalith-document/src/document/tree.rs) | For an indexed forest with matching roots and valid placements, the production staging constructor uses the derived Clone implementation. The copy preserves root order, the next ID, the exact set of live keys and every node’s ID, parent, kind and ordered child IDs. All original in-bounds positions remain in bounds. Both the change log and deferred removal buffer start empty. |
 | [Selection validation](../crates/stratalith-document/src/document/validation.rs) | On a sound document where each referenced text block has a cursor width representable by `usize`, `BlockSpan::validate` succeeds exactly when both endpoints refer to live text blocks and their offsets are within the inclusive bounds. The scan may stop at the requested offset. A failed check reports the first invalid endpoint (anchor before focus), distinguishing a missing node, a non-text block and an excessive offset with the exact block length. |
 | [Transaction application](../crates/stratalith-document/src/document/tree.rs) | The production `Document::apply_edits` used by `Transaction::apply` covers the following cases on a sound document. Batches of replacements and quote/list wraps use staging with or without a selection, except for the direct path below. One `ReplaceNodeText` without a selection takes the direct path. The latter requires a representable nearest block width when present and enough offset headroom for the replacement (`text::fits`). It succeeds exactly for live text, inline code and code block targets. On success it changes only the specified field, preserves the forest, roots, placements and allocator, and emits the common-prefix/suffix replacement records at the visible position or an empty log for a hidden target. On failure the node map, roots and next ID are unchanged. |
+| [Initial conditions for a mixed batch](initial.rs) | An input-only sufficient condition establishes replacement eligibility after every successful prefix. Reparenting a text block preserves the nearest text block of its inline descendants. Writing a text field preserves the editable nodes and increases any block’s cursor width by at most the new field’s scalar count. The induction also accounts for fresh IDs consumed by wraps. |
 | [Mixed staging](mixed.rs) | The production loop accepts any finite interleaving of `ReplaceNodeText`, `WrapInQuote` and `WrapInList` under the conditions below. A replacement appends exactly its own records. A wrap preserves the accumulated log. Finalization leaves it intact. Applying the complete log preserves the bounds, block ID and affinity of every initially valid position. Successful batches consume two IDs per new list, one per other wrap and none per replacement. An error discards the entire staged batch. |
 | [Sequences of transactions](transactions.rs) | Starting with a sound document and a valid selection, any finite sequence of supported calls preserves soundness and selection validity at every prefix. Calls may mix eligible text replacements, quote wraps and list wraps in any order. Concatenating the successful change logs maps the initial selection to the actual final selection and preserves the bounds, block ID and affinity of every initially valid position. Rejected calls leave the document and selection unchanged and contribute no records. |
 | [Single replacement with a selection](trace.rs) | The selected path validates the span, copies the document, replaces the field and commits the mapped selection. Either endpoint can be in any text block. The target must have an editable field and a nearest text block. That block’s width must fit in `usize`, and its width minus the old field length plus the new length must not exceed `usize::MAX`. Under these conditions and the selection validation prerequisites, the edit succeeds exactly for valid endpoints. Failure preserves the document and selection. |
@@ -122,12 +123,21 @@ The `transactions` induction uses the postcondition of `invoke`, a verification
 harness that passes the document, selection and edits directly to the production
 `Document::apply_edits`. Each call must meet `supported` in its input document.
 The initial document must be sound and have enough fresh IDs for all wraps.
-For a mixed batch, `mixed::supported` checks each next command after every
-successful prefix allowed by the staging contract, starting from a structurally
-identical copy. Each next command must be a wrap or a replacement with an
-editable target, a nearest text block and the width conditions above in that
-intermediate document. Proving those target and width conditions from the
-initial document alone remains open. For an initially valid selection or
+For a mixed batch there are two ways to establish the replacement preconditions.
+
+* `initial::sufficient` uses only the starting tree and the edit list. Each
+  replacement must initially name a live editable field with a nearest text
+  block. For every such block, its initial cursor width plus the **sum of the
+  Unicode scalar counts of all replacement strings in the batch** must fit
+  in `usize`. Repeated writes count separately. This conservative bound
+  includes hidden text and writes to other blocks and gives no credit for
+  removals. It is a proof condition, not a runtime rejection rule.
+* `mixed::supported` also covers batches that exceed this bound when each
+  replacement satisfies the target and width conditions in every intermediate
+  tree reachable at its step under the staging contract.
+
+`initial::discharge` proves the second condition from the first given the
+structural invariants and ID budget. For an initially valid selection or
 no selection, success follows if all wrap targets are eligible at the outset.
 This is sufficient even with intervening replacements.
 The induction derives the validity of each subsequent selection and document

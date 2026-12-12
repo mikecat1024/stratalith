@@ -177,7 +177,7 @@ impl Document {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires
             sound(*self),
-            mixed::supported::<H>(*self, edits@),
+            crate::initial::sufficient(*self, edits@) || mixed::supported::<H>(*self, edits@),
             self.arena.next_id + budget(edits@, edits.len() as int) <= u64::MAX,
         ensures
             (forall|i: int| 0 <= i < edits.len() && only_wrap(#[trigger] edits@[i])
@@ -204,6 +204,9 @@ impl Document {
         let finish = Staged::finish;
         #[cfg(verus_keep_ghost)]
         proof! {
+            if crate::initial::sufficient(*self, edits@) {
+                crate::initial::discharge::<H>(*self, edits@);
+            }
             assert forall|states: Seq<Staged>| #[trigger] prefix(initial, edits@, apply, states) implies
                 if states.len() - 1 < edits.len() {
                     apply.requires((states.last(), edits@[states.len() - 1]))
@@ -302,7 +305,7 @@ impl Document {
                         #[trigger] crate::trace::replacement_block(*old(self), edits@[0], block),
                 }
             } else {
-                &&& mixed::supported::<H>(*old(self), edits@)
+                &&& crate::initial::sufficient(*old(self), edits@) || mixed::supported::<H>(*old(self), edits@)
                 &&& old(self).arena.next_id + budget(edits@, edits.len() as int) <= u64::MAX
             },
             match selection {
