@@ -134,7 +134,7 @@ mod editor {
             };
             let window = cx
                 .open_window(options, |window, cx| {
-                    cx.new(|cx| Editor::shared(address, window, cx))
+                    cx.new(|cx| Editor::shared(address, *b"stratalith-demo1", window, cx))
                 })
                 .unwrap();
             cx.spawn(async move |cx| {
