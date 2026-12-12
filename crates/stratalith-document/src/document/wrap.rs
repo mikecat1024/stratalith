@@ -41,6 +41,7 @@ impl Document {
                 &&& n[id.0].parent == parent && n[id.0].kind == kind
                 &&& n[id.0].children@.len() == 0
                 &&& rules::retained(m, n)
+                &&& crate::kind::block_kind(kind) ==> crate::wrapping::unchanged(m, n)
                 &&& super::relocate::siblings(n, final(self).blocks@, parent)
                     == super::relocate::siblings(m, old(self).blocks@, parent).insert(index as int, id)
             },
@@ -67,6 +68,13 @@ impl Document {
             }
             assert(n.dom() =~= m.dom().insert(id.0));
             assert(rules::retained(m, n));
+            if crate::kind::block_kind(kind) {
+                assert(rules::allowed(m, d, parent, kind));
+                assert forall|k: u64| #[trigger] m.contains_key(k) && crate::wrapping::content(m[k].kind) implies
+                    n.contains_key(k) && n[k].kind == m[k].kind && n[k].children@ == m[k].children@ by {
+                    assert(parent != Some(NodeId(k)));
+                }
+            }
             if rules::valid(m) {
                 rules::after_insertion(*old(self), n, d, id, index);
             }
@@ -113,6 +121,7 @@ impl Document {
             matches!(kind, NodeKind::BlockQuote(_) | NodeKind::List(_)),
         ensures
             sound(*final(self)), r.is_ok(),
+            crate::wrapping::unchanged(old(self).arena.nodes@, final(self).arena.nodes@),
             final(self).arena.next_id == old(self).arena.next_id + 1,
             rules::retained(old(self).arena.nodes@, final(self).arena.nodes@),
             final(self).arena.nodes@.contains_key(r.unwrap().0),
@@ -146,6 +155,7 @@ impl Document {
         requires sound(*old(self)), old(self).arena.next_id < u64::MAX,
         ensures
             sound(*final(self)),
+            crate::wrapping::unchanged(old(self).arena.nodes@, final(self).arena.nodes@),
             r.is_err() ==> *final(self) == *old(self),
             r.is_ok() ==> {
                 let n = final(self).arena.nodes@;
@@ -177,6 +187,7 @@ impl Document {
             + (if matches!(target, Some(ListTarget::New(_))) { 2int } else { 1int }) <= u64::MAX,
         ensures
             sound(*final(self)),
+            crate::wrapping::unchanged(old(self).arena.nodes@, final(self).arena.nodes@),
             r.is_err() ==> *final(self) == *old(self),
             r.is_ok() == (old(self).arena.nodes@.contains_key(block.0)
                 && inline_block(old(self).arena.nodes@[block.0].kind)
@@ -223,6 +234,7 @@ impl Document {
                 let item = self.append_item(list)?;
                 #[cfg(verus_keep_ghost)]
                 proof! {
+                    crate::wrapping::compose(old(self).arena.nodes@, middle, self.arena.nodes@);
                     assert forall|k: u64| #[trigger] old(self).arena.nodes@.contains_key(k) implies
                         self.arena.nodes@.contains_key(k)
                         && self.arena.nodes@[k].kind == old(self).arena.nodes@[k].kind
@@ -234,10 +246,11 @@ impl Document {
             }
         };
         #[cfg(verus_keep_ghost)]
-        proof_decl! { let ghost before = self.arena.nodes@; }
+        proof_decl! { let ghost before = self.arena.nodes@; let ghost prior = self.blocks@; }
         #[cfg(verus_keep_ghost)]
         proof! {
             assert(rules::retained(old(self).arena.nodes@, before));
+            assert(crate::wrapping::unchanged(old(self).arena.nodes@, before));
             assert(before.contains_key(block.0));
             assert(before[block.0].kind == old(self).arena.nodes@[block.0].kind);
             let d = choose|d: Map<u64, nat>| #[trigger] forest(before, d);
@@ -255,6 +268,9 @@ impl Document {
                 assert(before.contains_key(k));
                 assert(n[k].parent == if k == block.0 { Some(parent) } else { before[k].parent });
             }
+            let d = choose|d: Map<u64, nat>| #[trigger] forest(before, d);
+            crate::wrapping::after_append(before, n, d, prior, self.blocks@, block, parent, 0);
+            crate::wrapping::compose(old(self).arena.nodes@, before, n);
             assert(n[block.0].parent == Some(parent));
             assert(n[parent.0].children@ =~= seq![block]);
             assert(n[parent.0].parent == before[parent.0].parent);

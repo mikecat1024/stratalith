@@ -158,3 +158,4 @@ mod forest;
 mod cut_width;
 #[path = "placement.rs"]
 mod placement_invariant;
+mod wrapping;
