@@ -96,19 +96,26 @@ fn chunk(insertion: OperationId, total: usize, start: usize, end: usize)
     Some((element::at(base, start), next))
 }
 
-fn split_identity(first: ElementId, len: usize, cut: usize, offset: usize)
-    requires bounded(first, len), 0 < cut < len, offset < len,
+fn split_identity(first: ElementId, text: &mut String, len: usize, cut: usize, offset: usize)
+    requires bounded(first, len), 0 < cut < len, offset < len, old(text)@.len() == len,
+    ensures final(text)@ == old(text)@.take(cut as int),
 {
     let right = element::at(first, cut);
+    let (left_len, tail, right_len) = element::split_text(text, len, first, right);
     proof {
-        assert(bounded(first, cut));
-        assert(bounded(right, (len - cut) as usize));
+        assert(bounded(first, left_len));
+        assert(bounded(right, right_len));
+        assert(separated(first, left_len, right));
+        assert(separated(right, right_len, right));
+        assert(text@ + tail@ =~= old(text)@);
     }
     let original = element::at(first, offset);
-    let split = if offset < cut {
+    let split = if offset < left_len {
+        proof { assert(text@[offset as int] == old(text)@[offset as int]); }
         element::at(first, offset)
     } else {
-        element::at(right, offset - cut)
+        proof { assert(tail@[offset - left_len] == old(text)@[offset as int]); }
+        element::at(right, offset - left_len)
     };
     proof { assert(split == original); }
 }

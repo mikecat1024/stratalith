@@ -39,6 +39,63 @@ pub(super) fn at(first: ElementId, offset: usize) -> ElementId {
     }
 }
 
+#[cfg(verus_keep_ghost)]
+use vstd::std_specs::iter::IteratorSpec;
+
+// Split a bounded run at an interior scalar ID. Keep the left allocation.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires first.insertion == cut.insertion, first.character < cut.character,
+        cut.character < first.character + len, old(text)@.len() == len,
+    ensures r.0 == cut.character - first.character, 0 < r.0 < len,
+        final(text)@ == old(text)@.take(r.0 as int),
+        r.1@ == old(text)@.skip(r.0 as int), r.2 == len - r.0,
+        final(text)@.len() == r.0, r.1@.len() == r.2,
+))]
+pub(super) fn split_text(
+    text: &mut String, len: usize, first: ElementId, cut: ElementId,
+) -> (usize, String, usize) {
+    let offset = (cut.character - first.character) as usize;
+    let mut chars = text.chars();
+    let mut right = String::new();
+    let mut i = 0;
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant
+            0 < offset < len, text@ == old(text)@, len == text@.len(),
+            i <= len, chars.remaining() == text@.skip(i as int),
+            if i < offset { right@.len() == 0 } else { right@ == text@.take(i as int).skip(offset as int) },
+        decreases len - i,
+    ))]
+    while i < len {
+        let c = chars.next().unwrap();
+        if i >= offset {
+            right.push(c);
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            if i+1 >= offset {
+                assert(right@ =~= text@.take(i+1).skip(offset as int));
+            }
+            assert(chars.remaining() =~= text@.skip(i+1));
+        }
+        i += 1;
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! { assert(text@.take(i as int) =~= text@); }
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant
+            offset <= i <= len, old(text)@.len() == len,
+            text@ == old(text)@.take(i as int),
+        decreases i - offset,
+    ))]
+    while i > offset {
+        text.pop();
+        #[cfg(verus_keep_ghost)]
+        proof! { assert(text@ =~= old(text)@.take(i-1)); }
+        i -= 1;
+    }
+    (offset, right, len - offset)
+}
+
 /// Inclusive scalar interval in one insertion. Concurrent inserts inside
 /// this interval keep their own identity and are not part of a deletion.
 #[cfg_attr(verus_keep_ghost, vstd::prelude::verus_verify)]
@@ -138,6 +195,21 @@ pub enum TextEdit {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn split_matches_utf8_boundaries_at_every_interior_id() {
+        let original = "a文🌱́".repeat(256);
+        let first = ElementId {
+            insertion: OperationId { writer: [2; 16], sequence: 4, operation: 1 },
+            character: u32::MAX - 1023,
+        };
+        for (offset, (byte, _)) in original.char_indices().enumerate().skip(1) {
+            let mut left = original.clone();
+            let (n, right, m) = split_text(&mut left, 1024, first, at(first, offset));
+            assert_eq!((n, m), (offset, 1024 - offset));
+            assert_eq!((left.as_str(), right.as_str()), original.split_at(byte));
+        }
+    }
 
     #[test]
     fn last_scalar_index_can_reach_the_limit() {

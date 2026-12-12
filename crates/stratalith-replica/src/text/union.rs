@@ -52,12 +52,11 @@ impl UnionString {
             return;
         }
         let left = self.runs.get_mut(&key).unwrap();
-        let offset = (id.character - key.character) as usize;
-        let byte = left.text.char_indices().nth(offset).unwrap().0;
+        let (offset, text, len) = element::split_text(&mut left.text, left.len, key, id);
         let right = Run {
             first: id,
-            text: left.text.split_off(byte),
-            len: left.len - offset,
+            text,
+            len,
             children: std::mem::replace(&mut left.children, vec![id]),
             timestamp: left.timestamp,
             deletions: left.deletions.clone(),

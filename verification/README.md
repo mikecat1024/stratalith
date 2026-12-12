@@ -823,9 +823,18 @@ check the last zero-based scalar index and add a local offset to the
 first ID of a run. The validation guard accepts exactly the lengths up
 to 2^32 representable by the platform. For accepted lengths, `chunk`
 checks ID arithmetic for any nonempty subrange. Its exclusive end becomes
-a successor ID only if more text follows. For a run whose final index
-fits in `u32`, `split_identity` proves that both halves remain bounded
-and that indexing either half yields the original scalar ID.
+a successor ID only if more text follows.
+
+`UnionString::split_at` uses `element::split_text` for an interior cut.
+Given the correct scalar length and a cut ID in the same insertion,
+the production helper leaves exactly the prefix in the original string
+and returns the suffix and both scalar lengths. For a run whose final
+index fits in `u32`, `split_identity` proves that neither half straddles
+the cut, both halves remain bounded and every scalar retains its value
+and ID. A Rust test compares all 1,023 interior cuts of a mixed-width
+1,024-scalar run ending at the maximum ID against UTF-8 byte boundaries.
+
+
 Given such runs, `resolve` connects visible lookup to the insertion ID
 and exact scalar index. These harnesses do not prove the actual UTF-8
 chunk traversal, run-map mutations or global ID uniqueness.
@@ -878,7 +887,7 @@ point, its key lies in the inclusive ID interval exactly when an arbitrary
 scalar in the run belongs to the expanded span. This excludes other
 insertions. The proof models interval membership by insertion equality
 and character bounds. The derived Rust ordering, BTreeMap traversal,
-actual splitting and mark insertion remain unverified. A Rust test
+run-map updates during splitting and mark insertion remain unverified. A Rust test
 exercises those operations on multibyte text at the ID limit, including
 neighboring insertions with the same character indices.
 
