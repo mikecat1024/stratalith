@@ -1513,7 +1513,7 @@ proof fn compare_fresh(a: Document, b: Document, k: u64, es: Seq<Edit>, j: int, 
         base + budget(es, j) <= k < base + budget(es, j) + crate::wrapping::cost(es[j]),
         crate::mixed::created(a, es[j], base + budget(es, j)),
         crate::mixed::created(b, es[j], base + budget(es, j)),
-    ensures same_value(a, b, k),
+    ensures same_value(a, b, k), b.arena.nodes@.contains_key(k),
 {
     crate::wrapping::monotone(es, j+1, es.len() as int);
     assert(budget(es, j+1) == budget(es, j) + crate::wrapping::cost(es[j]));
@@ -1593,6 +1593,35 @@ proof fn run_wrapper<H: EditHandler>(
     wrapper_ids::<H>(xs, edits, rx, n, i, j);
 }
 
+// The second observation can be later, including after more children
+// have been appended to a list allocated before the first observation.
+proof fn compare_wrapper<H: EditHandler, G: EditHandler>(
+    xs: Seq<State>, ys: Seq<State>, edits: Batches, rx: Seq<Outcome<H::Error>>,
+    ry: Seq<Outcome<G::Error>>, start: int, n: int, k: u64,
+)
+    requires code_run::<H>(xs, edits, rx), code_run::<G>(ys, edits, ry),
+        xs[0].0 == ys[0].0, 0 <= start <= n <= edits.len(),
+        !xs[0].0.arena.nodes@.contains_key(k), xs[start].0.arena.nodes@.contains_key(k),
+    ensures ys[n].0.arena.nodes@.contains_key(k), same_value(xs[start].0, ys[n].0, k),
+{
+    hide(code_run);
+    hide(crate::mixed::created);
+    hide(budget);
+    hide(succeeds);
+    hide(predicted_ids);
+    let doc = xs[0].0;
+    run_summary::<H>(xs, edits, rx, start);
+    let offset = k - doc.arena.next_id;
+    let i = allocation_batch(doc, edits, start, offset);
+    let es = edits[i]@;
+    let base = doc.arena.next_id + predicted_ids(doc, edits, i);
+    let j = crate::mixed::allocation_index(es, es.len() as int, k - base);
+    run_wrapper::<H>(xs, edits, rx, start, i, j);
+    run_wrapper::<G>(ys, edits, ry, n, i, j);
+    assert(base + budget(es, es.len() as int) <= u64::MAX);
+    compare_fresh(xs[start].0, ys[n].0, k, es, j, base);
+}
+
 proof fn compare_node<H: EditHandler, G: EditHandler>(
     xs: Seq<State>, ys: Seq<State>, edits: Batches, rx: Seq<Outcome<H::Error>>,
     ry: Seq<Outcome<G::Error>>, n: int, k: u64,
@@ -1630,15 +1659,7 @@ proof fn compare_node<H: EditHandler, G: EditHandler>(
         }
         compare_original(doc, a, b, k);
     } else {
-        let offset = k - doc.arena.next_id;
-        let i = allocation_batch(doc, edits, n, offset);
-        let es = edits[i]@;
-        let base = doc.arena.next_id + predicted_ids(doc, edits, i);
-        let j = crate::mixed::allocation_index(es, es.len() as int, k - base);
-        run_wrapper::<H>(xs, edits, rx, n, i, j);
-        run_wrapper::<G>(ys, edits, ry, n, i, j);
-        assert(base + budget(es, es.len() as int) <= u64::MAX);
-        compare_fresh(a, b, k, es, j, base);
+        compare_wrapper::<H, G>(xs, ys, edits, rx, ry, n, n, k);
     }
 }
 
@@ -1931,10 +1952,10 @@ proof fn untouched_value<H: EditHandler>(
     xs: Seq<State>, edits: Batches, rx: Seq<Outcome<H::Error>>, start: int, n: int, k: u64,
 )
     requires code_run::<H>(xs, edits, rx), 0 <= start <= n <= edits.len(),
-        xs[0].0.arena.nodes@.contains_key(k),
+        xs[start].0.arena.nodes@.contains_key(k),
         code_node(xs[0].0, NodeId(k)) ==> forall|i: int| start <= i < n && rx[i].is_ok()
             ==> skips_block(#[trigger] edits[i]@, NodeId(k)),
-    ensures xs[start].0.arena.nodes@.contains_key(k), xs[n].0.arena.nodes@.contains_key(k),
+    ensures xs[n].0.arena.nodes@.contains_key(k),
         same_value(xs[start].0, xs[n].0, k),
 {
     hide(succeeds);
@@ -1943,6 +1964,10 @@ proof fn untouched_value<H: EditHandler>(
     hide(crate::mixed::code_history);
     let id = NodeId(k);
     let doc = xs[0].0;
+    if !doc.arena.nodes@.contains_key(k) {
+        compare_wrapper::<H, H>(xs, xs, edits, rx, rx, start, n, k);
+        return;
+    }
     run_summary::<H>(xs, edits, rx, start);
     run_summary::<H>(xs, edits, rx, n);
     if code_node(doc, id) {

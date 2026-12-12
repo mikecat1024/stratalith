@@ -954,6 +954,10 @@ mod tests {
         assert_eq!(doc.node(list).unwrap().children(), &[ids[2]]);
         Transaction::new([Edit::InsertHardBreak(pos(code, 1)), append()])
             .apply(&mut doc, Some(&mut selection)).unwrap();
+        for &id in &ids[..3] {
+            assert_eq!(doc.node(id).unwrap().kind(), committed.node(id).unwrap().kind());
+        }
+        assert_eq!(committed.node(list).unwrap().children(), &[ids[2]]);
         assert_eq!(doc.blocks(), &[ids[0], code]);
         assert_eq!(doc.node(list).unwrap().children(), &[ids[2], ids[3]]);
         assert_eq!(doc.node(b).unwrap().parent(), Some(ids[3]));

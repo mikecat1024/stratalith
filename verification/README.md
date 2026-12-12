@@ -337,12 +337,16 @@ its parent without moving a cursor within it. The proof establishes
 document bounds at transaction boundaries.
 
 `transactions::untouched_value` compares any two transaction boundaries
-in the same run. For every node present in the initial document, its kind
-and payload agree at both boundaries provided no successful batch between
+in the same run. For every node present at the earlier boundary, the ID remains
+live and the kind and payload agree provided no successful batch between
 them targets its code text. For code blocks this includes the language
 and full Unicode scalar sequence, even if an earlier batch changed the
 text. Non-code nodes need no additional restriction. Parent links and
-child lists may change during wrapping.
+child lists may change during wrapping. For quotes, lists and list items
+created during the run, `compare_wrapper` finds the successful operation
+that allocated the ID and checks its result at both boundaries.
+The Rust test `later_batches_target_only_the_committed_list_after_id_reuse`
+checks all three kinds after failed batches and a successful list append.
 
 The Rust test
 `committed_changes_skip_other_blocks_even_after_a_staged_edit_there`
