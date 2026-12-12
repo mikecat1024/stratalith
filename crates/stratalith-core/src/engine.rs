@@ -76,12 +76,7 @@ pub struct EditorEngine {
     last_typing_at: Option<Duration>,
 }
 
-// Only the inactive document is stored. Undo and redo exchange it with the live one.
-struct HistoryEntry {
-    document: Document,
-    before: Selection,
-    after: Selection,
-}
+type HistoryEntry = crate::history::Entry<Document, Selection>;
 
 enum Direction {
     Backward,
@@ -266,23 +261,21 @@ impl EditorEngine {
             selection.range(&self.document)?;
         }
         match command {
-            Command::Undo => {
-                let Some(mut entry) = self.undo.pop() else {
+            Command::Undo | Command::Redo => {
+                let undo = matches!(command, Command::Undo);
+                let (from, to) = if undo {
+                    (&mut self.undo, &mut self.redo)
+                } else {
+                    (&mut self.redo, &mut self.undo)
+                };
+                if let Some(entry) = from.last_mut() {
+                    entry.document.prepare_restore(&self.document);
+                }
+                let Some(selection) = crate::history::transfer(from, to, &mut self.document, undo)
+                else {
                     return Ok(false);
                 };
-                entry.document = self.document.restore_snapshot_document(entry.document);
-                self.selection = entry.before;
-                self.redo.push(entry);
-                self.last_typing_at = None;
-                Ok(true)
-            }
-            Command::Redo => {
-                let Some(mut entry) = self.redo.pop() else {
-                    return Ok(false);
-                };
-                entry.document = self.document.restore_snapshot_document(entry.document);
-                self.selection = entry.after;
-                self.undo.push(entry);
+                self.selection = selection;
                 self.last_typing_at = None;
                 Ok(true)
             }
@@ -556,16 +549,12 @@ impl EditorEngine {
             .zip(self.last_typing_at)
             .and_then(|(now, last)| now.checked_sub(last))
             .is_some_and(|gap| gap <= TYPING_GROUP_DELAY);
-        if let Some(previous) = self
-            .undo
-            .last_mut()
-            .filter(|previous| continues_typing && previous.after == entry.before)
-        {
-            previous.after = entry.after;
-        } else {
-            self.undo.push(entry);
-        }
-        self.redo.clear();
+        let merge = continues_typing
+            && self
+                .undo
+                .last()
+                .is_some_and(|previous| previous.after == entry.before);
+        crate::history::record(&mut self.undo, &mut self.redo, entry, merge);
         self.last_typing_at = typing_at;
     }
 }

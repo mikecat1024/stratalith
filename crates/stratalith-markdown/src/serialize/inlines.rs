@@ -115,7 +115,7 @@ fn write_code_span(out: &mut String, code: &str) -> Result<(), MarkdownError> {
             "code span must contain nonempty single-line text",
         ));
     }
-    let fence = "`".repeat(fence_width(code, '`', 1));
+    let fence = "`".repeat(fence_width(code.as_bytes(), b'`', 1));
     let padded = code.starts_with('`')
         || code.ends_with('`')
         || (code.starts_with(' ') && code.ends_with(' ') && code.contains(|c| c != ' '));

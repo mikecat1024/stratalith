@@ -1,9 +1,59 @@
 use crate::{BlockPosition, Document, PositionError};
 
+#[cfg_attr(verus_keep_ghost, vstd::prelude::verus_verify)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Selection {
     pub anchor: BlockPosition,
     pub focus: BlockPosition,
+}
+
+#[cfg(verus_keep_ghost)]
+use vstd::prelude::*;
+
+#[cfg(verus_keep_ghost)]
+verus! {
+spec fn first(d: Document, stack: Seq<crate::NodeId>, a: crate::NodeId, b: crate::NodeId, fuel: int) -> Option<bool>
+    decreases fuel
+{
+    if stack.len() == 0 || fuel <= 0 { None }
+    else {
+        let id = stack.last();
+        match d.arena.lookup(id) {
+            None => None,
+            Some(n) => if id == a || id == b { Some(id == a) } else {
+                first(d, super::resolve::push_order(stack.drop_last(), n.children@, 0), a, b, fuel-1)
+            },
+        }
+    }
+}
+
+spec fn order(d: Document, s: Selection) -> Option<bool> {
+    if s.anchor.block == s.focus.block { Some(s.anchor.offset <= s.focus.offset) }
+    else {
+        first(d, super::resolve::push_order(Seq::empty(), d.blocks@, 0),
+            s.anchor.block, s.focus.block, d.arena.count() as int)
+    }
+}
+
+spec fn valid(d: Document, p: BlockPosition) -> bool {
+    super::position::valid(d, p)
+}
+
+pub closed spec fn ready(d: Document, s: Selection) -> bool {
+    &&& super::position::traversable(d, s.anchor.block)
+    &&& super::position::traversable(d, s.focus.block)
+    &&& valid(d, s.anchor) && valid(d, s.focus) ==> order(d, s).is_some()
+}
+
+spec fn ordered(d: Document, s: Selection, r: Range) -> bool {
+    if order(d,s) == Some(true) { r.start == s.anchor && r.end == s.focus }
+    else { r.start == s.focus && r.end == s.anchor }
+}
+
+pub closed spec fn outcome(d: Document, s: Selection, r: Result<Range, PositionError>) -> bool {
+    &&& r.is_ok() == (valid(d, s.anchor) && valid(d, s.focus))
+    &&& r.is_ok() ==> ordered(d, s, r.unwrap())
+}
 }
 
 impl Selection {
@@ -35,10 +85,14 @@ impl Selection {
     /// assert_eq!((range.start().block, range.start().offset), (first, 1));
     /// assert_eq!((range.end().block, range.end().offset), (second, 2));
     /// ```
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires ready(*document, *self),
+        ensures outcome(*document, *self, r),
+    ))]
     pub fn range(&self, document: &Document) -> Result<Range, PositionError> {
-        self.ordered_range(document, |position| {
-            position.to_node_position(document).map(|_| ())
-        })
+        self.anchor.to_node_position(document)?;
+        self.focus.to_node_position(document)?;
+        Ok(self.order_validated(document))
     }
 
     pub(crate) fn ordered_range(
@@ -46,25 +100,61 @@ impl Selection {
         document: &Document,
         validate: impl Fn(BlockPosition) -> Result<(), PositionError>,
     ) -> Result<Range, PositionError> {
-        let Selection { anchor, focus } = self;
-        validate(anchor)?;
-        validate(focus)?;
+        validate(self.anchor)?;
+        validate(self.focus)?;
+        Ok(self.order_validated(document))
+    }
 
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires order(*document, self).is_some(),
+        ensures ordered(*document, self, r),
+    ))]
+    fn order_validated(self, document: &Document) -> Range {
+        let Selection { anchor, focus } = self;
         let anchor_first = if anchor.block == focus.block {
             anchor.offset <= focus.offset
         } else {
-            let first = document
-                .nodes()
-                .find(|node| node.id() == anchor.block || node.id() == focus.block)
-                .expect("validated blocks exist in document order");
-            first.id() == anchor.block
+            self.anchor_first(document)
         };
         let (start, end) = if anchor_first {
             (anchor, focus)
         } else {
             (focus, anchor)
         };
-        Ok(Range { start, end })
+        Range { start, end }
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires self.anchor.block != self.focus.block, order(*d, self).is_some(),
+        ensures Some(r) == order(*d, self),
+    ))]
+    fn anchor_first(self, d: &Document) -> bool {
+        let mut stack = Vec::with_capacity(d.blocks.len());
+        super::resolve::push_children(&mut stack, &d.blocks);
+        #[cfg(verus_keep_ghost)]
+        #[verifier::spec]
+        let mut fuel: int;
+        #[cfg(verus_keep_ghost)]
+        proof! { fuel = d.arena.count() as int; }
+        #[cfg_attr(verus_keep_ghost, verus_spec(
+            invariant
+                0 <= fuel,
+                order(*d, self).is_some(),
+                first(*d, stack@, self.anchor.block, self.focus.block, fuel) == order(*d, self),
+            decreases fuel,
+        ))]
+        loop {
+            let id = stack
+                .pop()
+                .expect("validated blocks exist in document order");
+            if id == self.anchor.block || id == self.focus.block {
+                return id == self.anchor.block;
+            }
+            let node = d.arena.get(id).expect("linked nodes exist");
+            super::resolve::push_children(&mut stack, &node.children);
+            #[cfg(verus_keep_ghost)]
+            proof! { fuel = fuel - 1; }
+        }
     }
 }
 
@@ -80,6 +170,7 @@ impl Selection {
 ///     Range { start, end }
 /// }
 /// ```
+#[cfg_attr(verus_keep_ghost, vstd::prelude::verus_verify)]
 pub struct Range {
     start: BlockPosition,
     end: BlockPosition,

@@ -4,11 +4,7 @@ use super::{Document, Node, NodeId};
 use crate::{BlockKind, Change, Edit, EditError, InlineKind, NodeKind, PositionError, Selection};
 use std::collections::{HashMap, HashSet};
 
-fn byte_offset(text: &str, scalar: usize) -> usize {
-    text.char_indices()
-        .nth(scalar)
-        .map_or(text.len(), |(byte, _)| byte)
-}
+use crate::coordinates::byte_offset;
 
 impl Document {
     pub(crate) fn import_document(&self, source: &Self, selection: Selection) -> (Self, Selection) {
@@ -40,11 +36,10 @@ impl Document {
         }
     }
 
-    /// Returns the document before restoration. Restored nodes keep their IDs,
-    /// and subsequent edits allocate fresh IDs.
-    pub(crate) fn restore_snapshot_document(&mut self, mut snapshot_document: Self) -> Self {
-        snapshot_document.arena.resume(&self.arena);
-        std::mem::replace(self, snapshot_document)
+    /// Restored nodes keep their IDs. Future allocations must not reuse
+    /// generations from the outgoing document.
+    pub(crate) fn prepare_restore(&mut self, outgoing: &Self) {
+        self.arena.resume(&outgoing.arena);
     }
 
     fn live(&self, id: NodeId) -> &Node {
@@ -569,8 +564,7 @@ impl Document {
         } else {
             let mut offset = 0;
             for (id, len) in self.leaves(block) {
-                let from = start.saturating_sub(offset).min(len);
-                let to = end.saturating_sub(offset).min(len);
+                let (from, to) = crate::coordinates::cut(start, end, offset, len);
                 if from < to {
                     if from == 0 && to == len {
                         self.remove_node(id).unwrap();

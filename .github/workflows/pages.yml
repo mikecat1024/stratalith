@@ -23,14 +23,19 @@ permissions:
   contents: read
 
 jobs:
+  verify:
+    uses: ./.github/workflows/verify.yml
   build:
+    needs: verify
+    env:
+      RUSTUP_TOOLCHAIN: 1.100.1
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
         with:
           node-version: 24
-      - run: rustup target add wasm32-unknown-unknown
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target wasm32-unknown-unknown
       - uses: arduino/setup-task@v3
       - run: task web:build
       - uses: actions/upload-pages-artifact@v5

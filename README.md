@@ -11,3 +11,5 @@ Stratalith is a portable, zero-dependency Rust engine for WYSIWYG Markdown editi
 - CommonMark support. The Markdown parser passes all 652 examples in the [CommonMark 0.31.2 specification](https://spec.commonmark.org/0.31.2/).
 
 See [Editor input bindings](docs/input-bindings.md) for recommended shortcuts, their Rust commands, and the input handled by the browser adapter.
+
+[Implementation proofs](verification/README.md) cover cursor resolution, change sets, history and selected Markdown operations. CI also compares the native and WebAssembly builds on all 652 CommonMark examples.

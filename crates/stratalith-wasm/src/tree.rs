@@ -119,21 +119,17 @@ pub(super) fn decode(input: &[u8]) -> Result<Document, String> {
 
 const INVALID: &str = "Invalid editable document";
 
-struct Reader<'a>(&'a [u8]);
+#[path = "binary.rs"]
+mod binary;
+use binary::Reader;
 
 impl<'a> Reader<'a> {
-    fn take(&mut self, len: usize) -> Result<&'a [u8], &'static str> {
-        let (bytes, remaining) = self.0.split_at_checked(len).ok_or(INVALID)?;
-        self.0 = remaining;
-        Ok(bytes)
-    }
-
     fn byte(&mut self) -> Result<u8, &'static str> {
-        Ok(self.take(1)?[0])
+        Ok(self.take(1).ok_or(INVALID)?[0])
     }
 
     fn number(&mut self) -> Result<u32, &'static str> {
-        Ok(u32::from_le_bytes(self.take(4)?.try_into().unwrap()))
+        self.read_u32().ok_or(INVALID)
     }
 
     fn optional_string(&mut self) -> Result<Option<String>, &'static str> {
@@ -141,7 +137,8 @@ impl<'a> Reader<'a> {
         if len == u32::MAX {
             return Ok(None);
         }
-        let value = std::str::from_utf8(self.take(len as usize)?).map_err(|_| INVALID)?;
+        let value =
+            std::str::from_utf8(self.take(len as usize).ok_or(INVALID)?).map_err(|_| INVALID)?;
         Ok(Some(value.into()))
     }
 

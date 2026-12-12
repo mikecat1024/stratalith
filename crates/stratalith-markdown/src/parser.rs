@@ -2,6 +2,7 @@ mod blocks;
 mod html;
 mod inlines;
 mod links;
+mod normalize;
 mod syntax;
 
 use crate::MarkdownError;
@@ -10,20 +11,8 @@ use stratalith_core::Document;
 /// Allocates fresh document-local node IDs. Deeply nested input returns
 /// [`MarkdownError::NestingLimit`] to bound parser stack usage.
 pub fn parse(markdown: &str) -> Result<Document, MarkdownError> {
-    let source = normalize_line_endings_and_nul(markdown);
-    blocks::parse(&source)?.into_document()
-}
-
-fn normalize_line_endings_and_nul(source: &str) -> std::borrow::Cow<'_, str> {
-    if source.contains(['\r', '\0']) {
-        source
-            .replace("\r\n", "\n")
-            .replace('\r', "\n")
-            .replace('\0', "�")
-            .into()
-    } else {
-        source.into()
-    }
+    let normalized = normalize::normalize(markdown);
+    blocks::parse(normalized.as_deref().unwrap_or(markdown))?.into_document()
 }
 
 #[cfg(test)]
@@ -38,6 +27,13 @@ mod tests {
         doc.nodes()
             .map(|n| (n.kind(), n.children().len()))
             .collect()
+    }
+
+    #[test]
+    fn normalizes_mixed_line_endings_and_nul_before_block_parsing() {
+        let mixed = parse("あ\r\n😀\r\0\n\r\nend").unwrap();
+        let clean = parse("あ\n😀\n�\n\nend").unwrap();
+        assert_eq!(tree(&mixed), tree(&clean));
     }
 
     #[test]

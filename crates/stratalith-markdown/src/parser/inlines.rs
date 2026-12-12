@@ -1,3 +1,4 @@
+mod delimiters;
 mod emphasis;
 mod lexer;
 
@@ -6,8 +7,9 @@ use super::{
     syntax::{Inline, InlineSequence},
 };
 use crate::{MarkdownError, error::check_depth};
+use delimiters::Run;
 use emphasis::Piece;
-use lexer::{LabelClosing, LabelKind, LabelOpening, Lexer, Run, Token};
+use lexer::{LabelClosing, LabelKind, LabelOpening, Lexer, Token};
 
 enum PendingLabel {
     Open {

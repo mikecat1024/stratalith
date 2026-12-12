@@ -1,19 +1,19 @@
 mod arena;
 mod edit;
 mod extract;
+mod insert;
+#[path = "position.rs"]
+mod position;
+mod remove;
+mod resolve;
+#[path = "selection.rs"]
+mod selection;
+pub use insert::DocumentError;
+pub use position::{NodePosition, PositionError};
+pub use selection::{Range, Selection};
 
 use crate::{BlockKind, InlineKind, NodeKind};
-use arena::NodeArena;
-pub use arena::NodeId;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DocumentError {
-    InvalidIndex { index: usize, len: usize },
-    NodeNotFound(NodeId),
-    CannotHaveChildren(NodeId),
-    InvalidChild { parent: NodeId },
-    ListItemNeedsList,
-}
+pub use arena::{Document, Node, NodeId};
 
 impl std::fmt::Display for DocumentError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -28,34 +28,6 @@ impl std::fmt::Display for DocumentError {
 }
 
 impl std::error::Error for DocumentError {}
-
-/// Owns nodes in an arena; roots and parent-child relationships use node IDs.
-///
-/// ```
-/// use stratalith_core::builder::{document, paragraph, strong, text};
-///
-/// let (mut bold, mut content) = (None, None);
-///
-/// let doc = document([paragraph([
-///     strong([text("Hello").capture(&mut content)]).capture(&mut bold),
-/// ])]).unwrap();
-///
-/// assert_eq!(doc.node(bold.unwrap()).unwrap().children(), &[content.unwrap()]);
-/// assert_eq!(doc.nodes().count(), 3);
-/// ```
-///
-/// Parent-child relationships cannot be changed through a borrowed node:
-///
-/// ```compile_fail
-/// use stratalith_core::builder::{document, paragraph};
-/// let doc = document([paragraph([])]).unwrap();
-/// let id = doc.blocks()[0];
-/// doc.node(id).unwrap().children.push(id);
-/// ```
-pub struct Document {
-    blocks: Vec<NodeId>,
-    arena: NodeArena,
-}
 
 #[cfg(test)]
 impl Document {
@@ -78,15 +50,6 @@ impl std::fmt::Debug for Document {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_list().entries(self.tree_nodes()).finish()
     }
-}
-
-/// A stored node. Only Document can create nodes or change their relationships.
-#[derive(Debug, Clone)]
-pub struct Node {
-    id: NodeId,
-    parent: Option<NodeId>,
-    kind: NodeKind,
-    children: Vec<NodeId>,
 }
 
 impl Default for Document {
@@ -115,148 +78,6 @@ impl<'a> Iterator for DocumentNodes<'a> {
 }
 
 impl Document {
-    pub fn new() -> Self {
-        Self {
-            blocks: Vec::new(),
-            arena: NodeArena::default(),
-        }
-    }
-
-    /// IDs of top-level blocks in document order.
-    pub fn blocks(&self) -> &[NodeId] {
-        &self.blocks
-    }
-
-    /// Looks up a live node in this document. Deleted IDs return None.
-    pub fn node(&self, id: NodeId) -> Option<&Node> {
-        self.arena.get(id)
-    }
-
-    /// Inserts a new top-level block with a fresh ID.
-    pub fn insert_block(&mut self, index: usize, kind: BlockKind) -> Result<NodeId, DocumentError> {
-        check_index(index, self.blocks.len())?;
-        if matches!(kind, BlockKind::ListItem) {
-            return Err(DocumentError::ListItemNeedsList);
-        }
-        let id = self.allocate(None, NodeKind::Block(kind));
-        self.blocks.insert(index, id);
-        Ok(id)
-    }
-
-    /// Inserts a block into a quote or list item, or a list item into a list.
-    /// On error, neither the document nor its ID allocation state is changed.
-    ///
-    /// ```
-    /// use stratalith_core::builder::{block, document};
-    /// use stratalith_core::{BlockKind, ListKind};
-    ///
-    /// let kind = BlockKind::List { kind: ListKind::Ordered { start: 3 }, tight: true };
-    /// let mut doc = document([block(kind, [])]).unwrap();
-    /// let list = doc.blocks()[0];
-    ///
-    /// let item = doc.insert_child_block(list, 0, BlockKind::ListItem).unwrap();
-    /// let paragraph = doc.insert_child_block(item, 0, BlockKind::Paragraph).unwrap();
-    ///
-    /// assert_eq!(doc.node(item).unwrap().parent(), Some(list));
-    /// assert_eq!(doc.node(paragraph).unwrap().parent(), Some(item));
-    /// ```
-    pub fn insert_child_block(
-        &mut self,
-        parent: NodeId,
-        index: usize,
-        kind: BlockKind,
-    ) -> Result<NodeId, DocumentError> {
-        self.insert_child(parent, index, NodeKind::Block(kind))
-    }
-
-    /// Inserts a new inline child into a paragraph, heading, or inline container.
-    /// Links cannot contain other links, except within image descriptions.
-    /// On error, neither the document nor its ID allocation state is changed.
-    pub fn insert_inline(
-        &mut self,
-        parent: NodeId,
-        index: usize,
-        kind: InlineKind,
-    ) -> Result<NodeId, DocumentError> {
-        self.insert_child(parent, index, NodeKind::Inline(kind))
-    }
-
-    fn insert_child(
-        &mut self,
-        parent: NodeId,
-        index: usize,
-        kind: NodeKind,
-    ) -> Result<NodeId, DocumentError> {
-        let node = self
-            .node(parent)
-            .ok_or(DocumentError::NodeNotFound(parent))?;
-        if !node.kind.can_have_children() {
-            return Err(DocumentError::CannotHaveChildren(parent));
-        }
-        if !node.kind.accepts(&kind) {
-            return Err(DocumentError::InvalidChild { parent });
-        }
-        if matches!(kind, NodeKind::Inline(InlineKind::Link { .. })) {
-            self.ensure_no_enclosing_link(parent)?;
-        }
-        check_index(index, node.children.len())?;
-        let id = self.allocate(Some(parent), kind);
-        self.arena
-            .get_mut(parent)
-            .expect("parent exists")
-            .children
-            .insert(index, id);
-        Ok(id)
-    }
-
-    fn ensure_no_enclosing_link(&self, parent: NodeId) -> Result<(), DocumentError> {
-        let mut ancestor = Some(parent);
-        while let Some(id) = ancestor {
-            let node = self.node(id).expect("linked ancestors exist in the arena");
-            match node.kind() {
-                NodeKind::Inline(InlineKind::Link { .. }) => {
-                    return Err(DocumentError::InvalidChild { parent });
-                }
-                // Image descriptions allow links even when the image is inside a link.
-                NodeKind::Inline(InlineKind::Image { .. }) => break,
-                NodeKind::Block(_) => break,
-                NodeKind::Inline(
-                    InlineKind::Text(_)
-                    | InlineKind::Code(_)
-                    | InlineKind::SoftBreak
-                    | InlineKind::HardBreak
-                    | InlineKind::Html(_)
-                    | InlineKind::Strong
-                    | InlineKind::Emphasis,
-                ) => ancestor = node.parent(),
-            }
-        }
-        Ok(())
-    }
-
-    /// Removes a node and all its descendants, without reusing their IDs.
-    pub fn remove_node(&mut self, id: NodeId) -> Result<(), DocumentError> {
-        let node = self.node(id).ok_or(DocumentError::NodeNotFound(id))?;
-        match node.parent {
-            Some(parent) => self
-                .arena
-                .get_mut(parent)
-                .expect("parent exists")
-                .children
-                .retain(|child| *child != id),
-            None => self.blocks.retain(|block| *block != id),
-        }
-        let mut stack = vec![id];
-        while let Some(id) = stack.pop() {
-            let node = self
-                .arena
-                .remove(id)
-                .expect("linked nodes exist in the arena");
-            stack.extend(node.children);
-        }
-        Ok(())
-    }
-
     /// Visits all nodes in document order using a depth-first preorder walk.
     pub fn nodes(&self) -> DocumentNodes<'_> {
         DocumentNodes {
@@ -267,46 +88,12 @@ impl Document {
 
     // Copies a node from an already valid tree into a matching ancestry.
     fn append_copy(&mut self, parent: Option<NodeId>, kind: NodeKind) -> NodeId {
-        let id = self.allocate(parent, kind);
+        let id = self.arena.insert(parent, kind);
         match parent {
             Some(parent) => self.arena.get_mut(parent).unwrap().children.push(id),
             None => self.blocks.push(id),
         }
         id
-    }
-
-    fn allocate(&mut self, parent: Option<NodeId>, kind: NodeKind) -> NodeId {
-        self.arena.insert_with_key(|id| Node {
-            id,
-            parent,
-            kind,
-            children: Vec::new(),
-        })
-    }
-}
-
-fn check_index(index: usize, len: usize) -> Result<(), DocumentError> {
-    if index > len {
-        return Err(DocumentError::InvalidIndex { index, len });
-    }
-    Ok(())
-}
-
-impl Node {
-    pub fn id(&self) -> NodeId {
-        self.id
-    }
-
-    pub fn parent(&self) -> Option<NodeId> {
-        self.parent
-    }
-
-    pub fn kind(&self) -> &NodeKind {
-        &self.kind
-    }
-
-    pub fn children(&self) -> &[NodeId] {
-        &self.children
     }
 }
 

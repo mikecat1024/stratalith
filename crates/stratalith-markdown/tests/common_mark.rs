@@ -3,8 +3,12 @@
 //! [official JSON distribution](https://spec.commonmark.org/0.31.2/spec.json)
 //! under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/).
 
+#[path = "support/cursors.rs"]
+mod cursors;
 #[path = "support/common_mark_html.rs"]
 mod html;
+#[path = "support/wasm_parity.rs"]
+mod wasm_parity;
 
 use stratalith_core::{Document, NodeKind};
 use stratalith_markdown::{parse, serialize};
@@ -17,6 +21,18 @@ fn tree(doc: &Document) -> Vec<(&NodeKind, usize)> {
 
 macro_rules! common_mark_examples {
     ($($name:ident($source:literal, $html:literal)),+ $(,)?) => {
+        #[test]
+        #[ignore = "requires Node and the wasm-release artifact"]
+        fn wasm_commonmark() {
+            wasm_parity::compare(&[$($source),+]);
+        }
+
+        #[stratalith_macros::stratest]
+        $(#[case::$name($source)])+
+        fn edit_cursors(#[case] source: &str) {
+            cursors::exercise(source);
+        }
+
         #[stratalith_macros::stratest]
         $(#[case::$name($source, $html)])+
         fn parse_html(#[case] source: &str, #[case] expected: &str) {

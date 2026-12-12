@@ -1,4 +1,6 @@
 mod children;
+mod fence;
+use fence::fence_width;
 mod inlines;
 
 use crate::{MarkdownError, error::check_depth, heading::LEVELS};
@@ -57,11 +59,6 @@ fn escaped(s: &str, punctuation: &str) -> String {
     out
 }
 
-fn fence_width(s: &str, marker: char, minimum: usize) -> usize {
-    let longest = s.split(|c| c != marker).map(str::len).max().unwrap_or(0);
-    minimum.max(longest + 1)
-}
-
 impl Renderer<'_> {
     fn node(&self, id: NodeId) -> &Node {
         self.0.node(id).expect("linked document node")
@@ -104,7 +101,9 @@ impl Renderer<'_> {
                 BlockKind::CodeBlock { language, code } => {
                     let info = language.as_deref().unwrap_or_default();
                     let mark = if info.contains('`') { '~' } else { '`' };
-                    let fence = mark.to_string().repeat(fence_width(code, mark, 3));
+                    let fence =
+                        mark.to_string()
+                            .repeat(fence_width(code.as_bytes(), mark as u8, 3));
                     let newline = if code.is_empty() || code.ends_with('\n') {
                         ""
                     } else {

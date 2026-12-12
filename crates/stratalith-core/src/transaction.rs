@@ -1,4 +1,6 @@
-use crate::{Affinity, BlockPosition, Document, NodeId, PositionError, Selection};
+#[cfg(test)]
+use crate::Affinity;
+use crate::{BlockPosition, Change, Document, NodeId, PositionError, Selection};
 
 /// Edit coordinates refer to the document produced by preceding edits.
 pub enum Edit {
@@ -28,37 +30,6 @@ pub enum Edit {
     JoinParagraphs {
         left: NodeId,
         right: NodeId,
-    },
-}
-
-/// Ordered block-coordinate changes.
-///
-/// Offsets use the units defined by [`BlockPosition`]. An insertion's `len` is
-/// the cursor-position-based length of the inserted text.
-pub enum Change {
-    Insert {
-        block: NodeId,
-        offset: usize,
-        len: usize,
-    },
-    Delete {
-        block: NodeId,
-        start: usize,
-        end: usize,
-    },
-    Split {
-        left: NodeId,
-        right: NodeId,
-        offset: usize,
-    },
-    Join {
-        left: NodeId,
-        right: NodeId,
-        offset: usize,
-    },
-    RemoveBlock {
-        block: NodeId,
-        into: BlockPosition,
     },
 }
 
@@ -100,44 +71,7 @@ impl ChangeSet {
     /// }
     /// ```
     pub fn get_position_after_edits(&self, before: BeforeEditPosition) -> AfterEditPosition {
-        let mut pos = before.0;
-        for change in &self.0 {
-            let follows = |offset| {
-                pos.offset > offset
-                    || (pos.offset == offset && matches!(pos.affinity, Affinity::Downstream))
-            };
-            match *change {
-                Change::Insert { block, offset, len } if pos.block == block && follows(offset) => {
-                    pos.offset += len
-                }
-                Change::Delete { block, start, end }
-                    if pos.block == block && pos.offset > start =>
-                {
-                    pos.offset -= pos.offset.min(end) - start
-                }
-                Change::Split {
-                    left,
-                    right,
-                    offset,
-                } if pos.block == left && follows(offset) => {
-                    pos.block = right;
-                    pos.offset -= offset;
-                }
-                Change::Join {
-                    left,
-                    right,
-                    offset,
-                } if pos.block == right => {
-                    pos.block = left;
-                    pos.offset += offset;
-                }
-                Change::RemoveBlock { block, into } if pos.block == block => {
-                    pos.block = into.block;
-                    pos.offset = into.offset;
-                }
-                _ => {}
-            }
-        }
+        let pos = crate::remap::apply(&self.0, before.0);
         AfterEditPosition(pos)
     }
 }

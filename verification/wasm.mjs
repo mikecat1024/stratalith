@@ -1,0 +1,93 @@
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+
+const bytes = await readFile('target/wasm32-unknown-unknown/wasm-release/stratalith_wasm.wasm');
+const patches = [];
+const { instance } = await WebAssembly.instantiate(bytes, { host: {
+  update(start, end, ptr, len, anchor, focus) {
+    patches.push([start, end, read(ptr, len).toString(), anchor, focus]);
+  },
+}});
+const wasm = instance.exports;
+const read = (ptr, len) => Buffer.from(wasm.memory.buffer, ptr, len);
+function input(prepare, data) {
+  const bytes = Buffer.from(data);
+  bytes.copy(read(prepare(bytes.length), bytes.length));
+}
+
+input(wasm.prepare_input, 'あ😀b');
+assert.equal(wasm.execute(0, 0, 0, 1), 1);
+assert.equal(wasm.execute(2, 2, 2, 2), 0); // Inside the surrogate pair
+assert.equal(wasm.execute(3, 3, 3, 3), 1);
+assert.equal(wasm.execute(1, 4, 4, 4), 1);
+assert.equal(wasm.execute(2, 1, 3, 5), 1);
+assert.deepEqual(patches, [
+  [0, 0, 'あ😀b', 4, 4],
+  [3, 3, '\n', 4, 4],
+  [3, 4, '', 3, 3],
+  [1, 3, '', 1, 1],
+]);
+
+const output = () => read(wasm.markdown_output_pointer(), wasm.markdown_output_length());
+function parse(source) {
+  input(wasm.prepare_markdown_input, source);
+  assert.equal(wasm.convert_markdown(0), 1);
+  return Buffer.from(output());
+}
+assert.deepEqual(parse('a_b_c'), parse('a\\_b\\_c'));
+assert.notDeepEqual(parse('a*b*c'), parse('a\\*b\\*c'));
+assert.deepEqual(parse('a**b*c'), parse('a\\*\\*b\\*c'));
+
+if (process.argv.includes('--commonmark')) {
+  const chunks = [];
+  for await (const chunk of process.stdin) chunks.push(chunk);
+  const corpus = Buffer.concat(chunks);
+  let cursor = 0;
+  function field() {
+    const len = corpus.readUInt32LE(cursor);
+    cursor += 4;
+    assert.ok(cursor + len <= corpus.length);
+    const value = corpus.subarray(cursor, cursor + len);
+    cursor += len;
+    return value;
+  }
+  let count = 0;
+  while (cursor < corpus.length) {
+    const source = field();
+    const expected = field();
+    const canonical = field();
+    const label = 'CommonMark example ' + ++count;
+    const tree = parse(source);
+    assert.deepEqual(tree, expected, label);
+    input(wasm.prepare_markdown_input, tree);
+    assert.equal(wasm.convert_markdown(1), 1, label);
+    assert.deepEqual(output(), canonical, label);
+    assert.deepEqual(parse(canonical), tree, label);
+  }
+  assert.equal(count, 652);
+}
+
+// Same leading UTF-8 bytes, same trailing continuation bytes, and combining marks.
+let text = 'あb';
+for (const next of ['あ😀b', 'あ😁b', 'あ🈁b', 'あ\u0301b', '𐀀\n𝄞', '𐀁\n𝄞', '']) {
+  input(wasm.prepare_input, next);
+  assert.equal(wasm.execute(next.length ? 0 : 2, 0, text.length, 10), 1);
+  const [start, end, replacement] = patches.at(-1);
+  assert.equal(text.slice(0, start) + replacement + text.slice(end), next);
+  assert.equal(wasm.select(next.length + 1, next.length + 1), 0);
+  for (let i = 0; i <= next.length; i++) {
+    const inside = i < next.length && (next.charCodeAt(i) & 0xfc00) === 0xdc00;
+    assert.equal(wasm.select(i, i), inside ? 0 : 1);
+  }
+  text = next;
+}
+
+const encoded = parse('😀 **見出し**');
+for (let n = 0; n < encoded.length; n++) {
+  input(wasm.prepare_markdown_input, encoded.subarray(0, n));
+  assert.equal(wasm.convert_markdown(1), 0, 'truncated tree at byte ' + n);
+}
+input(wasm.prepare_markdown_input, Buffer.concat([encoded, Buffer.of(0)]));
+assert.equal(wasm.convert_markdown(1), 0, 'unexpected trailing byte');
+input(wasm.prepare_markdown_input, encoded);
+assert.equal(wasm.convert_markdown(1), 1, 'valid input after invalid trees');

@@ -1,71 +1,8 @@
+use crate::{Affinity, BlockPosition};
 use crate::{BlockKind, Document, NodeId, NodeKind};
 
-/// Chooses which side of an inline boundary a position belongs to.
-///
-/// # Examples
-///
-/// At the boundary in `Hello **world**`, offset 6 can resolve to the end of
-/// `"Hello "` or the start of the bold `"world"`.
-///
-/// ```
-/// use stratalith_core::builder::{document, paragraph, strong, text};
-/// use stratalith_core::{Affinity, BlockPosition};
-///
-/// let (mut plain, mut world) = (None, None);
-/// let doc = document([paragraph([
-///     text("Hello ").capture(&mut plain),
-///     strong([text("world").capture(&mut world)]),
-/// ])]).unwrap();
-///
-/// let boundary = BlockPosition { block: doc.blocks()[0], offset: 6, affinity: Affinity::Upstream };
-/// let upstream = boundary.to_node_position(&doc).unwrap();
-/// let downstream = BlockPosition {
-///     affinity: Affinity::Downstream,
-///     ..boundary
-/// }.to_node_position(&doc).unwrap();
-///
-/// assert_eq!((upstream.node(), upstream.node_offset()), (plain.unwrap(), 6));
-/// assert_eq!((downstream.node(), downstream.node_offset()), (world.unwrap(), 0));
-/// ```
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Affinity {
-    Upstream,
-    Downstream,
-}
-
-/// A position measured from the start of a text-bearing block.
-///
-/// Cursor-position-based lengths count one unit per Unicode scalar value in text.
-/// Breaks and images occupy one unit each. Image descriptions do not add units.
-/// Inline HTML is an opaque one-unit object. Combining sequences and emoji
-/// sequences may occupy multiple units. The host handles grapheme navigation.
-///
-/// # Examples
-///
-/// The position after `😀` in `A😀B` is two Unicode scalar values from the
-/// start of the block. The corresponding node offset is also two.
-///
-/// ```
-/// use stratalith_core::builder::{document, paragraph, text};
-/// use stratalith_core::{Affinity, BlockPosition};
-///
-/// let mut content = None;
-/// let doc = document([paragraph([text("A😀B").capture(&mut content)])]).unwrap();
-///
-/// let position = BlockPosition { block: doc.blocks()[0], offset: 2, affinity: Affinity::Downstream };
-/// let node_position = position.to_node_position(&doc).unwrap();
-///
-/// assert_eq!(node_position.node(), content.unwrap());
-/// assert_eq!(node_position.node_offset(), 2);
-/// ```
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct BlockPosition {
-    pub block: NodeId,
-    pub offset: usize,
-    pub affinity: Affinity,
-}
-
 /// A position resolved to a node within its block.
+#[cfg_attr(verus_keep_ghost, vstd::prelude::verus_verify)]
 pub struct NodePosition {
     node: NodeId,
     node_offset: usize,
@@ -80,6 +17,68 @@ impl NodePosition {
     pub fn node_offset(&self) -> usize {
         self.node_offset
     }
+}
+
+#[cfg(verus_keep_ghost)]
+use vstd::prelude::*;
+
+#[cfg(verus_keep_ghost)]
+verus! {
+pub closed spec fn traversable(doc: Document, id: NodeId) -> bool {
+    let a = doc.arena;
+    match a.lookup(id) {
+        Some(node) if matches!(node.kind, NodeKind::Block(BlockKind::Paragraph | BlockKind::Heading { .. })) => {
+            let stack = super::resolve::push_order(Seq::empty(), node.children@, 0);
+            let width = super::resolve::span(a, stack, a.count() as int);
+            width.is_some() && width.unwrap() <= usize::MAX
+        },
+        _ => true,
+    }
+}
+
+pub closed spec fn valid(d: Document, p: BlockPosition) -> bool {
+    match d.arena.lookup(p.block) {
+        None => false,
+        Some(node) => match node.kind {
+            NodeKind::Block(BlockKind::Paragraph | BlockKind::Heading { .. }) => {
+                let stack = super::resolve::push_order(Seq::empty(), node.children@, 0);
+                p.offset <= super::resolve::span(d.arena, stack, d.arena.count() as int).unwrap()
+            },
+            NodeKind::Block(BlockKind::CodeBlock { code, .. }) => p.offset <= code@.len(),
+            _ => false,
+        },
+    }
+}
+
+pub closed spec fn outcome(doc: Document, pos: BlockPosition, r: Result<NodePosition, PositionError>) -> bool {
+    let a = doc.arena;
+    let id = pos.block;
+    let p = pos.offset;
+    match a.lookup(id) {
+        None => r == Err(PositionError::NodeNotFound(id)),
+        Some(node) => match node.kind {
+            NodeKind::Block(BlockKind::Paragraph | BlockKind::Heading { .. }) => {
+                let stack = super::resolve::push_order(Seq::empty(), node.children@, 0);
+                let len = super::resolve::span(a, stack, a.count() as int).unwrap();
+                let result = super::resolve::walk(a, stack, a.count() as int, p as int,
+                    pos.affinity == Affinity::Upstream, 0, (id, 0));
+                if p <= len {
+                    r.is_ok() && result == Some(Ok((r.unwrap().node, r.unwrap().node_offset)))
+                } else {
+                    r == Err(PositionError::OffsetOutOfBounds { offset: p, len: len as usize })
+                }
+            },
+            NodeKind::Block(BlockKind::CodeBlock { code, .. }) => {
+                if p <= code@.len() {
+                    r == Ok(NodePosition { node: id, node_offset: p })
+                } else {
+                    r == Err(PositionError::OffsetOutOfBounds { offset: p, len: code@.len() as usize })
+                }
+            },
+            _ => r == Err(PositionError::NotTextBlock(id)),
+        },
+    }
+}
 }
 
 impl BlockPosition {
@@ -108,13 +107,30 @@ impl BlockPosition {
     ///
     /// assert_eq!((end.node(), end.node_offset()), (hard_break.unwrap(), 1));
     /// ```
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires traversable(*document, self.block),
+        ensures outcome(*document, self, r), r.is_ok() == valid(*document, self),
+    ))]
     pub fn to_node_position(self, document: &Document) -> Result<NodePosition, PositionError> {
         let block = document
-            .node(self.block)
+            .arena
+            .get(self.block)
             .ok_or(PositionError::NodeNotFound(self.block))?;
-        let mut stack = match block.kind() {
+        match &block.kind {
             NodeKind::Block(BlockKind::Paragraph | BlockKind::Heading { .. }) => {
-                block.children().iter().rev().copied().collect::<Vec<_>>()
+                match super::resolve::resolve(
+                    &document.arena,
+                    self.block,
+                    &block.children,
+                    self.offset,
+                    matches!(self.affinity, Affinity::Upstream),
+                ) {
+                    Ok((node, node_offset)) => Ok(NodePosition { node, node_offset }),
+                    Err(len) => Err(PositionError::OffsetOutOfBounds {
+                        offset: self.offset,
+                        len,
+                    }),
+                }
             }
             NodeKind::Block(BlockKind::CodeBlock { code, .. }) => {
                 let len = code.chars().count();
@@ -124,57 +140,19 @@ impl BlockPosition {
                         len,
                     });
                 }
-                return Ok(NodePosition {
+                Ok(NodePosition {
                     node: self.block,
                     node_offset: self.offset,
-                });
+                })
             }
-            _ => return Err(PositionError::NotTextBlock(self.block)),
-        };
-
-        let mut start = 0;
-        let mut last = NodePosition {
-            node: self.block,
-            node_offset: 0,
-        };
-        while let Some(id) = stack.pop() {
-            let node = document.node(id).expect("linked nodes exist");
-            let NodeKind::Inline(kind) = node.kind() else {
-                unreachable!("text blocks contain only inlines")
-            };
-            let Some(len) = kind.direct_offset_len() else {
-                stack.extend(node.children().iter().rev().copied());
-                continue;
-            };
-            let end = start + len;
-            if self.offset < end
-                || (self.offset == end && matches!(self.affinity, Affinity::Upstream))
-            {
-                return Ok(NodePosition {
-                    node: id,
-                    node_offset: self.offset - start,
-                });
-            }
-            last = NodePosition {
-                node: id,
-                node_offset: len,
-            };
-            start = end;
-        }
-
-        if self.offset == start {
-            Ok(last)
-        } else {
-            Err(PositionError::OffsetOutOfBounds {
-                offset: self.offset,
-                len: start,
-            })
+            _ => Err(PositionError::NotTextBlock(self.block)),
         }
     }
 }
 
 #[derive(Debug)]
 #[cfg_attr(test, derive(PartialEq))]
+#[cfg_attr(verus_keep_ghost, vstd::prelude::verus_verify)]
 pub enum PositionError {
     NodeNotFound(NodeId),
     NotTextBlock(NodeId),

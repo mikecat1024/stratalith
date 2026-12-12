@@ -4,8 +4,10 @@
 #![cfg(target_arch = "wasm32")]
 
 mod markdown;
+mod patch;
 mod rich_text;
 mod tree;
+mod utf16;
 
 use std::{cell::RefCell, time::Duration};
 use stratalith_core::{
@@ -40,18 +42,7 @@ impl View {
     }
 
     fn position(&self, offset: usize) -> Option<BlockPosition> {
-        let mut units = 0;
-        let mut byte = 0;
-        for ch in self.text.chars() {
-            if units >= offset {
-                break;
-            }
-            units += ch.len_utf16();
-            byte += ch.len_utf8();
-        }
-        if units != offset {
-            return None;
-        }
+        let byte = utf16::byte_offset(self.text.as_bytes(), offset)?;
         let index = self.blocks.partition_point(|&(_, start)| start <= byte) - 1;
         let (block, start) = self.blocks[index];
         Some(BlockPosition {
@@ -67,7 +58,7 @@ impl View {
             .iter()
             .find(|&&(id, _)| id == position.block)
             .unwrap();
-        self.text[..start].encode_utf16().count()
+        utf16::offset(self.text.as_bytes(), start)
             + self.text[start..]
                 .chars()
                 .take(position.offset)
@@ -78,25 +69,13 @@ impl View {
 
 // Trim equal scalar values so a replacement never splits a surrogate pair.
 fn patch<'a>(before: &str, after: &'a str) -> (usize, usize, &'a str) {
-    let prefix: usize = before
-        .chars()
-        .zip(after.chars())
-        .take_while(|(a, b)| a == b)
-        .map(|(ch, _)| ch.len_utf8())
-        .sum();
-    let (old, new) = (&before[prefix..], &after[prefix..]);
-    let suffix: usize = old
-        .chars()
-        .rev()
-        .zip(new.chars().rev())
-        .take_while(|(a, b)| a == b)
-        .map(|(ch, _)| ch.len_utf8())
-        .sum();
-    let start = before[..prefix].encode_utf16().count();
+    let (prefix, old_end, new_end) = patch::bounds(before.as_bytes(), after.as_bytes());
+    let start = utf16::offset(before.as_bytes(), prefix);
+    let removed = &before.as_bytes()[prefix..old_end];
     (
         start,
-        start + old[..old.len() - suffix].encode_utf16().count(),
-        &new[..new.len() - suffix],
+        start + utf16::offset(removed, removed.len()),
+        &after[prefix..new_end],
     )
 }
 

@@ -1,3 +1,4 @@
+use super::delimiters::Run;
 use crate::escape;
 use crate::parser::{
     html,
@@ -39,38 +40,36 @@ impl Backticks {
     }
 }
 
-pub(super) struct Run {
-    pub mark: char,
-    pub width: usize,
-    pub opens: bool,
-    pub closes: bool,
-}
-
 impl Run {
     fn at(source: &str, start: usize, mark: char) -> Self {
         let rest = &source[start..];
         let width = rest.len() - rest.trim_start_matches(mark).len();
         let before = source[..start].chars().next_back();
         let after = rest[width..].chars().next();
-        let left = flanking(after, before);
-        let right = flanking(before, after);
-
+        let before_space = before.is_none_or(char::is_whitespace);
+        let after_space = after.is_none_or(char::is_whitespace);
+        let before_punct = before.is_some_and(escape::punctuation);
+        let after_punct = after.is_some_and(escape::punctuation);
+        let star = mark == '*';
         Self {
             mark,
             width,
-            opens: left && (mark == '*' || !right || before.is_some_and(escape::punctuation)),
-            closes: right && (mark == '*' || !left || after.is_some_and(escape::punctuation)),
+            opens: super::delimiters::can_start(
+                star,
+                after_space,
+                after_punct,
+                before_space,
+                before_punct,
+            ),
+            closes: super::delimiters::can_start(
+                star,
+                before_space,
+                before_punct,
+                after_space,
+                after_punct,
+            ),
         }
     }
-}
-
-// The right-flanking rule is the left-flanking rule read in reverse.
-fn flanking(inner: Option<char>, outer: Option<char>) -> bool {
-    inner.is_some_and(|c| {
-        !c.is_whitespace()
-            && (!escape::punctuation(c)
-                || outer.is_none_or(|o| o.is_whitespace() || escape::punctuation(o)))
-    })
 }
 
 #[derive(PartialEq, Eq)]
