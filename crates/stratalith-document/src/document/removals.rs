@@ -471,7 +471,8 @@ pub(super) open spec fn finalized(
 
 impl Pending {
     #[cfg_attr(verus_keep_ghost, verus_spec(
-        requires old(self).valid(), readable(doc.arena), roots_match(doc.arena.nodes@, doc.blocks@),
+        requires old(self).valid(), roots_match(doc.arena.nodes@, doc.blocks@),
+            old(self).snapshots@.len() > 0 ==> readable(doc.arena),
         ensures
             final(self).valid(), final(self).snapshots@.len() == 0,
             finalized(*doc, *old(self), old(changes)@, final(changes)@),
@@ -629,7 +630,9 @@ impl Pending {
     #[cfg_attr(verus_keep_ghost, verus_spec(
         requires
             old(self).bounded(old(changes)@.len()),
-            readable(doc.arena), roots_match(doc.arena.nodes@, doc.blocks@),
+            roots_match(doc.arena.nodes@, doc.blocks@),
+            (old(self).snapshots@.len() > 0 || matches!(edit, crate::Edit::RemoveNode(_)))
+                ==> readable(doc.arena),
         ensures
             final(self).bounded(final(changes)@.len()),
             match edit {

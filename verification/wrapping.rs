@@ -150,12 +150,12 @@ proof fn chain(docs: Seq<Document>, i: int, p: TextBlockPosition)
 }
 
 fn wrap_and_commit(
-    doc: &mut Document, mut staged: Document, selection: &mut BlockSpan,
+    doc: &mut Document, selection: &mut BlockSpan,
     block: NodeId, target: Option<ListTarget>,
 ) -> (success: bool)
     requires
-        sound(staged), staged.arena.nodes@ == old(doc).arena.nodes@,
-        staged.arena.next_id + (if matches!(target, Some(ListTarget::New(_))) { 2int } else { 1int }) <= u64::MAX,
+        sound(*old(doc)),
+        old(doc).arena.next_id + (if matches!(target, Some(ListTarget::New(_))) { 2int } else { 1int }) <= u64::MAX,
         in_bounds(*old(doc), old(selection).anchor), in_bounds(*old(doc), old(selection).focus),
     ensures
         *final(selection) == *old(selection),
@@ -163,6 +163,16 @@ fn wrap_and_commit(
         !success ==> *final(doc) == *old(doc),
         success ==> sound(*final(doc)),
 {
+    let crate::tree::Staged { document: mut staged, mut changes, mut removed_blocks } = doc.begin_stage();
+    let edit = match target {
+        None => crate::Edit::WrapInQuote(block),
+        Some(list) => crate::Edit::WrapInList { block, list },
+    };
+    removed_blocks.prepare(&staged, &edit, &mut changes);
+    let target = match edit {
+        crate::Edit::WrapInList { list, .. } => Some(list),
+        _ => None,
+    };
     let ghost initial = staged;
     if staged.wrap_block(block, target).is_err() {
         return false;
@@ -174,7 +184,9 @@ fn wrap_and_commit(
         assert(in_bounds(staged, selection.anchor));
         assert(in_bounds(staged, selection.focus));
     }
-    let result = crate::commit::commit(doc, Some(selection), staged, &[]);
+    removed_blocks.finalize(&mut changes, &staged);
+    proof { assert(changes@.len() == 0); }
+    let result = crate::commit::commit(doc, Some(selection), staged, changes.as_slice());
     proof { assert(result.is_ok()); }
     true
 }

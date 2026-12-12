@@ -29,6 +29,7 @@ pub use arena::NodeId;
 
 mod tree;
 pub use tree::Document;
+pub(crate) use tree::Staged;
 
 /// Inspect `Node::kind()` to decide how to render its children.
 /// For example, a strong inline wraps its children in bold formatting.

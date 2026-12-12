@@ -1,3 +1,4 @@
+use crate::document::Staged;
 use crate::{Change, BlockSpan, Document, NodeId, PositionError, TextBlockPosition};
 
 pub use crate::command::{Edit, ListTarget, SplitPlacement};
@@ -111,19 +112,9 @@ impl Transaction {
     /// ```
     pub fn stage(self, document: &Document) -> Result<(Document, ChangeSet), EditError> {
         // Apply to an independent tree so a failed edit leaves the source intact.
-        let initial = Staged {
-            document: document.clone(),
-            changes: Vec::new(),
-            removed_blocks: crate::document::removals::empty(),
-        };
+        let initial = document.begin_stage();
         crate::stage::run(initial, self.edits, Staged::apply, Staged::finish)
     }
-}
-
-struct Staged {
-    document: Document,
-    changes: Vec<Change>,
-    removed_blocks: crate::document::removals::Pending,
 }
 
 impl Staged {
