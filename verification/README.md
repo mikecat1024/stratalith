@@ -342,10 +342,21 @@ Any extra trailing records remain unread. This is a proof about successful
 staged steps, without a requirement that the enclosing transaction commit.
 It does not validate arbitrary or corrupted record streams.
 
+`replacement::replay_boundaries` handles interleaved edits on any number
+of initial code blocks and quote/list wrapping. It requires a clean
+staging origin, a `mixed::code_batch` and a successful staged prefix.
+Given the original code texts, the edit sequence and the single flat
+log at the end of that prefix, `read_blocks` reconstructs every initial
+code block's text at every earlier edit boundary, including the final
+boundary. Its consumed records equal the staged log at that boundary.
+Wrapping consumes no records. The specification reconstructs code text
+only. It does not reconstruct tree links or handle failed steps.
+
 The Rust test `replay_code_batch_prefixes_without_reading_intermediate_text`
-checks each prefix of a batch with typing, replacement, an empty deletion,
-a hard break and reversed deletion. It infers the boundaries from the
-inputs and replays the single flat log returned by staging the full batch.
+checks two code blocks after each step of a batch with typing, replacements,
+an empty deletion, a hard break, forward and reversed deletion, and quote
+and list wrapping. It infers the boundaries from the inputs and replays
+the single flat log returned by staging the full batch.
 
 `transactions::record_origin` associates each position in the cumulative
 production log with a unique successful transaction and an edit within it.

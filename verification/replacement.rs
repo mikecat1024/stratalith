@@ -466,3 +466,219 @@ proof fn replay_flat<H: crate::wrap::EditHandler>(
     }
 }
 }
+
+use crate::mixed::{Texts, code_node, code_history, code_batch, origin, exact_prefix};
+use crate::plain::content;
+
+verus! {
+spec fn initial_texts(doc: Document) -> Texts {
+    IMap::new(|id: NodeId| code_node(doc, id), |id: NodeId| content(doc, id))
+}
+
+spec fn destination(e: Edit) -> Option<NodeId> {
+    match crate::typing::insertion(e) {
+        Some((at, _)) => Some(at.block),
+        None => match e {
+            Edit::Delete(span) => Some(span.anchor.block),
+            Edit::ReplaceNodeText { node, .. } => Some(node),
+            _ => None,
+        },
+    }
+}
+
+spec fn read_blocks(v: Texts, es: Seq<Edit>, cs: Seq<Change>, n: int) -> (Texts, int)
+    decreases n,
+{
+    if n <= 0 { (v, 0int) } else {
+        let (prior, pos) = read_blocks(v, es, cs, n-1);
+        let e = es[n-1];
+        if let Some(id) = destination(e) {
+            let next = pos + record_count(prior[id], e);
+            (prior.insert(id, from_input(prior[id], e, cs.subrange(pos, next))), next)
+        } else { (prior, pos) }
+    }
+}
+
+proof fn replay_block_step<H: crate::wrap::EditHandler>(
+    doc: Document, start: Staged, xs: Seq<Staged>, es: Seq<Edit>, i: int, id: NodeId,
+)
+    requires code_batch(doc, es), origin(doc, start), destination(es[i]) == Some(id),
+        crate::stage::prefix(start, es, Staged::apply::<H>, xs), 0 <= i < xs.len()-1,
+    ensures ({
+        let a = xs[i];
+        let b = xs[i+1];
+        let cs = b.changes@.skip(a.changes@.len() as int);
+        let s = content(a.document, id);
+        &&& code_node(doc, id)
+        &&& b.changes@ == a.changes@ + cs
+        &&& cs.len() == record_count(s, es[i])
+        &&& from_input(s, es[i], cs) == content(b.document, id)
+    }),
+{
+    let a = xs[i];
+    let b = xs[i+1];
+    let e = es[i];
+    let cs = b.changes@.skip(a.changes@.len() as int);
+    assert(code_node(doc, id));
+    crate::mixed::code_prefix::<H>(doc, start, xs, es, i, id);
+    assert(Staged::apply::<H>.ensures((a, e), Ok(b)));
+    if let Some((at, input)) = crate::typing::insertion(e) {
+        assert(crate::mixed::typed(a.document, b.document, e, cs));
+        assert(crate::typing::target(a.document, e, at) == Some(id));
+        assert(code_node(b.document, id));
+        assert(cs =~= crate::mixed::code_delta(e));
+    } else {
+        if i > 0 {
+            assert(Staged::apply::<H>.ensures((xs[i-1], es[i-1]), Ok(a)));
+        }
+        replay_input::<H>(a, b, e, id);
+    }
+}
+
+proof fn replay_block_other<H: crate::wrap::EditHandler>(
+    doc: Document, start: Staged, xs: Seq<Staged>, es: Seq<Edit>, i: int, id: NodeId,
+)
+    requires code_batch(doc, es), origin(doc, start), code_node(doc, id), destination(es[i]) != Some(id),
+        crate::stage::prefix(start, es, Staged::apply::<H>, xs), 0 <= i < xs.len()-1,
+    ensures content(xs[i].document, id) == content(xs[i+1].document, id),
+{
+    let v = initial_texts(doc);
+    assert(crate::mixed::seed(doc, es, v));
+    exact_prefix::<H>(doc, start, xs, es, i, id, v);
+    exact_prefix::<H>(doc, start, xs, es, i+1, id, v);
+    let prior = code_history(v, es, i).0;
+    assert(crate::mixed::code_splice(prior[id], id, es[i]) == prior[id]);
+}
+
+proof fn replay_block_wrap<H: crate::wrap::EditHandler>(
+    doc: Document, start: Staged, xs: Seq<Staged>, es: Seq<Edit>, i: int,
+)
+    requires code_batch(doc, es), destination(es[i]).is_none(),
+        crate::stage::prefix(start, es, Staged::apply::<H>, xs), 0 <= i < xs.len()-1,
+    ensures xs[i+1].changes@ == xs[i].changes@,
+{
+    assert(crate::wrapping::only_wrap(es[i]));
+    assert(Staged::apply::<H>.ensures((xs[i], es[i]), Ok(xs[i+1])));
+}
+
+proof fn replay_blocks<H: crate::wrap::EditHandler>(
+    doc: Document, start: Staged, xs: Seq<Staged>, es: Seq<Edit>, n: int, tail: Seq<Change>,
+)
+    requires code_batch(doc, es), origin(doc, start),
+        crate::stage::prefix(start, es, Staged::apply::<H>, xs), 0 <= n < xs.len(),
+    ensures ({
+        let result = read_blocks(initial_texts(doc), es, xs[n].changes@ + tail, n);
+        &&& result.1 == xs[n].changes@.len()
+        &&& forall|id: NodeId| #[trigger] code_node(doc, id) ==>
+            result.0.contains_key(id) && result.0[id] == content(xs[n].document, id)
+    }),
+    decreases n,
+{
+    hide(record_count);
+    hide(crate::stage::prefix);
+    hide(code_batch);
+    hide(destination);
+    hide(origin);
+    hide(initial_texts);
+    hide(code_node);
+    hide(content);
+    hide(from_input);
+    hide(crate::mixed::code_history);
+    let v = initial_texts(doc);
+    let stream = xs[n].changes@ + tail;
+    if n == 0 {
+        reveal(crate::stage::prefix);
+        reveal(origin);
+        reveal(initial_texts);
+        reveal(code_node);
+        reveal(content);
+        assert forall|id: NodeId| #[trigger] code_node(doc, id) implies
+            v.contains_key(id) && v[id] == content(start.document, id) by {
+            assert(start.document.arena.nodes@.contains_key(id.0));
+        }
+    } else {
+        let i = n-1;
+        let a = xs[i];
+        let b = xs[n];
+        let e = es[i];
+        let cs = b.changes@.skip(a.changes@.len() as int);
+        if let Some(id) = destination(e) {
+            replay_block_step::<H>(doc, start, xs, es, i, id);
+        } else {
+            replay_block_wrap::<H>(doc, start, xs, es, i);
+            assert(cs =~= seq![]);
+            assert(b.changes@ =~= a.changes@ + cs);
+        }
+        assert(stream =~= a.changes@ + (cs + tail));
+        replay_blocks::<H>(doc, start, xs, es, i, cs + tail);
+        let (prior, pos) = read_blocks(v, es, stream, i);
+        assert(pos == a.changes@.len());
+        assert(stream.subrange(pos, b.changes@.len() as int) =~= cs);
+        let result = read_blocks(v, es, stream, n);
+        if let Some(id) = destination(e) {
+            assert(code_node(doc, id));
+            assert(prior[id] == content(a.document, id));
+            assert(result.0 == prior.insert(id, content(b.document, id)));
+        }
+        assert forall|id: NodeId| #[trigger] code_node(doc, id) implies
+            result.0.contains_key(id) && result.0[id] == content(b.document, id) by {
+            if destination(e) != Some(id) {
+                replay_block_other::<H>(doc, start, xs, es, i, id);
+            }
+        }
+    }
+}
+}
+
+verus! {
+proof fn replay_boundaries<H: crate::wrap::EditHandler>(
+    doc: Document, start: Staged, xs: Seq<Staged>, es: Seq<Edit>, n: int,
+)
+    requires code_batch(doc, es), origin(doc, start),
+        crate::stage::prefix(start, es, Staged::apply::<H>, xs), 0 <= n < xs.len(),
+    ensures forall|i: int| 0 <= i <= n ==> {
+        let stream = xs[n].changes@;
+        let result = #[trigger] read_blocks(initial_texts(doc), es, xs[n].changes@, i);
+        &&& 0 <= result.1 <= stream.len()
+        &&& stream.take(result.1) == xs[i].changes@
+        &&& forall|id: NodeId| #[trigger] code_node(doc, id) ==>
+            result.0.contains_key(id) && result.0[id] == content(xs[i].document, id)
+    },
+    decreases n,
+{
+    hide(read_blocks);
+    hide(code_batch);
+    hide(origin);
+    hide(content);
+    hide(initial_texts);
+    let stream = xs[n].changes@;
+    if n > 0 {
+        replay_boundaries::<H>(doc, start, xs, es, n-1);
+        let a = xs[n-1];
+        assert(Staged::apply::<H>.ensures((a, es[n-1]), Ok(xs[n])));
+        assert(a.changes@ == stream.take(a.changes@.len() as int)) by {
+            assert(a.changes@ =~= stream.take(a.changes@.len() as int));
+        }
+    }
+    assert forall|i: int| 0 <= i <= n implies ({
+        let result = #[trigger] read_blocks(initial_texts(doc), es, stream, i);
+        &&& 0 <= result.1 <= stream.len()
+        &&& stream.take(result.1) == xs[i].changes@
+        &&& forall|id: NodeId| #[trigger] code_node(doc, id) ==>
+            result.0.contains_key(id) && result.0[id] == content(xs[i].document, id)
+    }) by {
+        let len = xs[i].changes@.len() as int;
+        if i < n {
+            let prev = xs[n-1].changes@;
+            let old = read_blocks(initial_texts(doc), es, prev, i);
+            assert(prev.take(old.1) == xs[i].changes@);
+            assert(stream.take(len) =~= xs[i].changes@);
+        } else {
+            assert(stream.take(len) =~= stream);
+        }
+        let tail = stream.skip(len);
+        assert(xs[i].changes@ + tail =~= stream);
+        replay_blocks::<H>(doc, start, xs, es, i, tail);
+    }
+}
+}

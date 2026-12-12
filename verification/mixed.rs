@@ -331,7 +331,7 @@ pub(crate) open spec fn code_fits(doc: Document, es: Seq<Edit>) -> bool {
     }
 }
 
-proof fn code_prefix<H: EditHandler>(
+pub(crate) proof fn code_prefix<H: EditHandler>(
     doc: Document, start: Staged, states: Seq<Staged>, es: Seq<Edit>, i: int, block: NodeId,
 )
     requires code_batch(doc, es), origin(doc, start), code_node(doc, block),

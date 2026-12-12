@@ -1284,23 +1284,47 @@ mod tests {
     fn replay_code_batch_prefixes_without_reading_intermediate_text() {
         let original = document([
             block(kind::CodeBlock { language: None, code: "a猫b".into() }, []),
+            block(kind::CodeBlock { language: None, code: "xy".into() }, []),
+            paragraph([text("title")]),
         ]).unwrap();
-        let id = original.blocks()[0];
+        let [id, other, p] = *original.blocks() else { panic!() };
         let edits = || [
             Edit::InsertText { at: pos(id, 1), text: "😀".into() },
+            Edit::ReplaceNodeText { node: other, text: "x猫y".into() },
+            Edit::WrapInQuote(p),
             Edit::ReplaceNodeText { node: id, text: "a界b".into() },
             Edit::Delete(caret(pos(id, 2))),
             Edit::InsertHardBreak(pos(id, 2)),
+            Edit::ReplaceNodeText { node: other, text: "x猫y".into() },
+            Edit::WrapInList { block: p, list: crate::ListTarget::New(kind::ListKind::Bullet) },
+            Edit::Delete(BlockSpan::new(pos(other, 0), pos(other, 1))),
             Edit::Delete(BlockSpan::new(pos(id, 3), pos(id, 1))),
         ];
         let (final_doc, flat) = Transaction::new(edits()).stage(&original).unwrap();
         let mut consumed = 0;
-        let mut replay: Vec<_> = "a猫b".chars().collect();
+        let mut texts = std::collections::HashMap::from([
+            (id, "a猫b".chars().collect::<Vec<_>>()),
+            (other, "xy".chars().collect()),
+        ]);
         for (i, edit) in edits().into_iter().enumerate() {
             let mut doc = original.clone();
             let mut selection = caret(pos(id, 0));
             let changes = Transaction::new(edits().into_iter().take(i + 1))
                 .apply(&mut doc, Some(&mut selection)).unwrap();
+            let target_id = match &edit {
+                Edit::InsertText { at, .. } | Edit::InsertHardBreak(at) => at.block,
+                Edit::ReplaceNodeText { node, .. } => *node,
+                Edit::Delete(span) => span.anchor().block,
+                Edit::WrapInQuote(_) | Edit::WrapInList { .. } => {
+                    assert_eq!(changes.changes().len(), consumed);
+                    for (&block, chars) in &texts {
+                        assert_eq!(chars.iter().collect::<String>(), doc.text_content(block).unwrap());
+                    }
+                    continue;
+                }
+                _ => panic!("unexpected edit"),
+            };
+            let replay = texts.get_mut(&target_id).unwrap();
             let count = match &edit {
                 Edit::InsertText { text, .. } => usize::from(!text.is_empty()),
                 Edit::InsertHardBreak(_) => 1,
@@ -1319,10 +1343,12 @@ mod tests {
             assert_eq!(changes.changes().len(), next);
             for record in &flat.changes()[consumed..next] {
                 match *record {
-                    crate::Change::Delete { start, end, .. } => {
+                    crate::Change::Delete { block, start, end } => {
+                        assert_eq!(block, target_id);
                         replay.drain(start..end);
                     }
-                    crate::Change::Insert { offset, len, .. } => {
+                    crate::Change::Insert { block, offset, len } => {
+                        assert_eq!(block, target_id);
                         let input: Vec<_> = match &edit {
                             Edit::InsertText { text, .. } => text.chars().collect(),
                             Edit::InsertHardBreak(_) => vec!['\n'],
@@ -1337,11 +1363,13 @@ mod tests {
                 }
             }
             consumed = next;
-            assert_eq!(replay.iter().collect::<String>(), doc.text_content(id).unwrap());
+            for (&block, chars) in &texts {
+                assert_eq!(chars.iter().collect::<String>(), doc.text_content(block).unwrap());
+            }
         }
         assert_eq!(consumed, flat.changes().len());
         assert_eq!(final_doc.text_content(id).as_deref(), Some("ab"));
-        assert_eq!(replay, ['a', 'b']);
+        assert_eq!(final_doc.text_content(other).as_deref(), Some("猫y"));
     }
 
     fn caret(at: TextBlockPosition) -> BlockSpan {
