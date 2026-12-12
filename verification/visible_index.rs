@@ -452,3 +452,45 @@ fn head_tail_guard(runs: &[(ElementId, usize, bool)], start: usize, end: usize, 
     fast
 }
 }
+
+verus! {
+// Follow the insertion loop and compare each scalar with the original
+// text and its absolute ID before handing the chunk to the run map.
+fn insertion_chunks(insertion: OperationId, text: &str) -> (result: Option<String>)
+    ensures result.is_some() == (text@.len() <= u32::MAX as int + 1),
+        result.is_some() ==> result.unwrap()@ == text@,
+{
+    let total = text.chars().count();
+    if !element::fits(total) { return None; }
+    let base = ElementId { insertion, character: 0 };
+    let mut rest = text;
+    let mut start = 0;
+    let mut joined = String::new();
+    let ghost mut expected = base;
+    while !rest.is_empty()
+        invariant
+            total == text@.len() <= u32::MAX as int + 1, start <= total,
+            base.insertion == insertion, base.character == 0,
+            rest@ == text@.skip(start as int), joined@ == text@.take(start as int),
+            start < total ==> expected.insertion == insertion && expected.character == start,
+        decreases total - start,
+    {
+        let part = element::chunk(rest, base, start);
+        proof {
+            assert(part.first == expected);
+            assert(bounded(part.first, part.len));
+            assert forall|i: int| 0 <= i < part.len implies
+                (#[trigger] part.text@[i]) == text@[start+i]
+                && part.first.character + i == start+i by {};
+            if part.rest@.len() > 0 { expected = part.children@[0]; }
+            assert(part.rest@ =~= text@.skip(start + part.len));
+        }
+        joined.push_str(part.text);
+        proof { assert(joined@ =~= text@.take(start + part.len)); }
+        start += part.len;
+        rest = part.rest;
+    }
+    proof { assert(joined@ =~= text@); }
+    Some(joined)
+}
+}

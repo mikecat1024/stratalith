@@ -845,6 +845,17 @@ to 2^32 representable by the platform. For accepted lengths, `chunk`
 checks ID arithmetic for any nonempty subrange. Its exclusive end becomes
 a successor ID only if more text follows.
 
+The production `element::chunk` used by `UnionString::insert` consumes
+up to 1,024 Unicode scalars from a nonempty remainder in one scan. It
+returns the exact UTF-8 prefix, remaining suffix, first ID and scalar
+length. Its child list contains the next ID exactly when text remains.
+The `insertion_chunks` harness starts with the production length check
+and iterates this helper. It proves that every chunk starts at the ID
+promised by the previous chunk, each local scalar retains its original
+value and absolute index, and concatenation yields the input. A Rust
+test checks real insertion and reindexing around the first two chunk
+boundaries, including an exact multiple with no trailing empty run.
+
 `UnionString::split_at` uses `element::split_text` for an interior cut.
 Given the correct scalar length and a cut ID in the same insertion,
 the production helper leaves exactly the prefix in the original string
@@ -873,8 +884,8 @@ the map supplies those runs. A Rust test checks actual reindexing and
 visible IDs for both visible and deleted parents with two children.
 
 Given such runs, `resolve` connects visible lookup to the insertion ID
-and exact scalar index. These harnesses do not prove the actual UTF-8
-chunk traversal, run-map mutations or global ID uniqueness.
+and exact scalar index. These harnesses do not prove the enclosing
+map insertion loop, run-map mutations or global ID uniqueness.
 
 For a valid list of inclusive deletion spans and a valid new span,
 `ElementSpan::push` preserves the exact expanded ID sequence. The result

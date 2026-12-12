@@ -132,31 +132,20 @@ impl UnionString {
         let mut rest = text;
         let mut start = 0;
         while !rest.is_empty() {
-            let byte = rest
-                .char_indices()
-                .nth(1024)
-                .map_or(rest.len(), |(byte, _)| byte);
-            let (chunk, tail) = rest.split_at(byte);
-            let len = chunk.chars().count();
-            let end = start + len;
-            let children = if tail.is_empty() {
-                vec![]
-            } else {
-                vec![element::at(first, end)]
-            };
-            let first = element::at(first, start);
+            let element::Chunk { first, text, len, children, rest: tail } =
+                element::chunk(rest, first, start);
             self.runs.insert(
                 first,
                 Run {
                     first,
                     len,
-                    text: chunk.into(),
+                    text: text.into(),
                     timestamp,
                     children,
                     deletions: BTreeSet::new(),
                 },
             );
-            start = end;
+            start += len;
             rest = tail;
         }
     }
@@ -243,6 +232,29 @@ mod tests {
             undone.set_undone(op(sequence), (3, op(3)), true).unwrap();
             union.index(&undone);
             check(&union, false);
+        }
+    }
+
+    #[test]
+    fn inserted_chunks_link_exactly_at_scalar_boundaries() {
+        let insertion = OperationId { writer: [3; 16], sequence: 1, operation: 0 };
+        let id = |n: usize| ElementId { insertion, character: n as u32 };
+        for len in [0, 1, 1023, 1024, 1025, 2048, 2049] {
+            let text: String = "🌱a文".chars().cycle().take(len).collect();
+            let mut union = UnionString::default();
+            union.insert(insertion, 1, None, &text);
+            union.index(&UndoneGroups::default());
+            assert_eq!(union.runs.len(), len.div_ceil(1024));
+            assert_eq!(union.visible_len(), len);
+            assert_eq!(union.ordered().map(|r| r.text.as_str()).collect::<String>(), text);
+            for (i, run) in union.ordered().enumerate() {
+                let start = i * 1024;
+                assert_eq!(run.first, id(start));
+                assert_eq!(run.len, (len - start).min(1024));
+                assert_eq!(run.text.chars().count(), run.len);
+                let next = start + run.len;
+                assert_eq!(run.children, if next < len { vec![id(next)] } else { vec![] });
+            }
         }
     }
 

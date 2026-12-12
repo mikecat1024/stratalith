@@ -42,6 +42,90 @@ pub(super) fn at(first: ElementId, offset: usize) -> ElementId {
 #[cfg(verus_keep_ghost)]
 use vstd::{std_specs::iter::IteratorSpec, utf8::*};
 
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r.0 == if limit < text@.len() { limit as int } else { text@.len() as int },
+        r.1 == encode_utf8(text@.take(r.0 as int)).len(),
+))]
+fn scan(text: &str, limit: usize) -> (usize, usize) {
+    let mut byte = 0;
+    #[cfg(verus_keep_ghost)]
+    let _bytes = text.as_bytes().len();
+    let mut chars = text.chars();
+    let mut i = 0;
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant
+            i <= limit, i <= text@.len(),
+            chars.remaining() == text@.skip(i as int),
+            byte == encode_utf8(text@.take(i as int)).len(),
+            encode_utf8(text@).len() <= usize::MAX,
+        decreases limit - i,
+    ))]
+    while i < limit {
+        let Some(c) = chars.next() else { return (i, byte); };
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(text@.take(i as int).push(c) =~= text@.take(i+1));
+            encode_utf8_push(text@.take(i as int), c);
+            assert(text@.take(i+1) + text@.skip(i+1) =~= text@);
+            encode_utf8_concat(text@.take(i+1), text@.skip(i+1));
+            assert(chars.remaining() =~= text@.skip(i+1));
+        }
+        byte += c.len_utf8();
+        i += 1;
+    }
+    (i, byte)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires _offset <= text@.len(), byte == encode_utf8(text@.take(_offset as int)).len(),
+    ensures r.0@ == text@.take(_offset as int), r.1@ == text@.skip(_offset as int),
+))]
+fn slices(text: &str, _offset: usize, byte: usize) -> (&str, &str) {
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(byte == encode_utf8(text@.take(_offset as int)).len());
+        crate::coordinates::scalar_boundary(text@, _offset as int);
+        assert(text@.take(_offset as int) + text@.skip(_offset as int) =~= text@);
+        encode_utf8_concat(text@.take(_offset as int), text@.skip(_offset as int));
+    }
+    let (prefix, suffix) = text.split_at(byte);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(encode_utf8(prefix@) + encode_utf8(suffix@) == encode_utf8(text@));
+        crate::typing::split(text@, prefix@, suffix@, _offset as int);
+    }
+    (prefix, suffix)
+}
+
+#[cfg_attr(verus_keep_ghost, vstd::prelude::verus_verify)]
+pub(super) struct Chunk<'a> {
+    pub(super) first: ElementId,
+    pub(super) text: &'a str,
+    pub(super) len: usize,
+    pub(super) children: Vec<ElementId>,
+    pub(super) rest: &'a str,
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires base.character == 0, 0 < text@.len(),
+        start + text@.len() <= usize::MAX, start + text@.len() <= u32::MAX as int + 1,
+    ensures r.first.insertion == base.insertion, r.first.character == start,
+        0 < r.len <= 1024, r.len <= text@.len(),
+        r.text@ == text@.take(r.len as int), r.rest@ == text@.skip(r.len as int),
+        r.text@.len() == r.len, r.text@ + r.rest@ == text@,
+        r.rest@.len() == 0 ==> r.children@.len() == 0,
+        r.rest@.len() > 0 ==> r.len == 1024 && r.children@.len() == 1
+            && r.children@[0].insertion == base.insertion && r.children@[0].character == start + r.len,
+))]
+pub(super) fn chunk(text: &str, base: ElementId, start: usize) -> Chunk<'_> {
+    let (len, byte) = scan(text, 1024);
+    let (prefix, rest) = slices(text, len, byte);
+    let children = if rest.is_empty() { Vec::new() } else { vec![at(base, start + len)] };
+    #[cfg(verus_keep_ghost)]
+    proof! { assert(prefix@ + rest@ =~= text@); }
+    Chunk { first: at(base, start), text: prefix, len, children, rest }
+}
+
 // Split a bounded run at an interior scalar ID. Scan only the prefix.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires first.insertion == cut.insertion, first.character < cut.character,
@@ -65,7 +149,7 @@ pub(super) fn split_text(
         }
         return (offset, right, 1);
     }
-    let mut byte = 0;
+    let byte;
     if text.as_str().as_bytes().len() == len {
         // All scalars occupy one byte.
         byte = offset;
@@ -79,43 +163,9 @@ pub(super) fn split_text(
             crate::typing::scalar_bound(b);
         }
     } else {
-        let mut chars = text.chars();
-        let mut i = 0;
-        #[cfg_attr(verus_keep_ghost, verus_spec(
-            invariant
-                i <= offset < text@.len(), text@ == old(text)@,
-                chars.remaining() == text@.skip(i as int),
-                byte == encode_utf8(text@.take(i as int)).len(),
-                encode_utf8(text@).len() <= usize::MAX,
-            decreases offset - i,
-        ))]
-        while i < offset {
-            let c = chars.next().unwrap();
-            #[cfg(verus_keep_ghost)]
-            proof! {
-                assert(text@.take(i as int).push(c) =~= text@.take(i+1));
-                encode_utf8_push(text@.take(i as int), c);
-                assert(text@.take(i+1) + text@.skip(i+1) =~= text@);
-                encode_utf8_concat(text@.take(i+1), text@.skip(i+1));
-                assert(chars.remaining() =~= text@.skip(i+1));
-            }
-            byte += c.len_utf8();
-            i += 1;
-        }
+        byte = scan(text, offset).1;
     }
-    #[cfg(verus_keep_ghost)]
-    proof! {
-        assert(byte == encode_utf8(text@.take(offset as int)).len());
-        crate::coordinates::scalar_boundary(text@, offset as int);
-        assert(text@.take(offset as int) + text@.skip(offset as int) =~= text@);
-        encode_utf8_concat(text@.take(offset as int), text@.skip(offset as int));
-    }
-    let (prefix, suffix) = text.as_str().split_at(byte);
-    #[cfg(verus_keep_ghost)]
-    proof! {
-        assert(encode_utf8(prefix@) + encode_utf8(suffix@) == encode_utf8(text@));
-        crate::typing::split(text@, prefix@, suffix@, offset as int);
-    }
+    let (prefix, suffix) = slices(text, offset, byte);
     let mut left = String::new();
     left.push_str(prefix);
     let mut right = String::new();
