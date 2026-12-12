@@ -129,7 +129,7 @@ proof fn size(attempts: Seq<(&TextOperation, bool)>, n: int)
     if n > 0 { size(attempts, n - 1); }
 }
 
-proof fn cardinality(ids: Seq<ElementId>)
+pub(crate) proof fn cardinality(ids: Seq<ElementId>)
     ensures ids.to_set().len() <= ids.len(),
     decreases ids.len(),
 {

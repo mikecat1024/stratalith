@@ -266,6 +266,8 @@ mod head_query;
 mod tail_record;
 mod tail_walk;
 mod tail_chain;
+mod chain_capacity;
+mod chain_display;
 mod tail_render;
 mod tail_rows;
 mod tail_index;
