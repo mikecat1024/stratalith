@@ -15,7 +15,7 @@ pub(crate) open spec fn single_text(doc: Document, block: NodeId) -> bool {
     &&& m[block.0].children@.len() == 1
     &&& ({
         let id = m[block.0].children@[0].0;
-        m.contains_key(id) && m[id].kind is Text && m[id].parent == Some(block)
+        m.contains_key(id) && (m[id].kind is Text || m[id].kind is Code) && m[id].parent == Some(block)
     })
 }
 
@@ -23,10 +23,15 @@ pub(crate) open spec fn leaf(doc: Document, block: NodeId) -> NodeId {
     if mixed::code_node(doc, block) { block } else { doc.arena.nodes@[block.0].children@[0] }
 }
 
+pub(crate) open spec fn inline_code(doc: Document, block: NodeId) -> bool {
+    doc.arena.nodes@[leaf(doc, block).0].kind is Code
+}
+
 pub(crate) open spec fn metadata(a: Document, b: Document, block: NodeId) -> bool {
     let before = a.arena.nodes@[block.0].kind;
     let after = b.arena.nodes@[block.0].kind;
-    match (before, after) {
+    &&& inline_code(a, block) == inline_code(b, block)
+    &&& match (before, after) {
         (crate::NodeKind::CodeBlock(x), crate::NodeKind::CodeBlock(y)) => x.language == y.language,
         _ => before == after,
     }
@@ -38,7 +43,9 @@ pub(crate) open spec fn content(doc: Document, block: NodeId) -> Seq<char> {
 
 pub(crate) open spec fn batch(doc: Document, es: Seq<Edit>) -> bool {
     forall|i: int| 0 <= i < es.len() ==> match #[trigger] es[i] {
-        Edit::InsertText { at, .. } => plain(doc, at.block),
+        Edit::InsertText { at, .. } => plain(doc, at.block)
+            && (inline_code(doc, at.block) && at.affinity == crate::Affinity::Downstream
+                ==> at.offset != expected(doc, at.block, es, i).len()),
         Edit::InsertHardBreak(at) => mixed::code_node(doc, at.block),
         _ => false,
     }

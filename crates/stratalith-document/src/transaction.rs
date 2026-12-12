@@ -608,6 +608,34 @@ mod tests {
         assert_eq!(selection, BlockSpan::new(pos(p, 3), pos(c, 3)));
     }
 
+    #[test]
+    fn inline_code_boundary_moves_only_after_committed_input() {
+        let mut leaf = None;
+        let mut doc = document([paragraph([
+            inline(kind::Code("a".into()), []).capture(&mut leaf),
+        ])]).unwrap();
+        let id = doc.blocks()[0];
+        let mut selection = caret(pos(id, 1));
+        let append = |offset| Edit::InsertText {
+            at: TextBlockPosition { affinity: Affinity::Upstream, ..pos(id, offset) },
+            text: "😀".into(),
+        };
+        let middle = || Edit::InsertText { at: pos(id, 1), text: "猫".into() };
+        Transaction::new([append(1), middle()])
+            .apply(&mut doc, Some(&mut selection)).unwrap();
+        assert_eq!(selection, caret(pos(id, 3)));
+        let committed = doc.clone();
+        assert!(Transaction::new([append(3), append(5)])
+            .apply(&mut doc, Some(&mut selection)).is_err());
+        assert_eq!(doc, committed);
+        assert_eq!(selection, caret(pos(id, 3)));
+        Transaction::new([append(3), middle()])
+            .apply(&mut doc, Some(&mut selection)).unwrap();
+        assert_eq!(doc.node(id).unwrap().children(), &[leaf.unwrap()]);
+        assert!(doc.node(leaf.unwrap()).unwrap().is_kind(kind::Code("a猫猫😀😀".into())));
+        assert_eq!(selection, caret(pos(id, 5)));
+    }
+
     fn caret(at: TextBlockPosition) -> BlockSpan {
         BlockSpan::caret(at)
     }

@@ -533,6 +533,10 @@ proof fn predict_sequence<H: EditHandler>(
     decreases n,
 {
     hide(planned);
+    hide(crate::mixed::supported);
+    hide(crate::mixed::available);
+    hide(sound);
+    hide(budget);
     hide(crate::plain::batch);
     hide(crate::plain::result);
     hide(crate::plain::valid);
@@ -615,15 +619,29 @@ spec fn reflects(initial: Document, doc: Document, values: Contents) -> bool {
     }
 }
 
+// Only the downstream end of inline code switches to a new sibling.
+// Determine this boundary from predicted text, including earlier batches.
+spec fn direct_inputs(initial: Document, values: Contents, es: Seq<Edit>) -> bool {
+    forall|i: int| 0 <= i < es.len() ==> match #[trigger] es[i] {
+        Edit::InsertText { at, .. } => plain::plain(initial, at.block) && values.contains_key(at.block)
+            && (plain::inline_code(initial, at.block) && at.affinity == crate::Affinity::Downstream
+                ==> at.offset != plain::splice(values[at.block], at.block, es, i).len()),
+        Edit::InsertHardBreak(at) => code_node(initial, at.block),
+        _ => false,
+    }
+}
+
 proof fn plain_call(initial: Document, doc: Document, values: Contents, es: Seq<Edit>)
-    requires reflects(initial, doc, values), plain::batch(initial, es),
+    requires reflects(initial, doc, values), direct_inputs(initial, values, es),
     ensures plain::batch(doc, es), plain::valid(doc, es) == accepts_text(values, es),
         budget(es, es.len() as int) == 0, !single_replace(es),
 {
     assert forall|i: int| 0 <= i < es.len() implies match insertion(#[trigger] es[i]) {
         Some((at, _)) => plain::plain(doc, at.block) && values.contains_key(at.block)
             && (es[i] is InsertHardBreak ==> code_node(doc, at.block))
-            && plain::content(doc, at.block) == values[at.block],
+            && plain::content(doc, at.block) == values[at.block]
+            && (plain::inline_code(doc, at.block) && at.affinity == crate::Affinity::Downstream
+                ==> at.offset != plain::expected(doc, at.block, es, i).len()),
         _ => false,
     } by {
         if let Some((at, _)) = insertion(es[i]) { assert(plain::plain(initial, at.block)); }
@@ -637,7 +655,8 @@ proof fn plain_sequence<H: EditHandler>(
     requires
         states.len() == edits.len()+1, results.len() == edits.len(),
         0 <= n <= edits.len(), ready(states[0]),
-        forall|i: int| 0 <= i < edits.len() ==> plain::batch(states[0].0, #[trigger] edits[i]@),
+        forall|i: int| 0 <= i < edits.len() ==>
+            direct_inputs(states[0].0, texts(states[0].0, edits, i), #[trigger] edits[i]@),
         forall|i: int| 0 <= i < edits.len() ==>
             invoke::<H>.ensures((states[i], edits[i]), (states[i+1], #[trigger] results[i])),
     ensures
@@ -652,6 +671,17 @@ proof fn plain_sequence<H: EditHandler>(
     hide(plain::valid);
     hide(plain::splice);
     hide(accepts_text);
+    hide(direct_inputs);
+    hide(plain::plain);
+    hide(plain::content);
+    hide(plain::leaf);
+    hide(crate::mixed::code_result);
+    hide(crate::mixed::supported);
+    hide(crate::mixed::available);
+    hide(crate::initial::effect);
+    hide(eligible_wraps);
+    hide(sound);
+    hide(budget);
     hide(code_batch);
     hide(code_fits);
     hide(crate::initial::sufficient);
