@@ -41,7 +41,7 @@ spec fn carries(a: State, b: State, cs: Log) -> bool {
     &&& crate::mixed::maps(a.0, b.0, cs)
 }
 
-spec fn eligible_wraps(doc: Document, es: Seq<Edit>) -> bool {
+pub(crate) open spec fn eligible_wraps(doc: Document, es: Seq<Edit>) -> bool {
     forall|i: int| 0 <= i < es.len() && only_wrap(#[trigger] es[i]) ==> eligible(doc, es[i])
 }
 
@@ -1214,7 +1214,7 @@ proof fn code_cursors<H: EditHandler>(
 
 use crate::plain;
 verus! {
-proof fn plain_conditions(doc: Document, es: Seq<Edit>, n: int)
+pub(crate) proof fn plain_conditions(doc: Document, es: Seq<Edit>, n: int)
     requires plain::batch(doc, es), 0 <= n <= es.len(),
     ensures !single_replace(es), eligible_wraps(doc, es), budget(es, n) == 0,
     decreases n,
@@ -2703,8 +2703,9 @@ fn direct_batch_preview<H: EditHandler>(
     doc: Document, preview: crate::dispatch::Transaction, apply: crate::dispatch::Transaction,
     selection: Option<&mut BlockSpan>,
 )
-    requires sound(doc), code_batch(doc, preview.edits@),
-        doc.arena.next_id + budget(preview.edits@, preview.edits.len() as int) <= u64::MAX,
+    requires sound(doc), code_batch(doc, preview.edits@) || plain::batch(doc, preview.edits@),
+        !plain::batch(doc, preview.edits@) ==>
+            doc.arena.next_id + budget(preview.edits@, preview.edits.len() as int) <= u64::MAX,
         preview.edits@ == apply.edits@,
         match selection {
             Some(span) => crate::validation::checkable(doc, *span),
@@ -2716,14 +2717,35 @@ fn direct_batch_preview<H: EditHandler>(
         Some(span) => crate::validation::valid_span(doc, **span),
         None => true,
     };
+    proof {
+        if plain::batch(doc, es) {
+            plain_conditions(doc, es, es.len() as int);
+        }
+    }
     let staged = preview.stage_with::<H>(&doc);
     let mut actual = doc;
     let committed = apply.apply_with::<H>(&mut actual, selection);
     proof {
         assert(committed.is_ok() == (staged.is_ok() && valid));
         if committed.is_ok() {
-            direct_agreement(doc, staged.unwrap().0, actual, es,
-                staged.unwrap().1.records(), committed.unwrap().records());
+            let view = staged.unwrap().0;
+            assert(staged.unwrap().1.records() == committed.unwrap().records()) by {
+                if code_batch(doc, es) {
+                    direct_agreement(doc, view, actual, es,
+                        staged.unwrap().1.records(), committed.unwrap().records());
+                }
+            }
+            if plain::batch(doc, es) {
+                assert(view.arena.next_id == doc.arena.next_id == actual.arena.next_id);
+                assert forall|id: NodeId| #[trigger] plain::plain(doc, id) implies {
+                    &&& plain::leaf(view, id) == plain::leaf(actual, id)
+                    &&& plain::metadata(view, actual, id)
+                    &&& plain::content(view, id) == plain::content(actual, id)
+                } by {
+                    assert(plain::retained(doc, view, id, es, es.len() as int));
+                    assert(plain::retained(doc, actual, id, es, es.len() as int));
+                }
+            }
         } else {
             assert(actual == doc);
         }

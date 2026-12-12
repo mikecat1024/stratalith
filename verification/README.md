@@ -706,6 +706,16 @@ On success the two paths agree on the ordered records, next ID, tree and
 node values, including fresh quote and list nodes. This compares success
 and rejection, without equating error payloads.
 
+The same dispatch methods and comparison also cover `plain::batch` on
+a sound document. Direct insertions consume no IDs, so the caller needs
+no extra ID space. Staging succeeds exactly when each insertion fits the
+text at that step. Application additionally requires a valid selection
+if supplied. On success both paths expose the same ordered records and
+agree on the leaf ID, text and metadata of every initially plain block.
+This comparison does not establish whole-tree equality for plain batches.
+The downstream end of inline code, where insertion can create a sibling,
+remains excluded.
+
 The public `apply` and `stage` methods select `DocumentEdits` and delegate
 to these generic methods. The concrete handler binding, translation into
 `EditError`, iterator collection in `Transaction::new` and the standard

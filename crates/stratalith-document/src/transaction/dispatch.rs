@@ -3,6 +3,7 @@ use crate::{BlockSpan, Document, Edit, remap::Change};
 use crate::document::EditHandler;
 #[cfg(verus_keep_ghost)]
 use crate::{
+    plain,
     mixed::{batch_targets, code_batch, code_fits, code_result, exact_result},
     trace::single_replace,
     validation::{checkable, valid_span},
@@ -65,26 +66,35 @@ impl ChangeSet {
 
 impl Transaction {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires sound(*old(document)), code_batch(*old(document), self.edits@),
+        requires sound(*old(document)), code_batch(*old(document), self.edits@) || plain::batch(*old(document), self.edits@),
             old(document).arena.next_id + budget(self.edits@, self.edits.len() as int) <= u64::MAX,
             match selection {
                 Some(span) => checkable(*old(document), *span),
                 None => true,
             },
         ensures
-            r.is_ok() == (code_fits(*old(document), self.edits@)
+            code_batch(*old(document), self.edits@) ==> r.is_ok() == (code_fits(*old(document), self.edits@)
                 && batch_targets(*old(document), self.edits@)
                 && match selection {
                     Some(span) => valid_span(*old(document), *span),
                     None => true,
                 }),
             r.is_err() ==> *final(document) == *old(document),
+            plain::batch(*old(document), self.edits@) ==> r.is_ok() == (plain::valid(*old(document), self.edits@)
+                && match selection {
+                    Some(span) => valid_span(*old(document), *span),
+                    None => true,
+                }),
+            r.is_ok() && plain::batch(*old(document), self.edits@) ==>
+                plain::result(*old(document), *final(document), self.edits@)
+                && r.unwrap().records() == plain::log(self.edits@, self.edits.len() as int),
             r.is_ok() && crate::mixed::wraps(self.edits@) ==> r.unwrap().records().len() == 0,
             r.is_ok() ==> sound(*final(document))
                 && final(document).arena.next_id == old(document).arena.next_id
                     + budget(self.edits@, self.edits.len() as int)
-                && crate::mixed::maps(*old(document), *final(document), r.unwrap().records())
-                && code_result(*old(document), *final(document), self.edits@)
+                && crate::mixed::maps(*old(document), *final(document), r.unwrap().records()),
+            r.is_ok() && code_batch(*old(document), self.edits@) ==>
+                code_result(*old(document), *final(document), self.edits@)
                 && exact_result(*old(document), *final(document), self.edits@, r.unwrap().records()),
             match selection {
                 Some(span) => {
@@ -103,6 +113,9 @@ impl Transaction {
     ) -> Result<ChangeSet, H::Error> {
         #[cfg(verus_keep_ghost)]
         proof! {
+            if plain::batch(*document, self.edits@) {
+                crate::transactions::plain_conditions(*document, self.edits@, self.edits.len() as int);
+            }
             if single_replace(self.edits@) {
                 assert(!crate::mixed::wraps(self.edits@));
                 crate::mixed::single_target(*document, self.edits@);
@@ -134,22 +147,33 @@ impl Transaction {
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires sound(*document), code_batch(*document, self.edits@),
+        requires sound(*document), code_batch(*document, self.edits@) || plain::batch(*document, self.edits@),
             document.arena.next_id + budget(self.edits@, self.edits.len() as int) <= u64::MAX,
         ensures
-            r.is_ok() == (code_fits(*document, self.edits@) && batch_targets(*document, self.edits@)),
+            code_batch(*document, self.edits@) ==> r.is_ok() == (code_fits(*document, self.edits@) && batch_targets(*document, self.edits@)),
+            plain::batch(*document, self.edits@) ==> r.is_ok() == (plain::valid(*document, self.edits@)),
+            r.is_ok() && plain::batch(*document, self.edits@) ==>
+                plain::result(*document, r.unwrap().0, self.edits@)
+                && r.unwrap().1.records() == plain::log(self.edits@, self.edits.len() as int),
             r.is_ok() && crate::mixed::wraps(self.edits@) ==> r.unwrap().1.records().len() == 0,
             r.is_ok() ==> sound(r.unwrap().0)
                 && r.unwrap().0.arena.next_id == document.arena.next_id
                     + budget(self.edits@, self.edits.len() as int)
-                && crate::mixed::maps(*document, r.unwrap().0, r.unwrap().1.records())
-                && code_result(*document, r.unwrap().0, self.edits@)
+                && crate::mixed::maps(*document, r.unwrap().0, r.unwrap().1.records()),
+            r.is_ok() && code_batch(*document, self.edits@) ==>
+                code_result(*document, r.unwrap().0, self.edits@)
                 && exact_result(*document, r.unwrap().0, self.edits@, r.unwrap().1.records()),
     ))]
     pub(super) fn stage_with<H: EditHandler>(
         self,
         document: &Document,
     ) -> Result<(Document, ChangeSet), H::Error> {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            if plain::batch(*document, self.edits@) {
+                crate::transactions::plain_conditions(*document, self.edits@, self.edits.len() as int);
+            }
+        }
         let (staged, changes) = document.stage_edits::<H>(self.edits)?;
         Ok((staged, ChangeSet(changes)))
     }
