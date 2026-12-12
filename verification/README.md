@@ -874,15 +874,23 @@ a fresh ID appends the supplied record and maps that ID to its position,
 preserving prior mappings and index bounds. These contracts require
 Verus's ordering and concrete equality laws for the key type.
 
+The production `apply_new` helper requires a callable edit only when
+lookup returns no record. For existing IDs it returns duplicate or
+conflict without invoking the callback. When record equality obeys
+its Verus specification the two outcomes correspond respectively to
+equal and unequal records. For a fresh ID it returns the callback's
+result with its postcondition, including the original error on failure.
+
 `accepted_insertions` uses these helpers from an empty index for any
 finite sequence of attempts, allowing repeated IDs and failed attempts.
 It models callback success as an input and checks the scalar limit.
 Each accepted ID maps back to its unique record position. Consequently
 `replay_insertions` can invoke `chunk_sequence` without a distinct-ID
 premise on the attempts. The proof still requires the comparison laws
-for OperationId. It does not verify its derived ordering, the enclosing
-callback, record cloning or the distinction between replay and conflict.
-A Rust test replays
+for OperationId. It does not verify its derived ordering, concrete
+TextOperation equality, the actual edit callback, record cloning or
+the enclosing log method. A Rust test checks that retrying a rejected
+ID sees the unchanged revision and can commit. Another test replays
 and conflicts with a hidden multi-chunk insertion, checks the revision
 is unchanged, then restores the insertion and checks every scalar ID.
 

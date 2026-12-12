@@ -159,14 +159,13 @@ impl<Id: Ord, Record> OperationLog<Id, Record> {
     where
         Record: Clone + Eq,
     {
-        if let Some(existing) = self.get(&id) {
-            return if existing == record {
-                Ok(ApplyOutcome::Duplicate)
-            } else {
-                Err(RecordError::ConflictingId)
-            };
+        use crate::record_index::Admission;
+        match crate::record_index::apply_new(self.get(&id), record, || apply(self)) {
+            Admission::Duplicate => return Ok(ApplyOutcome::Duplicate),
+            Admission::Conflict => return Err(RecordError::ConflictingId),
+            Admission::Attempted(Err(error)) => return Err(RecordError::Apply(error)),
+            Admission::Attempted(Ok(())) => {}
         }
-        apply(self).map_err(RecordError::Apply)?;
         crate::record_index::commit(&mut self.by_id, &mut self.records, id, record.clone());
         Ok(ApplyOutcome::Applied)
     }
@@ -193,6 +192,15 @@ mod tests {
         assert_eq!(failed, Err(RecordError::Apply("rejected")));
         assert_eq!(base, history.head_revision());
         assert_eq!(history.records(), &["published"]);
+
+        let retry = history.try_record(8, &"closed", |prior| {
+            assert_eq!(prior.head_revision(), base);
+            assert_eq!(prior.get(&8), None);
+            Ok::<_, ()>(())
+        });
+        assert_eq!(retry, Ok(ApplyOutcome::Applied));
+        assert_eq!(history.records(), &["published", "closed"]);
+        assert_eq!(history.get(&8), Some(&"closed"));
     }
 
     #[test]

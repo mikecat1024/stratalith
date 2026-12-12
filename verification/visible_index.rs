@@ -647,10 +647,16 @@ fn accepted_insertions<'a>(attempts: &[(OperationId, &'a str, bool, bool)])
         decreases attempts.len() - i,
     {
         let (id, text, shown, success) = attempts[i];
-        if record_index::lookup(&index, &records, &id).is_none()
-            && success && element::fits(text.chars().count()) {
+        let existing = record_index::lookup(&index, &records, &id);
+        let record = (id, text, shown);
+        let decision = record_index::apply_new(existing, &record, || -> (r: Result<(), ()>)
+            ensures r.is_ok() == (success && text@.len() <= u32::MAX as int + 1),
+        {
+            if success && element::fits(text.chars().count()) { Ok(()) } else { Err(()) }
+        });
+        if let record_index::Admission::Attempted(Ok(())) = decision {
             let ghost previous = records@;
-            record_index::commit(&mut index, &mut records, id, (id, text, shown));
+            record_index::commit(&mut index, &mut records, id, record);
             proof {
                 assert forall|j: int| 0 <= j < records.len() implies {
                     let key = (#[trigger] records@[j]).0;

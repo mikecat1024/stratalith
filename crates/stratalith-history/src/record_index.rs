@@ -49,3 +49,37 @@ pub(crate) fn commit<K: Ord, R>(
         }
     }
 }
+
+#[cfg(verus_keep_ghost)]
+use vstd::std_specs::cmp::*;
+
+#[cfg_attr(verus_keep_ghost, vstd::prelude::verus_verify)]
+pub(crate) enum Admission<E> {
+    Duplicate,
+    Conflict,
+    Attempted(Result<(), E>),
+}
+
+// Only a fresh ID needs a callable edit. No history mutation occurs here.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires existing.is_none() ==> apply.requires(()),
+    ensures match r {
+        Admission::Duplicate => existing.is_some()
+            && (R::obeys_eq_spec() ==> existing.unwrap().eq_spec(record)),
+        Admission::Conflict => existing.is_some()
+            && (R::obeys_eq_spec() ==> !existing.unwrap().eq_spec(record)),
+        Admission::Attempted(outcome) => existing.is_none() && apply.ensures((), outcome),
+    },
+))]
+pub(crate) fn apply_new<R: Eq, E, F: FnOnce() -> Result<(), E>>(
+    existing: Option<&R>, record: &R, apply: F,
+) -> Admission<E> {
+    if let Some(prior) = existing {
+        return if prior == record {
+            Admission::Duplicate
+        } else {
+            Admission::Conflict
+        };
+    }
+    Admission::Attempted(apply())
+}
