@@ -20,6 +20,7 @@ the annotations or any Verus dependency. Keep executable logic unconditional.
 | Production code | Proven properties and preconditions |
 | --- | --- |
 | [Node IDs](../crates/stratalith-document/src/document/id.rs) | A successful allocation returns the previous counter and advances it by one. Exhaustion leaves the counter unchanged. The arena caller still panics on exhaustion. |
+| [Ancestor lookup](../crates/stratalith-document/src/ancestor.rs) | With a stable parent and text-block lookup, the bounded loop checks the starting node and follows parents to the nearest text block. A live path ending at the first text block cannot repeat an ID and fits within the arena node count. |
 | [Block offsets](../crates/stratalith-document/src/offset.rs) | For an iterator obeying the Verus iterator laws with at most the supplied node count and representable total width, the production loop returns the sum of widths preceding the first matching ID, with downstream affinity. An absent ID yields no position. |
 | [Coordinates](../crates/stratalith-document/src/coordinates.rs) | Insert/delete and split/join round trips, boundary selection, scalar-to-byte offsets and intersection of a deletion with a leaf. |
 | [Change sets](../crates/stratalith-document/src/remap.rs) and [induction](trace.rs) | For any finite sequence of the six change variants satisfying the length transitions, an in-bounds cursor stays in bounds. Fragment insertion can adopt the caret's affinity. Removal requires a valid destination. Text replacement finds the longest equal scalar prefix and longest non-overlapping equal suffix. The changed middle reconstructs the new string. The production helper assigns the requested string to the borrowed node field. Without a cursor location it preserves the change buffer. With a location it appends the corresponding deletion and insertion in order, omitting empty changes. For a single replacement, `map_replacement` connects these records to the production cursor loop and proves the mapped cursor stays in bounds when the old span fits the block and the new block length is representable. |
@@ -43,9 +44,13 @@ optional location. It covers the write and relates the old and final field
 values to the change records. The `replace_in_walk` theorem derives the location from
 a bounded visit sequence containing the target. It requires the other visits'
 widths plus the old field length to equal the block length, and the new
-length to fit. The caller still needs to establish the ancestor lookup,
-the concrete tree iterator's laws, order, widths and visit bound, and that
-`text_mut` selects the intended field. The trace theorem excludes removal without a cursor
+length to fit. The `replace_on_path` theorem connects the ancestor search to this
+walk and the write. It derives both search bounds from the live ID set
+and derives successful offset lookup from target membership. It requires a
+live parent path to the first text block and a duplicate-free traversal
+of live nodes including the target. The concrete arena lookup, parent links,
+iterator laws, traversal order, widths and selection of the field by
+`text_mut` still need proofs. The trace theorem excludes removal without a cursor
 destination.
 
 The proofs do not yet show that every tree mutation preserves the global tree

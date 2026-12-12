@@ -163,10 +163,11 @@ impl Document {
     /// ```
     pub fn offset_in_text_block(&self, id: NodeId) -> Result<TextBlockPosition, PositionError> {
         let node = self.node(id).ok_or(PositionError::NodeNotFound(id))?;
-        let block = std::iter::successors(Some(node), |node| self.node(node.parent()?))
-            .find(|node| node.kind().is_text_block())
-            .map(Node::id)
-            .ok_or(PositionError::NoCursorPosition(id))?;
+        let link = |node: &Node| (node.parent(), node.kind().is_text_block());
+        let block = crate::ancestor::nearest_block(id, link(node), self.arena.len(), |parent| {
+            self.node(parent).map(link)
+        })
+        .ok_or(PositionError::NoCursorPosition(id))?;
         let visits = self.walk_with(vec![block], Walk::step).map(|visit| {
             let node = visit.id();
             let width = match visit {

@@ -247,3 +247,124 @@ fn replace_in_walk<I: Iterator<Item = (NodeId, usize)>>(
     map_replacement(at, field, text, cursor, Ghost(s))
 }
 }
+
+use crate::ancestor::{lookup, nearest, nearest_block, stable};
+
+verus! {
+type ParentLink = (Option<NodeId>, bool);
+
+// A path ends at the first text block. It need not reach the document root.
+#[verifier::prophetic]
+spec fn block_path<F: Fn(NodeId) -> Option<ParentLink>>(
+    get: F, path: Seq<NodeId>,
+) -> bool {
+    &&& path.len() > 0
+    &&& lookup(get, path.last()).is_some()
+    &&& lookup(get, path.last()).unwrap().1
+    &&& forall|j: int| 0 <= j < path.len() - 1 ==>
+        lookup(get, #[trigger] path[j]) == Some((Some(path[j + 1]), false))
+}
+
+proof fn path_result<F: Fn(NodeId) -> Option<ParentLink>>(
+    get: F, path: Seq<NodeId>, i: int, fuel: nat,
+)
+    requires block_path(get, path), 0 <= i < path.len(), path.len() - i <= fuel,
+    ensures nearest(get, path[i], lookup(get, path[i]).unwrap(), fuel) == Some(path.last()),
+    decreases fuel,
+{
+    if i == path.len() - 1 {
+        assert(path[i] == path.last());
+    } else {
+        path_result(get, path, i + 1, (fuel - 1) as nat);
+        if i + 1 == path.len() - 1 {
+            assert(path[i + 1] == path.last());
+        }
+    }
+}
+
+// A repeated ID would force the same parent chain to reach a block
+// at two different depths, contradicting the first-block condition.
+proof fn distinct_ancestors<F: Fn(NodeId) -> Option<ParentLink>>(
+    get: F, path: Seq<NodeId>, i: int, j: int,
+)
+    requires block_path(get, path), 0 <= i < j < path.len(),
+    ensures path[i] != path[j],
+    decreases path.len() - j,
+{
+    if path[i] == path[j] {
+        if j == path.len() - 1 {
+            assert(path[j] == path.last());
+        } else {
+            distinct_ancestors(get, path, i + 1, j + 1);
+        }
+    }
+}
+
+proof fn path_bound<F: Fn(NodeId) -> Option<ParentLink>>(
+    get: F, path: Seq<NodeId>, live: Set<NodeId>,
+)
+    requires block_path(get, path), path.to_set().subset_of(live),
+    ensures path.len() <= live.len(),
+{
+    assert forall|i: int, j: int| 0 <= i < j < path.len()
+        implies #[trigger] path[i] != #[trigger] path[j] by {
+        distinct_ancestors(get, path, i, j);
+    }
+    path.unique_seq_to_set();
+    vstd::set_lib::lemma_len_subset(path.to_set(), live);
+}
+
+spec fn ids(visits: Seq<(NodeId, usize)>) -> Seq<NodeId> {
+    visits.map_values(|entry: (NodeId, usize)| entry.0)
+}
+
+proof fn visit_bound(visits: Seq<(NodeId, usize)>, live: Set<NodeId>)
+    requires ids(visits).no_duplicates(), ids(visits).to_set().subset_of(live),
+    ensures visits.len() <= live.len(),
+{
+    ids(visits).unique_seq_to_set();
+    vstd::set_lib::lemma_len_subset(ids(visits).to_set(), live);
+}
+
+proof fn visited_target(visits: Seq<(NodeId, usize)>, target: NodeId)
+    requires ids(visits).contains(target),
+    ensures locate(visits, target).is_some(),
+    decreases visits.len(),
+{
+    let i = choose|i: int| 0 <= i < visits.len() && ids(visits)[i] == target;
+    if visits[0].0 != target {
+        assert(ids(visits.drop_first())[i - 1] == target);
+        visited_target(visits.drop_first(), target);
+    }
+}
+
+fn replace_on_path<F: Fn(NodeId) -> Option<ParentLink>, I: Iterator<Item = (NodeId, usize)>>(
+    target: NodeId, first: ParentLink, get: F, visits: I, limit: usize,
+    field: &mut String, text: String, cursor: TextBlockPosition,
+    Ghost(s): Ghost<Sizes>, Ghost(path): Ghost<Seq<NodeId>>, Ghost(live): Ghost<Set<NodeId>>,
+) -> (r: Result<TextBlockPosition, NodeId>)
+    requires
+        stable(get), block_path(get, path),
+        live.len() == limit, path.to_set().subset_of(live),
+        path[0] == target, lookup(get, target) == Some(first),
+        visits.obeys_prophetic_iter_laws(),
+        ids(visits.remaining()).no_duplicates(),
+        ids(visits.remaining()).to_set().subset_of(live),
+        ids(visits.remaining()).contains(target),
+        inside(s, cursor), s.contains_key(path.last()),
+        width(visits.remaining()) + old(field)@.len() == s[path.last()],
+        width(visits.remaining()) + text@.len() <= usize::MAX,
+    ensures
+        final(field)@ == text@, r.is_ok(),
+        inside(s.insert(path.last(), (width(visits.remaining()) + text@.len()) as usize), r.unwrap()),
+{
+    proof {
+        visit_bound(visits.remaining(), live);
+        visited_target(visits.remaining(), target);
+        path_bound(get, path, live);
+        path_result(get, path, 0, limit as nat);
+    }
+    let block = nearest_block(target, first, limit, get).unwrap();
+    replace_in_walk(block, target, visits, limit, field, text, cursor, Ghost(s))
+}
+}
