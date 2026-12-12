@@ -1,12 +1,14 @@
 //! Stratalith selective undo. Each group has an independent last-writer-wins register.
 
-use std::collections::{BTreeMap, btree_map::Entry};
+use std::collections::BTreeMap;
+#[cfg(verus_keep_ghost)]
+use std::cmp::Ordering;
 #[cfg(not(verus_keep_ghost))]
 use stratalith_crdt::{ConflictingTimestamp, LwwRegister};
 #[cfg(verus_keep_ghost)]
 use crate::lww_register::{ConflictingTimestamp, LwwRegister};
 #[cfg(verus_keep_ghost)]
-use vstd::{prelude::*, laws_cmp::{obeys_cmp, obeys_cmp_concrete_eq}, std_specs::btree::*};
+use vstd::{prelude::*, laws_cmp::{obeys_cmp, obeys_cmp_concrete_eq}, std_specs::{btree::*, cmp::OrdSpec}};
 
 /// Replicated undo-group membership. Groups start active. For each group the
 /// greatest undo or redo timestamp wins, even if it arrives before the edit.
@@ -18,19 +20,38 @@ pub struct UndoneGroups<GroupId, Timestamp> {
 
 #[cfg(verus_keep_ghost)]
 verus! {
-impl<GroupId: Ord, Timestamp: Ord> UndoneGroups<GroupId, Timestamp> {
+broadcast use vstd::std_specs::btree::lemma_btree_map_get_mut_ensures_if_obeys_cmp_concrete_eq;
+
+impl<GroupId, Timestamp> UndoneGroups<GroupId, Timestamp> {
     pub closed spec fn well_formed(&self) -> bool {
         btree_map_wf(&self.groups)
     }
 
-    pub closed spec fn inactive(&self, group: GroupId) -> bool {
-        self.groups@.contains_key(group) && self.groups@[group].stored()
+    pub closed spec fn latest(&self, group: GroupId) -> Option<(Timestamp, bool)> {
+        if self.groups@.contains_key(group) {
+            let write = self.groups@[group];
+            Some((write.stamp(), write.stored()))
+        } else { None }
+    }
+
+    pub open spec fn inactive(&self, group: GroupId) -> bool {
+        self.latest(group).is_some() && self.latest(group).unwrap().1
     }
 }
 }
 
 impl<GroupId, Timestamp> Default for UndoneGroups<GroupId, Timestamp> {
     fn default() -> Self {
+        Self::empty()
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, vstd::prelude::verus_verify)]
+impl<GroupId, Timestamp> UndoneGroups<GroupId, Timestamp> {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures r.well_formed(), forall|id: GroupId| #[trigger] r.latest(id) == None,
+    ))]
+    pub(crate) fn empty() -> Self {
         Self {
             groups: BTreeMap::new(),
         }
@@ -74,6 +95,19 @@ impl<GroupId: Ord, Timestamp: Ord> UndoneGroups<GroupId, Timestamp> {
     ///
     /// assert!(!groups.is_undone(&7));
     /// ```
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires old(self).well_formed(), obeys_cmp::<GroupId>(), obeys_cmp_concrete_eq::<GroupId>(),
+            Timestamp::obeys_cmp_spec(),
+        ensures final(self).well_formed(),
+            forall|id: GroupId| id != group ==> #[trigger] final(self).latest(id) == old(self).latest(id),
+            ({
+                let prior = old(self).latest(group);
+                let win = prior.is_none() || timestamp.cmp_spec(&prior.unwrap().0) == Ordering::Greater;
+                &&& final(self).latest(group) == if win { Some((timestamp, undone)) } else { prior }
+                &&& r.is_err() == (prior.is_some() && timestamp.cmp_spec(&prior.unwrap().0) == Ordering::Equal
+                    && prior.unwrap().1 != undone)
+            }),
+    ))]
     pub fn set_undone(
         &mut self,
         group: GroupId,
@@ -81,12 +115,16 @@ impl<GroupId: Ord, Timestamp: Ord> UndoneGroups<GroupId, Timestamp> {
         undone: bool,
     ) -> Result<(), ConflictingTimestamp> {
         let write = LwwRegister::new(timestamp, undone);
-        match self.groups.entry(group) {
-            Entry::Occupied(mut entry) => entry.get_mut().merge(write),
-            Entry::Vacant(entry) => {
-                entry.insert(write);
-                Ok(())
+        if let Some(current) = self.groups.get_mut(&group) {
+            current.merge(write)
+        } else {
+            let _previous = self.groups.insert(group, write);
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                lemma_btree_map_insert_ensures_if_obeys_cmp_concrete_eq(
+                    &old(self).groups, &self.groups, group, write, _previous);
             }
+            Ok(())
         }
     }
 }

@@ -74,6 +74,33 @@ pub(crate) enum Admission<E> {
 pub(crate) fn apply_new<R: Eq, E, F: FnOnce() -> Result<(), E>>(
     existing: Option<&R>, record: &R, apply: F,
 ) -> Admission<E> {
+    let attempt = {
+        #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+            requires apply.requires(()),
+            ensures apply.ensures((), r),
+        ))]
+        |_: &(), _: &mut ()| -> Result<(), E> { apply() }
+    };
+    apply_new_with(existing, record, &(), &mut (), attempt)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires existing.is_none() ==>
+        (forall|s: &mut S| *s == *old(state) ==> #[trigger] apply.requires((log, s))),
+    ensures existing.is_some() ==> *final(state) == *old(state),
+        match r {
+            Admission::Duplicate => existing.is_some()
+                && (R::obeys_eq_spec() ==> existing.unwrap().eq_spec(record)),
+            Admission::Conflict => existing.is_some()
+                && (R::obeys_eq_spec() ==> !existing.unwrap().eq_spec(record)),
+            Admission::Attempted(outcome) => existing.is_none() &&
+                (exists|s: &mut S| *s == *old(state) && *final(s) == *final(state)
+                    && #[trigger] apply.ensures((log, s), outcome)),
+        },
+))]
+pub(crate) fn apply_new_with<R: Eq, L, S, E, F: FnOnce(&L, &mut S) -> Result<(), E>>(
+    existing: Option<&R>, record: &R, log: &L, state: &mut S, apply: F,
+) -> Admission<E> {
     if let Some(prior) = existing {
         return if prior == record {
             Admission::Duplicate
@@ -81,5 +108,5 @@ pub(crate) fn apply_new<R: Eq, E, F: FnOnce() -> Result<(), E>>(
             Admission::Conflict
         };
     }
-    Admission::Attempted(apply())
+    Admission::Attempted(apply(log, state))
 }

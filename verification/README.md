@@ -838,11 +838,11 @@ length of the string, discharging the index builder's size condition.
 This does not prove allocation success or a size bound for an independent
 index build before rendering. Each visible run's scalar at
 local offset k appears at the sum of preceding visible lengths plus k.
-The harness instantiates the iterator with a vector. The concrete iterator
-for historical revisions and its correspondence with the index traversal
-remain unverified. Alignment requires matching visibility decisions and
-scalar lengths in the same order. A historical revision may have different
-visibility decisions from the head index.
+The harness instantiates the iterator with a vector. Alignment requires
+matching visibility decisions and scalar lengths in the same order.
+The historical rendering proof below verifies the concrete iterator
+separately, including that every mapped item is consumed. Historical
+visibility decisions can differ from those in the head index.
 
 The replica [element ID helpers](../crates/stratalith-replica/src/text/element.rs)
 check the last zero-based scalar index and add a local offset to the
@@ -887,7 +887,7 @@ deletion marks. Empty input leaves the map unchanged. A Rust test inserts
 stored values and visible IDs after reindexing and an interior split.
 
 The [record index](../crates/stratalith-history/src/record_index.rs)
-used by `OperationLog::get` and `try_record` verifies the production
+used by `OperationLog::get`, `try_record` and `try_record_with` verifies the production
 BTreeMap lookup and commit. Given a valid index, lookup returns the
 record at the stored position exactly for keys in the map. Committing
 a fresh ID appends the supplied record and maps that ID to its position,
@@ -900,6 +900,15 @@ conflict without invoking the callback. When record equality obeys
 its Verus specification the two outcomes correspond respectively to
 equal and unequal records. For a fresh ID it returns the callback's
 result with its postcondition, including the original error on failure.
+
+The [operation log](../crates/stratalith-history/src/operation_log.rs)
+uses the same admission check and commit step with and without explicit
+caller-owned state. The proof covers initialization, lookup, record
+slices and both registration methods. Success appends a clone of the
+input at the next position. Duplicate or conflicting IDs leave the log
+and explicit state unchanged. Callback failure preserves the log and
+allows retry. The caller is responsible for any changes made by a failing
+callback. A regression exercises all four outcomes with a mutable vector.
 
 Verus checks the derived Rust `PartialEq` implementations for
 `TextOperation`, `TextEdit`, spans and both ID types against their field
@@ -924,9 +933,11 @@ comparator looks for the first differing writer byte, then compares the
 sequence and operation numbers. Induction over the remaining writer bytes
 establishes transitivity, reversal and agreement with equality. A Rust
 test compares this order to the original tuple of fields across all 16
-byte positions. The proof does not cover the actual edit callback,
-record cloning or the enclosing log method. A Rust test checks that retrying a rejected
-ID sees the unchanged revision and can commit. Another test replays
+byte positions. This harness borrows the input records. For owned
+records the [text log proof](undo_log.rs) connects the generic clone
+contract to the derived operation equality and to the retained undo
+targets, timestamps and flags. A Rust test checks that retrying a
+rejected ID sees the unchanged revision and can commit. Another test replays
 and conflicts with a hidden multi-chunk insertion, checks the revision
 is unchanged, then restores the insertion and checks every scalar ID.
 
@@ -1088,8 +1099,86 @@ set. The proof covers the actual `BTreeSet` iterator and `any` call.
 Run validity includes well-formed deletion sets. With a well-formed
 [undo map](../crates/stratalith-replica/src/undo.rs), `is_undone` returns
 the [stored flag](../crates/stratalith-crdt/src/lww_register.rs) or false
-for an absent group. The proof takes this map as input. It does not check
-group construction, `set_undone` or timestamp conflict resolution.
+for an absent group. The empty constructor initializes a well-formed map
+with no retained writes. The production register merge retains the
+greater timestamp, accepts an equal value at an equal timestamp and
+rejects unequal values at an equal timestamp without changing the register.
+This contract uses the supplied Rust comparison and equality specifications.
+For the replica, [timestamp ordering](undo_order.rs) is lexicographic by
+logical time, then operation ID. The proof connects this ordering to
+the tuple comparator and proves totality and transitivity.
+
+The [membership update](../crates/stratalith-replica/src/text/membership.rs)
+calls `set_undone` for each target, including duplicates. It leaves all
+other groups unchanged. A retained redo stores its timestamp even though
+the group is active. An older undo cannot hide the group again. The
+[loop invariant](undo_update.rs) describes the exact successful prefix
+if a timestamp conflict occurs. Earlier writes to other targets persist.
+The [log proof](undo_log.rs) excludes this error for a fresh operation ID
+when the initial map represents the committed records.
+
+For a finite record sequence, [reconstruction](undo_history.rs) proves
+that each retained write occurred in the sequence and no later timestamp
+was issued for that group. Each group without a write remains absent.
+The proof allows repeated writes and targets that have no corresponding
+insertion yet. It requires consistent undo flags for equal timestamps
+including the operation ID. A log with an exact ID index establishes
+that property for every prefix. [Agreement](undo_agreement.rs) shows
+that any two consistent sequences with the same set of writes per group
+produce the same timestamps and flags. On a shared valid forest this
+gives [identical visible IDs and text](undo_render.rs). The comparison
+calls the production index rebuild and rendering functions and requires
+a well-formed run map and a covering set of scalar IDs of size at most
+`usize::MAX`. Convergence of independently built forests is still open.
+
+The [live update](../crates/stratalith-replica/src/text/state.rs) used by
+`TextReplica::apply` for `SetUndone` calls `try_record_with`. The proof
+follows the actual callback, target updates, full index rebuild, record
+clone and commit. It requires a valid forest with the same size bound,
+a well-formed run map, an exact record index, a well-formed undo map
+representing the log, and a correct initial cache. A fresh ID succeeds
+and preserves [these invariants](undo_live.rs) without changing the runs
+or roots. Duplicate or conflicting IDs preserve the entire log and state.
+The result distinguishes an exact retry from conflicting reuse.
+
+The [finite replay proof](undo_replay.rs) allows arbitrary sequences
+of such requests after the initial state. The [prediction](undo_forecast.rs)
+keeps only the first occurrence of each ID absent from the initial log.
+The final records agree in length, order, IDs, timestamps, target lists
+and flags. The cache yields exactly the [predicted text](undo_output.rs)
+from the initial forest, with both insertions and deletion marks governed
+by the winning flags. This proof covers selective undo and redo in the
+replica. Interleaving new replacements with these requests, editor command
+grouping and synchronization still require separate proofs.
+
+For a saved prefix, [historical selection](../crates/stratalith-replica/src/text/historical.rs)
+replays the groups and builds a set containing exactly the replacement
+IDs observed in the prefix and active there. A run appears if its
+insertion is in that set and none of its deletion marks are. The
+[historical renderer](../crates/stratalith-replica/src/text/past_text.rs)
+uses the keys from the head traversal, ignoring the head's cumulative
+ends. The [snapshot proof](undo_snapshot.rs) takes an in-range prefix
+of an indexed log and a shared valid forest with the map and size
+conditions above. Rebuilding the head index with any well-formed undo
+map and reading the prefix produces exactly the concatenation of the
+selected runs in depth-first order. This result is relative to the
+supplied forest.
+
+The [saved revision proof](undo_saved.rs) adds a correspondence condition.
+The initial log must contain a replacement for each insertion ID and
+each deletion mark in the forest. Under this condition and the live
+update invariants, the initial head text equals the text obtained by
+reading its saved prefix after any finite sequence of selective undo
+and redo attempts. The proof uses the original prefix length. Checking
+the revision handle's origin, deriving the correspondence condition from
+arbitrary replacements and proving historical edit targeting and deltas
+remain open.
+
+Rust regressions exercise reordered multi-target updates with repeated
+targets, both timestamp tie-breaking and stale delivery, undo preceding
+the target, and redoing a deletion while its anchor is hidden. They
+also check that descendants stay visible and an earlier saved revision
+still renders its original contents.
 
 For the current revision, [`TextRevision::text`](../crates/stratalith-replica/src/text/revision.rs)
 uses the same cumulative ends as point lookup. The production `head_text`
@@ -1197,9 +1286,10 @@ visible count that fits in `usize`, the committed records and the text read
 from the actual incremental index agree with the prediction. There is no
 input flag for validation success. The harness borrows records and calls
 the production validation, mutation and history helpers in sequence.
-It does not verify record cloning, revision handles, the enclosing
-`OperationLog::try_record` method, successful general replacements or
-undo-map writes interleaved with the attempts.
+The separate log proof covers record cloning and `OperationLog::try_record`.
+Their composition with this replacement callback, revision handles,
+general replacements and undo-map writes interleaved with these attempts
+remain open.
 
 Rust tests exercise failure order for multiple bad references, a reversed
 span, missing operations, self-references and known operations with no
@@ -1273,7 +1363,7 @@ text, the proof derives both cursor bounds from the scalar count and
 the single-step traversal of the atomic code block.
 This splice harness takes its aligned inputs separately from the current
 revision's run map. The end insertion below derives the aligned inputs
-from the actual map. Synchronization, historical revision traversal and
+from the actual map. Synchronization, historical edit targeting and
 general nonempty replacement remain open.
 
 Both splice harnesses also establish that each deletion span has ordered

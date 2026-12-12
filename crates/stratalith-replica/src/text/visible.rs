@@ -326,6 +326,8 @@ pub(super) open spec fn rendered(parts: Seq<(bool, &str)>, n: int) -> Seq<char>
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires parts.obeys_prophetic_iter_laws(), parts.remaining().len() == _count,
     ensures r@ == rendered(parts.remaining(), parts.remaining().len() as int),
+        parts.produces().len() == _count,
+        forall|i: int| 0 <= i < _count ==> #[trigger] parts.produces()[i],
 ))]
 pub(super) fn render<'a, I: Iterator<Item = (bool, &'a str)>>(parts: I, _count: usize) -> String {
     let mut iter = parts;
@@ -339,6 +341,9 @@ pub(super) fn render<'a, I: Iterator<Item = (bool, &'a str)>>(parts: I, _count: 
         invariant
             all == parts.remaining(), iter.obeys_prophetic_iter_laws(), 0 <= n <= all.len(), all.len() == _count,
             iter.remaining() == all.skip(n), text@ == rendered(all, n),
+            n == 0 ==> iter.produces() == parts.produces(),
+            n > 0 ==> parts.produces().len() == _count && iter.produces() == parts.produces().skip(n),
+            forall|i: int| 0 <= i < n ==> #[trigger] parts.produces()[i],
         decreases _count - n,
     ))]
     loop {
@@ -354,6 +359,8 @@ pub(super) fn render<'a, I: Iterator<Item = (bool, &'a str)>>(parts: I, _count: 
         proof! {
             assert((shown, body) == all[n]);
             assert(iter.remaining() =~= all.skip(n+1));
+            assert(parts.produces()[n]);
+            assert(iter.produces() =~= parts.produces().skip(n+1));
             n = n+1;
         }
     }

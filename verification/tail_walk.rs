@@ -107,6 +107,7 @@ proof fn follow(
     }
 }
 
+#[verifier::spinoff_prover]
 pub(crate) proof fn prefix(
     a: Runs, roots: Keys, b: Runs, out: Keys, first: ElementId, time: u64, text: Seq<char>,
 )
@@ -115,6 +116,10 @@ pub(crate) proof fn prefix(
     ensures keys(b, out).take(keys(a, roots).len() as int) == keys(a, roots),
         state(b, out, keys(a, roots).len() as int, seq![first]),
 {
+    hide(forest);
+    hide(state);
+    hide(crate::run_map::layout);
+    hide(crate::registration::complete);
     complete(a, roots);
     start(a, roots);
     start(b, out);

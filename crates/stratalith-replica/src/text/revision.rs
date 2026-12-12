@@ -1,5 +1,4 @@
-use super::{ElementId, ElementSpan, OperationId, TextEdit, TextOperation, TextSplice, TextState, union::Run};
-use crate::undo::UndoneGroups;
+use super::{ElementId, ElementSpan, OperationId, TextEdit, TextOperation, TextSplice, TextState, historical, union::Run};
 use std::{collections::BTreeSet, ops::Range};
 
 /// A read-only view onto one revision and the head at the time of the query.
@@ -20,28 +19,17 @@ impl<'a> TextRevision<'a> {
     }
 
     pub(super) fn at(state: &'a TextState, records: &[TextOperation]) -> Self {
-        let mut undone = UndoneGroups::default();
-        for operation in records {
-            operation
-                .update_undo_groups(&mut undone)
-                .expect("committed operations have consistent undo timestamps");
-        }
-        let active = records
-            .iter()
-            .filter(|op| matches!(op.edit, TextEdit::Replace { .. }) && !undone.is_undone(&op.id))
-            .map(|op| op.id)
-            .collect();
         Self {
             state,
-            active_at_base: Some(active),
+            active_at_base: Some(historical::at(records)),
         }
     }
 
     fn is_visible(&self, run: &Run) -> bool {
-        run.visible(|op| match &self.active_at_base {
-            Some(active) => active.contains(op),
-            None => !self.state.undone_groups.is_undone(op),
-        })
+        match &self.active_at_base {
+            Some(active) => historical::visible(active, run),
+            None => run.visible(|op| !self.state.undone_groups.is_undone(op)),
+        }
     }
 
     fn visible(&self) -> impl Iterator<Item = &Run> {
@@ -64,15 +52,10 @@ impl<'a> TextRevision<'a> {
     /// assert_eq!(text, "");
     /// ```
     pub fn text(&self) -> String {
-        if self.active_at_base.is_none() {
-            return self.state.union.head_text();
+        match &self.active_at_base {
+            Some(active) => self.state.union.past_text(active),
+            None => self.state.union.head_text(),
         }
-        let runs = self.state.union.ordered();
-        let count = runs.len();
-        super::visible::render(
-            runs.map(|run| (self.is_visible(run), run.text.as_str())),
-            count,
-        )
     }
 
     /// Prepares a compact edit against this revision. Only scalars visible in
@@ -147,7 +130,7 @@ impl<'a> TextRevision<'a> {
         let mut pending = None;
         let mut offset = 0;
         for run in self.state.union.ordered() {
-            let before = run.visible(|op| base.contains(op));
+            let before = historical::visible(base, run);
             let after = run.visible(|op| !self.state.undone_groups.is_undone(op));
             match (before, after) {
                 (true, true) => splices.extend(pending.take()),

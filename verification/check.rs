@@ -193,6 +193,28 @@ mod visible_index;
 #[path = "../crates/stratalith-replica/src/text/element.rs"]
 mod element;
 mod operation_order;
+mod undo_order;
+mod undo_update;
+mod undo_history;
+mod undo_agreement;
+#[path = "../crates/stratalith-history/src/operation_log.rs"]
+mod operation_log;
+mod undo_log;
+#[path = "../crates/stratalith-replica/src/text/state.rs"]
+mod state;
+mod undo_live;
+mod undo_output;
+mod undo_forecast;
+mod undo_replay;
+#[path = "../crates/stratalith-replica/src/text/past_text.rs"]
+mod past_text;
+mod undo_snapshot;
+mod undo_saved;
+#[path = "../crates/stratalith-replica/src/text/historical.rs"]
+mod historical;
+#[path = "../crates/stratalith-replica/src/text/membership.rs"]
+mod membership;
+mod undo_render;
 mod element_order;
 #[path = "../crates/stratalith-replica/src/text/run.rs"]
 mod run;

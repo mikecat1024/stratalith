@@ -2,7 +2,9 @@
 //! and one set of deletion marks. Splitting preserves the implicit predecessor
 //! links between consecutive scalars, including their concurrent sibling order.
 
-use super::{ElementId, ElementSpan, OperationId, UndoneGroups, attach, deletion, element, reindex, run, tail, visible};
+use super::{ElementId, ElementSpan, OperationId, attach, deletion, element, reindex, run, tail, visible};
+use super::state::UnionString;
+use crate::undo::UndoneGroups;
 use std::collections::BTreeMap;
 
 pub(super) use super::run::Run;
@@ -11,14 +13,6 @@ impl Run {
     pub(super) fn id_at(&self, offset: usize) -> ElementId {
         element::at(self.first, offset)
     }
-}
-
-#[derive(Default)]
-pub(super) struct UnionString {
-    runs: BTreeMap<ElementId, Run>,
-    roots: Vec<ElementId>,
-    // Document order and cumulative visible scalar offsets, including tombstones.
-    order: Vec<(ElementId, usize)>,
 }
 
 fn predecessor(runs: &BTreeMap<ElementId, Run>, id: ElementId) -> Option<(ElementId, usize)> {
@@ -82,6 +76,10 @@ impl UnionString {
 
     pub(super) fn head_text(&self) -> String {
         reindex::head_text(&self.runs, &self.order)
+    }
+
+    pub(super) fn past_text(&self, active: &std::collections::BTreeSet<OperationId>) -> String {
+        super::past_text::render(&self.runs, &self.order, active)
     }
 
     pub(super) fn visible_len(&self) -> usize {

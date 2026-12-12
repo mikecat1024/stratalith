@@ -1,9 +1,10 @@
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 #[cfg(verus_keep_ghost)]
-use vstd::prelude::*;
+use vstd::{prelude::*, std_specs::cmp::{OrdSpec, PartialEqSpec}};
 
 /// Two different values claimed the same timestamp.
+#[cfg_attr(verus_keep_ghost, vstd::prelude::verus_verify)]
 #[derive(Debug, Eq, PartialEq)]
 pub struct ConflictingTimestamp;
 
@@ -27,12 +28,17 @@ pub struct LwwRegister<Timestamp, T> {
 #[cfg(verus_keep_ghost)]
 verus! {
 impl<Timestamp, T> LwwRegister<Timestamp, T> {
+    pub closed spec fn stamp(&self) -> Timestamp {
+        self.timestamp
+    }
+
     pub closed spec fn stored(&self) -> T {
         self.value
     }
 }
 }
 
+#[cfg_attr(verus_keep_ghost, vstd::prelude::verus_verify)]
 impl<Timestamp, T> LwwRegister<Timestamp, T> {
     /// ```
     /// use stratalith_crdt::LwwRegister;
@@ -43,6 +49,9 @@ impl<Timestamp, T> LwwRegister<Timestamp, T> {
     ///
     /// assert_eq!(register.value(), &42);
     /// ```
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures r.stamp() == timestamp, r.stored() == value,
+    ))]
     pub fn new(timestamp: Timestamp, value: T) -> Self {
         Self { timestamp, value }
     }
@@ -73,6 +82,7 @@ impl<Timestamp, T> LwwRegister<Timestamp, T> {
     /// assert_eq!(*timestamp, (2, 'a'));
     /// # Ok::<(), stratalith_crdt::ConflictingTimestamp>(())
     /// ```
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures *r == self.stamp()))]
     pub fn timestamp(&self) -> &Timestamp {
         &self.timestamp
     }
@@ -124,6 +134,14 @@ impl<Timestamp: Ord, T: Eq> LwwRegister<Timestamp, T> {
     ///
     /// assert_eq!(register.value(), &17);
     /// ```
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires Timestamp::obeys_cmp_spec(), T::obeys_eq_spec(),
+        ensures ({
+            let order = other.stamp().cmp_spec(&old(self).stamp());
+            &&& *final(self) == if order == Ordering::Greater { other } else { *old(self) }
+            &&& r.is_err() == (order == Ordering::Equal && !old(self).stored().eq_spec(&other.stored()))
+        }),
+    ))]
     pub fn merge(&mut self, other: Self) -> Result<(), ConflictingTimestamp> {
         match other.timestamp.cmp(&self.timestamp) {
             Ordering::Greater => *self = other,

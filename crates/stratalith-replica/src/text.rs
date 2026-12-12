@@ -8,11 +8,15 @@ mod attach;
 mod cut;
 mod deletion;
 mod element;
+mod historical;
+mod membership;
+mod past_text;
 mod reindex;
 mod revision;
 mod run;
 mod sibling;
 mod splice;
+mod state;
 mod tail;
 mod union;
 mod visible;
@@ -25,9 +29,8 @@ pub use splice::TextSplice;
 use std::fmt;
 use std::ops::Range;
 
-use crate::undo::UndoneGroups;
+use state::TextState;
 use stratalith_history::{ApplyOutcome, OperationLog, RecordError, RevisionId};
-use union::UnionString;
 
 impl fmt::Display for ApplyError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -48,13 +51,6 @@ impl std::error::Error for ApplyError {}
 pub struct TextReplica {
     state: TextState,
     history: OperationLog<OperationId, TextOperation>,
-}
-
-#[derive(Default)]
-struct TextState {
-    union: UnionString,
-    // Each replacement is one undo group, including both sides of a selection replacement.
-    undone_groups: UndoneGroups<OperationId, (u64, OperationId)>,
 }
 
 impl TextReplica {
@@ -260,9 +256,12 @@ impl TextReplica {
     /// assert_eq!(bob.text(), "猫🌱");
     /// ```
     pub fn apply(&mut self, operation: &TextOperation) -> Result<ApplyOutcome, ApplyError> {
+        let TextEdit::Replace { insert_after, deletes, text } = &operation.edit else {
+            return state::apply_undo(&mut self.history, &mut self.state, operation);
+        };
         self.history
             .try_record(operation.id, operation, |prior| {
-                self.state.apply(operation, prior)
+                self.state.replace(operation, *insert_after, deletes, text, prior)
             })
             .map_err(|error| match error {
                 RecordError::ConflictingId => ApplyError::ConflictingOperation(operation.id),
@@ -272,25 +271,6 @@ impl TextReplica {
 }
 
 impl TextState {
-    fn apply(
-        &mut self,
-        operation: &TextOperation,
-        prior: &OperationLog<OperationId, TextOperation>,
-    ) -> Result<(), ApplyError> {
-        match &operation.edit {
-            TextEdit::Replace {
-                insert_after,
-                deletes,
-                text,
-            } => self.replace(operation, *insert_after, deletes, text, prior)?,
-            TextEdit::SetUndone { .. } => {
-                operation.update_undo_groups(&mut self.undone_groups)?;
-                self.union.index(&self.undone_groups);
-            }
-        }
-        Ok(())
-    }
-
     fn validate_replace(
         &self,
         operation: OperationId,
@@ -314,23 +294,6 @@ impl TextState {
         let after = self.validate_replace(operation.id, after, deletes, text, prior)?;
         self.union
             .replace(operation, after, deletes, text, &self.undone_groups);
-        Ok(())
-    }
-}
-
-impl TextOperation {
-    fn update_undo_groups(
-        &self,
-        groups: &mut UndoneGroups<OperationId, (u64, OperationId)>,
-    ) -> Result<(), ApplyError> {
-        let TextEdit::SetUndone { targets, undone } = &self.edit else {
-            return Ok(());
-        };
-        for &target in targets {
-            groups
-                .set_undone(target, (self.timestamp, self.id), *undone)
-                .map_err(|_| ApplyError::ConflictingOperation(self.id))?;
-        }
         Ok(())
     }
 }
@@ -670,6 +633,60 @@ mod tests {
                 assert_eq!(replica.text(), "");
             }
         }
+    }
+
+    #[test]
+    fn repeated_undo_targets_resolve_independently_of_delivery_order() {
+        let (base, seed) = seeded("abc");
+        let first = op(1, 1, 2, replace(&base, 0..1, "猫"));
+        let second = op(2, 1, 2, replace(&base, 1..2, "🌱"));
+        let third = op(3, 1, 2, replace(&base, 2..3, "文"));
+        let undo = op(5, 99, 8, TextEdit::SetUndone {
+            targets: vec![first.id, second.id, first.id, third.id],
+            undone: true,
+        });
+        let tied = op(6, 1, 8, set_undone(first.id, false));
+        let newer = op(4, 1, 9, set_undone(second.id, false));
+        for delivery in [
+            [&tied, &newer, &undo, &seed, &first, &second, &third],
+            [&seed, &first, &second, &third, &undo, &newer, &tied],
+        ] {
+            let mut replica = TextReplica::default();
+            for operation in delivery {
+                assert_eq!(replica.apply(operation), Ok(ApplyOutcome::Applied));
+            }
+            assert_eq!(replica.apply(&undo), Ok(ApplyOutcome::Duplicate));
+            assert_eq!(replica.text(), "猫🌱c");
+            for (i, (insertion, character)) in [(first.id, 0), (second.id, 0), (seed.id, 2)].into_iter().enumerate() {
+                assert_eq!(replica.element_at(i), Some(ElementId { insertion, character }));
+            }
+        }
+    }
+
+    #[test]
+    fn redoing_a_deletion_while_its_anchor_is_hidden_preserves_visible_descendants() {
+        let (base, seed) = seeded("猫犬");
+        let cut = op(1, 1, 2, replace(&base, 0..1, ""));
+        let child = op(2, 1, 2, replace(&base, 1..1, "🌱"));
+        let hide = op(3, 1, 3, TextEdit::SetUndone {
+            targets: vec![seed.id, cut.id, seed.id],
+            undone: true,
+        });
+        let mut replica = TextReplica::default();
+        for operation in [&hide, &seed, &cut, &child] {
+            replica.apply(operation).unwrap();
+        }
+        let hidden = replica.head_revision();
+        assert_eq!(replica.text(), "🌱");
+        let mut redo_cut = op(3, 1, 3, set_undone(cut.id, false));
+        redo_cut.id.operation = 1;
+        replica.apply(&redo_cut).unwrap();
+        assert_eq!(replica.text(), "🌱");
+        replica.apply(&op(3, 2, 4, set_undone(seed.id, false))).unwrap();
+        assert_eq!(replica.text(), "🌱犬");
+        assert_eq!(replica.visible_range_of(base.element_at(0).unwrap()), Some(0..0));
+        assert_eq!(replica.element_at(1), base.element_at(1));
+        assert_eq!(replica.at_revision(&hidden).unwrap().text(), "🌱");
     }
 
     #[test]
