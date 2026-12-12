@@ -1280,6 +1280,14 @@ mod tests {
         }
     }
 
+    fn replacement_record_count(old: &[char], value: &str) -> usize {
+        let new: Vec<_> = value.chars().collect();
+        let prefix = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
+        let suffix = old[prefix..].iter().rev().zip(new[prefix..].iter().rev())
+            .take_while(|(a, b)| a == b).count();
+        usize::from(old.len() > prefix + suffix) + usize::from(new.len() > prefix + suffix)
+    }
+
     #[test]
     fn replay_code_batch_prefixes_without_reading_intermediate_text() {
         let original = document([
@@ -1342,14 +1350,7 @@ mod tests {
                 Edit::InsertText { text, .. } => usize::from(!text.is_empty()),
                 Edit::InsertHardBreak(_) => 1,
                 Edit::Delete(span) => usize::from(span.anchor().offset != span.focus().offset),
-                Edit::ReplaceNodeText { text, .. } => {
-                    let target: Vec<_> = text.chars().collect();
-                    let prefix = replay.iter().zip(&target).take_while(|(a, b)| a == b).count();
-                    let suffix = replay[prefix..].iter().rev().zip(target[prefix..].iter().rev())
-                        .take_while(|(a, b)| a == b).count();
-                    usize::from(replay.len() > prefix + suffix)
-                        + usize::from(target.len() > prefix + suffix)
-                }
+                Edit::ReplaceNodeText { text, .. } => replacement_record_count(replay, text),
                 _ => panic!("unexpected edit"),
             };
             let next = consumed + count;
@@ -1396,38 +1397,61 @@ mod tests {
             (b, "xy".chars().collect()),
         ]);
         let replace = |node, s: &str| Edit::ReplaceNodeText { node, text: s.into() };
-        let mut consumed = 0;
-        for (i, (batch, target, value)) in [
-            (vec![replace(a, "a😀c")], a, "a😀c"),
-            (vec![replace(a, "lost"), Edit::InsertHardBreak(pos(b, 3))], a, "lost"),
-            (vec![Edit::WrapInQuote(p), replace(b, "猫xy")], b, "猫xy"),
-            (vec![replace(a, "a😀")], a, "a😀"),
-            (vec![replace(b, "猫xy")], b, "猫xy"),
-        ].into_iter().enumerate() {
+        let initial = span;
+        let batches = || [
+            vec![replace(a, "a😀c")],
+            vec![replace(a, "lost"), Edit::InsertHardBreak(pos(b, 3))],
+            vec![Edit::WrapInQuote(p), replace(b, "猫xy")],
+            vec![replace(a, "a😀")],
+            vec![replace(b, "猫xy")],
+        ];
+        let mut flat = Vec::new();
+        let mut checkpoints = Vec::new();
+        for batch in batches() {
             let result = Transaction::new(batch).apply(&mut doc, Some(&mut span));
-            assert_eq!(result.is_err(), i == 1);
+            let ok = result.is_ok();
             if let Ok(changes) = result {
-                let replay = texts.get_mut(&target).unwrap();
-                for change in changes.changes() {
-                    match *change {
-                        crate::Change::Delete { block, start, end } => {
-                            assert_eq!(block, target);
-                            replay.drain(start..end);
+                flat.extend(changes.0);
+            }
+            checkpoints.push((doc.clone(), span, ok, flat.len()));
+        }
+        let mut consumed = 0;
+        for (batch, (expected, selection, ok, end)) in batches().into_iter().zip(checkpoints) {
+            // The only fallible edit here is a hard break on the other block.
+            let accepted = batch.iter().all(|edit| match edit {
+                Edit::InsertHardBreak(at) => at.offset <= texts[&at.block].len(),
+                _ => true,
+            });
+            assert_eq!(accepted, ok);
+            if accepted {
+                for edit in batch {
+                    let Edit::ReplaceNodeText { node: target, text: value } = edit else { continue };
+                    let replay = texts.get_mut(&target).unwrap();
+                    let next = consumed + replacement_record_count(replay, &value);
+                    for change in &flat[consumed..next] {
+                        match *change {
+                            crate::Change::Delete { block, start, end } => {
+                                assert_eq!(block, target);
+                                replay.drain(start..end);
+                            }
+                            crate::Change::Insert { block, offset, len } => {
+                                assert_eq!(block, target);
+                                replay.splice(offset..offset, value.chars().skip(offset).take(len));
+                            }
+                            _ => panic!("unexpected replacement record"),
                         }
-                        crate::Change::Insert { block, offset, len } => {
-                            assert_eq!(block, target);
-                            replay.splice(offset..offset, value.chars().skip(offset).take(len));
-                        }
-                        _ => panic!("unexpected replacement record"),
                     }
-                    consumed += 1;
+                    consumed = next;
                 }
             }
-            assert_eq!(consumed, [2, 2, 3, 4, 4][i]);
+            assert_eq!(consumed, end);
+            let map = |at| crate::remap::apply(&flat[..consumed], at).unwrap();
+            assert_eq!(BlockSpan::new(map(initial.anchor()), map(initial.focus())), selection);
             for (&id, chars) in &texts {
-                assert_eq!(chars.iter().collect::<String>(), doc.text_content(id).unwrap());
+                assert_eq!(chars.iter().collect::<String>(), expected.text_content(id).unwrap());
             }
         }
+        assert_eq!(consumed, flat.len());
     }
 
     fn caret(at: TextBlockPosition) -> BlockSpan {

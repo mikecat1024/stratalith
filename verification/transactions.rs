@@ -729,6 +729,12 @@ proof fn target_source(a: Document, b: Document, es: Seq<Edit>, id: NodeId)
         live_list(b, id) ==> live_list(a, id) || crate::mixed::earlier_list(es,
             a.arena.next_id as int, es.len() as int, id),
 {
+    hide(crate::order::batch);
+    hide(crate::mixed::parent_batch);
+    hide(crate::mixed::parents);
+    hide(crate::order::order);
+    hide(crate::mixed::same_shape);
+    hide(crate::mixed::batch_targets);
     let base = a.arena.next_id as int;
     if a.arena.nodes@.contains_key(id.0) {
         assert(crate::mixed::kept(a, b, id.0));
@@ -2302,5 +2308,112 @@ proof fn replay_sequence<H: EditHandler>(
             crate::replacement::committed_texts(xs[i].0, xs[n].0, edits[i]@, records(rx[i]));
         }
     }
+}
+}
+
+verus! {
+// Only the requested edits are grouped into transactions. Neither the
+// acceptance flags nor the record boundaries are inputs to this reader.
+spec fn replay_stream(doc: Document, edits: Batches, stream: Log, n: int) -> (crate::mixed::Texts, int)
+    decreases n,
+{
+    if n <= 0 { (crate::replacement::initial_texts(doc), 0int) } else {
+        let i = n-1;
+        let (texts, pos) = replay_stream(doc, edits, stream, i);
+        if succeeds(doc, edits, i) {
+            let es = edits[i]@;
+            let next = crate::replacement::read_blocks(texts, es, stream.skip(pos), es.len() as int);
+            (next.0, pos + next.1)
+        } else { (texts, pos) }
+    }
+}
+
+proof fn stream_prefix<X>(rx: Seq<Outcome<X>>, i: int, n: int)
+    requires 0 <= i <= n <= rx.len(),
+    ensures combined(rx, i).len() <= combined(rx, n).len(),
+        combined(rx, n).take(combined(rx, i).len() as int) == combined(rx, i),
+    decreases n-i,
+{
+    if i < n {
+        stream_prefix(rx, i, n-1);
+        let len = combined(rx, i).len() as int;
+        assert(combined(rx, n).take(len) =~= combined(rx, n-1).take(len));
+    } else {
+        assert(combined(rx, n).take(combined(rx, n).len() as int) =~= combined(rx, n));
+    }
+}
+
+proof fn remaining_stream<X>(rx: Seq<Outcome<X>>, j: int, n: int)
+    requires 0 <= j < n <= rx.len(),
+    ensures combined(rx, n).skip(combined(rx, j).len() as int) ==
+        records(rx[j]) + combined(rx, n).skip(combined(rx, j+1).len() as int),
+{
+    let stream = combined(rx, n);
+    let tail = stream.skip(combined(rx, j+1).len() as int);
+    stream_prefix(rx, j+1, n);
+    assert(stream =~= (combined(rx, j) + records(rx[j])) + tail);
+    assert(stream.skip(combined(rx, j).len() as int) =~= records(rx[j]) + tail);
+}
+
+proof fn replay_stream_prefix<H: EditHandler>(
+    xs: Seq<State>, edits: Batches, rx: Seq<Outcome<H::Error>>, i: int, n: int,
+)
+    requires code_run::<H>(xs, edits, rx), 0 <= i <= n <= edits.len(),
+    ensures replay_stream(xs[0].0, edits, combined(rx, n), i) == replay_run(xs[0].0, edits, rx, i),
+    decreases i,
+{
+    hide(code_run);
+    hide(carries);
+    hide(crate::mixed::allocated);
+    hide(crate::mixed::preserves_kinds);
+    hide(predicted_order);
+    hide(predicted_parents);
+    hide(succeeds);
+    hide(planned);
+    hide(predicted);
+    assert(rx.len() == edits.len()) by { reveal(code_run); }
+    if i > 0 {
+        let j = i-1;
+        let doc = xs[0].0;
+        let stream = combined(rx, n);
+        replay_stream_prefix::<H>(xs, edits, rx, j, n);
+        run_summary::<H>(xs, edits, rx, i);
+        assert(rx[j].is_ok() == succeeds(doc, edits, j));
+        if rx[j].is_ok() {
+            replay_sequence::<H>(xs, edits, rx, j);
+            replay_sequence::<H>(xs, edits, rx, i);
+            let (texts, pos) = replay_run(doc, edits, rx, j);
+            let es = edits[j]@;
+            let cs = records(rx[j]);
+            let tail = stream.skip(combined(rx, i).len() as int);
+            remaining_stream(rx, j, n);
+            assert(stream.skip(pos) == cs + tail);
+            assert(crate::replacement::read_blocks(texts, es, cs, es.len() as int).1 == cs.len());
+            crate::replacement::read_with_tail(texts, es, cs, tail, es.len() as int);
+        }
+    }
+}
+
+proof fn replay_stream_state<H: EditHandler>(
+    xs: Seq<State>, edits: Batches, rx: Seq<Outcome<H::Error>>, i: int, n: int,
+)
+    requires code_run::<H>(xs, edits, rx), 0 <= i <= n <= edits.len(),
+    ensures ({
+        let stream = combined(rx, n);
+        let (texts, pos) = replay_stream(xs[0].0, edits, stream, i);
+        &&& texts == crate::replacement::initial_texts(xs[i].0)
+        &&& 0 <= pos <= stream.len()
+        &&& stream.take(pos) == combined(rx, i)
+        &&& i == n ==> pos == stream.len()
+        &&& carries(xs[0], xs[i], stream.take(pos))
+        &&& forall|j: int| 0 <= j < i ==> (#[trigger] rx[j]).is_ok() == succeeds(xs[0].0, edits, j)
+    }),
+{
+    hide(succeeds);
+    hide(carries);
+    replay_sequence::<H>(xs, edits, rx, i);
+    replay_stream_prefix::<H>(xs, edits, rx, i, n);
+    stream_prefix(rx, i, n);
+    run_summary::<H>(xs, edits, rx, i);
 }
 }

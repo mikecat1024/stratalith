@@ -372,9 +372,22 @@ consumed equals the length of the cumulative committed log. Failed
 batches leave both values unchanged. Transaction boundaries and success
 flags are inputs. This theorem does not replay the tree or selection.
 
+`transactions::replay_stream_state` removes the need for per-transaction
+outcomes and log boundaries. The requested edits must still be grouped
+into transactions. Given the initial document and a single flat log from
+a planned run, `replay_stream` uses `succeeds` to skip rejected batches.
+It computes the exact code text map and record position at each transaction
+boundary. The consumed prefix equals the cumulative committed log and
+maps the initial selection to the actual selection at that boundary.
+`replacement::read_with_tail` proves that later records do not affect
+earlier reads. The last boundary consumes the entire log. This assumes
+the genuine production log and does not validate untrusted input.
+
 The Rust test `replay_across_commits_skips_a_failed_batch_between_writes`
 checks two code blocks across five transactions, including a failed
 staged batch, wrapping, single replacements and an unchanged replacement.
+It replays a single stream and checks acceptance, record counts, code
+texts and both selection endpoints against separately saved checkpoints.
 
 The Rust test `replay_code_batch_prefixes_without_reading_intermediate_text`
 checks two code blocks after each step of a batch with typing, replacements,

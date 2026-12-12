@@ -796,3 +796,26 @@ pub(crate) proof fn committed_texts(a: Document, b: Document, es: Seq<Edit>, cs:
     assert(output =~= initial_texts(b));
 }
 }
+
+verus! {
+// Reading a complete batch cannot depend on records from later batches.
+pub(crate) proof fn read_with_tail(
+    v: Texts, es: Seq<Edit>, cs: Seq<Change>, tail: Seq<Change>, n: int,
+)
+    requires 0 <= n <= es.len(), read_blocks(v, es, cs, n).1 <= cs.len(),
+    ensures read_blocks(v, es, cs + tail, n) == read_blocks(v, es, cs, n),
+        0 <= read_blocks(v, es, cs, n).1,
+    decreases n,
+{
+    hide(record_count);
+    hide(from_input);
+    if n > 0 {
+        let (prior, pos) = read_blocks(v, es, cs, n-1);
+        read_with_tail(v, es, cs, tail, n-1);
+        if let Some(id) = destination(es[n-1]) {
+            let next = pos + record_count(prior[id], es[n-1]);
+            assert((cs + tail).subrange(pos, next) =~= cs.subrange(pos, next));
+        }
+    }
+}
+}
