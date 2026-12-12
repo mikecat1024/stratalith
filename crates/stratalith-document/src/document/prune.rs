@@ -129,7 +129,7 @@ pub(super) open spec fn unlinked(a: Seq<NodeId>, b: Seq<NodeId>, id: NodeId) -> 
     &&& forall|x: NodeId| #[trigger] b.contains(x) == (a.contains(x) && x != id)
 }
 
-proof fn erase(a: Seq<NodeId>, i: int)
+pub(super) proof fn erase(a: Seq<NodeId>, i: int)
     requires a.no_duplicates(), 0 <= i < a.len(),
     ensures unlinked(a, a.remove(i), a[i]),
 {

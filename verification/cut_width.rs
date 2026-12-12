@@ -205,7 +205,7 @@ pub(crate) proof fn after_cut(
 }
 
 verus! {
-proof fn ancestor_rank(m: Tree, d: Rank, id: NodeId, block: NodeId)
+pub(crate) proof fn ancestor_rank(m: Tree, d: Rank, id: NodeId, block: NodeId)
     requires forest(m, d), m.contains_key(id.0),
         crate::ancestor::nearest(m, d, id) == Some(block),
     ensures m.contains_key(block.0), block != id ==> d[block.0] < d[id.0],
@@ -265,5 +265,86 @@ fn remove_checked(
         }
     }
     removed
+}
+}
+
+verus! {
+// A supplied node starts childless. Reversing this insertion is an
+// ordered cut even when the supplied ID was previously retired.
+pub(crate) proof fn reverse_insert(
+    m: Tree, n: Tree, d: Rank, e: Rank, id: NodeId, index: int,
+)
+    requires
+        forest(m, d), forest(n, e), !m.contains_key(id.0),
+        n[id.0].children@.len() == 0,
+        match n[id.0].parent {
+            None => n == m.insert(id.0, n[id.0]),
+            Some(p) => {
+                &&& m.contains_key(p.0)
+                &&& n == m.insert(id.0, n[id.0]).insert(p.0, n[p.0])
+                &&& n[p.0].parent == m[p.0].parent
+                &&& n[p.0].kind == m[p.0].kind
+                &&& 0 <= index <= m[p.0].children@.len()
+                &&& n[p.0].children@ == m[p.0].children@.insert(index, id)
+            },
+        },
+    ensures ordered(n, m, id), n.contains_key(id.0),
+        subtree_width(n, id) == node_width(n[id.0].kind),
+        forall|b: NodeId| #[trigger] m.contains_key(b.0) ==>
+            subtree_width(n, b) == subtree_width(m, b)
+                + if lookup(n, b, Some(id)).is_some() { node_width(n[id.0].kind) } else { 0nat },
+{
+    if let Some(p) = n[id.0].parent {
+        let s = children(n, p.0);
+        assert(s.no_duplicates());
+        assert(s[index] == id);
+        assert(s.remove(index) =~= children(m, p.0));
+        crate::prune::erase(s, index);
+    }
+    assert(m.dom().subset_of(n.dom()));
+    assert forall|k: u64| n.contains_key(k) implies (!#[trigger] m.contains_key(k) ==
+        (k == id.0 || (n[k].parent.is_some() && !m.contains_key(n[k].parent.unwrap().0)))) by {
+        if k != id.0 && n[k].parent.is_some() {
+            assert(m[k].parent == n[k].parent);
+            assert(crate::forest::edge(m, m[k].parent.unwrap().0, NodeId(k), d));
+        }
+    }
+    assert(ordered(n, m, id));
+    assert(n.dom().len() > 0) by {
+        assert(n.dom().contains(id.0));
+        assert(n.dom() != Set::<u64>::empty());
+    }
+    assert(advance(n, seq![id], !atomic(n[id.0].kind)) =~= Seq::<NodeId>::empty());
+    reveal_with_fuel(pending_width, 2);
+    assert(subtree_width(n, id) == node_width(n[id.0].kind));
+    assert forall|b: NodeId| #[trigger] m.contains_key(b.0) implies
+        subtree_width(n, b) == subtree_width(m, b)
+            + if lookup(n, b, Some(id)).is_some() { node_width(n[id.0].kind) } else { 0nat } by {
+        after_cut(n, m, e, d, b, id);
+    }
+}
+}
+
+verus! {
+// The only pre-existing node whose children change is the parent.
+// The path upward from it, including block kinds, is unchanged.
+pub(crate) proof fn same_ancestor(
+    m: Tree, n: Tree, d: Rank, e: Rank, id: NodeId, p: NodeId,
+)
+    requires
+        forest(m, d), forest(n, e), m.contains_key(p.0),
+        !m.contains_key(id.0), ordered(n, m, id),
+        forall|k: u64| #[trigger] m.contains_key(k) ==> n[k].parent == m[k].parent,
+    ensures crate::ancestor::nearest(m, d, p) == crate::ancestor::nearest(n, e, p),
+    decreases d[p.0],
+{
+    assert(n.contains_key(p.0));
+    if n[id.0].parent != Some(p) { assert(m[p.0] == n[p.0]); }
+    assert(n[p.0].kind == m[p.0].kind);
+    if let Some(q) = m[p.0].parent {
+        assert(crate::forest::edge(m, q.0, p, d));
+        assert(crate::forest::edge(n, q.0, p, e));
+        same_ancestor(m, n, d, e, id, q);
+    }
 }
 }

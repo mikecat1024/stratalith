@@ -166,9 +166,14 @@ impl Document {
             final(changes)@.take(old(changes)@.len() as int) == old(changes)@,
             old(changes)@.len() <= final(changes)@.len() <= old(changes)@.len() + 1,
             forall|d: Map<u64, nat>| #[trigger] crate::forest::forest(self.arena.nodes@, d)
-                ==> final(changes)@ == insertion_log(self.arena.nodes@, d, id, old(changes)@),
+                ==> final(changes)@ == insertion_log(self.arena.nodes@, d, id, old(changes)@)
+                    && match location(self.arena.nodes@, d, id) {
+                        Some(at) => at.offset + cursor::node_width(self.arena.nodes@[id.0].kind)
+                            <= cursor::subtree_width(self.arena.nodes@, at.block),
+                        None => true,
+                    },
     ))]
-    pub(super) fn record_inserted_node(&self, id: NodeId, changes: &mut Vec<Change>) {
+    fn record_inserted_node(&self, id: NodeId, changes: &mut Vec<Change>) {
         if let Ok(Some(at)) = locate(&self.arena, id) {
             if at.block != id {
                 let node = self.arena.get(id).expect("located node is live");
@@ -252,5 +257,111 @@ impl Document {
             }
         }
         removed
+    }
+}
+
+#[cfg(verus_keep_ghost)]
+use crate::forest::{forest, roots_match, preserve_child, preserve_root};
+
+impl Document {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            old(self).arena.indexed(), id.0 < u64::MAX,
+            roots_match(old(self).arena.nodes@, old(self).blocks@),
+            exists|d: Map<u64, nat>| #[trigger] forest(old(self).arena.nodes@, d),
+            match parent {
+                None => index <= old(self).blocks@.len(),
+                Some(p) => old(self).arena.nodes@.contains_key(p.0)
+                    && index <= old(self).arena.nodes@[p.0].children@.len(),
+            },
+            cursor::node_width(kind) <= usize::MAX,
+            forall|d: Map<u64, nat>| #[trigger] forest(old(self).arena.nodes@, d) ==>
+                match parent {
+                    Some(p) => match crate::ancestor::nearest(old(self).arena.nodes@, d, p) {
+                        Some(b) => cursor::subtree_width(old(self).arena.nodes@, b)
+                            + cursor::node_width(kind) <= usize::MAX,
+                        None => true,
+                    },
+                    None => true,
+                },
+        ensures
+            r == (id.0 <= old(self).arena.next_id && !old(self).arena.nodes@.contains_key(id.0)),
+            final(self).arena.indexed(), roots_match(final(self).arena.nodes@, final(self).blocks@),
+            exists|d: Map<u64, nat>| #[trigger] forest(final(self).arena.nodes@, d),
+            !r ==> final(self).arena.nodes@ == old(self).arena.nodes@
+                && final(self).arena.next_id == old(self).arena.next_id
+                && final(self).blocks@ == old(self).blocks@ && final(changes)@ == old(changes)@,
+            final(changes)@.len() > old(changes)@.len() ==> match final(changes)@.last() {
+                Change::Insert { block, offset, len } =>
+                    old(self).arena.nodes@.contains_key(block.0) && len > 0
+                    && offset <= cursor::subtree_width(old(self).arena.nodes@, block)
+                    && cursor::subtree_width(final(self).arena.nodes@, block)
+                        == cursor::subtree_width(old(self).arena.nodes@, block) + len,
+                _ => false,
+            },
+            r ==> final(self).arena.nodes@.contains_key(id.0)
+                && final(self).arena.nodes@[id.0].kind == kind
+                && final(self).arena.nodes@[id.0].parent == parent
+                && final(self).arena.nodes@[id.0].children@.len() == 0,
+            r ==> forall|b: NodeId| #[trigger] old(self).arena.nodes@.contains_key(b.0) ==>
+                cursor::subtree_width(final(self).arena.nodes@, b)
+                    == cursor::subtree_width(old(self).arena.nodes@, b)
+                        + if cursor::lookup(final(self).arena.nodes@, b, Some(id)).is_some() {
+                            cursor::node_width(kind)
+                        } else { 0nat },
+            final(changes)@.take(old(changes)@.len() as int) == old(changes)@,
+            old(changes)@.len() <= final(changes)@.len() <= old(changes)@.len() + 1,
+            r ==> forall|d: Map<u64, nat>| #[trigger] forest(final(self).arena.nodes@, d)
+                ==> final(changes)@ == insertion_log(final(self).arena.nodes@, d, id, old(changes)@),
+    ))]
+    pub(super) fn insert_with_changes(
+        &mut self,
+        id: NodeId,
+        parent: Option<NodeId>,
+        index: usize,
+        kind: NodeKind,
+        changes: &mut Vec<Change>,
+    ) -> bool {
+        if !self.arena.insert_with_supplied_id(&mut self.blocks, id, parent, index, kind) {
+            #[cfg(verus_keep_ghost)]
+            proof! { assert(changes@.take(changes@.len() as int) =~= changes@); }
+            return false;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let m = old(self).arena.nodes@;
+            let n = self.arena.nodes@;
+            let d = choose|d: Map<u64, nat>| #[trigger] forest(m, d);
+            let e = d.insert(id.0, match parent { None => 0, Some(p) => d[p.0] + 1 });
+            match parent {
+                None => preserve_root(m, n, d, old(self).blocks@, index as int, id),
+                Some(p) => preserve_child(m, n, d, old(self).blocks@, p, index as int, id),
+            }
+            crate::cut_width::reverse_insert(m, n, d, e, id, index as int);
+            if let Some(b) = crate::ancestor::nearest(n, e, id) {
+                crate::cut_width::ancestor_rank(n, e, id, b);
+                if b != id {
+                    let p = parent.unwrap();
+                    assert(m.contains_key(b.0));
+                    assert(crate::ancestor::nearest(n, e, p) == Some(b));
+                    assert forall|k: u64| #[trigger] m.contains_key(k) implies n[k].parent == m[k].parent by {}
+                    crate::cut_width::same_ancestor(m, n, d, e, id, p);
+                }
+                assert(cursor::subtree_width(n, b) <= usize::MAX);
+            }
+            assert(measurable(n, e, id));
+        }
+        self.record_inserted_node(id, changes);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let n = self.arena.nodes@;
+            let e = choose|e: Map<u64, nat>| #[trigger] forest(n, e);
+            assert(changes@ == insertion_log(n, e, id, old(changes)@));
+            if let Some(b) = crate::ancestor::nearest(n, e, id) {
+                crate::cut_width::ancestor_rank(n, e, id, b);
+                if b != id { assert(old(self).arena.nodes@.contains_key(b.0)); }
+            }
+        }
+        true
     }
 }

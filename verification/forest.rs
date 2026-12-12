@@ -65,7 +65,7 @@ fn empty_forest<K>() -> (r: (Store<Node<K>>, Vec<NodeId>))
     (crate::store::empty(), Vec::new())
 }
 
-proof fn preserve_child<K>(
+pub(crate) proof fn preserve_child<K>(
     m: Map<u64, Node<K>>, n: Map<u64, Node<K>>, depth: Map<u64, nat>,
     roots: Seq<NodeId>, parent: NodeId, index: int, id: NodeId,
 )
@@ -130,7 +130,7 @@ fn insert_child<K>(
 }
 
 verus! {
-proof fn preserve_root<K>(
+pub(crate) proof fn preserve_root<K>(
     m: Map<u64, Node<K>>, n: Map<u64, Node<K>>, depth: Map<u64, nat>,
     prior: Seq<NodeId>, index: int, id: NodeId,
 )

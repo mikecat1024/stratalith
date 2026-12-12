@@ -23,16 +23,9 @@ impl Document {
                 kind,
             } => {
                 self.validate_node_placement(parent, index, &kind)?;
-                if !self.arena.insert_with_supplied_id(
-                    &mut self.blocks,
-                    id,
-                    parent,
-                    index,
-                    kind,
-                ) {
+                if !self.insert_with_changes(id, parent, index, kind, cursor_position_changes) {
                     return Err(super::DocumentError::NodeUnavailable(id).into());
                 }
-                self.record_inserted_node(id, cursor_position_changes);
             }
             Edit::RemoveNode(id) => {
                 if !self.remove_with_changes(id, cursor_position_changes) {
@@ -1039,6 +1032,34 @@ mod tests {
     use crate::builder::{document, inline, paragraph, text};
     use crate::kind;
     use crate::{Affinity, Change, Edit, EditError, PositionError, TextBlockPosition};
+
+    #[test]
+    fn restored_text_id_inside_an_image_does_not_extend_the_block() {
+        let mut leaf = None;
+        let mut image = None;
+        let kind = kind::Image { url: "cat.png".into(), title: None };
+        let mut doc = document([paragraph([
+            text("a").capture(&mut leaf),
+            inline(kind, []).capture(&mut image),
+            text("b"),
+        ])])
+        .unwrap();
+        let block = doc.blocks()[0];
+        let id = leaf.unwrap();
+        let mut log = Vec::new();
+        doc.apply(Edit::RemoveNode(id), &mut log).unwrap();
+        let before = doc.subtree_cursor_len(block);
+        doc.apply(Edit::InsertNode {
+            id,
+            parent: image,
+            index: 0,
+            kind: kind::Text("猫😀".into()).into(),
+        }, &mut log).unwrap();
+
+        assert_eq!(doc.subtree_cursor_len(block), before);
+        assert_eq!(doc.text_content(id).as_deref(), Some("猫😀"));
+        assert!(matches!(log.as_slice(), [Change::Delete { start: 0, end: 1, .. }]));
+    }
 
     #[test]
     fn inline_subtree_removal_preserves_the_insert_and_counts_an_image_once() {
