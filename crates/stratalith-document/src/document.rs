@@ -60,10 +60,7 @@ impl Default for Document {
     }
 }
 
-enum WalkStep<T> {
-    Descend(T),
-    SkipChildren(T),
-}
+use walk::WalkStep;
 
 impl Document {
     pub fn new() -> Self {
@@ -185,18 +182,9 @@ impl Document {
     fn walk_with<'doc, T>(
         &'doc self,
         mut pending: Vec<NodeId>,
-        mut visit: impl FnMut(&'doc Node) -> WalkStep<T> + 'doc,
+        visit: impl Fn(&'doc Node) -> WalkStep<T> + 'doc,
     ) -> impl Iterator<Item = T> + 'doc {
-        std::iter::from_fn(move || {
-            let node = walk::pop_live(&self.arena, &mut pending)?;
-            Some(match visit(node) {
-                WalkStep::Descend(item) => {
-                    walk::descend(&mut pending, node.children());
-                    item
-                }
-                WalkStep::SkipChildren(item) => item,
-            })
-        })
+        std::iter::from_fn(move || walk::next(&self.arena, &mut pending, &visit))
     }
 
     // Copies a node from an already valid tree into a matching ancestry.

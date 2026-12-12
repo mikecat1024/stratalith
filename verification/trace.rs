@@ -301,11 +301,11 @@ proof fn distinct_ancestors<F: Fn(NodeId) -> Option<ParentLink>>(
     }
 }
 
-spec fn keys(nodes: Seq<NodeId>) -> Seq<u64> {
+pub(crate) open spec fn keys(nodes: Seq<NodeId>) -> Seq<u64> {
     nodes.map_values(|id: NodeId| id.0)
 }
 
-proof fn live_bound(nodes: Seq<NodeId>, live: Set<u64>)
+pub(crate) proof fn live_bound(nodes: Seq<NodeId>, live: Set<u64>)
     requires nodes.no_duplicates(), keys(nodes).to_set().subset_of(live),
     ensures nodes.len() <= live.len(),
 {

@@ -43,3 +43,41 @@ pub(super) fn descend(stack: &mut Vec<NodeId>, children: &[NodeId]) {
     #[cfg(verus_keep_ghost)]
     proof! { assert(children@.reverse().take(children.len() as int) =~= children@.reverse()); }
 }
+
+#[cfg_attr(verus_keep_ghost, vstd::prelude::verus_verify)]
+pub(super) enum WalkStep<T> {
+    Descend(T),
+    SkipChildren(T),
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires
+        arena.indexed(),
+        old(stack)@.len() > 0 ==> arena.nodes@.contains_key(old(stack)@.last().0)
+            && visit.requires((&arena.nodes@[old(stack)@.last().0],)),
+    ensures
+        r.is_some() == (old(stack)@.len() > 0),
+        r.is_none() ==> final(stack)@ == old(stack)@,
+        r.is_some() ==> {
+            let node = &arena.nodes@[old(stack)@.last().0];
+            let rest = old(stack)@.drop_last();
+            (visit.ensures((node,), WalkStep::Descend(r.unwrap()))
+                && final(stack)@ == rest + node.children@.reverse())
+            || (visit.ensures((node,), WalkStep::SkipChildren(r.unwrap()))
+                && final(stack)@ == rest)
+        },
+))]
+pub(super) fn next<'doc, K, T, F: Fn(&'doc Node<K>) -> WalkStep<T>>(
+    arena: &'doc Store<Node<K>>,
+    stack: &mut Vec<NodeId>,
+    visit: &F,
+) -> Option<T> {
+    let node = pop_live(arena, stack)?;
+    Some(match visit(node) {
+        WalkStep::Descend(item) => {
+            descend(stack, node.children.as_slice());
+            item
+        }
+        WalkStep::SkipChildren(item) => item,
+    })
+}

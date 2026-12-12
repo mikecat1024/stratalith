@@ -86,25 +86,79 @@ proof fn preserve<K>(
 }
 
 verus! {
-fn visit<K>(
-    arena: &Store<Node<K>>, stack: &mut Vec<NodeId>, descend: bool,
-    Ghost(d): Ghost<Map<u64, nat>>, Ghost(root): Ghost<NodeId>, Ghost(seen): Ghost<Ids>,
-) -> (id: NodeId)
+proof fn extend<K>(
+    m: Map<u64, Node<K>>, root: NodeId, seen: Ids, stacks: Seq<Ids>, choices: Seq<bool>,
+    next: Ids, descend: bool,
+)
     requires
-        arena.indexed(), forest(arena.nodes@, d),
-        frontier(arena.nodes@, d, root, seen, old(stack)@), old(stack)@.len() > 0,
+        follows(m, root, seen, stacks, choices), stacks.last().len() > 0,
+        next == advance(m, stacks.last(), descend),
     ensures
-        id == old(stack)@.last(),
-        final(stack)@ == advance(arena.nodes@, old(stack)@, descend),
-        frontier(arena.nodes@, d, root, seen.push(id), final(stack)@),
+        follows(m, root, seen.push(stacks.last().last()), stacks.push(next), choices.push(descend)),
 {
-    proof {
-        assert(stack@.contains(stack@.last()));
-        preserve(arena.nodes@, d, root, seen, stack@, descend);
+    let v = seen.push(stacks.last().last());
+    let s = stacks.push(next);
+    let c = choices.push(descend);
+    assert(s[0] == stacks[0]);
+    assert forall|i: int| 0 <= i < v.len() implies #[trigger] step(m, v, s, c, i) by {
+        if i < seen.len() { assert(step(m, seen, stacks, choices, i)); }
     }
-    let node = walk::pop_live(arena, stack).unwrap();
-    if descend { walk::descend(stack, node.children.as_slice()); }
-    node.id
+    assert(follows(m, root, v, s, c));
+}
+
+pub(crate) open spec fn step<K>(
+    m: Map<u64, Node<K>>, visits: Ids, stacks: Seq<Ids>, choices: Seq<bool>, i: int,
+) -> bool {
+    &&& stacks[i].len() > 0
+    &&& visits[i] == stacks[i].last()
+    &&& stacks[i+1] == advance(m, stacks[i], choices[i])
+}
+
+// The callback chooses whether to expand the node. Its payload must identify
+// the node it was given, independently of the choice and the payload type.
+fn visit<'a, K, T, F: Fn(&'a Node<K>) -> walk::WalkStep<T>>(
+    arena: &'a Store<Node<K>>, stack: &mut Vec<NodeId>, callback: &F,
+    Ghost(d): Ghost<Map<u64, nat>>, Ghost(root): Ghost<NodeId>, Ghost(seen): Ghost<Ids>,
+    Ghost(stacks): Ghost<Seq<Ids>>, Ghost(choices): Ghost<Seq<bool>>,
+    Ghost(id): Ghost<spec_fn(T) -> NodeId>,
+) -> (r: Option<T>)
+    requires
+        arena.indexed(), forest(arena.nodes@, d), arena.nodes@.contains_key(root.0),
+        follows(arena.nodes@, root, seen, stacks, choices), old(stack)@ == stacks.last(),
+        forall|n: &Node<K>| callback.requires((n,)),
+        forall|n: &Node<K>, t: T| callback.ensures((n,), walk::WalkStep::Descend(t)) ==> id(t) == n.id,
+        forall|n: &Node<K>, t: T| callback.ensures((n,), walk::WalkStep::SkipChildren(t)) ==> id(t) == n.id,
+    ensures
+        seen.len() <= arena.nodes@.dom().len(),
+        r.is_some() ==> seen.len() < arena.nodes@.dom().len(),
+        r.is_none() == (old(stack)@.len() == 0),
+        r.is_none() ==> final(stack)@ == old(stack)@,
+        r.is_some() ==> id(r.unwrap()) == old(stack)@.last(),
+        r.is_some() ==> exists|b: bool| {
+            let node = &arena.nodes@[old(stack)@.last().0];
+            &&& follows(arena.nodes@, root, seen.push(id(r.unwrap())), stacks.push(final(stack)@), #[trigger] choices.push(b))
+            &&& callback.ensures((node,), if b { walk::WalkStep::Descend(r.unwrap()) }
+                else { walk::WalkStep::SkipChildren(r.unwrap()) })
+        },
+{
+    let ghost m = arena.nodes@;
+    proof {
+        remaining_bound(m, d, root, seen, stacks, choices);
+        prefix_frontier(m, d, root, seen, stacks, choices, seen.len() as int);
+        assert(seen.take(seen.len() as int) =~= seen);
+        if stack.len() > 0 { assert(stack@.contains(stack@.last())); }
+    }
+    let result = walk::next(arena, stack, callback);
+    proof {
+        if result.is_some() {
+            let p = stacks.last().last();
+            assert(id(result.unwrap()) == p);
+            let b = stack@ == advance(m, stacks.last(), true)
+                && callback.ensures((&m[p.0],), walk::WalkStep::Descend(result.unwrap()));
+            extend(m, root, seen, stacks, choices, stack@, b);
+        }
+    }
+    result
 }
 
 pub(crate) open spec fn follows<K>(
@@ -113,11 +167,8 @@ pub(crate) open spec fn follows<K>(
     &&& stacks.len() == visits.len() + 1
     &&& choices.len() == visits.len()
     &&& stacks[0] == seq![root]
-    &&& forall|i: int| 0 <= i < visits.len() ==> {
-        &&& stacks[i].len() > 0
-        &&& #[trigger] visits[i] == stacks[i].last()
-        &&& stacks[i+1] == advance(m, stacks[i], choices[i])
-    }
+    &&& forall|i: int| #![trigger visits[i]] #![trigger step(m, visits, stacks, choices, i)]
+        0 <= i < visits.len() ==> step(m, visits, stacks, choices, i)
 }
 
 proof fn prefix_frontier<K>(
@@ -200,5 +251,37 @@ proof fn complete<K>(
         assert(stacks[i+1].contains(x));
         eventually(m, root, visits, stacks, choices, i + 1, x);
     }
+}
+}
+
+verus! {
+proof fn remaining_bound<K>(
+    m: Map<u64, Node<K>>, d: Map<u64, nat>, root: NodeId,
+    visits: Ids, stacks: Seq<Ids>, choices: Seq<bool>,
+)
+    requires
+        forest(m, d), m.contains_key(root.0), follows(m, root, visits, stacks, choices),
+    ensures
+        visits.len() <= m.dom().len(),
+        stacks.last().len() > 0 ==> visits.len() < m.dom().len(),
+{
+    prefix_frontier(m, d, root, visits, stacks, choices, visits.len() as int);
+    assert(visits.take(visits.len() as int) =~= visits);
+    let pending = stacks.last();
+    let nodes = if pending.len() > 0 { visits.push(pending.last()) } else { visits };
+    if pending.len() > 0 {
+        assert(pending.contains(pending.last()));
+        assert(!visits.contains(pending.last()));
+    }
+    assert(nodes.no_duplicates());
+    let keys = crate::trace::keys(nodes);
+    assert forall|k: u64| #[trigger] keys.to_set().contains(k) implies m.contains_key(k) by {
+        keys.to_set_ensures();
+        let i = keys.index_of(k);
+        assert(nodes[i].0 == k);
+        if i < visits.len() { assert(visits.contains(nodes[i])); }
+        else { assert(nodes[i] == pending.last()); }
+    }
+    crate::trace::live_bound(nodes, m.dom());
 }
 }
