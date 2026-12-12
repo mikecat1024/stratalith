@@ -802,6 +802,17 @@ whose global offset is the requested one. Out-of-range lookup returns
 `None`. The tree traversal, run lengths, visibility decisions and total
 size bound remain inputs to this argument.
 
+The tail-insertion path in `UnionString::replace` uses the same
+`visible::append` helper. Given a correct prefix of any length,
+`tail_update` proves that appending the remaining entries keeps that
+prefix intact and produces exactly the full rebuild's keys and cumulative
+ends, including repeated ends for hidden runs. It requires the same run
+sequence, lengths and visibility decisions and a representable total.
+The proof does not establish that the tail guard and map range supply
+that sequence. A Rust test compares the actual incremental index with
+a full traversal after each of three multi-chunk insertions, including
+a hidden middle insertion and an append after its final hidden ID.
+
 `TextRevision::text` calls `visible::render`, which appends exactly the
 visible strings in iterator order. Its contract requires a finite iterator
 satisfying Verus's iterator laws and an exact item count. For aligned

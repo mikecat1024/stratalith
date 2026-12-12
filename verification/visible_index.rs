@@ -344,3 +344,47 @@ fn split_traversal(
     element::schedule(pending, &inherited);
 }
 }
+
+verus! {
+// A tail insertion leaves the traversal prefix intact. Compare resuming
+// there with a full rebuild when the remaining runs agree in both walks.
+fn tail_update<K: Copy>(runs: &[(K, usize, bool)], mut order: Vec<(K, usize)>)
+    -> (out: Vec<(K, usize)>)
+    requires count(runs@, runs.len() as int) <= usize::MAX,
+        order.len() <= runs.len(),
+        forall|j: int| 0 <= j < order.len() ==> (#[trigger] order@[j]).0 == runs@[j].0
+            && order@[j].1 == count(runs@, j+1),
+    ensures sorted(out@), out@.take(order.len() as int) == order@,
+        out.len() == runs.len(), length(out@) == count(runs@, runs.len() as int),
+        forall|j: int| 0 <= j < runs.len() ==> (#[trigger] out@[j]).0 == runs@[j].0
+            && out@[j].1 == count(runs@, j+1),
+{
+    let rebuilt = build(runs);
+    let mut i = order.len();
+    proof {
+        assert(order@ =~= rebuilt@.take(i as int));
+        assert(sorted(order@));
+        if i > 0 { assert(order@[i-1].1 == count(runs@, i as int)); }
+    }
+    while i < runs.len()
+        invariant
+            count(runs@, runs.len() as int) <= usize::MAX,
+            rebuilt.len() == runs.len(), sorted(order@), i == order.len() <= runs.len(),
+            order@ == rebuilt@.take(i as int), length(order@) == count(runs@, i as int),
+            forall|j: int| 0 <= j < runs.len() ==> (#[trigger] rebuilt@[j]).0 == runs@[j].0
+                && rebuilt@[j].1 == count(runs@, j+1),
+        decreases runs.len() - i,
+    {
+        let (key, len, shown) = runs[i];
+        proof { monotone(runs@, i+1, runs.len() as int); }
+        append(&mut order, key, len, shown);
+        proof {
+            assert(rebuilt@[i as int].1 == count(runs@, i+1));
+            assert(order@ =~= rebuilt@.take(i+1));
+        }
+        i += 1;
+    }
+    proof { assert(order@ =~= rebuilt@); }
+    order
+}
+}

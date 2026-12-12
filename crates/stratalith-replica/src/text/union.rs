@@ -85,7 +85,6 @@ impl UnionString {
         });
         self.insert(op.id, op.timestamp, after, text);
         if deletes.is_empty() && after == tail {
-            let mut end = self.visible_len();
             let visible = !undone.is_undone(&op.id);
             let first = ElementId {
                 insertion: op.id,
@@ -96,10 +95,7 @@ impl UnionString {
                 ..first
             };
             for (&key, run) in self.runs.range(first..=last) {
-                if visible {
-                    end += run.len;
-                }
-                self.order.push((key, end));
+                visible::append(&mut self.order, key, run.len, visible);
             }
         } else {
             for span in deletes {
@@ -221,6 +217,38 @@ impl UnionString {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tail_updates_match_reindexing_across_hidden_chunks() {
+        use crate::text::{TextEdit, TextOperation};
+        let mut union = UnionString::default();
+        let mut undone = UndoneGroups::default();
+        let mut after = None;
+        let mut expected = Vec::new();
+        for sequence in 1..=3 {
+            let id = OperationId { writer: [7; 16], sequence, operation: 0 };
+            let text = "文🌱a".repeat(700);
+            let op = TextOperation {
+                id,
+                timestamp: sequence,
+                edit: TextEdit::Replace { insert_after: after, deletes: vec![], text: text.clone() },
+            };
+            if sequence == 2 {
+                undone.set_undone(id, (4, id), true).unwrap();
+            } else {
+                expected.extend((0..2100).map(|character| ElementId { insertion: id, character }));
+            }
+            union.replace(&op, after, &[], &text, &undone);
+            let incremental = union.order.clone();
+            assert_eq!(union.visible_len(), expected.len());
+            for (offset, &scalar) in expected.iter().enumerate() {
+                assert_eq!(union.visible_at(offset), Some(scalar));
+            }
+            union.index(&undone);
+            assert_eq!(incremental, union.order);
+            after = Some(ElementId { insertion: id, character: 2099 });
+        }
+    }
 
     #[test]
     fn interior_split_preserves_siblings_and_visible_ids() {
