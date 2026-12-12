@@ -285,6 +285,19 @@ The prediction is a Verus specification. It is not a second runtime
 editor. This theorem does not compare error payloads, cover other editor
 commands or establish Markdown parsing and serialization correctness.
 
+`transactions::execute_plan` verifies a caller of the production
+`Document::apply_edits` through `invoke`. The caller requires only
+`plan` (initial validity, supported edits, replacement sizes and ID
+headroom). It has no input trace or assumptions about future results.
+`next_planned_call` uses only completed calls to discharge the next
+call's preconditions. The loop continues after rejection. Its ghost
+history records the actual states and returned results, so the complete
+trace satisfies `code_run` at loop exit. Applying `prediction_run`
+then gives `predicted_state` for the returned document and selection,
+including an empty plan. This caller lives in the verification crate.
+It exercises the production transaction path and does not cover the
+command dispatch or history management of `EditorEngine`.
+
 At every transaction boundary, `mixed::preserves_kinds` guarantees that
 every node in the initial document is still present under its original ID.
 Code blocks retain their language, including the absence of a language.

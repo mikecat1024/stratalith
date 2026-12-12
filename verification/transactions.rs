@@ -802,11 +802,16 @@ proof fn prediction_step(doc: Document, edits: Batches, i: int)
     hide(budget);
 }
 
+proof fn identity_structure(doc: Document)
+    ensures crate::mixed::preserves_kinds(doc, doc), crate::mixed::same_shape(doc, doc),
+        crate::mixed::allocated(doc, doc),
+{}
+
 proof fn predict_sequence<H: EditHandler>(
     states: Seq<State>, edits: Batches, results: Seq<Outcome<H::Error>>, n: int,
 )
     requires
-        states.len() == edits.len()+1, results.len() == edits.len(),
+        n < states.len(), n <= results.len(),
         0 <= n <= edits.len(), ready(states[0]),
         forall|i: int| 0 <= i < edits.len() ==> {
             let es = #[trigger] edits[i]@;
@@ -814,7 +819,7 @@ proof fn predict_sequence<H: EditHandler>(
             &&& planned(predicted(doc, edits, i), es)
             &&& doc.arena.next_id + predicted_ids(doc, edits, i) + budget(es, es.len() as int) <= u64::MAX
         },
-        forall|i: int| 0 <= i < edits.len() ==>
+        forall|i: int| 0 <= i < n ==>
             invoke::<H>.ensures((states[i], edits[i]), (states[i+1], #[trigger] results[i])),
     ensures
         carries(states[0], states[n], combined(results, n)),
@@ -832,6 +837,14 @@ proof fn predict_sequence<H: EditHandler>(
         forall|i: int| 0 <= i < n && (#[trigger] results[i]).is_err() ==> states[i+1] == states[i],
     decreases n,
 {
+    hide(crate::mixed::preserves_kinds);
+    hide(crate::mixed::same_shape);
+    hide(crate::mixed::allocated);
+    hide(crate::mixed::maps);
+    hide(crate::mixed::wraps);
+    hide(crate::mixed::kept);
+    hide(node_width);
+    hide(code_node);
     hide(succeeds);
     hide(predicted);
     hide(predicted_ids);
@@ -866,6 +879,10 @@ proof fn predict_sequence<H: EditHandler>(
     hide(crate::initial::effect);
     hide(crate::mixed::offsets_ok);
     if n == 0 {
+        identity_structure(states[0].0);
+        reveal(crate::mixed::maps);
+        reveal(crate::mixed::kept);
+        reveal(code_node);
         reveal(targets_present);
         reveal(predicted);
         reveal(predicted_ids);
@@ -882,6 +899,7 @@ proof fn predict_sequence<H: EditHandler>(
         assert(invoke::<H>.ensures((states[i], edits[i]), (states[n], results[i])));
         assert(results[i].is_ok() == succeeds(states[0].0, edits, i));
         assert(targets(states[i].0, states[n].0));
+        if results[i].is_err() { identity_structure(states[i].0); }
         advance_targets(states[0].0, edits, i, states[i].0, states[n].0);
         crate::mixed::compose_kinds(states[0].0, states[i].0, states[n].0);
         crate::mixed::compose_allocated(states[0].0, states[i].0, states[n].0);
@@ -2511,6 +2529,99 @@ proof fn prediction_run<H: EditHandler>(
         prediction_boundary::<H>(xs, edits, rx, i);
         prediction_boundary::<H>(xs, edits, rx, i+1);
         assert(combined(rx, i+1).skip(combined(rx, i).len() as int) =~= records(rx[i]));
+    }
+}
+}
+
+use vstd::std_specs::iter::IteratorSpec;
+
+verus! {
+spec fn plan(initial: State, edits: Batches) -> bool {
+    &&& ready(initial)
+    &&& forall|i: int| 0 <= i < edits.len() ==> {
+        let es = #[trigger] edits[i]@;
+        let doc = initial.0;
+        &&& planned(predicted(doc, edits, i), es)
+        &&& doc.arena.next_id + predicted_ids(doc, edits, i) + budget(es, es.len() as int) <= u64::MAX
+    }
+}
+
+#[verifier::prophetic]
+spec fn invoked<H: EditHandler>(xs: Seq<State>, edits: Batches, rx: Seq<Outcome<H::Error>>) -> bool {
+    &&& xs.len() == rx.len()+1 && rx.len() <= edits.len()
+    &&& forall|i: int| 0 <= i < rx.len() ==>
+        invoke::<H>.ensures((xs[i], edits[i]), (xs[i+1], #[trigger] rx[i]))
+}
+
+proof fn next_planned_call<H: EditHandler>(xs: Seq<State>, edits: Batches, rx: Seq<Outcome<H::Error>>)
+    requires invoked::<H>(xs, edits, rx), plan(xs[0], edits), rx.len() < edits.len(),
+    ensures invoke::<H>.requires((xs.last(), edits[rx.len() as int])),
+{
+    hide(planned);
+    hide(predicted);
+    hide(code_batch);
+    hide(budget);
+    hide(predicted_ids);
+    let i = rx.len() as int;
+    predict_sequence::<H>(xs, edits, rx, i);
+    predict_call(xs[i].0, predicted(xs[0].0, edits, i), edits[i]@);
+}
+
+proof fn extend_calls<H: EditHandler>(
+    xs: Seq<State>, edits: Batches, rx: Seq<Outcome<H::Error>>, next: State, result: Outcome<H::Error>,
+)
+    requires invoked::<H>(xs, edits, rx), rx.len() < edits.len(),
+        invoke::<H>.ensures((xs.last(), edits[rx.len() as int]), (next, result)),
+    ensures invoked::<H>(xs.push(next), edits, rx.push(result)),
+{
+    assert forall|i: int| 0 <= i < rx.len()+1 implies
+        invoke::<H>.ensures((xs.push(next)[i], edits[i]),
+            (xs.push(next)[i+1], #[trigger] rx.push(result)[i])) by {
+        if i < rx.len() {
+            assert(invoke::<H>.ensures((xs[i], edits[i]), (xs[i+1], rx[i])));
+        }
+    }
+}
+
+// Executable verification harness. Only the current state is retained at
+// runtime. The call history exists solely to instantiate prediction_run.
+fn execute_plan<H: EditHandler>(initial: State, edits: Vec<Vec<Edit>>) -> (out: State)
+    requires plan(initial, edits@),
+    ensures predicted_state(initial, edits@, edits.len() as int, out),
+{
+    let mut state = initial;
+    let mut iter = edits.into_iter();
+    let ghost mut xs = seq![initial];
+    let ghost mut rx = Seq::<Outcome<H::Error>>::empty();
+    loop
+        invariant
+            plan(initial, edits@), invoked::<H>(xs, edits@, rx),
+            xs[0] == initial, xs.last() == state,
+            iter.obeys_prophetic_iter_laws(),
+            iter.remaining() == edits@.skip(rx.len() as int),
+        decreases edits@.len() - rx.len(),
+    {
+        let Some(batch) = iter.next() else {
+            proof {
+                assert(rx.len() == edits@.len());
+                assert(code_run::<H>(xs, edits@, rx));
+                prediction_run::<H>(xs, edits@, rx);
+                assert(predicted_state(initial, edits@, edits@.len() as int, xs[edits@.len() as int]));
+            }
+            return state;
+        };
+        proof {
+            assert(batch == edits@[rx.len() as int]);
+            next_planned_call::<H>(xs, edits@, rx);
+        }
+        let (next, result) = invoke::<H>(state, batch);
+        proof {
+            extend_calls::<H>(xs, edits@, rx, next, result);
+            assert(iter.remaining() =~= edits@.skip(rx.len() as int + 1));
+            xs = xs.push(next);
+            rx = rx.push(result);
+        }
+        state = next;
     }
 }
 }
