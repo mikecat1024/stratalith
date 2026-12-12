@@ -840,6 +840,18 @@ against UTF-8 byte boundaries for both ASCII and mixed-width runs ending
 at the maximum ID.
 
 
+For an interior split, `split_children` moves the original child list
+to the right run in order and leaves the right ID as the only child of
+the left run. The `split_traversal` harness calls this helper and the
+production `schedule` used by `UnionString::index`. With any pending
+siblings, visiting the left half puts the right ID on top of the stack.
+Visiting that right half restores exactly the pending sequence followed
+by the original children. For equal visibility of both halves and a
+representable cumulative count, the two index entries have the expected
+keys and ends and preserve the original total. This local proof assumes
+the map supplies those runs. A Rust test checks actual reindexing and
+visible IDs for both visible and deleted parents with two children.
+
 Given such runs, `resolve` connects visible lookup to the insertion ID
 and exact scalar index. These harnesses do not prove the actual UTF-8
 chunk traversal, run-map mutations or global ID uniqueness.

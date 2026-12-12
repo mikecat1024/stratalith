@@ -308,3 +308,39 @@ fn deletion_cuts(span: &element::ElementSpan, key: ElementId, len: usize, local:
     (last, next)
 }
 }
+
+verus! {
+// Compare the traversal stack after one original visit with the stack
+// after visiting both halves. Pending siblings can be arbitrary.
+fn split_traversal(
+    pending: &mut Vec<ElementId>, children: &mut Vec<ElementId>, first: ElementId,
+    text: &mut String, len: usize, cut: usize, shown: bool, order: &mut Vec<(ElementId, usize)>,
+)
+    requires bounded(first, len), 0 < cut < len, old(text)@.len() == len,
+        sorted(old(order)@), length(old(order)@) + (if shown { len as nat } else { 0nat }) <= usize::MAX,
+    ensures final(pending)@ == old(pending)@ + old(children)@,
+        final(text)@ == old(text)@.take(cut as int),
+        sorted(final(order)@),
+        length(final(order)@) == length(old(order)@) + (if shown { len as nat } else { 0nat }),
+        final(order)@ == old(order)@.push((first,
+            (length(old(order)@) + if shown { cut as int } else { 0int }) as usize))
+            .push((final(children)@[0], length(final(order)@) as usize)),
+        final(children)@.len() == 1,
+        final(children)@[0].insertion == first.insertion,
+        final(children)@[0].character == first.character + cut,
+{
+    let right = element::at(first, cut);
+    let (left_len, suffix, right_len) = element::split_text(text, len, first, right);
+    let inherited = element::split_children(children, right);
+    append(order, first, left_len, shown);
+    element::schedule(pending, children);
+    let next = pending.pop().unwrap();
+    proof {
+        assert(next == right);
+        assert(pending@ =~= old(pending)@);
+        assert(text@ + suffix@ =~= old(text)@);
+    }
+    append(order, next, right_len, shown);
+    element::schedule(pending, &inherited);
+}
+}

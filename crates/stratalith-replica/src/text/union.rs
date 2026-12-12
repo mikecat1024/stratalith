@@ -57,7 +57,7 @@ impl UnionString {
             first: id,
             text,
             len,
-            children: std::mem::replace(&mut left.children, vec![id]),
+            children: element::split_children(&mut left.children, id),
             timestamp: left.timestamp,
             deletions: left.deletions.clone(),
         };
@@ -182,7 +182,7 @@ impl UnionString {
             let run = &self.runs[&key];
             let shown = run.visible(|id| !undone.is_undone(id));
             visible::append(&mut self.order, key, run.len, shown);
-            pending.extend(&run.children);
+            element::schedule(&mut pending, &run.children);
         }
     }
 
@@ -221,6 +221,35 @@ impl UnionString {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn interior_split_preserves_siblings_and_visible_ids() {
+        let op = |sequence| OperationId { writer: [1; 16], sequence, operation: 0 };
+        let id = |character| ElementId { insertion: op(1), character };
+        for hidden in [false, true] {
+            let mut union = UnionString::default();
+            union.insert(op(1), 1, None, "文a🌱");
+            union.insert(op(2), 2, Some(id(2)), "x");
+            union.insert(op(3), 3, Some(id(2)), "y");
+            union.insert(op(4), 4, None, "z");
+            if hidden {
+                union.delete(op(5), &ElementSpan { first: id(0), last: 2 });
+            }
+            let undone = UndoneGroups::default();
+            union.index(&undone);
+            let children = union.runs[&id(0)].children.clone();
+            assert_eq!(children.len(), 2);
+            let ids = |u: &UnionString| {
+                (0..u.visible_len()).map(|i| u.visible_at(i).unwrap()).collect::<Vec<_>>()
+            };
+            let before = ids(&union);
+            union.split_at(id(1));
+            union.index(&undone);
+            assert_eq!(union.runs[&id(0)].children, vec![id(1)]);
+            assert_eq!(union.runs[&id(1)].children, children);
+            assert_eq!(ids(&union), before);
+        }
+    }
 
     #[test]
     fn delete_marks_only_the_inclusive_span_at_the_id_limit() {

@@ -124,6 +124,24 @@ pub(super) fn split_text(
     (offset, right, len - offset)
 }
 
+// Only the new right run follows the left half. The old last scalar
+// still owns all its children in their original sibling order.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures final(children)@ == seq![right], r@ == old(children)@,
+))]
+pub(super) fn split_children(children: &mut Vec<ElementId>, right: ElementId) -> Vec<ElementId> {
+    let mut inherited = vec![right];
+    std::mem::swap(children, &mut inherited);
+    inherited
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(
+    ensures final(pending)@ == old(pending)@ + children@,
+))]
+pub(super) fn schedule(pending: &mut Vec<ElementId>, children: &[ElementId]) {
+    pending.extend_from_slice(children);
+}
+
 /// Inclusive scalar interval in one insertion. Concurrent inserts inside
 /// this interval keep their own identity and are not part of a deletion.
 #[cfg_attr(verus_keep_ghost, vstd::prelude::verus_verify)]
