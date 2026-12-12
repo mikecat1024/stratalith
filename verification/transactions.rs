@@ -909,6 +909,9 @@ proof fn wrapper_ids<H: EditHandler>(
         states[0].0.arena.next_id + predicted_ids(states[0].0, edits, batch) + budget(edits[batch]@, j)),
     decreases n,
 {
+    hide(crate::order::order);
+    hide(crate::mixed::parents);
+    hide(sound);
     hide(planned);
     hide(succeeds);
     hide(wrap_blocks);
@@ -1458,6 +1461,255 @@ proof fn cursor_sequence<H: EditHandler>(
         } else {
             assert(y.len() == 0);
         }
+    }
+}
+}
+
+// Two tracked selections can observe the same edits independently.
+verus! {
+#[verifier::prophetic]
+spec fn code_run<H: EditHandler>(
+    states: Seq<State>, edits: Batches, results: Seq<Outcome<H::Error>>,
+) -> bool {
+    &&& states.len() == edits.len()+1 && results.len() == edits.len()
+    &&& ready(states[0])
+    &&& forall|i: int| 0 <= i < edits.len() ==> {
+        let es = #[trigger] edits[i]@;
+        let doc = states[0].0;
+        &&& planned(predicted(doc, edits, i), es)
+        &&& doc.arena.next_id + predicted_ids(doc, edits, i) + budget(es, es.len() as int) <= u64::MAX
+    }
+    &&& forall|i: int| 0 <= i < edits.len() ==>
+        invoke::<H>.ensures((states[i], edits[i]), (states[i+1], #[trigger] results[i]))
+}
+
+spec fn same_value(a: Document, b: Document, k: u64) -> bool {
+    match (a.arena.nodes@[k].kind, b.arena.nodes@[k].kind) {
+        (crate::NodeKind::CodeBlock(x), crate::NodeKind::CodeBlock(y)) =>
+            x.language == y.language && x.code@ == y.code@,
+        (x, y) => x == y,
+    }
+}
+
+spec fn same_document(a: Document, b: Document) -> bool {
+    &&& a.arena.next_id == b.arena.next_id
+    &&& crate::mixed::same_shape(a, b)
+    &&& forall|k: u64| #[trigger] a.arena.nodes@.contains_key(k) ==> same_value(a, b, k)
+}
+
+proof fn allocation_batch(doc: Document, edits: Batches, n: int, offset: int) -> (i: int)
+    requires 0 <= n <= edits.len(), 0 <= offset < predicted_ids(doc, edits, n),
+    ensures 0 <= i < n, succeeds(doc, edits, i),
+        predicted_ids(doc, edits, i) <= offset
+            < predicted_ids(doc, edits, i) + budget(edits[i]@, edits[i].len() as int),
+    decreases n,
+{
+    hide(succeeds);
+    if offset < predicted_ids(doc, edits, n-1) {
+        allocation_batch(doc, edits, n-1, offset)
+    } else {
+        prediction_step(doc, edits, n-1);
+        n-1
+    }
+}
+
+proof fn compare_fresh(a: Document, b: Document, k: u64, es: Seq<Edit>, j: int, base: int)
+    requires 0 <= j < es.len(), 0 <= base, base + budget(es, es.len() as int) <= u64::MAX,
+        base + budget(es, j) <= k < base + budget(es, j) + crate::wrapping::cost(es[j]),
+        crate::mixed::created(a, es[j], base + budget(es, j)),
+        crate::mixed::created(b, es[j], base + budget(es, j)),
+    ensures same_value(a, b, k),
+{
+    crate::wrapping::monotone(es, j+1, es.len() as int);
+    assert(budget(es, j+1) == budget(es, j) + crate::wrapping::cost(es[j]));
+    match es[j] {
+        Edit::WrapInQuote(_) => {},
+        Edit::WrapInList { .. } => {},
+        _ => { assert(false); },
+    }
+}
+
+proof fn compare_original(doc: Document, a: Document, b: Document, k: u64)
+    requires doc.arena.nodes@.contains_key(k), crate::mixed::kept(doc, a, k),
+        crate::mixed::kept(doc, b, k),
+        code_node(doc, NodeId(k)) ==> crate::plain::content(a, NodeId(k)) == crate::plain::content(b, NodeId(k)),
+    ensures same_value(a, b, k),
+{
+    if code_node(doc, NodeId(k)) {
+        assert(code_node(a, NodeId(k)));
+        assert(code_node(b, NodeId(k)));
+    }
+}
+
+proof fn compare_tail(prior: Log, a: Log, b: Log)
+    requires prior + a == prior + b,
+    ensures a == b,
+{
+    assert((prior + a).len() == prior.len() + a.len());
+    assert((prior + b).len() == prior.len() + b.len());
+    assert(a.len() == b.len());
+    assert forall|i: int| 0 <= i < a.len() implies #[trigger] a[i] == b[i] by {
+        assert((prior + a)[prior.len()+i] == a[i]);
+        assert((prior + b)[prior.len()+i] == b[i]);
+    }
+    assert(a =~= b);
+}
+
+proof fn run_summary<H: EditHandler>(
+    xs: Seq<State>, edits: Batches, rx: Seq<Outcome<H::Error>>, n: int,
+)
+    requires code_run::<H>(xs, edits, rx), 0 <= n <= edits.len(),
+    ensures ({
+        let doc = xs[0].0;
+        let a = xs[n].0;
+        &&& carries(xs[0], xs[n], combined(rx, n))
+        &&& crate::mixed::allocated(doc, a)
+        &&& crate::mixed::preserves_kinds(doc, a)
+        &&& a.arena.next_id == doc.arena.next_id + predicted_ids(doc, edits, n)
+        &&& crate::order::order(a) == predicted_order(doc, edits, n)
+        &&& crate::mixed::parents(a) == predicted_parents(doc, edits, n)
+        &&& forall|i: int| 0 <= i < n ==> (#[trigger] rx[i]).is_ok() == succeeds(doc, edits, i)
+    }),
+{
+    predict_sequence::<H>(xs, edits, rx, n);
+}
+
+proof fn run_text<H: EditHandler>(
+    xs: Seq<State>, edits: Batches, rx: Seq<Outcome<H::Error>>, n: int, id: NodeId,
+)
+    requires code_run::<H>(xs, edits, rx), 0 <= n <= edits.len(), code_node(xs[0].0, id),
+    ensures crate::plain::content(xs[n].0, id) == predicted_history(xs[0].0, edits, n).0[id],
+        combined(rx, n) == predicted_history(xs[0].0, edits, n).1,
+{
+    exact_sequence::<H>(xs, edits, rx, n, id);
+}
+
+proof fn run_wrapper<H: EditHandler>(
+    xs: Seq<State>, edits: Batches, rx: Seq<Outcome<H::Error>>, n: int, i: int, j: int,
+)
+    requires code_run::<H>(xs, edits, rx), 0 <= i < n <= edits.len(),
+        0 <= j < edits[i]@.len(), succeeds(xs[0].0, edits, i),
+    ensures ({
+        let base = xs[0].0.arena.next_id + predicted_ids(xs[0].0, edits, i);
+        &&& base + budget(edits[i]@, edits[i].len() as int) <= u64::MAX
+        &&& crate::mixed::created(xs[n].0, edits[i]@[j], base + budget(edits[i]@, j))
+    }),
+{
+    wrapper_ids::<H>(xs, edits, rx, n, i, j);
+}
+
+proof fn compare_node<H: EditHandler, G: EditHandler>(
+    xs: Seq<State>, ys: Seq<State>, edits: Batches, rx: Seq<Outcome<H::Error>>,
+    ry: Seq<Outcome<G::Error>>, n: int, k: u64,
+)
+    requires code_run::<H>(xs, edits, rx), code_run::<G>(ys, edits, ry),
+        xs[0].0 == ys[0].0, 0 <= n <= edits.len(), xs[n].0.arena.nodes@.contains_key(k),
+    ensures same_value(xs[n].0, ys[n].0, k),
+{
+    hide(crate::mixed::created);
+    hide(crate::mixed::kept);
+    hide(crate::plain::content);
+    hide(same_value);
+    hide(budget);
+    hide(code_run);
+    hide(predicted_history);
+    hide(predicted_order);
+    hide(predicted_parents);
+    hide(planned);
+    hide(succeeds);
+    hide(predicted_ids);
+    hide(crate::mixed::code_history);
+    hide(crate::mixed::code_result);
+    let doc = xs[0].0;
+    let a = xs[n].0;
+    let b = ys[n].0;
+    run_summary::<H>(xs, edits, rx, n);
+    run_summary::<G>(ys, edits, ry, n);
+    if doc.arena.nodes@.contains_key(k) {
+        assert(crate::mixed::kept(doc, a, k));
+        assert(crate::mixed::kept(doc, b, k));
+        if code_node(doc, NodeId(k)) {
+            run_text::<H>(xs, edits, rx, n, NodeId(k));
+            run_text::<G>(ys, edits, ry, n, NodeId(k));
+            assert(crate::plain::content(a, NodeId(k)) == crate::plain::content(b, NodeId(k)));
+        }
+        compare_original(doc, a, b, k);
+    } else {
+        let offset = k - doc.arena.next_id;
+        let i = allocation_batch(doc, edits, n, offset);
+        let es = edits[i]@;
+        let base = doc.arena.next_id + predicted_ids(doc, edits, i);
+        let j = crate::mixed::allocation_index(es, es.len() as int, k - base);
+        run_wrapper::<H>(xs, edits, rx, n, i, j);
+        run_wrapper::<G>(ys, edits, ry, n, i, j);
+        assert(base + budget(es, es.len() as int) <= u64::MAX);
+        compare_fresh(a, b, k, es, j, base);
+    }
+}
+
+proof fn compare_shape(a: Document, b: Document)
+    requires sound(a), sound(b), crate::order::order(a) == crate::order::order(b),
+        crate::mixed::parents(a) == crate::mixed::parents(b),
+    ensures crate::mixed::same_shape(a, b),
+{
+    let m = a.arena.nodes@;
+    let n = b.arena.nodes@;
+    assert(crate::order::order(a)[None] == crate::order::order(b)[None]);
+    assert(m.dom() == n.dom());
+    assert forall|k: u64| #[trigger] m.contains_key(k) implies
+        n[k].id == m[k].id && n[k].parent == m[k].parent && n[k].children@ == m[k].children@ by {
+        let p = Some(NodeId(k));
+        assert(crate::order::order(a)[p] == crate::order::order(b)[p]);
+        assert(crate::mixed::parents(a)[k] == crate::mixed::parents(b)[k]);
+        assert(n.contains_key(k));
+    }
+}
+
+proof fn compare_runs<H: EditHandler, G: EditHandler>(
+    xs: Seq<State>, ys: Seq<State>, edits: Batches, rx: Seq<Outcome<H::Error>>,
+    ry: Seq<Outcome<G::Error>>, n: int, id: NodeId,
+)
+    requires code_run::<H>(xs, edits, rx), code_run::<G>(ys, edits, ry),
+        xs[0].0 == ys[0].0, 0 <= n <= edits.len(), code_node(xs[0].0, id),
+    ensures
+        same_document(xs[n].0, ys[n].0),
+        combined(rx, n) == combined(ry, n),
+        carries(xs[0], xs[n], combined(rx, n)), carries(ys[0], ys[n], combined(rx, n)),
+        xs[0].1 == ys[0].1 ==> xs[n].1 == ys[n].1,
+        forall|i: int| 0 <= i < n ==> (#[trigger] rx[i]).is_ok() == ry[i].is_ok()
+            && records(rx[i]) == records(ry[i]),
+{
+    hide(code_run);
+    hide(predicted_history);
+    hide(predicted_order);
+    hide(predicted_parents);
+    hide(planned);
+    hide(succeeds);
+    hide(predicted_ids);
+    hide(budget);
+    hide(crate::mixed::parents);
+    hide(crate::order::order);
+    hide(crate::mixed::same_shape);
+    hide(crate::mixed::code_result);
+    hide(sound);
+    run_summary::<H>(xs, edits, rx, n);
+    run_summary::<G>(ys, edits, ry, n);
+    run_text::<H>(xs, edits, rx, n, id);
+    run_text::<G>(ys, edits, ry, n, id);
+    compare_shape(xs[n].0, ys[n].0);
+    assert forall|k: u64| #[trigger] xs[n].0.arena.nodes@.contains_key(k) implies
+        same_value(xs[n].0, ys[n].0, k) by {
+        compare_node::<H, G>(xs, ys, edits, rx, ry, n, k);
+    }
+    assert forall|i: int| 0 <= i < n implies (#[trigger] rx[i]).is_ok() == ry[i].is_ok()
+        && records(rx[i]) == records(ry[i]) by {
+        run_text::<H>(xs, edits, rx, i, id);
+        run_text::<G>(ys, edits, ry, i, id);
+        run_text::<H>(xs, edits, rx, i+1, id);
+        run_text::<G>(ys, edits, ry, i+1, id);
+        let prior = combined(rx, i);
+        assert(prior + records(rx[i]) == prior + records(ry[i]));
+        compare_tail(prior, records(rx[i]), records(ry[i]));
     }
 }
 }

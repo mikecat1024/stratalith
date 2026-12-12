@@ -298,6 +298,22 @@ integer offsets agree with production offsets at every record boundary,
 and that block and affinity are preserved. Document bounds hold at every
 transaction boundary.
 
+Under the hypotheses of `exact_sequence`, `transactions::compare_runs`
+compares two executions with the same initial document and input batches.
+The tracked selections may differ, and each handler must satisfy the
+contract of `invoke`. At every transaction boundary the executions agree
+on tree shape, node values (including code language and scalar contents),
+the next unused ID and the cumulative log. Each batch has the same success
+flag and change records in both runs. The shared log maps each initial
+selection to its own final selection, so equal initial selections yield
+equal final selections. This comparison excludes error payloads and storage
+layout. It does not establish equivalence of native and WASM binaries or
+cover arbitrary editor commands.
+
+The Rust test `different_tracked_selections_observe_the_same_code_transactions`
+checks a concrete example with Unicode replacement, rollback and wrapping.
+It also applies each run's records to the other run's initial selection.
+
 For two valid initial cursors in the same block with offsets `p <= q`,
 `cursor_order` characterizes strict reversal at every record boundary.
 The mapped offset of `p` exceeds that of `q` exactly when all three

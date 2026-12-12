@@ -1035,6 +1035,43 @@ mod tests {
         assert_eq!(selection, caret(pos(code, 2)));
     }
 
+    #[test]
+    fn different_tracked_selections_observe_the_same_code_transactions() {
+        let mut left = document([
+            paragraph([text("title")]),
+            block(kind::CodeBlock { language: None, code: "a猫b".into() }, []),
+        ]).unwrap();
+        let mut right = left.clone();
+        let [p, code] = *left.blocks() else { panic!() };
+        let mut x = caret(pos(code, 1));
+        let mut y = BlockSpan::new(
+            TextBlockPosition { affinity: Affinity::Upstream, ..pos(code, 1) },
+            pos(p, 2),
+        );
+        let batches = || [
+            Transaction::new([Edit::ReplaceNodeText { node: code, text: "a😀界b".into() }]),
+            Transaction::new([Edit::InsertHardBreak(pos(code, 0)), Edit::WrapInQuote(code)]),
+            Transaction::new([Edit::WrapInQuote(p), Edit::InsertHardBreak(pos(code, 3))]),
+        ];
+        for (i, (a, b)) in batches().into_iter().zip(batches()).enumerate() {
+            let (old_x, old_y) = (x, y);
+            let first = a.apply(&mut left, Some(&mut x));
+            let second = b.apply(&mut right, Some(&mut y));
+            assert_eq!(left, right);
+            assert_eq!(left.unissued_node_ids().next(), right.unissued_node_ids().next());
+            if i == 1 {
+                assert!(first.is_err() && second.is_err());
+                assert_eq!((x, y), (old_x, old_y));
+            } else {
+                assert_eq!(first.unwrap().map_selection(old_y).unwrap(), y);
+                assert_eq!(second.unwrap().map_selection(old_x).unwrap(), x);
+            }
+        }
+        assert_eq!(x, caret(pos(code, 4)));
+        assert_eq!(y.anchor().offset, 1);
+        assert_eq!(y.focus(), pos(p, 2));
+    }
+
     fn caret(at: TextBlockPosition) -> BlockSpan {
         BlockSpan::caret(at)
     }
