@@ -10,7 +10,9 @@ mod store;
 mod edit;
 mod extract;
 mod navigation;
-pub use navigation::{CursorNode, TextBlock};
+mod cursor;
+pub use cursor::CursorNode;
+pub use navigation::TextBlock;
 
 use crate::kind::TopLevelBlockKind;
 use crate::{BlockKind, NodeKind};

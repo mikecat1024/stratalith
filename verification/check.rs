@@ -9,6 +9,9 @@ mod id;
 mod store;
 #[path = "../crates/stratalith-document/src/document/node.rs"]
 mod node;
+#[path = "../crates/stratalith-document/src/kind.rs"]
+mod kind;
+use kind::NodeKind;
 #[path = "../crates/stratalith-document/src/document/prune.rs"]
 mod prune;
 #[path = "../crates/stratalith-document/src/document/relocate.rs"]
@@ -19,6 +22,8 @@ mod suffix;
 mod join;
 #[path = "../crates/stratalith-document/src/document/walk.rs"]
 mod walk;
+#[path = "../crates/stratalith-document/src/document/cursor.rs"]
+mod cursor;
 #[path = "../crates/stratalith-document/src/coordinates.rs"]
 mod coordinates;
 #[path = "../crates/stratalith-markdown/src/parser/inlines/delimiters.rs"]

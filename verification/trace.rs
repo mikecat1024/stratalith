@@ -327,7 +327,7 @@ proof fn path_bound<F: Fn(NodeId) -> Option<ParentLink>>(
     live_bound(path, live);
 }
 
-spec fn ids(visits: Seq<(NodeId, usize)>) -> Seq<NodeId> {
+pub(crate) open spec fn ids(visits: Seq<(NodeId, usize)>) -> Seq<NodeId> {
     visits.map_values(|entry: (NodeId, usize)| entry.0)
 }
 

@@ -9,10 +9,20 @@ macro_rules! node_kinds {
             type Error = &$doc $full;
 
             fn try_from(value: &$doc $full) -> Result<Self, Self::Error> {
-                match value {
-                    $($full::$member(node) => Ok(Self::$member(node)),)+
-                    other => Err(other),
-                }
+                classify_cursor(value)
+            }
+        }
+
+        #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+            ensures r == match value {
+                $($full::$member(node) => Ok($subset::$member(node)),)+
+                other => Err(other),
+            },
+        ))]
+        pub(crate) fn classify_cursor<$doc>(value: &$doc $full) -> Result<$subset<$doc>, &$doc $full> {
+            match value {
+                $($full::$member(node) => Ok($subset::$member(node)),)+
+                other => Err(other),
             }
         }
     };

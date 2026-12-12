@@ -135,7 +135,7 @@ fn extract_block(
 
     let range = from..to;
     let mut offset = 0;
-    if let Some(cursor) = CursorNode::from_node(node) {
+    if let Some(cursor) = super::cursor::from_node(node) {
         return cursor.extract_in(&range, &mut offset);
     }
     let children = extract_children(doc, node, &range, &mut offset);
@@ -155,7 +155,7 @@ fn extract_children(
         .iter()
         .filter_map(|&id| {
             let node = doc.live(id);
-            if let Some(cursor) = CursorNode::from_node(node) {
+            if let Some(cursor) = super::cursor::from_node(node) {
                 return cursor.extract_in(range, offset);
             }
             if node.children.is_empty() {

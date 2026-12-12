@@ -1,6 +1,11 @@
+#[path = "kind/macros.rs"]
 #[macro_use]
 mod macros;
 
+#[cfg(verus_keep_ghost)]
+use vstd::prelude::*;
+
+#[cfg_attr(verus_keep_ghost, vstd::prelude::verus_verify)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HeadingLevel {
     H1,
@@ -11,19 +16,23 @@ pub enum HeadingLevel {
     H6,
 }
 
+#[cfg_attr(verus_keep_ghost, vstd::prelude::verus_verify)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ListKind {
     Bullet,
     Ordered { start: u32 },
 }
 
+#[cfg_attr(verus_keep_ghost, vstd::prelude::verus_verify)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Paragraph;
 
+#[cfg_attr(verus_keep_ghost, vstd::prelude::verus_verify)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BlockQuote;
 
 /// Contains only list items. `tight` controls paragraph rendering within items.
+#[cfg_attr(verus_keep_ghost, vstd::prelude::verus_verify)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct List {
     pub kind: ListKind,
@@ -31,20 +40,25 @@ pub struct List {
 }
 
 /// Contains blocks and can only be inserted into a list.
+#[cfg_attr(verus_keep_ghost, vstd::prelude::verus_verify)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ListItem;
 
+#[cfg_attr(verus_keep_ghost, vstd::prelude::verus_verify)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ThematicBreak;
 
+#[cfg_attr(verus_keep_ghost, vstd::prelude::verus_verify)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BlockHtml(pub String);
 
+#[cfg_attr(verus_keep_ghost, vstd::prelude::verus_verify)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Heading {
     pub level: HeadingLevel,
 }
 
+#[cfg_attr(verus_keep_ghost, vstd::prelude::verus_verify)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CodeBlock {
     pub language: Option<String>,
@@ -59,27 +73,35 @@ pub enum InlineFormat {
     Code,
 }
 
+#[cfg_attr(verus_keep_ghost, vstd::prelude::verus_verify)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Text(pub String);
 
+#[cfg_attr(verus_keep_ghost, vstd::prelude::verus_verify)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Code(pub String);
 
+#[cfg_attr(verus_keep_ghost, vstd::prelude::verus_verify)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SoftBreak;
 
+#[cfg_attr(verus_keep_ghost, vstd::prelude::verus_verify)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HardBreak;
 
+#[cfg_attr(verus_keep_ghost, vstd::prelude::verus_verify)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InlineHtml(pub String);
 
+#[cfg_attr(verus_keep_ghost, vstd::prelude::verus_verify)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Strong;
 
+#[cfg_attr(verus_keep_ghost, vstd::prelude::verus_verify)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Emphasis;
 
+#[cfg_attr(verus_keep_ghost, vstd::prelude::verus_verify)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Link {
     pub url: String,
@@ -87,6 +109,7 @@ pub struct Link {
 }
 
 /// Inline children describe the image and supply its alternative text.
+#[cfg_attr(verus_keep_ghost, vstd::prelude::verus_verify)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Image {
     pub url: String,
@@ -94,6 +117,7 @@ pub struct Image {
 }
 
 node_kinds! {
+    #[cfg_attr(verus_keep_ghost, vstd::prelude::verus_verify)]
     /// The kind and attributes of a node in the document tree.
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub enum NodeKind {
@@ -129,6 +153,7 @@ node_kinds! {
 }
 
 node_kinds! {
+    #[cfg_attr(verus_keep_ghost, vstd::prelude::verus_verify)]
     /// A borrowed node kind that occupies cursor units within a text block.
     pub enum CursorKind<'doc> of NodeKind {
         Text, Code, CodeBlock, SoftBreak, HardBreak, InlineHtml, Image,
@@ -154,12 +179,32 @@ impl CursorKind<'_> {
     /// }
     /// ```
     pub fn cursor_len(&self) -> CursorLen {
-        CursorLen(match self {
-            Self::Text(Text(text))
-            | Self::Code(Code(text))
-            | Self::CodeBlock(CodeBlock { code: text, .. }) => text.chars().count(),
-            Self::SoftBreak(_) | Self::HardBreak(_) | Self::Image(_) | Self::InlineHtml(_) => 1,
-        })
+        CursorLen(measure(self))
+    }
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+pub(crate) open spec fn units(kind: CursorKind) -> nat {
+    match kind {
+        CursorKind::Text(t) => t.0@.len(),
+        CursorKind::Code(c) => c.0@.len(),
+        CursorKind::CodeBlock(b) => b.code@.len(),
+        _ => 1,
+    }
+}
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r == units(*kind)))]
+pub(crate) fn measure(kind: &CursorKind<'_>) -> usize {
+    match kind {
+        CursorKind::Text(Text(text))
+        | CursorKind::Code(Code(text))
+        | CursorKind::CodeBlock(CodeBlock { code: text, .. }) => text.chars().count(),
+        CursorKind::SoftBreak(_)
+        | CursorKind::HardBreak(_)
+        | CursorKind::Image(_)
+        | CursorKind::InlineHtml(_) => 1,
     }
 }
 

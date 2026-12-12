@@ -285,3 +285,133 @@ proof fn remaining_bound<K>(
     crate::trace::live_bound(nodes, m.dom());
 }
 }
+
+use crate::{NodeKind, cursor::{self, Walk, identity, atomic}};
+
+verus! {
+fn cursor_visit<'a>(
+    arena: &'a Store<Node<NodeKind>>, stack: &mut Vec<NodeId>,
+    Ghost(d): Ghost<Map<u64, nat>>, Ghost(root): Ghost<NodeId>, Ghost(seen): Ghost<Ids>,
+    Ghost(stacks): Ghost<Seq<Ids>>, Ghost(choices): Ghost<Seq<bool>>,
+) -> (r: Option<Walk<'a>>)
+    requires
+        arena.indexed(), forest(arena.nodes@, d), arena.nodes@.contains_key(root.0),
+        follows(arena.nodes@, root, seen, stacks, choices), old(stack)@ == stacks.last(),
+    ensures
+        r.is_none() == (old(stack)@.len() == 0),
+        r.is_none() ==> final(stack)@ == old(stack)@,
+        r.is_some() ==> {
+            let id = old(stack)@.last();
+            let expand = !atomic(arena.nodes@[id.0].kind);
+            &&& identity(r.unwrap()) == id
+            &&& (r.unwrap() is EnterContainer) == expand
+            &&& cursor::width(r.unwrap()) == cursor::node_width(arena.nodes@[id.0].kind)
+            &&& follows(arena.nodes@, root, seen.push(id), stacks.push(final(stack)@), choices.push(expand))
+            &&& seen.len() < arena.nodes@.dom().len()
+        },
+{
+    visit(arena, stack, &cursor::step, Ghost(d), Ghost(root), Ghost(seen),
+        Ghost(stacks), Ghost(choices), Ghost(|item: Walk| identity(item)))
+}
+}
+
+verus! {
+spec fn measured(
+    m: Map<u64, Node<NodeKind>>, root: NodeId, entries: Seq<(NodeId, usize)>,
+    stacks: Seq<Ids>, choices: Seq<bool>,
+) -> bool {
+    &&& follows(m, root, crate::trace::ids(entries), stacks, choices)
+    &&& forall|i: int| 0 <= i < entries.len() ==> {
+        let kind = m[(#[trigger] entries[i]).0.0].kind;
+        &&& entries[i].1 == cursor::node_width(kind)
+        &&& choices[i] == !atomic(kind)
+    }
+}
+
+fn measured_visit(
+    arena: &Store<Node<NodeKind>>, stack: &mut Vec<NodeId>,
+    Ghost(d): Ghost<Map<u64, nat>>, Ghost(root): Ghost<NodeId>,
+    Ghost(entries): Ghost<Seq<(NodeId, usize)>>,
+    Ghost(stacks): Ghost<Seq<Ids>>, Ghost(choices): Ghost<Seq<bool>>,
+) -> (r: Option<(NodeId, usize)>)
+    requires
+        arena.indexed(), forest(arena.nodes@, d), arena.nodes@.contains_key(root.0),
+        measured(arena.nodes@, root, entries, stacks, choices), old(stack)@ == stacks.last(),
+    ensures
+        r.is_none() == (old(stack)@.len() == 0),
+        r.is_none() ==> final(stack)@ == old(stack)@,
+        r.is_some() ==> {
+            let id = old(stack)@.last();
+            let expand = !atomic(arena.nodes@[id.0].kind);
+            &&& r.unwrap().0 == id
+            &&& measured(arena.nodes@, root, entries.push(r.unwrap()), stacks.push(final(stack)@), choices.push(expand))
+            &&& entries.len() < arena.nodes@.dom().len()
+        },
+{
+    let ghost seen = crate::trace::ids(entries);
+    let item = cursor_visit(arena, stack, Ghost(d), Ghost(root), Ghost(seen), Ghost(stacks), Ghost(choices))?;
+    let entry = cursor::measure(item);
+    proof {
+        let updated = entries.push(entry);
+        let decisions = choices.push(!atomic(arena.nodes@[entry.0.0].kind));
+        assert(crate::trace::ids(updated) =~= seen.push(entry.0));
+        assert forall|i: int| 0 <= i < updated.len() implies {
+            let kind = arena.nodes@[(#[trigger] updated[i]).0.0].kind;
+            &&& updated[i].1 == cursor::node_width(kind)
+            &&& decisions[i] == !atomic(kind)
+        } by {
+            if i < entries.len() { assert(updated[i] == entries[i]); }
+        }
+    }
+    Some(entry)
+}
+}
+
+use crate::offset::{width, width_in_walk};
+use vstd::std_specs::iter::IteratorSpec;
+
+verus! {
+spec fn sum_nodes(m: Map<u64, Node<NodeKind>>, nodes: Ids) -> nat
+    decreases nodes.len(),
+{
+    if nodes.len() == 0 { 0 }
+    else { cursor::node_width(m[nodes[0].0].kind) + sum_nodes(m, nodes.drop_first()) }
+}
+
+proof fn sum_entries(m: Map<u64, Node<NodeKind>>, entries: Seq<(NodeId, usize)>)
+    requires forall|i: int| 0 <= i < entries.len() ==> #[trigger] entries[i].1
+        == cursor::node_width(m[entries[i].0.0].kind),
+    ensures width(entries) == sum_nodes(m, crate::trace::ids(entries)),
+    decreases entries.len(),
+{
+    if entries.len() > 0 {
+        let tail = entries.drop_first();
+        assert forall|i: int| 0 <= i < tail.len() implies #[trigger] tail[i].1
+            == cursor::node_width(m[tail[i].0.0].kind) by {
+            assert(tail[i] == entries[i+1]);
+        }
+        assert(crate::trace::ids(entries).drop_first() =~= crate::trace::ids(tail));
+        sum_entries(m, tail);
+    }
+}
+
+fn cursor_length<I: Iterator<Item = (NodeId, usize)>>(
+    arena: &Store<Node<NodeKind>>, root: NodeId, visits: I,
+    Ghost(d): Ghost<Map<u64, nat>>, Ghost(stacks): Ghost<Seq<Ids>>, Ghost(choices): Ghost<Seq<bool>>,
+) -> (r: usize)
+    requires
+        arena.indexed(), forest(arena.nodes@, d), arena.nodes@.contains_key(root.0),
+        visits.obeys_prophetic_iter_laws(),
+        measured(arena.nodes@, root, visits.remaining(), stacks, choices), stacks.last().len() == 0,
+        sum_nodes(arena.nodes@, crate::trace::ids(visits.remaining())) <= usize::MAX,
+    ensures r == sum_nodes(arena.nodes@, crate::trace::ids(visits.remaining())),
+{
+    let limit = arena.len();
+    proof {
+        let entries = visits.remaining();
+        remaining_bound(arena.nodes@, d, root, crate::trace::ids(entries), stacks, choices);
+        sum_entries(arena.nodes@, entries);
+    }
+    width_in_walk(visits)
+}
+}

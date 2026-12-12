@@ -1,45 +1,9 @@
+use super::cursor::{self, CursorNode, Walk};
 use super::{Document, DocumentError, Node, NodeId, WalkStep};
 use crate::kind;
 use crate::{CursorKind, CursorLen, NodeKind, PositionError, TextBlockPosition};
 
-/// A node visited by [`TextBlock::cursor_walk`].
-pub struct CursorNode<'doc> {
-    id: NodeId,
-    kind: CursorKind<'doc>,
-}
-
-enum Walk<'doc> {
-    EnterContainer(NodeId),
-    Node(CursorNode<'doc>),
-}
-
-impl<'doc> Walk<'doc> {
-    fn step(node: &'doc Node) -> WalkStep<Self> {
-        let id = node.id();
-        match CursorNode::from_node(node) {
-            Some(cursor) => WalkStep::SkipChildren(Self::Node(cursor)),
-            None => WalkStep::Descend(Self::EnterContainer(id)),
-        }
-    }
-
-    fn id(&self) -> NodeId {
-        match self {
-            Self::EnterContainer(id) => *id,
-            Self::Node(node) => node.id(),
-        }
-    }
-}
-
 impl<'doc> CursorNode<'doc> {
-    /// Checks only the node kind, so text inside an image description also qualifies.
-    /// The cursor walk skips the description because the image occupies one cursor unit.
-    pub(super) fn from_node(node: &'doc Node) -> Option<Self> {
-        Some(Self {
-            id: node.id(),
-            kind: CursorKind::try_from(node.kind()).ok()?,
-        })
-    }
-
     /// ```
     /// use stratalith_document::builder;
     /// let doc = builder::document([builder::paragraph([builder::text("猫😀")])])?;
@@ -94,13 +58,9 @@ pub struct TextBlock<'doc> {
 
 impl Document {
     pub(super) fn subtree_cursor_len(&self, root: NodeId) -> usize {
-        let visits = self.walk_with(vec![root], Walk::step).map(|visit| {
-            let len = match &visit {
-                Walk::Node(node) => usize::from(node.cursor_len()),
-                Walk::EnterContainer(_) => 0,
-            };
-            (visit.id(), len)
-        });
+        let visits = self
+            .walk_with(vec![root], cursor::step)
+            .map(cursor::measure);
         crate::offset::width_in_walk(visits)
     }
     /// Concatenate text and code in document order, including link labels and
@@ -170,7 +130,7 @@ impl Document {
             self.node(parent).map(link)
         })
         .ok_or(PositionError::NoCursorPosition(id))?;
-        let visits = self.walk_with(vec![block], Walk::step).map(|visit| {
+        let visits = self.walk_with(vec![block], cursor::step).map(|visit| {
             let node = visit.id();
             let width = match visit {
                 Walk::Node(cursor) if node != id => usize::from(cursor.cursor_len()),
@@ -291,7 +251,7 @@ impl<'doc> TextBlock<'doc> {
     /// ```
     pub fn cursor_walk(&self) -> impl Iterator<Item = CursorNode<'doc>> + use<'doc> {
         self.document
-            .walk_with(vec![self.node.id()], Walk::step)
+            .walk_with(vec![self.node.id()], cursor::step)
             .filter_map(|visit| match visit {
                 Walk::Node(node) => Some(node),
                 Walk::EnterContainer(_) => None,
