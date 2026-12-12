@@ -1776,6 +1776,14 @@ proof fn no_code_batches<H: EditHandler>(
     decreases n,
 {
     hide(succeeds);
+    hide(plain::result);
+    hide(plain::batch);
+    hide(crate::mixed::code_result);
+    hide(crate::mixed::exact_result);
+    hide(crate::initial::effect);
+    hide(code_batch);
+    hide(code_fits);
+    hide(sound);
     hide(code_node);
     if n > 0 {
         let i = n-1;
@@ -3080,5 +3088,32 @@ fn replacement_stage<H: EditHandler>(
         assert(history.0[id] =~= old.take(x) + text@ + old.skip(y));
     }
     result
+}
+}
+
+verus! {
+fn replacement_selection<H: EditHandler>(
+    doc: &Document, anchor: TextBlockPosition, focus: TextBlockPosition, text: String,
+) -> (out: Result<(Document, crate::dispatch::ChangeSet), H::Error>)
+    requires sound(*doc), code_node(*doc, anchor.block), anchor.block == focus.block,
+        in_bounds(*doc, anchor), in_bounds(*doc, focus),
+    ensures out.is_ok(), sound(out.unwrap().0),
+        crate::mixed::same_shape(*doc, out.unwrap().0),
+        out.unwrap().0.arena.next_id == doc.arena.next_id,
+        ({
+            let s = plain::content(*doc, anchor.block);
+            let x = anchor.offset as int;
+            let y = focus.offset as int;
+            plain::content(out.unwrap().0, anchor.block) ==
+                s.take(if x < y { x } else { y }) + text@ + s.skip(if x > y { x } else { y })
+        }),
+{
+    proof {
+        span_bounds(*doc, BlockSpan { anchor, focus });
+        let d = choose|d: Map<u64, nat>| #[trigger] crate::forest::forest(doc.arena.nodes@, d);
+        crate::typing::direct_width(*doc, Edit::InsertHardBreak(anchor), anchor, anchor.block, d);
+    }
+    let positions = crate::command_replacement::local_endpoints(doc, anchor, focus).unwrap();
+    replacement_stage::<H>(doc, positions[0], positions[1], text)
 }
 }

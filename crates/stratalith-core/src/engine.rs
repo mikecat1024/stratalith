@@ -972,6 +972,40 @@ mod tests {
     }
 
     #[test]
+    fn code_replacement_tracks_direction_and_affinity_through_undo() {
+        for (a, b, expected) in [(3, 1, "a界b"), (1, 3, "a界b"), (1, 1, "a界猫😀b")] {
+            for affinity in [Affinity::Upstream, Affinity::Downstream] {
+                let code = kind::CodeBlock {
+                    language: Some("rs".into()),
+                    code: "a猫😀b".into(),
+                };
+                let doc = document([block(code, [])]).unwrap();
+                let id = doc.blocks()[0];
+                let anchor = TextBlockPosition {
+                    affinity: match affinity {
+                        Affinity::Upstream => Affinity::Downstream,
+                        Affinity::Downstream => Affinity::Upstream,
+                    },
+                    ..block_position(id, a)
+                };
+                let focus = TextBlockPosition { affinity, ..block_position(id, b) };
+                let range = BlockSpan::new(anchor, focus);
+                let mut editor = EditorEngine::new(doc, range).unwrap();
+                editor.execute(Command::InsertText("界".into()), editor.selection(), None).unwrap();
+                assert_eq!(editor.document().text_content(id).as_deref(), Some(expected));
+                let after = editor.view().selection_positions();
+                assert_eq!(after.focus().offset, 2);
+                editor.execute(Command::Undo, editor.selection(), None).unwrap();
+                assert_eq!(editor.document().text_content(id).as_deref(), Some("a猫😀b"));
+                assert_eq!(editor.view().selection_positions(), range);
+                editor.execute(Command::Redo, editor.selection(), None).unwrap();
+                assert_eq!(editor.document().text_content(id).as_deref(), Some(expected));
+                assert_eq!(editor.view().selection_positions(), after);
+            }
+        }
+    }
+
+    #[test]
     fn enter_inside_code_inserts_a_newline_in_the_same_block() {
         let code = kind::CodeBlock {
             language: Some("rs".into()),

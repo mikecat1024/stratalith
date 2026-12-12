@@ -437,8 +437,8 @@ fn selected_endpoints(
     selection: BlockSpan,
 ) -> Result<[TextBlockPosition; 2], PositionError> {
     let (anchor, focus) = (selection.anchor(), selection.focus());
-    if anchor.block == focus.block && anchor.offset == focus.offset {
-        Ok([focus, focus])
+    if anchor.block == focus.block {
+        replacement::local_endpoints(document, anchor, focus)
     } else {
         selection.ordered_endpoints(document)
     }

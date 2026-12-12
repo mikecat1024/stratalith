@@ -721,9 +721,19 @@ to the production generic staging method. Staging succeeds, preserves
 the tree shape and next ID, and replaces exactly the half-open scalar
 range with the input. This includes empty ranges and empty inputs.
 The harness constructs the transaction from its vector directly. The
-public iterator constructor, endpoint ordering and focus normalization,
-URL handling, shortcuts, replica splice tracking and undo grouping are
-outside this proof.
+public iterator constructor, cross-block ordering, URL handling, shortcuts,
+replica splice tracking and undo grouping are outside this proof.
+
+The same-block branch of `selected_endpoints` uses the shared
+`local_endpoints` helper. Different offsets are validated and ordered.
+Equal offsets return the focus twice, retaining its affinity and skipping
+validation as in the original caret path. Thus success of that branch
+alone does not establish bounds. Given two valid positions in a single
+code block, `replacement_selection` proves the exact splice between the
+smaller and larger scalar offsets for either direction and all affinities.
+An engine regression test checks forward, backward and collapsed selections
+with opposite affinities through insertion, Undo and Redo. The history
+behavior here is tested, not formally verified.
 
 The production [transaction dispatch](../crates/stratalith-document/src/transaction/dispatch.rs)
 is shared with Verus. For a sound document, a `code_batch` and sufficient

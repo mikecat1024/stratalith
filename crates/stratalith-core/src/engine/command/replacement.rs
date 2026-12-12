@@ -1,4 +1,4 @@
-use crate::{BlockSpan, Edit, TextBlockPosition};
+use crate::{BlockSpan, Document, Edit, PositionError, TextBlockPosition};
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
@@ -21,4 +21,32 @@ pub(super) fn edits(start: TextBlockPosition, end: TextBlockPosition, text: Stri
         edits.push(Edit::InsertText { at: start, text });
     }
     edits
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires anchor.block == focus.block,
+        anchor.offset != focus.offset ==> crate::validation::checkable(*document, BlockSpan { anchor, focus }),
+    ensures
+        r.is_ok() == (anchor.offset == focus.offset
+            || crate::validation::valid_span(*document, BlockSpan { anchor, focus })),
+        r.is_ok() ==> r.unwrap()[0] == (if anchor.offset < focus.offset { anchor } else { focus }),
+        r.is_ok() ==> r.unwrap()[1] == (if anchor.offset > focus.offset { anchor } else { focus }),
+))]
+pub(super) fn local_endpoints(
+    document: &Document,
+    anchor: TextBlockPosition,
+    focus: TextBlockPosition,
+) -> Result<[TextBlockPosition; 2], PositionError> {
+    if anchor.offset == focus.offset {
+        return Ok([focus, focus]);
+    }
+    let span = BlockSpan::new(anchor, focus);
+    #[cfg(verus_keep_ghost)]
+    proof! { crate::commit::unpack(span, anchor, focus); }
+    span.validate(document)?;
+    Ok(if anchor.offset < focus.offset {
+        [anchor, focus]
+    } else {
+        [focus, anchor]
+    })
 }
