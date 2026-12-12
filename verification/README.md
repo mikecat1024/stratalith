@@ -252,7 +252,9 @@ predict every call's success from the original document alone.
 document and commands. It covers code block insertions, hard breaks, same-block deletions and
 whole-field replacements interleaved with quote and list wraps. The initial
 document and tracked selection must be valid. Text operations must target
-initial code blocks, and wrap targets must be initially eligible. The
+initial code blocks. Blocks to wrap must be paragraphs or headings present
+in the initial document. An existing list target may be an initial list or
+a list created by an earlier successful transaction. The
 predicted old width and new scalar count at each replacement must fit in
 `usize`. For each batch, `offsets_fit` checks insertion offsets and both deletion endpoints against the
 predicted widths after preceding edits in that batch. If any check fails,
@@ -324,7 +326,7 @@ For a successful code batch, `transactions::wrapper_ids` also predicts the
 kind at each new ID at every later transaction boundary. The first ID for
 an edit is the initial next ID plus the cost of prior committed batches
 and the cost of preceding edits in the same batch. A quote creates a
-`BlockQuote` there. Appending to an initially eligible list creates one
+`BlockQuote` there. Appending to a known list creates one
 `ListItem`. A new list creates a tight `List` of the requested kind followed
 by a `ListItem` at the next ID. Later edits may change their children.
 The prediction does not require the current links to match the original
@@ -352,9 +354,16 @@ preserve all sequences. Rejected batches retain the prior order.
 `predict_sequence` proves equality of this entire map with the committed
 document, including after repeated wraps. Together with the live ID and
 parent predictions this determines the ordered tree structure for the
-supported code batches. Wrap targets must still be eligible in the initial
-document. In particular, the prediction does not cover an input referring
-to a newly created list as an existing target.
+supported code batches.
+
+`known_list` derives available list IDs from the initial document and the
+predicted outcomes of earlier batches. Only a successful new-list edit
+adds an ID, using the allocation offset of the list itself. A rejected
+creation contributes nothing, even if a later quote uses that same ID.
+`advance_lists` proves each predicted list is live and still a list, and
+`resolve_targets` establishes eligibility before the next call. This covers
+references across transactions. A reference to a list created earlier
+within the same batch is still outside this theorem.
 
 `initial::discharge` proves support from `initial::sufficient` given the
 structural invariants and ID budget. For an initially valid selection or
