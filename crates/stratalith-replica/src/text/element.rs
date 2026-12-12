@@ -316,6 +316,63 @@ pub enum TextEdit {
     },
 }
 
+#[cfg_attr(verus_keep_ghost, vstd::prelude::verus_verify)]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TextOperation {
+    pub id: OperationId,
+    pub timestamp: u64,
+    pub edit: TextEdit,
+}
+
+#[cfg(verus_keep_ghost)]
+use vstd::std_specs::cmp::PartialEqSpec;
+
+#[cfg(verus_keep_ghost)]
+verus! {
+impl vstd::std_specs::cmp::PartialEqSpecImpl for OperationId {
+    open spec fn obeys_eq_spec() -> bool { true }
+    open spec fn eq_spec(&self, other: &Self) -> bool {
+        PartialEqSpec::eq_spec(&self.writer, &other.writer) && self.sequence == other.sequence
+            && self.operation == other.operation
+    }
+}
+
+impl vstd::std_specs::cmp::PartialEqSpecImpl for ElementId {
+    open spec fn obeys_eq_spec() -> bool { true }
+    open spec fn eq_spec(&self, other: &Self) -> bool {
+        self.insertion == other.insertion && self.character == other.character
+    }
+}
+
+impl vstd::std_specs::cmp::PartialEqSpecImpl for ElementSpan {
+    open spec fn obeys_eq_spec() -> bool { true }
+    open spec fn eq_spec(&self, other: &Self) -> bool {
+        PartialEqSpec::eq_spec(&self.first, &other.first) && self.last == other.last
+    }
+}
+
+impl vstd::std_specs::cmp::PartialEqSpecImpl for TextEdit {
+    open spec fn obeys_eq_spec() -> bool { true }
+    open spec fn eq_spec(&self, other: &Self) -> bool {
+        match (self, other) {
+            (TextEdit::Replace { insert_after: a, deletes: d, text: t },
+             TextEdit::Replace { insert_after: b, deletes: e, text: u }) =>
+                PartialEqSpec::eq_spec(a, b) && PartialEqSpec::eq_spec(d, e) && t@ == u@,
+            (TextEdit::SetUndone { targets: a, undone: x },
+             TextEdit::SetUndone { targets: b, undone: y }) => PartialEqSpec::eq_spec(a, b) && x == y,
+            _ => false,
+        }
+    }
+}
+
+impl vstd::std_specs::cmp::PartialEqSpecImpl for TextOperation {
+    open spec fn obeys_eq_spec() -> bool { true }
+    open spec fn eq_spec(&self, other: &Self) -> bool {
+        self.id == other.id && self.timestamp == other.timestamp && PartialEqSpec::eq_spec(&self.edit, &other.edit)
+    }
+}
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

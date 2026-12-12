@@ -881,14 +881,26 @@ its Verus specification the two outcomes correspond respectively to
 equal and unequal records. For a fresh ID it returns the callback's
 result with its postcondition, including the original error on failure.
 
+Verus checks the derived Rust `PartialEq` implementations for
+`TextOperation`, `TextEdit`, spans and both ID types against their field
+specifications. For an existing record, `duplicate` calls `apply_new`
+with a callback whose precondition cannot be met. The call is legal
+because the lookup supplied a record. The harness proves that the result
+is duplicate exactly when IDs, timestamps and edit variants match and
+all edit fields agree. Replacement equality includes the optional anchor,
+ordered inclusive spans and scalar text. Undo equality includes the
+ordered target IDs and flag. A Rust test checks that reordering targets
+or changing their count, timestamp or flag conflicts without advancing
+the revision.
+
 `accepted_insertions` uses these helpers from an empty index for any
 finite sequence of attempts, allowing repeated IDs and failed attempts.
 It models callback success as an input and checks the scalar limit.
 Each accepted ID maps back to its unique record position. Consequently
 `replay_insertions` can invoke `chunk_sequence` without a distinct-ID
 premise on the attempts. The proof still requires the comparison laws
-for OperationId. It does not verify its derived ordering, concrete
-TextOperation equality, the actual edit callback, record cloning or
+for OperationId. It does not verify its derived ordering,
+the actual edit callback, record cloning or
 the enclosing log method. A Rust test checks that retrying a rejected
 ID sees the unchanged revision and can commit. Another test replays
 and conflicts with a hidden multi-chunk insertion, checks the revision

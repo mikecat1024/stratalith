@@ -8,7 +8,7 @@ mod revision;
 mod splice;
 mod union;
 mod visible;
-pub use element::{ElementId, ElementSpan, OperationId, TextEdit};
+pub use element::{ElementId, ElementSpan, OperationId, TextEdit, TextOperation};
 pub use revision::TextRevision;
 pub use splice::TextSplice;
 
@@ -31,13 +31,6 @@ impl ElementId {
             self.insertion.sequence,
         )
     }
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct TextOperation {
-    pub id: OperationId,
-    pub timestamp: u64,
-    pub edit: TextEdit,
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -838,6 +831,29 @@ mod tests {
             assert_eq!(replica.element_at(character as usize),
                 Some(ElementId { insertion: seed.id, character }));
         }
+    }
+
+    #[test]
+    fn undo_replay_requires_matching_timestamp_flag_and_ordered_targets() {
+        let (mut replica, seed) = seeded("a");
+        let second = op(1, 1, 2, replace(&replica, 1..1, "b"));
+        replica.apply(&second).unwrap();
+        let undo = |timestamp, targets, undone| op(2, 1, timestamp, TextEdit::SetUndone { targets, undone });
+        let targets = vec![seed.id, second.id];
+        let original = undo(3, targets.clone(), true);
+        replica.apply(&original).unwrap();
+        let revision = replica.head_revision();
+        assert_eq!(replica.apply(&original), Ok(ApplyOutcome::Duplicate));
+        for altered in [
+            undo(4, targets.clone(), true),
+            undo(3, targets, false),
+            undo(3, vec![second.id, seed.id], true),
+            undo(3, vec![seed.id], true),
+        ] {
+            assert_eq!(replica.apply(&altered), Err(ApplyError::ConflictingOperation(original.id)));
+        }
+        assert_eq!(replica.head_revision(), revision);
+        assert_eq!(replica.text(), "");
     }
 
     #[test]

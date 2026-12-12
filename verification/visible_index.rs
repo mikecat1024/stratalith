@@ -683,3 +683,59 @@ fn replay_insertions(attempts: &[(OperationId, &str, bool, bool)])
     chunk_sequence(&accepted)
 }
 }
+
+use crate::element::{TextEdit, TextOperation};
+use vstd::std_specs::cmp::PartialEqSpec;
+
+verus! {
+spec fn same_record(a: TextOperation, b: TextOperation) -> bool {
+    a.id == b.id && a.timestamp == b.timestamp && match (a.edit, b.edit) {
+        (TextEdit::Replace { insert_after: x, deletes: d, text: s },
+         TextEdit::Replace { insert_after: y, deletes: e, text: t }) =>
+            x == y && d@ == e@ && s@ == t@,
+        (TextEdit::SetUndone { targets: x, undone: u },
+         TextEdit::SetUndone { targets: y, undone: v }) => x@ == y@ && u == v,
+        _ => false,
+    }
+}
+
+proof fn record_equality(a: TextOperation, b: TextOperation)
+    ensures a.eq_spec(&b) == same_record(a, b),
+{
+    match (a.edit, b.edit) {
+        (TextEdit::Replace { insert_after: x, deletes: d, .. },
+         TextEdit::Replace { insert_after: y, deletes: e, .. }) => {
+            assert(x.eq_spec(&y) == (x == y));
+            if d.eq_spec(&e) { assert(d@ =~= e@); }
+            if d@ == e@ { assert(d.eq_spec(&e)); }
+        },
+        (TextEdit::SetUndone { targets: x, .. },
+         TextEdit::SetUndone { targets: y, .. }) => {
+            if x.eq_spec(&y) {
+                assert forall|i: int| 0 <= i < x.len() implies x@[i] == y@[i] by {
+                    assert(x@[i].eq_spec(&y@[i]));
+                    assert(x@[i].writer@ =~= y@[i].writer@);
+                    assert(x@[i].writer =~= y@[i].writer);
+                }
+                assert(x@ =~= y@);
+            }
+            if x@ == y@ { assert(x.eq_spec(&y)); }
+        },
+        _ => {},
+    }
+}
+
+fn duplicate(prior: &TextOperation, incoming: &TextOperation) -> (same: bool)
+    ensures same == same_record(*prior, *incoming),
+{
+    proof { record_equality(*prior, *incoming); }
+    let decision = record_index::apply_new(Some(prior), incoming, || -> Result<(), ()>
+        requires false,
+    { Ok(()) });
+    match decision {
+        record_index::Admission::Duplicate => true,
+        record_index::Admission::Conflict => false,
+        record_index::Admission::Attempted(_) => { proof { assert(false); } false },
+    }
+}
+}
