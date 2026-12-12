@@ -475,6 +475,28 @@ mod tests {
     }
 
     #[test]
+    fn reusing_a_paragraph_id_for_a_thematic_break_moves_the_caret() {
+        let mut doc = document([paragraph([text("cat")]), paragraph([])]).unwrap();
+        let (block, other) = (doc.blocks()[0], doc.blocks()[1]);
+        let mut selection = caret(pos(block, 2));
+
+        Transaction::new([
+            Edit::RemoveNode(block),
+            Edit::InsertNode {
+                id: block,
+                parent: None,
+                index: 0,
+                kind: kind::ThematicBreak.into(),
+            },
+        ])
+        .apply(&mut doc, Some(&mut selection))
+        .unwrap();
+
+        assert_eq!(doc.blocks(), &[block, other]);
+        assert_eq!(selection, caret(pos(other, 0)));
+    }
+
+    #[test]
     fn moving_a_subtree_in_one_edit_sequence_preserves_ids_and_selection() {
         let mut doc = document([paragraph([text("cat")]), paragraph([])]).unwrap();
         let (block, other) = (doc.blocks()[0], doc.blocks()[1]);

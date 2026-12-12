@@ -218,9 +218,48 @@ fn record(
 
 #[cfg(verus_keep_ghost)]
 verus! {
-#[verifier::prophetic]
-pub(super) open spec fn batch<F: Fn(NodeId) -> Option<String>>(
-    snapshots: Seq<(NodeId, String)>, lookup: F, fallback: Option<TextBlockPosition>,
+pub(super) open spec fn live_block(m: Map<u64, Node<NodeKind>>, id: NodeId) -> bool {
+    m.contains_key(id.0) && destination(m[id.0].kind)
+}
+
+pub(super) open spec fn readable(arena: Store<Node<NodeKind>>) -> bool {
+    &&& arena.indexed()
+    &&& exists|d: Map<u64, nat>| #[trigger] forest(arena.nodes@, d)
+    &&& forall|id: NodeId| #[trigger] live_block(arena.nodes@, id) ==>
+        cursor::subtree_width(arena.nodes@, id) <= usize::MAX
+}
+
+pub(super) open spec fn restored_text(
+    m: Map<u64, Node<NodeKind>>, id: NodeId, text: String,
+) -> bool {
+    &&& live_block(m, id)
+    &&& text@.len() == cursor::subtree_width(m, id)
+    &&& exists|seen: Seq<NodeId>, stacks: Seq<Seq<NodeId>>, choices: Seq<bool>|
+        #[trigger] cursor::finished(m, id, text@.len() as usize, seen, stacks, choices)
+        && text@ == cursor::rendered(m, seen)
+}
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires readable(*arena),
+    ensures r.is_some() == live_block(arena.nodes@, id),
+        r.is_some() ==> restored_text(arena.nodes@, id, r.unwrap()),
+))]
+fn restored_snapshot(arena: &Store<Node<NodeKind>>, id: NodeId) -> Option<String> {
+    let node = arena.get(id)?;
+    if node.kind.is_text_block() {
+        #[cfg(verus_keep_ghost)]
+        proof! { assert(live_block(arena.nodes@, id)); }
+        Some(cursor::snapshot(arena, id))
+    } else {
+        None
+    }
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+pub(super) open spec fn batch(
+    snapshots: Seq<(NodeId, String)>, m: Map<u64, Node<NodeKind>>, fallback: Option<TextBlockPosition>,
     initial: Seq<Change>, updates: Seq<Seq<Change>>, deletions: Seq<Seq<Change>>,
 ) -> bool {
     &&& 1 <= updates.len() <= snapshots.len() + 1
@@ -229,10 +268,10 @@ pub(super) open spec fn batch<F: Fn(NodeId) -> Option<String>>(
     &&& forall|i: int| 0 <= i < updates.len() - 1 ==> {
         let (block, before) = #[trigger] snapshots[i];
         let at = TextBlockPosition { block, offset: 0, affinity: Affinity::Downstream };
-        ||| (lookup.ensures((block,), None)
+        ||| (!live_block(m, block)
             && updates[i+1] == updates[i]
             && deletions[i+1] == deletions[i].push(Change::RemoveBlock { block, into: fallback }))
-        ||| (exists|after: String| #[trigger] lookup.ensures((block,), Some(after))
+        ||| (exists|after: String| #[trigger] restored_text(m, block, after)
             && crate::text::recorded(Some(at), before@, after@, updates[i], updates[i+1])
             && deletions[i+1] == deletions[i])
     }
@@ -241,20 +280,20 @@ pub(super) open spec fn batch<F: Fn(NodeId) -> Option<String>>(
 
 impl Pending {
     #[cfg_attr(verus_keep_ghost, verus_spec(
-        requires old(self).valid(), forall|id: NodeId| lookup.requires((id,)),
+        requires old(self).valid(), readable(*arena),
         ensures
             final(self).valid(), final(self).snapshots@.len() == 0,
             exists|updates: Seq<Seq<Change>>, deletions: Seq<Seq<Change>>|
-                #[trigger] batch(old(self).snapshots@, lookup, fallback,
+                #[trigger] batch(old(self).snapshots@, arena.nodes@, fallback,
                     retained(old(self).starts@, old(changes)@, old(changes)@.len() as int), updates, deletions)
                 && updates.len() == old(self).snapshots@.len() + 1
                 && final(changes)@ == updates.last() + deletions.last(),
     ))]
-    pub(super) fn finish<F: Fn(NodeId) -> Option<String>>(
+    fn finish(
         &mut self,
         changes: &mut Vec<Change>,
         fallback: Option<TextBlockPosition>,
-        lookup: F,
+        arena: &Store<Node<NodeKind>>,
     ) {
         self.filter(changes);
         let mut deleted = Vec::new();
@@ -274,9 +313,9 @@ impl Pending {
                 iter.obeys_prophetic_iter_laws(),
                 left == snapshots@.len() + 1 - updates.len(),
                 iter.remaining() == snapshots@.skip(updates.len() - 1),
-                batch(snapshots@, lookup, fallback, initial, updates, deletions),
+                batch(snapshots@, arena.nodes@, fallback, initial, updates, deletions),
                 changes@ == updates.last(), deleted@ == deletions.last(),
-                forall|id: NodeId| lookup.requires((id,)),
+                readable(*arena),
             decreases left,
         ))]
         loop {
@@ -284,7 +323,7 @@ impl Pending {
                 changes.append(&mut deleted);
                 return;
             };
-            let restored = lookup(block);
+            let restored = restored_snapshot(arena, block);
             let after = match &restored {
                 Some(s) => Some(s.as_str()),
                 None => None,
@@ -301,7 +340,7 @@ impl Pending {
     }
 }
 
-use super::{node::Node, store::Store, walk};
+use super::{cursor, node::Node, store::Store, walk};
 use crate::kind::NodeKind;
 #[cfg(verus_keep_ghost)]
 use crate::{forest::{forest, roots_match}, traversal::{advance, extend, follows, top_live}};
@@ -325,25 +364,30 @@ pub(super) open spec fn first(
 pub(super) open spec fn in_root(m: Map<u64, Node<NodeKind>>, root: NodeId) -> Option<NodeId> {
     first(m, seq![root], m.dom().len())
 }
+pub(super) open spec fn chosen(
+    m: Map<u64, Node<NodeKind>>, roots: Seq<NodeId>, r: Option<TextBlockPosition>,
+) -> bool {
+    match r {
+        None => forall|i: int| 0 <= i < roots.len() ==>
+            #[trigger] in_root(m, roots[i]).is_none(),
+        Some(p) => {
+            &&& p.offset == 0 && p.affinity == Affinity::Downstream
+            &&& m.contains_key(p.block.0) && destination(m[p.block.0].kind)
+            &&& exists|i: int| 0 <= i < roots.len()
+                && #[trigger] in_root(m, roots[i]) == Some(p.block)
+                && forall|j: int| 0 <= j < i ==> #[trigger] in_root(m, roots[j]).is_none()
+        },
+    }
+}
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires
         arena.indexed(), roots_match(arena.nodes@, roots@),
         exists|d: Map<u64, nat>| #[trigger] forest(arena.nodes@, d),
-    ensures match r {
-        None => forall|i: int| 0 <= i < roots.len() ==>
-            #[trigger] in_root(arena.nodes@, roots@[i]).is_none(),
-        Some(p) => {
-            &&& p.offset == 0 && p.affinity == Affinity::Downstream
-            &&& arena.nodes@.contains_key(p.block.0) && destination(arena.nodes@[p.block.0].kind)
-            &&& exists|i: int| 0 <= i < roots.len()
-                && #[trigger] in_root(arena.nodes@, roots@[i]) == Some(p.block)
-                && forall|j: int| 0 <= j < i ==> #[trigger] in_root(arena.nodes@, roots@[j]).is_none()
-        },
-    },
+    ensures chosen(arena.nodes@, roots@, r),
 ))]
-pub(super) fn fallback(
+fn fallback(
     arena: &Store<Node<NodeKind>>,
     roots: &[NodeId],
 ) -> Option<TextBlockPosition> {
@@ -405,4 +449,34 @@ pub(super) fn fallback(
         i += 1;
     }
     None
+}
+
+impl Pending {
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        requires old(self).valid(), readable(*arena), roots_match(arena.nodes@, roots@),
+        ensures
+            final(self).valid(), final(self).snapshots@.len() == 0,
+            if old(self).snapshots@.len() == 0 {
+                final(changes)@ == old(changes)@
+            } else {
+                exists|at: Option<TextBlockPosition>, updates: Seq<Seq<Change>>, deletions: Seq<Seq<Change>>|
+                    chosen(arena.nodes@, roots@, at)
+                    && #[trigger] batch(old(self).snapshots@, arena.nodes@, at,
+                        retained(old(self).starts@, old(changes)@, old(changes)@.len() as int), updates, deletions)
+                    && updates.len() == old(self).snapshots@.len() + 1
+                    && final(changes)@ == updates.last() + deletions.last()
+            },
+    ))]
+    pub(super) fn finalize(
+        &mut self,
+        changes: &mut Vec<Change>,
+        arena: &Store<Node<NodeKind>>,
+        roots: &[NodeId],
+    ) {
+        if self.is_empty() {
+            return;
+        }
+        // Replaying inserts into a restored block would move its old caret twice.
+        self.finish(changes, fallback(arena, roots), arena);
+    }
 }

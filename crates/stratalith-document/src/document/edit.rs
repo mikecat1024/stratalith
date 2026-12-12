@@ -287,17 +287,7 @@ impl Document {
         removed: &mut removals::Pending,
         changes: &mut Vec<Change>,
     ) {
-        if removed.is_empty() {
-            return;
-        }
-        // Inserts that repopulate a restored block would move its old caret
-        // twice. Compare that block's contents across the move instead.
-        let fallback = removals::fallback(&self.arena, &self.blocks);
-        removed.finish(changes, fallback, |block| {
-            TextBlock::new(self, block)
-                .ok()
-                .map(|b| b.text_in_cursor_units())
-        });
+        removed.finalize(changes, &self.arena, &self.blocks);
     }
 
     fn text_mut(&mut self, id: NodeId) -> Option<&mut String> {
