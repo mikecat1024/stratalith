@@ -225,10 +225,8 @@ impl Transaction {
             return Ok(ChangeSet(changes));
         }
         let (staged, changes) = self.stage(document)?;
-        if let Some(span) = selection {
-            *span = changes.map_selection(*span)?;
-        }
-        *document = staged;
+        crate::commit::commit(document, selection, staged, &changes.0)
+            .map_err(PositionError::NoCursorPosition)?;
         Ok(changes)
     }
 
@@ -317,10 +315,7 @@ impl ChangeSet {
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     pub fn map_selection(&self, selection: BlockSpan) -> Result<BlockSpan, PositionError> {
-        Ok(BlockSpan::new(
-            self.map_position(selection.anchor())?,
-            self.map_position(selection.focus())?,
-        ))
+        crate::commit::map_selection(&self.0, selection).map_err(PositionError::NoCursorPosition)
     }
 
     /// Applies the changes in order to a position from the original document.
@@ -480,6 +475,27 @@ mod tests {
 
         assert!(doc.blocks().is_empty());
         assert!(matches!(mapped, Err(PositionError::NoCursorPosition(id)) if id == block));
+    }
+
+    #[test]
+    fn failed_focus_mapping_does_not_commit_a_mapped_anchor() {
+        let mut doc = document([paragraph([text("a")]), paragraph([text("b")])]).unwrap();
+        let (a, b) = (doc.blocks()[0], doc.blocks()[1]);
+        let before = BlockSpan::new(pos(a, 1), pos(b, 1));
+        let mut selection = before;
+        let staged = document([paragraph([text("za")])]).unwrap();
+        let changes = [
+            crate::Change::Insert { block: a, offset: 0, len: 1 },
+            crate::Change::RemoveBlock { block: b, into: None },
+        ];
+
+        let result = crate::commit::commit(&mut doc, Some(&mut selection), staged, &changes);
+
+        assert_eq!(result, Err(b));
+        assert_eq!(selection, before);
+        assert_eq!(doc.blocks(), &[a, b]);
+        assert_eq!(doc.text_content(a).as_deref(), Some("a"));
+        assert_eq!(doc.text_content(b).as_deref(), Some("b"));
     }
 
     #[test]

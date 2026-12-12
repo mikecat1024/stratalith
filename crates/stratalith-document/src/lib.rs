@@ -42,6 +42,7 @@ mod coordinates;
 mod remap;
 mod position;
 mod selection;
+mod commit;
 mod transaction;
 
 pub use document::{CursorNode, Document, DocumentError, Node, NodeId, TextBlock};
@@ -50,7 +51,7 @@ pub use kind::{
 };
 pub use remap::{Affinity, Change, TextBlockPosition};
 pub use position::{NodePosition, PositionError};
-pub use selection::BlockSpan;
+pub use commit::BlockSpan;
 pub use transaction::{
     AfterEditPosition, BeforeEditPosition, ChangeSet, Edit, EditError, ListTarget,
     SplitPlacement, Transaction,

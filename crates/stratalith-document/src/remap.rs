@@ -162,11 +162,50 @@ pub(crate) open spec fn prefix(cs: Seq<Change>, initial: TextBlockPosition, n: i
 pub(crate) open spec fn admissible(cs: Seq<Change>, initial: TextBlockPosition) -> bool {
     forall|i: int| 0 <= i < cs.len() ==> #[trigger] valid(prefix(cs, initial, i), cs[i])
 }
+
+pub(crate) open spec fn stranded(p: TextBlockPosition, c: Change) -> bool {
+    match c {
+        Change::RemoveBlock { block, into } => p.block == block && into.is_none(),
+        _ => false,
+    }
+}
+
+pub(crate) open spec fn valid_through(cs: Seq<Change>, p: TextBlockPosition, n: int) -> bool {
+    forall|i: int| 0 <= i < n ==> #[trigger] valid(prefix(cs, p, i), cs[i])
+}
+
+// Arithmetic must be valid up to the first removal without a destination.
+// Later records are never inspected by the failed mapping.
+pub(crate) open spec fn mappable(cs: Seq<Change>, p: TextBlockPosition) -> bool {
+    forall|i: int| 0 <= i < cs.len() && valid_through(cs, p, i) ==>
+        #[trigger] valid(prefix(cs, p, i), cs[i]) || stranded(prefix(cs, p, i), cs[i])
+}
+
+pub(crate) open spec fn failed_at(cs: Seq<Change>, p: TextBlockPosition, id: NodeId, i: int) -> bool {
+    &&& 0 <= i < cs.len()
+    &&& valid_through(cs, p, i)
+    &&& stranded(prefix(cs, p, i), cs[i])
+    &&& id == prefix(cs, p, i).block
+}
+
+pub(crate) open spec fn outcome(
+    cs: Seq<Change>, p: TextBlockPosition, r: Result<TextBlockPosition, NodeId>,
+) -> bool {
+    match r {
+        Ok(end) => admissible(cs, p) && end == prefix(cs, p, cs.len() as int),
+        Err(id) => !admissible(cs, p) && exists|i: int| #[trigger] failed_at(cs, p, id, i),
+    }
+}
+
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires valid(initial, *change),
-    ensures r.is_ok(), (r.unwrap().block, r.unwrap().offset as int) == step(initial, *change), r.unwrap().affinity == affinity(initial, *change),
+    requires valid(initial, *change) || stranded(initial, *change),
+    ensures
+        r.is_ok() == valid(initial, *change),
+        r.is_ok() ==> (r.unwrap().block, r.unwrap().offset as int) == step(initial, *change)
+            && r.unwrap().affinity == affinity(initial, *change),
+        r.is_err() ==> stranded(initial, *change) && r.unwrap_err() == initial.block,
 ))]
 fn apply_one(initial: TextBlockPosition, change: &Change) -> Result<TextBlockPosition, NodeId> {
     let mut pos = initial;
@@ -218,8 +257,10 @@ fn apply_one(initial: TextBlockPosition, change: &Change) -> Result<TextBlockPos
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires admissible(changes@, initial),
-    ensures r == Ok::<TextBlockPosition, NodeId>(prefix(changes@, initial, changes@.len() as int)),
+    requires mappable(changes@, initial),
+    ensures outcome(changes@, initial, r),
+        r.is_ok() == admissible(changes@, initial),
+        r.is_ok() ==> r.unwrap() == prefix(changes@, initial, changes@.len() as int),
 ))]
 pub(crate) fn apply(changes: &[Change], initial: TextBlockPosition) -> Result<TextBlockPosition, NodeId> {
     let mut pos = initial;
@@ -227,12 +268,25 @@ pub(crate) fn apply(changes: &[Change], initial: TextBlockPosition) -> Result<Te
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
             i <= changes.len(),
-            admissible(changes@, initial),
+            mappable(changes@, initial),
+            valid_through(changes@, initial, i as int),
             pos == prefix(changes@, initial, i as int),
         decreases changes.len() - i,
     ))]
     while i < changes.len() {
-        pos = apply_one(pos, &changes[i])?;
+        #[cfg(verus_keep_ghost)]
+        proof! { assert(valid(pos, changes@[i as int]) || stranded(pos, changes@[i as int])); }
+        pos = match apply_one(pos, &changes[i]) {
+            Ok(next) => next,
+            Err(id) => {
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    assert(failed_at(changes@, initial, id, i as int));
+                    assert(!valid(pos, changes@[i as int]));
+                }
+                return Err(id);
+            }
+        };
         i += 1;
     }
     Ok(pos)

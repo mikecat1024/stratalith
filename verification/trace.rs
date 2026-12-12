@@ -433,6 +433,7 @@ proof fn width_after_write(
     }),
     decreases fuel,
 {
+    hide(forest);
     hide(crate::cursor::atomic);
     hide(crate::cursor::node_width);
     if stack.len() > 0 && fuel > 0 {
@@ -461,12 +462,21 @@ proof fn width_after_write(
         assert(crate::cursor::pending_width(n, stack, fuel) ==
             v + crate::cursor::pending_width(n, next, f));
         if id == target {
+            assert(!seen.contains(target));
+            assert(crate::cursor::pending_offset(m, stack, fuel, Some(target), base).is_some());
             assert(crate::cursor::pending_offset(m, next, f, Some(target), base + w).is_none());
             assert(crate::cursor::pending_width(m, next, f) == crate::cursor::pending_width(n, next, f));
         } else {
             assert(w == v);
             assert(crate::cursor::pending_offset(m, stack, fuel, Some(target), base) ==
                 crate::cursor::pending_offset(m, next, f, Some(target), base + w));
+            if crate::cursor::pending_offset(m, next, f, Some(target), base + w).is_some() {
+                assert(!seen.contains(target));
+                assert(crate::cursor::pending_width(n, next, f) + crate::cursor::node_width(m[target.0].kind)
+                    == crate::cursor::pending_width(m, next, f) + crate::cursor::node_width(n[target.0].kind));
+            } else {
+                assert(crate::cursor::pending_width(m, next, f) == crate::cursor::pending_width(n, next, f));
+            }
         }
     }
 }
@@ -842,5 +852,86 @@ proof fn normalization_trace(walks: Seq<Walk>, i: int)
         normalization_trace(walks, i - 1);
         normalized_width(walks[i - 1], walks[i]);
     }
+}
+}
+
+use crate::commit::{BlockSpan, commit};
+
+verus! {
+// A block can disappear with no cursor destination. This is a valid
+// document transition even though some tracked positions cannot follow it.
+spec fn staged_step(s: Sizes, change: Change, t: Sizes) -> bool {
+    transition(s, change, t) || match change {
+        Change::RemoveBlock { block, into: None } => t == s.remove(block),
+        _ => false,
+    }
+}
+
+spec fn staged_trace(cs: Seq<Change>, states: Seq<Sizes>) -> bool {
+    &&& states.len() == cs.len() + 1
+    &&& forall|i: int| 0 <= i < cs.len() ==>
+        staged_step(states[i], #[trigger] cs[i], states[i+1])
+}
+
+proof fn mapped_prefix(cs: Seq<Change>, states: Seq<Sizes>, p: TextBlockPosition, n: int)
+    requires
+        staged_trace(cs, states), inside(states[0], p),
+        0 <= n <= cs.len(), valid_through(cs, p, n),
+    ensures inside(states[n], prefix(cs, p, n)),
+    decreases n,
+{
+    if n > 0 {
+        let i = n - 1;
+        mapped_prefix(cs, states, p, i);
+        let current = prefix(cs, p, i);
+        assert(valid(current, cs[i]));
+        if transition(states[i], cs[i], states[n]) {
+            preserve(states[i], cs[i], states[n], current);
+        } else {
+            match cs[i] {
+                Change::RemoveBlock { block, into: None } => {
+                    assert(current.block != block);
+                    assert(prefix(cs, p, n) == current);
+                },
+                _ => {},
+            }
+        }
+    }
+}
+
+proof fn mapping_ready(cs: Seq<Change>, states: Seq<Sizes>, p: TextBlockPosition)
+    requires staged_trace(cs, states), inside(states[0], p),
+    ensures
+        mappable(cs, p),
+        admissible(cs, p) ==> inside(states.last(), prefix(cs, p, cs.len() as int)),
+{
+    assert forall|i: int| 0 <= i < cs.len() && valid_through(cs, p, i) implies
+        #[trigger] valid(prefix(cs, p, i), cs[i]) || stranded(prefix(cs, p, i), cs[i]) by {
+        mapped_prefix(cs, states, p, i);
+        if transition(states[i], cs[i], states[i+1]) {
+            preserve(states[i], cs[i], states[i+1], prefix(cs, p, i));
+        }
+    }
+    if admissible(cs, p) { mapped_prefix(cs, states, p, cs.len() as int); }
+}
+
+fn commit_tracked<D>(
+    document: &mut D, span: &mut BlockSpan, staged: D, changes: &[Change],
+    Ghost(states): Ghost<Seq<Sizes>>,
+) -> (r: Result<(), NodeId>)
+    requires
+        staged_trace(changes@, states),
+        inside(states[0], old(span).anchor), inside(states[0], old(span).focus),
+    ensures
+        r.is_ok() == (admissible(changes@, old(span).anchor) && admissible(changes@, old(span).focus)),
+        r.is_ok() ==> *final(document) == staged
+            && inside(states.last(), final(span).anchor) && inside(states.last(), final(span).focus),
+        r.is_err() ==> *final(document) == *old(document) && *final(span) == *old(span),
+{
+    proof {
+        mapping_ready(changes@, states, span.anchor);
+        mapping_ready(changes@, states, span.focus);
+    }
+    commit(document, Some(span), staged, changes)
 }
 }

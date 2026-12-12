@@ -1,13 +1,6 @@
 use crate::{Document, PositionError, TextBlockPosition};
 
-/// Keep the direction of a selection while a user drags or holds Shift.
-/// The anchor stays where the gesture started and the focus follows the caret.
-/// Use [`Self::caret`] for an insertion point with no selected content.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct BlockSpan {
-    anchor: TextBlockPosition,
-    focus: TextBlockPosition,
-}
+use crate::BlockSpan;
 
 impl BlockSpan {
     /// Creates a directional selection from its origin to its active end.

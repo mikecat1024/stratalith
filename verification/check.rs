@@ -36,6 +36,8 @@ mod markers;
 mod patch;
 #[path = "../crates/stratalith-document/src/remap.rs"]
 mod remap;
+#[path = "../crates/stratalith-document/src/commit.rs"]
+mod commit;
 #[path = "../crates/stratalith-document/src/document/offset.rs"]
 mod offset;
 #[path = "../crates/stratalith-document/src/document/ancestor.rs"]
