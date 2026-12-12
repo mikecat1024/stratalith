@@ -440,6 +440,7 @@ fn join_cursor<K, I: Iterator<Item = (NodeId, usize)>>(
     arena: &mut Store<Node<K>>, roots: &mut Vec<NodeId>,
     left: NodeId, right: NodeId, visits: I, p: TextBlockPosition,
     Ghost(s): Ghost<Sizes>, Ghost(d): Ghost<Map<u64, nat>>,
+    Ghost(stacks): Ghost<Seq<Seq<NodeId>>>, Ghost(choices): Ghost<Seq<bool>>,
     Ghost(units): Ghost<spec_fn(NodeId) -> nat>,
 ) -> (r: Option<TextBlockPosition>)
     requires
@@ -447,8 +448,7 @@ fn join_cursor<K, I: Iterator<Item = (NodeId, usize)>>(
         roots_match(old(arena).nodes@, old(roots)@),
         old(arena).nodes@.contains_key(left.0), old(arena).nodes@.contains_key(right.0),
         s.contains_key(left), s.contains_key(right),
-        ids(visits.remaining()).no_duplicates(),
-        keys(ids(visits.remaining())).to_set().subset_of(old(arena).nodes@.dom()),
+        crate::traversal::follows(old(arena).nodes@, left, ids(visits.remaining()), stacks, choices),
         visits.obeys_prophetic_iter_laws(), width(visits.remaining()) == s[left],
         s[left] + s[right] <= usize::MAX, inside(s, p),
     ensures
@@ -466,7 +466,17 @@ fn join_cursor<K, I: Iterator<Item = (NodeId, usize)>>(
         return None;
     }
     let limit = arena.len();
-    proof { visit_bound(visits.remaining(), arena.nodes@.dom()); }
+    proof {
+        let nodes = ids(visits.remaining());
+        crate::traversal::unique(arena.nodes@, d, left, nodes, stacks, choices);
+        assert forall|k: u64| #[trigger] keys(nodes).to_set().contains(k) implies arena.nodes@.contains_key(k) by {
+            keys(nodes).to_set_ensures();
+            let i = keys(nodes).index_of(k);
+            assert(nodes[i].0 == k);
+            assert(nodes.contains(nodes[i]));
+        }
+        visit_bound(visits.remaining(), arena.nodes@.dom());
+    }
     let offset = crate::offset::width_in_walk(visits);
     let mut changes = Vec::new();
     proof {

@@ -5,6 +5,7 @@ mod prune;
 mod relocate;
 mod suffix;
 mod join;
+mod walk;
 mod store;
 mod edit;
 mod extract;
@@ -187,10 +188,10 @@ impl Document {
         mut visit: impl FnMut(&'doc Node) -> WalkStep<T> + 'doc,
     ) -> impl Iterator<Item = T> + 'doc {
         std::iter::from_fn(move || {
-            let node = self.live(pending.pop()?);
+            let node = walk::pop_live(&self.arena, &mut pending)?;
             Some(match visit(node) {
                 WalkStep::Descend(item) => {
-                    pending.extend(node.children().iter().rev().copied());
+                    walk::descend(&mut pending, node.children());
                     item
                 }
                 WalkStep::SkipChildren(item) => item,

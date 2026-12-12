@@ -17,6 +17,8 @@ mod relocate;
 mod suffix;
 #[path = "../crates/stratalith-document/src/document/join.rs"]
 mod join;
+#[path = "../crates/stratalith-document/src/document/walk.rs"]
+mod walk;
 #[path = "../crates/stratalith-document/src/coordinates.rs"]
 mod coordinates;
 #[path = "../crates/stratalith-markdown/src/parser/inlines/delimiters.rs"]
@@ -37,6 +39,7 @@ use remap::{Affinity, TextBlockPosition};
 #[path = "../crates/stratalith-wasm/src/utf16.rs"]
 mod utf16;
 mod trace;
+mod traversal;
 
 verus! {
 // Exercise the actual functions compositionally for arbitrary block lengths.
