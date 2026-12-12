@@ -108,3 +108,19 @@ pub(super) fn join_paragraphs<K>(
     }
     changes.push(Change::Join { left, right, offset });
 }
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == (text@.len() == 0),
+))]
+pub(super) fn empty_text(text: &str) -> bool {
+    text.is_empty()
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(
+    ensures
+        final(left)@ == old(left)@ + right@,
+        final(left)@.len() == old(left)@.len() + right@.len(),
+))]
+pub(super) fn append_text(left: &mut String, right: &str) {
+    left.push_str(right);
+}

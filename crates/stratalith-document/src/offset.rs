@@ -79,3 +79,36 @@ pub(super) fn offset_in_walk<I: Iterator<Item = (NodeId, usize)>>(
     }
     None
 }
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires
+        visits.obeys_prophetic_iter_laws(),
+        visits.remaining().len() <= usize::MAX,
+        width(visits.remaining()) <= usize::MAX,
+    ensures r == width(visits.remaining()),
+))]
+pub(super) fn width_in_walk<I: Iterator<Item = (NodeId, usize)>>(visits: I) -> usize {
+    let mut iter = visits;
+    #[cfg(verus_keep_ghost)]
+    proof_decl! { let ghost mut remaining = usize::MAX as int; }
+    let mut total = 0usize;
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant
+            iter.obeys_prophetic_iter_laws(),
+            iter.remaining().len() <= remaining,
+            total + width(iter.remaining()) == width(visits.remaining()),
+            width(visits.remaining()) <= usize::MAX,
+        decreases remaining,
+    ))]
+    loop {
+        let Some((_, len)) = iter.next() else {
+            return total;
+        };
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            nonnegative(iter.remaining());
+            remaining = remaining - 1;
+        }
+        total += len;
+    }
+}

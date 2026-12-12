@@ -564,7 +564,7 @@ impl Document {
             for id in self.live(parent).children.clone() {
                 match &self.live(id).kind {
                     NodeKind::Text(kind::Text(s)) | NodeKind::Code(kind::Code(s))
-                        if s.is_empty() =>
+                        if super::join::empty_text(s) =>
                     {
                         self.remove_node(id).unwrap();
                     }
@@ -576,7 +576,7 @@ impl Document {
                     NodeKind::Text(_) => {
                         if let Some(left) = previous {
                             let text = std::mem::take(self.text_mut(id).unwrap());
-                            self.text_mut(left).unwrap().push_str(&text);
+                            super::join::append_text(self.text_mut(left).unwrap(), &text);
                             self.remove_node(id).unwrap();
                         } else {
                             previous = Some(id);
@@ -613,7 +613,7 @@ impl Document {
     fn join_contents(&mut self, left: NodeId, right: NodeId) {
         if let Some(text) = self.text_mut(right) {
             let suffix = std::mem::take(text);
-            self.text_mut(left).unwrap().push_str(&suffix);
+            super::join::append_text(self.text_mut(left).unwrap(), &suffix);
         } else {
             self.move_suffix(right, 0, left);
         }

@@ -436,9 +436,9 @@ proof fn combined_width(a: Seq<NodeId>, b: Seq<NodeId>, units: spec_fn(NodeId) -
     }
 }
 
-fn join_cursor<K>(
+fn join_cursor<K, I: Iterator<Item = (NodeId, usize)>>(
     arena: &mut Store<Node<K>>, roots: &mut Vec<NodeId>,
-    left: NodeId, right: NodeId, offset: usize, p: TextBlockPosition,
+    left: NodeId, right: NodeId, visits: I, p: TextBlockPosition,
     Ghost(s): Ghost<Sizes>, Ghost(d): Ghost<Map<u64, nat>>,
     Ghost(units): Ghost<spec_fn(NodeId) -> nat>,
 ) -> (r: Option<TextBlockPosition>)
@@ -446,22 +446,28 @@ fn join_cursor<K>(
         old(arena).indexed(), forest(old(arena).nodes@, d),
         roots_match(old(arena).nodes@, old(roots)@),
         old(arena).nodes@.contains_key(left.0), old(arena).nodes@.contains_key(right.0),
-        s.contains_key(left), s.contains_key(right), offset == s[left],
-        offset + s[right] <= usize::MAX, inside(s, p),
+        s.contains_key(left), s.contains_key(right),
+        ids(visits.remaining()).no_duplicates(),
+        keys(ids(visits.remaining())).to_set().subset_of(old(arena).nodes@.dom()),
+        visits.obeys_prophetic_iter_laws(), width(visits.remaining()) == s[left],
+        s[left] + s[right] <= usize::MAX, inside(s, p),
     ensures
         r.is_some() ==> child_width(children(final(arena).nodes@, left.0), units) ==
             child_width(children(old(arena).nodes@, left.0), units) +
             child_width(children(old(arena).nodes@, right.0), units),
         r.is_some() == adjacent(old(arena).nodes@, old(roots)@, left, right),
         r.is_none() ==> final(arena).nodes@ == old(arena).nodes@ && final(roots)@ == old(roots)@,
-        r.is_some() ==> inside(s.remove(right).insert(left, (offset + s[right]) as usize), r.unwrap()),
+        r.is_some() ==> inside(s.remove(right).insert(left, (s[left] + s[right]) as usize), r.unwrap()),
         r.is_some() ==> r.unwrap() == (if p.block == right {
-            TextBlockPosition { block: left, offset: (offset + p.offset) as usize, affinity: p.affinity }
+            TextBlockPosition { block: left, offset: (s[left] + p.offset) as usize, affinity: p.affinity }
         } else { p }),
 {
     if !are_adjacent(arena, roots.as_slice(), left, right) {
         return None;
     }
+    let limit = arena.len();
+    proof { visit_bound(visits.remaining(), arena.nodes@.dom()); }
+    let offset = crate::offset::width_in_walk(visits);
     let mut changes = Vec::new();
     proof {
         combined_width(children(arena.nodes@, left.0), children(arena.nodes@, right.0), units);
@@ -478,5 +484,120 @@ fn join_cursor<K>(
     let result = mapped_position(changes.as_slice(), p, Ghost(states)).unwrap();
     proof { reveal_with_fuel(prefix, 2); }
     Some(result)
+}
+}
+
+verus! {
+type Walk = Seq<(NodeId, usize)>;
+
+proof fn width_concat(a: Walk, b: Walk)
+    ensures width(a + b) == width(a) + width(b),
+    decreases a.len(),
+{
+    if a.len() == 0 {
+        assert(a + b =~= b);
+    } else {
+        assert((a + b).drop_first() =~= a.drop_first() + b);
+        width_concat(a.drop_first(), b);
+    }
+}
+
+proof fn width_context(before: Walk, after: Walk, original: Walk, replacement: Walk)
+    requires width(original) == width(replacement),
+    ensures width(before + original + after) == width(before + replacement + after),
+{
+    width_concat(before, original);
+    width_concat(before, replacement);
+    width_concat(before + original, after);
+    width_concat(before + replacement, after);
+}
+
+fn normalize_empty(id: NodeId, text: &str, Ghost(before): Ghost<Walk>, Ghost(after): Ghost<Walk>)
+    -> (remove: bool)
+    ensures remove ==> normalized_step(before + seq![(id, text@.len() as usize)] + after, before + after),
+{
+    let remove = crate::join::empty_text(text);
+    proof {
+        if remove {
+            assert(local_change(before + seq![(id, 0usize)] + after, before + after,
+                before, after, Rewrite::Drop(id)));
+        }
+    }
+    remove
+}
+
+fn normalize_pair(
+    left: NodeId, right: NodeId, text: &mut String, suffix: &str,
+    Ghost(before): Ghost<Walk>, Ghost(after): Ghost<Walk>,
+)
+    requires old(text)@.len() + suffix@.len() <= usize::MAX,
+    ensures
+        final(text)@ == old(text)@ + suffix@,
+        normalized_step(
+            before + seq![(left, old(text)@.len() as usize), (right, suffix@.len() as usize)] + after,
+            before + seq![(left, final(text)@.len() as usize)] + after),
+{
+    let ghost x = text@.len() as usize;
+    let ghost y = suffix@.len() as usize;
+    crate::join::append_text(text, suffix);
+    proof {
+        assert(local_change(
+            before + seq![(left, x), (right, y)] + after,
+            before + seq![(left, text@.len() as usize)] + after,
+            before, after, Rewrite::Merge(left, x, right, y)));
+    }
+}
+}
+
+verus! {
+// These rewrites describe the effect on a cursor walk. The tree traversal
+// still has to establish that it produces exactly these local changes.
+enum Rewrite {
+    Drop(NodeId),
+    Merge(NodeId, usize, NodeId, usize),
+}
+
+spec fn local_change(a: Walk, b: Walk, pre: Walk, post: Walk, edit: Rewrite) -> bool {
+    match edit {
+        Rewrite::Drop(id) => a == pre + seq![(id, 0usize)] + post && b == pre + post,
+        Rewrite::Merge(l, x, r, y) =>
+            x + y <= usize::MAX
+            && a == pre + seq![(l, x), (r, y)] + post
+            && b == pre + seq![(l, (x + y) as usize)] + post,
+    }
+}
+
+spec fn normalized_step(a: Walk, b: Walk) -> bool {
+    exists|pre: Walk, post: Walk, edit: Rewrite| local_change(a, b, pre, post, edit)
+}
+
+proof fn normalized_width(a: Walk, b: Walk)
+    requires normalized_step(a, b),
+    ensures width(a) == width(b),
+{
+    let (pre, post, edit) = choose|pre: Walk, post: Walk, edit: Rewrite| local_change(a, b, pre, post, edit);
+    reveal_with_fuel(width, 3);
+    match edit {
+        Rewrite::Drop(id) => {
+            assert(pre + Seq::empty() =~= pre);
+            width_context(pre, post, seq![(id, 0usize)], Seq::empty());
+        },
+        Rewrite::Merge(l, x, r, y) => {
+            width_context(pre, post, seq![(l, x), (r, y)], seq![(l, (x + y) as usize)]);
+        },
+    }
+}
+
+proof fn normalization_trace(walks: Seq<Walk>, i: int)
+    requires
+        0 <= i < walks.len(),
+        forall|j: int| 0 <= j < i ==> normalized_step(#[trigger] walks[j], walks[j + 1]),
+    ensures width(walks[0]) == width(walks[i]),
+    decreases i,
+{
+    if i > 0 {
+        normalization_trace(walks, i - 1);
+        normalized_width(walks[i - 1], walks[i]);
+    }
 }
 }
