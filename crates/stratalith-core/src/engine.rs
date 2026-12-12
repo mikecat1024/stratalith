@@ -992,6 +992,41 @@ mod tests {
     }
 
     #[test]
+    fn partial_code_deletion_across_chunks_keeps_the_start_affinity() {
+        let prefix = "文".repeat(1023);
+        let original = format!("{prefix}猫🌱終");
+        let expected = format!("{prefix}終");
+        for affinity in [Affinity::Upstream, Affinity::Downstream] {
+            for backward in [false, true] {
+                let code = kind::CodeBlock { language: Some("rs".into()), code: original.clone() };
+                let doc = document([block(code, [])]).unwrap();
+                let id = doc.blocks()[0];
+                let start = TextBlockPosition { affinity, ..block_position(id, 1023) };
+                let end = TextBlockPosition {
+                    affinity: match affinity {
+                        Affinity::Upstream => Affinity::Downstream,
+                        Affinity::Downstream => Affinity::Upstream,
+                    },
+                    ..block_position(id, 1025)
+                };
+                let span = if backward { BlockSpan::new(end, start) } else { BlockSpan::new(start, end) };
+                let mut editor = EditorEngine::new(doc, span).unwrap();
+                let target = editor.selection();
+                let delete = Command::ReplaceRange { target, text: String::new() };
+                editor.execute(delete, target, None).unwrap();
+                assert_eq!(editor.document().text_content(id).as_deref(), Some(expected.as_str()));
+                assert_eq!(editor.view().selection_positions(), BlockSpan::caret(start));
+                editor.execute(Command::Undo, editor.selection(), None).unwrap();
+                assert_eq!(editor.document().text_content(id).as_deref(), Some(original.as_str()));
+                assert_eq!(editor.view().selection_positions(), span);
+                editor.execute(Command::Redo, editor.selection(), None).unwrap();
+                assert_eq!(editor.document().text_content(id).as_deref(), Some(expected.as_str()));
+                assert_eq!(editor.view().selection_positions(), BlockSpan::caret(start));
+            }
+        }
+    }
+
+    #[test]
     fn code_replacement_tracks_direction_and_affinity_through_undo() {
         for (a, b, expected) in [(3, 1, "a界b"), (1, 3, "a界b"), (1, 1, "a界猫😀b")] {
             for affinity in [Affinity::Upstream, Affinity::Downstream] {

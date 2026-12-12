@@ -6,6 +6,7 @@ use crate::{
     attachment::{candidate, forest, locate},
     attachment_values::{preserves, retained},
     registration::covered,
+    scalar_order::full,
     run_map::{apart, layout, owner},
 };
 #[cfg(verus_keep_ghost)]
@@ -17,7 +18,8 @@ use vstd::{prelude::*, std_specs::btree::btree_map_wf};
     ensures btree_map_wf(final(runs)), layout(final(runs)@),
         preserves(old(runs)@, final(runs)@),
         covered(final(runs)@, cut) ==> final(runs)@.contains_key(cut),
-        forall|roots: Seq<ElementId>| #[trigger] forest(old(runs)@, roots) ==> forest(final(runs)@, roots),
+        forall|roots: Seq<ElementId>| #[trigger] forest(old(runs)@, roots) ==>
+            forest(final(runs)@, roots) && full(old(runs)@, roots) == full(final(runs)@, roots),
         forall|id: ElementId| #![trigger covered(old(runs)@, id)] #![trigger covered(final(runs)@, id)]
             covered(old(runs)@, id) == covered(final(runs)@, id),
         forall|k: ElementId| #[trigger] old(runs)@.contains_key(k) ==> final(runs)@.contains_key(k),
@@ -49,7 +51,9 @@ pub(super) fn split_at(
                 let b = runs@;
                 crate::run_map::preserve(a, b, key, cut);
                 crate::attachment_values::split(a, b, key, cut);
-                assert forall|roots: Seq<ElementId>| #[trigger] forest(a, roots) implies forest(b, roots) by {
+                assert forall|roots: Seq<ElementId>| #[trigger] forest(a, roots) implies
+                    forest(b, roots) && full(a, roots) == full(b, roots) by {
+                    crate::split_order::split(a, b, roots, key, cut);
                     crate::attachment::split(a, b, roots, key, cut);
                 }
             }

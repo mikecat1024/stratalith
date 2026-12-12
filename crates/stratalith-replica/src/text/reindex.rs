@@ -145,3 +145,44 @@ pub(super) fn head(
     }
     rebuild(runs, roots, order, active);
 }
+
+#[cfg(verus_keep_ghost)]
+verus! {
+pub(super) open spec fn rendered(m: Runs, order: Seq<(ElementId, usize)>, n: int) -> Seq<char>
+    decreases n,
+{
+    if n <= 0 { seq![] } else {
+        let prior = rendered(m, order, n-1);
+        if order[n-1].1 == visible::begin(order, n-1) { prior }
+        else { prior + m[order[n-1].0].text@ }
+    }
+}
+}
+
+// At the head, equal consecutive ends mean the entire run is hidden.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires btree_map_wf(runs),
+        forall|i: int| 0 <= i < order.len() ==> runs@.contains_key((#[trigger] order@[i]).0),
+    ensures r@ == rendered(runs@, order@, order.len() as int),
+))]
+pub(super) fn head_text(runs: &BTreeMap<ElementId, Run>, order: &[(ElementId, usize)]) -> String {
+    let mut text = String::new();
+    let mut start = 0;
+    let mut i = 0;
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant
+            btree_map_wf(runs), i <= order.len(), start == visible::begin(order@, i as int),
+            text@ == rendered(runs@, order@, i as int),
+            forall|j: int| 0 <= j < order.len() ==> runs@.contains_key((#[trigger] order@[j]).0),
+        decreases order.len() - i,
+    ))]
+    while i < order.len() {
+        let (key, end) = order[i];
+        if end != start {
+            text.push_str(run::get(runs, key).text.as_str());
+        }
+        start = end;
+        i += 1;
+    }
+    text
+}

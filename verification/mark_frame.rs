@@ -7,6 +7,7 @@ use crate::replica_walk::{advance, keys, walk};
 use crate::run::Run;
 use crate::run_map::{Runs, layout, owner};
 use crate::sibling::earlier;
+use crate::scalar_order::{full, same};
 use vstd::{prelude::*, std_specs::btree::btree_set_wf};
 
 verus! {
@@ -56,7 +57,7 @@ proof fn traversal(
 
 pub(crate) proof fn preserve(a: Runs, b: Runs, roots: Seq<ElementId>)
     requires forest(a, roots), same_structure(a, b),
-    ensures forest(b, roots), keys(a, roots) == keys(b, roots),
+    ensures forest(b, roots), keys(a, roots) == keys(b, roots), full(a, roots) == full(b, roots),
         forall|k: ElementId, id: ElementId| #![trigger owner(a, k, id)] #![trigger owner(b, k, id)]
             owner(a, k, id) == owner(b, k, id),
 {
@@ -84,5 +85,12 @@ pub(crate) proof fn preserve(a: Runs, b: Runs, roots: Seq<ElementId>)
     }
     assert(ranked(b, rank));
     traversal(a, b, roots, roots, a.dom().len());
+    crate::replica_walk::complete(a, roots);
+    let all = keys(a, roots);
+    assert forall|i: int| 0 <= i < all.len() implies a[#[trigger] all[i]].len == b[all[i]].len by {
+        assert(all.to_set().contains(all[i]));
+        assert(a.contains_key(all[i]));
+    }
+    same(a, b, all);
 }
 }

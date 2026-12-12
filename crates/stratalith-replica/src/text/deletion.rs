@@ -8,6 +8,7 @@ use crate::{
     attachment_values::{preserves, retained},
     mark_bounds::{aligned, exact, search},
     registration::covered,
+    scalar_order::full,
     run_map::{layout, owner},
 };
 #[cfg(verus_keep_ghost)]
@@ -24,7 +25,8 @@ type Entry = Option<(ElementId, usize)>;
         next.is_some() ==> next.unwrap().insertion == last.insertion
             && next.unwrap().character == last.character + 1,
         next.is_some() && covered(final(runs)@, next.unwrap()) ==> final(runs)@.contains_key(next.unwrap()),
-        forall|roots: Seq<ElementId>| #[trigger] forest(old(runs)@, roots) ==> forest(final(runs)@, roots),
+        forall|roots: Seq<ElementId>| #[trigger] forest(old(runs)@, roots) ==>
+            forest(final(runs)@, roots) && full(old(runs)@, roots) == full(final(runs)@, roots),
         forall|id: ElementId| #![trigger covered(old(runs)@, id)] #![trigger covered(final(runs)@, id)]
             covered(old(runs)@, id) == covered(final(runs)@, id),
         forall|k: ElementId| #[trigger] old(runs)@.contains_key(k) ==> final(runs)@.contains_key(k),
@@ -61,9 +63,10 @@ pub(super) fn split_after<F: Fn(&Tree, ElementId) -> Entry>(
         span.first.character <= span.last,
     ensures btree_map_wf(final(runs)), layout(final(runs)@),
         preserves(old(runs)@, final(runs)@), aligned(final(runs)@, *span, last),
-        forall|roots: Seq<ElementId>| #[trigger] forest(old(runs)@, roots) ==> forest(final(runs)@, roots),
         forall|id: ElementId| #![trigger covered(old(runs)@, id)] #![trigger covered(final(runs)@, id)]
             covered(old(runs)@, id) == covered(final(runs)@, id),
+        forall|roots: Seq<ElementId>| #[trigger] forest(old(runs)@, roots) ==>
+            crate::mark_path::isolated(old(runs)@, final(runs)@, roots, *span, last),
 ))]
 pub(super) fn isolate<F: Fn(&Tree, ElementId) -> Entry>(
     runs: &mut Tree, span: &ElementSpan, read: F,

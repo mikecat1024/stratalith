@@ -2,6 +2,7 @@ use crate::attachment::forest;
 use crate::element::{self, ElementId, ElementSpan, OperationId, TextEdit};
 use crate::mark_effect::{effect, sequence, visibility};
 use crate::registration::covered;
+use crate::{mark_order, mark_path};
 use crate::reindex::{current, representable};
 use crate::replica_lookup::at;
 use crate::replica_offsets::count;
@@ -60,7 +61,7 @@ proof fn membership(a: Runs, b: Runs, roots: Seq<ElementId>, ids: Seq<ElementId>
     else { assert(after =~= prior.difference(ids.to_set())); }
 }
 
-spec fn applied(states: Seq<Runs>, a: Runs, roots: Seq<ElementId>, spans: Seq<ElementSpan>, op: OperationId) -> bool {
+pub(crate) open spec fn applied(states: Seq<Runs>, a: Runs, roots: Seq<ElementId>, spans: Seq<ElementSpan>, op: OperationId) -> bool {
     &&& states.len() == spans.len() + 1
     &&& states[0] == a && forest(states.last(), roots)
     &&& forall|i: int| 0 <= i < spans.len() ==>
@@ -96,11 +97,11 @@ proof fn difference(
 
 // The request is computed from the original forest. The ghost sequence
 // describes any application of its spans with the specified per-span effect.
-fn deletion(
-    runs: &BTreeMap<ElementId, Run>, roots: &[ElementId], groups: &Groups, range: Range<usize>,
+pub(crate) fn deletion(
+    runs: &BTreeMap<ElementId, Run>, roots: &[ElementId], groups: &Groups, range: Range<usize>, input: String,
     Ghost(states): Ghost<Seq<Runs>>, Ghost(op): Ghost<OperationId>,
 ) -> (out: Option<TextEdit>)
-    requires btree_map_wf(runs), forest(runs@, roots@), groups.well_formed(),
+    requires input@.len() == 0, btree_map_wf(runs), forest(runs@, roots@), groups.well_formed(),
         representable(runs@, roots@, groups),
     ensures out.is_some() == (range.start <= range.end <= length(runs@, roots@, groups)),
         out.is_some() ==> match out.unwrap() {
@@ -108,6 +109,10 @@ fn deletion(
                 let ids = element::expand(deletes@);
                 let b = states.last();
                 &&& text@.len() == 0
+                &&& mark_path::follows(states, runs@, roots@, deletes@, op) ==> {
+                    &&& applied(states, runs@, roots@, deletes@, op)
+                    &&& mark_order::result(runs@, b, roots@, groups, op, range.start as int, range.end as int)
+                }
                 &&& applied(states, runs@, roots@, deletes@, op) ==> {
                     &&& representable(b, roots@, groups)
                     &&& length(b, roots@, groups) + (if groups.inactive(op) { 0int }
@@ -121,12 +126,20 @@ fn deletion(
         },
 {
     let (_, edit) = crate::replica_queries::query(runs, roots, groups, range.start,
-        range.start..range.end, String::new());
+        range.start..range.end, input);
     proof {
         if let Some(TextEdit::Replace { insert_after, deletes, .. }) = &edit {
+            if mark_path::follows(states, runs@, roots@, deletes@, op) {
+                mark_path::sequence(states, runs@, roots@, deletes@, op);
+                assert(applied(states, runs@, roots@, deletes@, op));
+            }
             if applied(states, runs@, roots@, deletes@, op) {
                 sequence(states, deletes@, op);
                 difference(runs@, states.last(), roots@, groups, op, range.start as int, element::expand(deletes@));
+                if mark_path::follows(states, runs@, roots@, deletes@, op) {
+                    mark_order::deletion(runs@, states.last(), roots@, groups, op,
+                        range.start as int, range.end as int, element::expand(deletes@));
+                }
                 if let Some(id) = *insert_after {
                     present(runs@, roots@, groups, range.start - 1, id);
                 }

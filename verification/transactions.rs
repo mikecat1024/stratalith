@@ -810,6 +810,7 @@ proof fn identity_structure(doc: Document)
         crate::mixed::allocated(doc, doc),
 {}
 
+#[verifier::rlimit(30)]
 proof fn predict_sequence<H: EditHandler>(
     states: Seq<State>, edits: Batches, results: Seq<Outcome<H::Error>>, n: int,
 )
@@ -3412,5 +3413,66 @@ fn splice_from_runs<H: EditHandler>(
         doc, start, last, body.as_str(), text, &order,
     );
     (preview, edit, order)
+}
+}
+
+use crate::element::{ElementId, OperationId, TextEdit};
+use crate::run_map::Runs;
+use vstd::std_specs::btree::btree_map_wf;
+
+verus! {
+// Follow an empty insertion through a partial code-block splice. The
+// initial agreement is between the editor and the actual replica forest.
+fn direct_deletion<H: EditHandler>(
+    doc: &Document, start: TextBlockPosition, last: TextBlockPosition,
+    runs: &std::collections::BTreeMap<ElementId, crate::run::Run>, roots: &[ElementId],
+    groups: &crate::undo::UndoneGroups<OperationId, (u64, OperationId)>,
+    Ghost(states): Ghost<Seq<Runs>>, Ghost(op): Ghost<OperationId>,
+) -> (out: (State, TextEdit))
+    requires sound(*doc), code_node(*doc, start.block), start.block == last.block,
+        start.offset <= last.offset <= plain::content(*doc, start.block).len(),
+        last.offset - start.offset < plain::content(*doc, start.block).len(),
+        btree_map_wf(runs), crate::attachment::forest(runs@, roots@), groups.well_formed(),
+        crate::reindex::representable(runs@, roots@, groups),
+        crate::scalar_text::text(runs@, roots@, groups) == plain::content(*doc, start.block),
+    ensures ready(out.0), out.0.1.anchor == start, out.0.1.focus == start,
+        crate::mixed::same_shape(*doc, out.0.0), out.0.0.arena.next_id == doc.arena.next_id,
+        plain::content(out.0.0, start.block) == plain::content(*doc, start.block).take(start.offset as int)
+            + plain::content(*doc, start.block).skip(last.offset as int),
+        match out.1 {
+            TextEdit::Replace { deletes, text, .. } => {
+                let b = states.last();
+                &&& text@.len() == 0
+                &&& crate::mark_path::follows(states, runs@, roots@, deletes@, op) ==> {
+                    &&& crate::attachment::forest(b, roots@)
+                    &&& crate::reindex::representable(b, roots@, groups)
+                    &&& crate::scalar_text::text(b, roots@, groups) == if groups.inactive(op) {
+                        plain::content(*doc, start.block)
+                    } else { plain::content(out.0.0, start.block) }
+                }
+            },
+            _ => false,
+        },
+{
+    let body = crate::head_query::read(runs, roots, groups);
+    proof {
+        let m = doc.arena.nodes@;
+        let node = start.block;
+        let d = choose|d: Map<u64, nat>| #[trigger] crate::forest::forest(m, d);
+        assert(m.dom().len() > 0);
+        assert(crate::traversal::advance(m, seq![node], false) =~= Seq::<NodeId>::empty());
+        reveal_with_fuel(crate::cursor::pending_width, 2);
+        assert(crate::cursor::subtree_width(m, node) == body@.len());
+        assert(in_bounds(*doc, start) && in_bounds(*doc, last));
+    }
+    let (preview, request) = splice_preview::<H>(doc, start, last, body.as_str(), String::new());
+    let (splice, _) = request.unwrap();
+    proof {
+        reveal(splice_result);
+        assert(splice.insert@ =~= seq![]);
+        assert(body@.take(start.offset as int) + splice.insert@ =~= body@.take(start.offset as int));
+    }
+    let edit = crate::mark_query::deletion(runs, roots, groups, splice.range, splice.insert, Ghost(states), Ghost(op));
+    (preview, edit.unwrap())
 }
 }

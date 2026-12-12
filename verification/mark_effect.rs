@@ -9,6 +9,7 @@ use crate::reindex::current;
 use crate::replica_walk::keys;
 use crate::run_map::{Runs, layout, owner, unique_owner};
 use crate::undo::UndoneGroups;
+use crate::scalar_order::full;
 use vstd::{prelude::*, std_specs::btree::btree_set_wf};
 
 verus! {
@@ -60,6 +61,7 @@ pub(crate) proof fn span(
             covered(a, id) == covered(m, id),
         range_update(m, b, span.first, last, op),
     ensures forest(b, roots), keys(b, roots) == keys(m, roots), effect(a, b, element::ids(span), op),
+        full(m, roots) == full(b, roots),
 {
     frame(m, b, span.first, last, op);
     preserve(m, b, roots);

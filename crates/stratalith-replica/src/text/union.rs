@@ -96,6 +96,10 @@ impl UnionString {
         self.order.iter().map(|(key, _)| &self.runs[key])
     }
 
+    pub(super) fn head_text(&self) -> String {
+        reindex::head_text(&self.runs, &self.order)
+    }
+
     pub(super) fn visible_len(&self) -> usize {
         visible::total(&self.order)
     }
@@ -462,6 +466,51 @@ mod tests {
         assert_eq!(union.visible_len(), 4);
         for (i, key) in [left, id(4, 0), right, id(3, 0)].into_iter().enumerate() {
             assert_eq!(union.visible_at(i), Some(key));
+        }
+    }
+
+    #[test]
+    fn deleting_across_chunks_preserves_hidden_siblings_and_scalar_order() {
+        use crate::text::{TextEdit, TextOperation, TextRevision, TextState};
+
+        let op = |writer| OperationId { writer: [writer; 16], sequence: 1, operation: 0 };
+        let id = |writer, character| ElementId { insertion: op(writer), character };
+        let prefix = "文".repeat(1022);
+        let mut state = TextState::default();
+        state.union.insert(op(1), 1, None, &format!("{prefix}甲乙丙丁"));
+        state.union.insert(op(2), 2, Some(id(1, 1022)), "🌱水");
+        state.union.insert(op(3), 2, Some(id(1, 1022)), "隠");
+        state.undone_groups.set_undone(op(3), (3, op(4)), true).unwrap();
+        state.union.index(&state.undone_groups);
+
+        let check = |s: &TextState, deleted: bool| {
+            let mut expected: Vec<_> = (0..1022).map(|i| id(1, i)).collect();
+            if !deleted {
+                expected.extend([id(1, 1022), id(2, 0), id(2, 1), id(1, 1023), id(1, 1024)]);
+            }
+            expected.push(id(1, 1025));
+            let actual: Vec<_> = (0..s.union.visible_len()).map(|i| s.union.visible_at(i).unwrap()).collect();
+            assert_eq!(actual, expected);
+            let tail = if deleted { "丁" } else { "甲🌱水乙丙丁" };
+            let actual = TextRevision::head(s).text();
+            let from_marks: String = s.union.ordered()
+                .filter(|run| run.visible(|op| !s.undone_groups.is_undone(op)))
+                .map(|run| run.text.as_str())
+                .collect();
+            assert_eq!(actual, format!("{prefix}{tail}"));
+            assert_eq!(actual, from_marks);
+            assert!(s.union.runs[&id(3, 0)].deletions.is_empty());
+        };
+        check(&state, false);
+        let edit = state.union.head_replace(1022..1027, String::new()).unwrap();
+        let deletion = TextOperation { id: op(5), timestamp: 4, edit };
+        let TextEdit::Replace { insert_after, deletes, text } = &deletion.edit else { panic!() };
+        state.union.replace(&deletion, *insert_after, deletes, text, &state.undone_groups);
+        check(&state, true);
+        for (time, undo) in [(5, true), (6, false)] {
+            state.undone_groups.set_undone(deletion.id, (time, op(time as u8 + 1)), undo).unwrap();
+            state.union.index(&state.undone_groups);
+            check(&state, !undo);
         }
     }
 

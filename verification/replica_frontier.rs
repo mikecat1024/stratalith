@@ -73,28 +73,18 @@ proof fn fresh_children(
     }
 }
 
-pub(crate) proof fn step(
-    m: Runs, roots: Seq<ElementId>, done: Set<ElementId>, todo: Seq<ElementId>,
-)
-    requires forest(m, roots), frontier(m, roots, done, todo), todo.len() > 0,
-    ensures m.contains_key(todo.last()), !done.contains(todo.last()),
-        frontier(m, roots, done.insert(todo.last()), todo.drop_last() + m[todo.last()].children@),
+proof fn append_fresh(rest: Seq<ElementId>, children: Seq<ElementId>)
+    requires rest.no_duplicates(), children.no_duplicates(),
+        forall|k: ElementId| #[trigger] children.contains(k) ==> !rest.contains(k),
+    ensures (rest + children).no_duplicates(),
+        forall|k: ElementId| #[trigger] (rest + children).contains(k) ==
+            (rest.contains(k) || children.contains(k)),
 {
-    let p = todo.last();
-    let rest = todo.drop_last();
-    let children = m[p].children@;
     let next = rest + children;
-    let seen = done.insert(p);
-    assert(todo.contains(p));
-    fresh_children(m, roots, done, todo, p);
-    assert forall|k: ElementId| #[trigger] rest.contains(k) implies todo.contains(k) && k != p by {
-        let i = rest.index_of(k);
-        assert(todo[i] == k);
-    }
     assert forall|i: int, j: int| 0 <= i < j < next.len() implies
         #[trigger] next[i] != #[trigger] next[j] by {
         if j < rest.len() {
-            assert(todo[i] != todo[j]);
+            assert(rest[i] != rest[j]);
         } else {
             assert(next[j] == children[j - rest.len()]);
             if i < rest.len() {
@@ -107,14 +97,37 @@ pub(crate) proof fn step(
     }
     assert forall|k: ElementId| #[trigger] next.contains(k) ==
         (rest.contains(k) || children.contains(k)) by {
-        if next.contains(k) {
-            let i = next.index_of(k);
-            if i < rest.len() { assert(rest[i] == k); }
-            else { assert(children[i - rest.len()] == k); }
-        }
-        if rest.contains(k) { assert(next[rest.index_of(k)] == k); }
-        if children.contains(k) { assert(next[rest.len() + children.index_of(k)] == k); }
+        vstd::seq_lib::lemma_seq_concat_contains_all_elements(rest, children, k);
     }
+}
+
+pub(crate) proof fn step(
+    m: Runs, roots: Seq<ElementId>, done: Set<ElementId>, todo: Seq<ElementId>,
+)
+    requires forest(m, roots), frontier(m, roots, done, todo), todo.len() > 0,
+    ensures m.contains_key(todo.last()), !done.contains(todo.last()),
+        frontier(m, roots, done.insert(todo.last()), todo.drop_last() + m[todo.last()].children@),
+{
+    hide(forest);
+    let p = todo.last();
+    let rest = todo.drop_last();
+    let children = m[p].children@;
+    let next = rest + children;
+    let seen = done.insert(p);
+    assert(todo.contains(p));
+    fresh_children(m, roots, done, todo, p);
+    assert forall|k: ElementId| #[trigger] rest.contains(k) implies todo.contains(k) && k != p by {
+        let i = rest.index_of(k);
+        assert(todo[i] == k);
+    }
+    assert forall|i: int, j: int| 0 <= i < j < rest.len() implies
+        #[trigger] rest[i] != #[trigger] rest[j] by {
+        assert(todo[i] != todo[j]);
+    }
+    assert forall|k: ElementId| #[trigger] children.contains(k) implies !rest.contains(k) by {
+        assert(!todo.contains(k));
+    }
+    append_fresh(rest, children);
     assert forall|k: ElementId| #[trigger] next.contains(k) implies m.contains_key(k) && !seen.contains(k) by {}
     assert forall|k: ElementId| #[trigger] m.contains_key(k) implies
         (seen.contains(k) || next.contains(k)) == discovered(m, roots, seen, k) by {

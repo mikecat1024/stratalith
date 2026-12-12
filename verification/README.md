@@ -823,8 +823,8 @@ A Rust test compares the actual incremental index with
 a full traversal after each of three multi-chunk insertions, including
 a hidden middle insertion and an append after its final hidden ID.
 
-`TextRevision::text` calls `visible::render`, which appends exactly the
-visible strings in iterator order. Its contract requires a finite iterator
+For historical revisions, `TextRevision::text` calls `visible::render`,
+which appends exactly the visible strings in iterator order. Its contract requires a finite iterator
 satisfying Verus's iterator laws and an exact item count. For aligned
 inputs, `materialize` proves that the index total equals the number of
 Unicode scalars in the resulting string. The harness renders first.
@@ -833,8 +833,8 @@ length of the string, discharging the index builder's size condition.
 This does not prove allocation success or a size bound for an independent
 index build before rendering. Each visible run's scalar at
 local offset k appears at the sum of preceding visible lengths plus k.
-The harness instantiates the iterator with a vector. The concrete map
-over the replica tree and its correspondence with the index traversal
+The harness instantiates the iterator with a vector. The concrete iterator
+for historical revisions and its correspondence with the index traversal
 remain unverified. Alignment requires matching visibility decisions and
 scalar lengths in the same order. A historical revision may have different
 visibility decisions from the head index.
@@ -1057,6 +1057,14 @@ keys and ends and preserve the original total. This local proof assumes
 the map supplies those runs. A Rust test checks actual reindexing and
 visible IDs for both visible and deleted parents with two children.
 
+The [whole traversal proof](split_order.rs) starts both walks at the same
+roots. Before the split key, each step visits the same run in both maps.
+At that key the two new runs emit exactly the [original sequence of scalar
+IDs](scalar_order.rs) and restore the same pending stack. Continuing the
+walk proves equality of the complete ID sequences, including hidden
+scalars and descendants. The production split and both cuts in
+`deletion::isolate` preserve this equality under the predecessor contract.
+
 The production [head index rebuild](../crates/stratalith-replica/src/text/reindex.rs)
 used by `UnionString::index` clears the previous index and visits every
 map key exactly once. Given a valid forest and well-formed run map, the
@@ -1075,6 +1083,19 @@ Run validity includes well-formed deletion sets. With a well-formed
 the [stored flag](../crates/stratalith-crdt/src/lww_register.rs) or false
 for an absent group. The proof takes this map as input. It does not check
 group construction, `set_undone` or timestamp conflict resolution.
+
+For the current revision, [`TextRevision::text`](../crates/stratalith-replica/src/text/revision.rs)
+uses the same cumulative ends as point lookup. The production `head_text`
+loop skips repeated ends and appends the stored text of each other run.
+The [visible ID proof](scalar_index.rs) filters the complete ID sequence
+by visibility and relates every remaining position to the lookup relation.
+The [rendering proof](scalar_render.rs) shows that at every such position
+the output contains the Unicode scalar of the corresponding ID. The
+[read harness](head_query.rs) rebuilds the index before calling `head_text`.
+It requires a valid forest, well-formed run and undo maps and a visible
+scalar count that fits in `usize`. The proof also applies to a cached
+index satisfying the same key order and cumulative counts. Establishing
+that every fast append supplies such an index remains open.
 
 The [lookup proof](replica_lookup.rs) gives each visible scalar ID a
 unique position and each visible position a unique ID. After a full
@@ -1140,9 +1161,9 @@ aligned runs, representable run IDs and equality between the rendered
 input and the initial editor block. For ordered offsets within that
 text, the proof derives both cursor bounds from the scalar count and
 the single-step traversal of the atomic code block.
-The splice harness does not derive its aligned inputs from the concrete
-rendering iterator and rebuilt index. Synchronization, historical revision
-traversal and the subsequent replica mutation remain open.
+This splice harness takes its aligned inputs separately from the current
+revision's run map. Synchronization, historical revision traversal and
+mutation for nonempty replacement text remain open.
 
 Both splice harnesses also establish that each deletion span has ordered
 endpoints. For any such span, `deletion_cuts` checks the production
@@ -1195,17 +1216,56 @@ with the original roots. Under the same undo map, an active deletion
 removes exactly the selected visible IDs and reduces the count by
 `end - start`. An undone deletion leaves the visible set and count
 unchanged. In both cases any preceding anchor remains visible and
-the next rebuild's count fits in `usize`. This proves set membership
-and length. The relative order of surviving scalars across the splits
-and their positions in the rendered string remain open.
+the next rebuild's count fits in `usize`.
+
+The stronger [transition condition](mark_path.rs) requires each span's
+intermediate map to satisfy the production split postcondition and
+its final map to satisfy the pointwise range update above. Starting with
+a valid forest, these transitions preserve the forest and the order of
+all stored scalar IDs. They imply the per-span scalar effects used in
+the count proof. [Filtering](scalar_filter.rs) by the new visible set
+then gives the [original ID prefix and suffix](mark_order.rs) in order.
+The [scalar values](scalar_text.rs) agree even when a split changed
+which run owns an ID.
+
+The [comparison harness](head_query.rs) renders two well-formed maps
+with valid forests, common roots, representable visible counts and a
+shared well-formed undo map. It prepares a deletion on the first map.
+If the second map follows the returned spans under that transition
+condition, its rendered string equals the first string's prefix before
+`start` followed by the suffix from `end`. An undone operation leaves
+the entire string unchanged. This comparison still depends on the
+concrete range iteration behaving as specified. It does not cover
+replacement with nonempty input. A Rust test deletes across a chunk
+boundary and a concurrent insertion with a hidden sibling. It checks
+the complete ID sequence and compares the head string with a separate
+walk using the deletion and undo flags before deletion, after deletion,
+after undo and after redo.
+
+For a [partial deletion in a code block](transactions.rs),
+`direct_deletion` starts with a sound document, ordered endpoints in the
+same code block, a valid replica forest and well-formed run and undo
+maps. The initial visible count must fit in `usize` and the visible text
+must agree with the block. The proof rebuilds the head index, renders
+the block and uses the range and empty input returned by the editor's
+direct splice. Staging preserves the tree shape and next node ID and
+collapses the selection at the start, including its affinity. Under the
+transition condition above, the final replica forest is valid and the
+new visible count fits in `usize`. Its text equals the staged block
+when the deletion is active, or the original block if it is already
+undone. This comparison excludes whole-block replacement. It does not
+prove operation admission or propagation to other replicas.
 
 A Rust test checks the anchor and expanded production spans against
 flattened scalar positions for several small layouts. It also checks empty ranges,
 reversed ranges and out-of-bounds ends.
 
-An engine regression test checks forward, backward and collapsed selections
-with opposite affinities through insertion, Undo and Redo. The history
-behavior here is tested, not formally verified.
+Engine regression tests check forward, backward and collapsed selections
+with opposite affinities through insertion, Undo and Redo. For partial
+deletion across a 1,024-scalar chunk boundary they check both selection
+directions and both start affinities. Undo restores the original range
+and text. Redo returns to the collapsed start and the shortened block.
+The history behavior here is tested, not formally verified.
 
 The production [transaction dispatch](../crates/stratalith-document/src/transaction/dispatch.rs)
 is shared with Verus. For a sound document, a `code_batch` and sufficient

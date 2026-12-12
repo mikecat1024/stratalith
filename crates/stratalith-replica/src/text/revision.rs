@@ -64,6 +64,9 @@ impl<'a> TextRevision<'a> {
     /// assert_eq!(text, "");
     /// ```
     pub fn text(&self) -> String {
+        if self.active_at_base.is_none() {
+            return self.state.union.head_text();
+        }
         let runs = self.state.union.ordered();
         let count = runs.len();
         super::visible::render(
