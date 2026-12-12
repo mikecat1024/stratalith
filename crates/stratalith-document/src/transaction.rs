@@ -380,6 +380,54 @@ mod tests {
     }
 
     #[test]
+    fn combined_records_follow_separate_transactions_across_a_rejection() {
+        let mut leaf = None;
+        let mut doc = document([
+            paragraph([strong([text("ab").capture(&mut leaf)])]),
+            paragraph([text("猫")]),
+        ])
+        .unwrap();
+        let node = leaf.unwrap();
+        let (a, b) = (doc.blocks()[0], doc.blocks()[1]);
+        let original = BlockSpan::new(pos(b, 1), pos(a, 1));
+        let saved = pos(a, 2);
+        let mut selection = original;
+        let mut cursor = saved;
+        let mut records = Vec::new();
+        let batches = [
+            vec![Edit::ReplaceNodeText { node, text: "a😀界b".into() }],
+            vec![
+                Edit::WrapInQuote(b),
+                Edit::WrapInList { block: b, list: crate::ListTarget::Existing(a) },
+            ],
+            vec![
+                Edit::WrapInQuote(a),
+                Edit::WrapInList { block: a, list: crate::ListTarget::New(kind::ListKind::Bullet) },
+            ],
+            vec![Edit::ReplaceNodeText { node, text: "😀界b".into() }],
+        ];
+        for (index, edits) in batches.into_iter().enumerate() {
+            let result = Transaction::new(edits).apply(&mut doc, Some(&mut selection));
+            if index == 1 {
+                assert!(matches!(result, Err(EditError::IncompatibleBlockContents)));
+                assert_eq!(doc.blocks(), &[a, b]);
+            } else {
+                let changes = result.unwrap();
+                cursor = changes.map_position(cursor).unwrap();
+                records.extend(changes.0);
+            }
+            selection.validate(&doc).unwrap();
+            cursor.to_node_position(&doc).unwrap();
+        }
+        let combined = super::ChangeSet(records);
+        assert_eq!(selection, BlockSpan::new(pos(b, 1), pos(a, 2)));
+        assert_eq!(cursor, pos(a, 3));
+        assert_eq!(combined.map_selection(original).unwrap(), selection);
+        assert_eq!(combined.map_position(saved).unwrap(), cursor);
+        assert_eq!(doc.text_content(a).as_deref(), Some("😀界b"));
+    }
+
+    #[test]
     fn invalid_list_after_quote_leaves_selection_tree_and_next_id_intact() {
         let mut doc = document([paragraph([text("猫😀")])]).unwrap();
         let mut control = doc.clone();

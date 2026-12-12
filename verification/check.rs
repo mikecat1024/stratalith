@@ -67,6 +67,7 @@ use remap::{Affinity, TextBlockPosition};
 #[path = "../crates/stratalith-wasm/src/utf16.rs"]
 mod utf16;
 mod trace;
+mod transactions;
 mod traversal;
 
 verus! {
