@@ -221,34 +221,6 @@ fn map_replacement(
 }
 }
 
-use crate::offset::{locate, offset_in_walk, width};
-use vstd::std_specs::iter::IteratorSpec;
-
-verus! {
-// The caller omits the target's own width from the traversal. The mutable
-// field supplies that width, in scalars, before and after the write.
-fn replace_in_walk<I: Iterator<Item = (NodeId, usize)>>(
-    block: NodeId, target: NodeId, visits: I, limit: usize,
-    field: &mut String, text: String, cursor: TextBlockPosition, Ghost(s): Ghost<Sizes>,
-) -> (r: Result<TextBlockPosition, NodeId>)
-    requires
-        visits.obeys_prophetic_iter_laws(),
-        visits.remaining().len() <= limit,
-        locate(visits.remaining(), target).is_some(),
-        inside(s, cursor),
-        s.contains_key(block),
-        width(visits.remaining()) + old(field)@.len() == s[block],
-        width(visits.remaining()) + text@.len() <= usize::MAX,
-    ensures
-        final(field)@ == text@,
-        r.is_ok(),
-        inside(s.insert(block, (width(visits.remaining()) + text@.len()) as usize), r.unwrap()),
-{
-    let at = offset_in_walk(block, target, visits, limit).unwrap();
-    map_replacement(at, field, text, cursor, Ghost(s))
-}
-}
-
 use crate::ancestor::{lookup, nearest, nearest_block, stable};
 
 verus! {
@@ -338,46 +310,79 @@ proof fn visit_bound(visits: Seq<(NodeId, usize)>, live: Set<u64>)
     live_bound(ids(visits), live);
 }
 
-proof fn visited_target(visits: Seq<(NodeId, usize)>, target: NodeId)
-    requires ids(visits).contains(target),
-    ensures locate(visits, target).is_some(),
-    decreases visits.len(),
+// A path starts at the target. Its proper ancestors must be expanded by
+// the cursor walk, so a path through an image description does not qualify.
+spec fn visible_path(m: Map<u64, Node<crate::NodeKind>>, path: Seq<NodeId>) -> bool {
+    &&& path.len() > 0
+    &&& forall|i: int| 0 <= i < path.len() - 1 ==>
+        #[trigger] children(m, path[i+1].0).contains(path[i])
+        && !crate::cursor::atomic(m[path[i+1].0].kind)
+}
+
+proof fn path_visited(
+    m: Map<u64, Node<crate::NodeKind>>, path: Seq<NodeId>, i: int,
+    seen: Seq<NodeId>, stacks: Seq<Seq<NodeId>>, choices: Seq<bool>,
+)
+    requires
+        visible_path(m, path), 0 <= i < path.len(),
+        crate::cursor::finished(m, path.last(), crate::cursor::subtree_width(m, path.last()) as usize,
+            seen, stacks, choices),
+    ensures seen.contains(path[i]),
+    decreases path.len() - i,
 {
-    let i = choose|i: int| 0 <= i < visits.len() && ids(visits)[i] == target;
-    if visits[0].0 != target {
-        assert(ids(visits.drop_first())[i - 1] == target);
-        visited_target(visits.drop_first(), target);
+    if i == path.len() - 1 {
+        assert(seen[0] == path[i]);
+    } else {
+        path_visited(m, path, i + 1, seen, stacks, choices);
+        let j = seen.index_of(path[i+1]);
+        assert(seen[j] == path[i+1]);
+        assert(children(m, path[i+1].0).contains(path[i]));
+        assert(choices[j]);
+        assert(children(m, seen[j].0).contains(path[i]));
+        assert(exists|k: int| 0 <= k < seen.len() && #[trigger] choices[k]
+            && children(m, seen[k].0).contains(path[i]));
     }
 }
 
-fn replace_on_path<F: Fn(NodeId) -> Option<ParentLink>, I: Iterator<Item = (NodeId, usize)>>(
-    target: NodeId, first: ParentLink, get: F, visits: I, limit: usize,
+fn replace_on_path<F: Fn(NodeId) -> Option<ParentLink>>(
+    arena: &Store<Node<crate::NodeKind>>, target: NodeId, first: ParentLink, get: F,
     field: &mut String, text: String, cursor: TextBlockPosition,
-    Ghost(s): Ghost<Sizes>, Ghost(path): Ghost<Seq<NodeId>>, Ghost(live): Ghost<Set<u64>>,
+    Ghost(s): Ghost<Sizes>, Ghost(path): Ghost<Seq<NodeId>>, Ghost(d): Ghost<Map<u64, nat>>,
 ) -> (r: Result<TextBlockPosition, NodeId>)
     requires
+        arena.indexed(), forest(arena.nodes@, d),
         stable(get), block_path(get, path),
-        live.len() == limit, keys(path).to_set().subset_of(live),
+        keys(path).to_set().subset_of(arena.nodes@.dom()),
         path[0] == target, lookup(get, target) == Some(first),
-        visits.obeys_prophetic_iter_laws(),
-        ids(visits.remaining()).no_duplicates(),
-        keys(ids(visits.remaining())).to_set().subset_of(live),
-        ids(visits.remaining()).contains(target),
+        visible_path(arena.nodes@, path),
         inside(s, cursor), s.contains_key(path.last()),
-        width(visits.remaining()) + old(field)@.len() == s[path.last()],
-        width(visits.remaining()) + text@.len() <= usize::MAX,
+        crate::cursor::subtree_width(arena.nodes@, path.last()) == s[path.last()],
+        crate::cursor::node_width(arena.nodes@[target.0].kind) == old(field)@.len(),
+        s[path.last()] - old(field)@.len() + text@.len() <= usize::MAX,
     ensures
         final(field)@ == text@, r.is_ok(),
-        inside(s.insert(path.last(), (width(visits.remaining()) + text@.len()) as usize), r.unwrap()),
+        inside(s.insert(path.last(), (s[path.last()] - old(field)@.len() + text@.len()) as usize), r.unwrap()),
 {
+    let limit = arena.len();
     proof {
-        visit_bound(visits.remaining(), live);
-        visited_target(visits.remaining(), target);
-        path_bound(get, path, live);
+        path_bound(get, path, arena.nodes@.dom());
         path_result(get, path, 0, limit as nat);
+        keys(path).to_set_ensures();
+        assert(keys(path)[path.len() - 1] == path.last().0);
+        assert(arena.nodes@.contains_key(path.last().0));
     }
     let block = nearest_block(target, first, limit, get).unwrap();
-    replace_in_walk(block, target, visits, limit, field, text, cursor, Ghost(s))
+    let at = crate::offset::position(arena, block, target);
+    proof {
+        if at.is_none() {
+            let m = arena.nodes@;
+            let (seen, stacks, choices) = choose|seen: Seq<NodeId>, stacks: Seq<Seq<NodeId>>, choices: Seq<bool>|
+                #[trigger] crate::cursor::finished(m, block, crate::cursor::subtree_width(m, block) as usize,
+                    seen, stacks, choices) && !seen.contains(target);
+            path_visited(m, path, 0, seen, stacks, choices);
+        }
+    }
+    map_replacement(at.unwrap(), field, text, cursor, Ghost(s))
 }
 }
 
@@ -485,6 +490,12 @@ fn join_cursor(
 
 verus! {
 type Walk = Seq<(NodeId, usize)>;
+
+pub(crate) open spec fn width(nodes: Seq<(NodeId, usize)>) -> int
+    decreases nodes.len(),
+{
+    if nodes.len() == 0 { 0 } else { nodes[0].1 + width(nodes.drop_first()) }
+}
 
 proof fn width_concat(a: Walk, b: Walk)
     ensures width(a + b) == width(a) + width(b),

@@ -30,7 +30,7 @@ the annotations or any Verus dependency. Keep executable logic unconditional.
 | [Bulk transfer](../crates/stratalith-document/src/document/suffix.rs) and [paragraph join](../crates/stratalith-document/src/document/join.rs) | For a valid forest, distinct live containers, an in-range cut and a destination outside the transferred subtrees, the source retains its prefix and the destination gains the suffix in order. Only the transferred children change parent. The forest, IDs, node kinds and allocation counter are preserved. Distinct siblings satisfy the cycle condition. Transferring all children between siblings and removing the empty source deletes exactly its ID and concatenates both child lists. For any fixed width per child ID, the resulting width is the sum of both widths. After the adjacency check, the production join emits a single Join record on success. The [production length loop](../crates/stratalith-document/src/document/cursor.rs) computes the offset from the left subtree. Its specified width must agree with the initial block size map. Given a representable combined length, [cursor remapping](trace.rs) shifts right positions into the left block by that offset, preserves all other positions and keeps affinity. |
 | [Subtree removal](../crates/stratalith-document/src/document/prune.rs) and [exact membership](forest.rs) | Given an indexed forest and matching root list, the production removal function preserves these invariants and the allocation counter. It unlinks one sibling in order and iteratively removes exactly the target and the nodes whose original parent chain reaches it. The target's parent survives. Other surviving entries are unchanged. A missing target leaves the map, root list and counter unchanged. |
 | [Ancestor lookup](../crates/stratalith-document/src/ancestor.rs) | With a stable parent and text-block lookup, the bounded loop checks the starting node and follows parents to the nearest text block. A live path ending at the first text block cannot repeat an ID and fits within the arena node count. |
-| [Block offsets](../crates/stratalith-document/src/offset.rs) | For an iterator obeying the Verus iterator laws with at most the supplied node count and representable total width, the production loop returns the sum of widths preceding the first matching ID, with downstream affinity. An absent ID yields no position. |
+| [Block offsets](../crates/stratalith-document/src/document/offset.rs) | Under the subtree length preconditions, the same scan stops before measuring the target. A hit gives the sum of the preceding visit widths with downstream affinity. The offset plus target width fits in the block. A miss gives a complete visit trace excluding the target, including the case of a descendant hidden by an image. |
 | [Coordinates](../crates/stratalith-document/src/coordinates.rs) | Insert/delete and split/join round trips, boundary selection, scalar-to-byte offsets and intersection of a deletion with a leaf. |
 | [Change sets](../crates/stratalith-document/src/remap.rs) and [induction](trace.rs) | For any finite sequence of the six change variants satisfying the length transitions, an in-bounds cursor stays in bounds. Fragment insertion can adopt the caret's affinity. Removal requires a valid destination. Text replacement finds the longest equal scalar prefix and longest non-overlapping equal suffix. The changed middle reconstructs the new string. The production helper assigns the requested string to the borrowed node field. Without a cursor location it preserves the change buffer. With a location it appends the corresponding deletion and insertion in order, omitting empty changes. For a single replacement, `map_replacement` connects these records to the production cursor loop and proves the mapped cursor stays in bounds when the old span fits the block and the new block length is representable. |
 | [History](../crates/stratalith-history/src/boundary.rs) | For a valid history boundary, undo followed by redo targets the same group and restores the boundary. |
@@ -55,8 +55,8 @@ The separate [normalization proof](trace.rs) uses the production empty-string
 test and string append to establish local changes to a sequence of cursor
 widths. Any finite sequence of zero-width removals and adjacent merges
 with representable sums preserves total width. The append also preserves
-the concatenated Unicode scalar sequence. Subtree length calls the verified stack step
-directly. Other APIs, including cursor iteration and node offset lookup,
+the concatenated Unicode scalar sequence. Subtree length and node offset lookup call the verified stack step
+directly. Other APIs, including public cursor iteration,
 still use standard iterator adapters whose outputs must be connected to
 the traversal proof.
 It also remains to show that the normalization loop produces only
@@ -72,16 +72,15 @@ arena bounds proof relates the size of the live map to the lengths of
 a live ancestor path and a duplicate-free traversal of live nodes.
 Selection validation and collaborative history still need proofs. The replacement proof starts with a mutable string reference and an
 optional location. It covers the write and relates the old and final field
-values to the change records. The `replace_in_walk` theorem derives the location from
-a bounded visit sequence containing the target. It requires the other visits'
-widths plus the old field length to equal the block length, and the new
-length to fit. The `replace_on_path` theorem connects the ancestor search to this
-walk and the write. It derives both search bounds from the live ID set
-and derives successful offset lookup from target membership. It requires a
-live parent path to the first text block and a duplicate-free traversal
-of live nodes including the target. The projection from an arena entry to its parent and block kind,
-iterator laws, traversal order, widths and selection of the field by
-`text_mut` still need proofs. The trace theorem excludes removal without a cursor
+values to the change records. The `replace_on_path` theorem connects the ancestor search,
+the production position lookup and the write. It requires a live path to
+the first text block. Each proper ancestor on that path must contain the
+preceding child and be expanded by the cursor walk. These conditions imply
+that the search finds the target. The old field length and block size must
+agree with the target and subtree widths, and the new size must fit.
+The projection from an arena entry to its parent and block kind, the
+construction of the path and selection of the field by `text_mut` still
+need proofs. The trace theorem excludes removal without a cursor
 destination.
 
 The proofs do not yet show that every tree mutation preserves the global tree

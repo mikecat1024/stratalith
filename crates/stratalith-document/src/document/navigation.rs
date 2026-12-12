@@ -127,15 +127,7 @@ impl Document {
             self.node(parent).map(link)
         })
         .ok_or(PositionError::NoCursorPosition(id))?;
-        let visits = self.walk_with(vec![block], cursor::step).map(|visit| {
-            let node = visit.id();
-            let width = match visit {
-                Walk::Node(cursor) if node != id => usize::from(cursor.cursor_len()),
-                _ => 0,
-            };
-            (node, width)
-        });
-        crate::offset::offset_in_walk(block, id, visits, self.arena.len())
+        super::offset::position(&self.arena, block, id)
             .ok_or(PositionError::NoCursorPosition(id))
     }
 

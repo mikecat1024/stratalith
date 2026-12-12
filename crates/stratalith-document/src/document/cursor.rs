@@ -139,6 +139,38 @@ pub(super) open spec fn finished(
         #[trigger] choices[i] == !atomic(m[seen[i].0].kind)
 }
 
+pub(super) open spec fn pending_offset(
+    m: Map<u64, Node<NodeKind>>, stack: Seq<NodeId>, fuel: nat, target: Option<NodeId>, base: nat,
+) -> Option<nat>
+    decreases fuel,
+{
+    if stack.len() == 0 || fuel == 0 { None }
+    else if target == Some(stack.last()) { Some(base) }
+    else {
+        let kind = m[stack.last().0].kind;
+        pending_offset(m, advance(m, stack, !atomic(kind)), (fuel - 1) as nat,
+            target, base + node_width(kind))
+    }
+}
+
+pub(super) open spec fn lookup(
+    m: Map<u64, Node<NodeKind>>, root: NodeId, target: Option<NodeId>,
+) -> Option<nat> {
+    pending_offset(m, seq![root], m.dom().len(), target, 0)
+}
+
+pub(super) open spec fn before_target(
+    m: Map<u64, Node<NodeKind>>, root: NodeId, target: NodeId, offset: usize,
+    seen: Seq<NodeId>, stacks: Seq<Seq<NodeId>>, choices: Seq<bool>,
+) -> bool {
+    &&& follows(m, root, seen, stacks, choices)
+    &&& seen.no_duplicates() && !seen.contains(target)
+    &&& stacks.last().len() > 0 && stacks.last().last() == target
+    &&& offset == visited_width(m, seen)
+    &&& forall|i: int| 0 <= i < seen.len() ==>
+        #[trigger] choices[i] == !atomic(m[seen[i].0].kind)
+}
+
 pub(super) open spec fn subtree_width(m: Map<u64, Node<NodeKind>>, root: NodeId) -> nat {
     pending_width(m, seq![root], m.dom().len())
 }
@@ -155,6 +187,31 @@ pub(super) open spec fn subtree_width(m: Map<u64, Node<NodeKind>>, root: NodeId)
             #[trigger] finished(arena.nodes@, root, r, seen, stacks, choices),
 ))]
 pub(super) fn length(arena: &Store<Node<NodeKind>>, root: NodeId) -> usize {
+    scan(arena, root, None).0
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires
+        arena.indexed(), arena.nodes@.contains_key(root.0),
+        exists|d: Map<u64, nat>| #[trigger] forest(arena.nodes@, d),
+        subtree_width(arena.nodes@, root) <= usize::MAX,
+    ensures
+        r.1 == lookup(arena.nodes@, root, target).is_some(),
+        r.1 ==> target.is_some() && lookup(arena.nodes@, root, target) == Some(r.0 as nat)
+            && arena.nodes@.contains_key(target.unwrap().0)
+            && r.0 + node_width(arena.nodes@[target.unwrap().0].kind) <= subtree_width(arena.nodes@, root),
+        r.1 ==> exists|seen: Seq<NodeId>, stacks: Seq<Seq<NodeId>>, choices: Seq<bool>|
+            #[trigger] before_target(arena.nodes@, root, target.unwrap(), r.0, seen, stacks, choices),
+        !r.1 ==> r.0 == subtree_width(arena.nodes@, root),
+        !r.1 ==> exists|seen: Seq<NodeId>, stacks: Seq<Seq<NodeId>>, choices: Seq<bool>|
+            #[trigger] finished(arena.nodes@, root, r.0, seen, stacks, choices)
+            && (target.is_some() ==> !seen.contains(target.unwrap())),
+))]
+pub(super) fn scan(
+    arena: &Store<Node<NodeKind>>,
+    root: NodeId,
+    target: Option<NodeId>,
+) -> (usize, bool) {
     let mut stack = Vec::new();
     stack.push(root);
     let mut total = 0usize;
@@ -172,6 +229,9 @@ pub(super) fn length(arena: &Store<Node<NodeKind>>, root: NodeId) -> usize {
             follows(m, root, seen, stacks, choices), stacks.last() == stack@,
             subtree_width(m, root) <= usize::MAX,
             total == visited_width(m, seen),
+            target.is_some() ==> !seen.contains(target.unwrap()),
+            lookup(m, root, target) == pending_offset(m, stack@,
+                (m.dom().len() - seen.len()) as nat, target, total as nat),
             forall|i: int| 0 <= i < seen.len() ==>
                 #[trigger] choices[i] == !atomic(m[seen[i].0].kind),
             total + pending_width(m, stack@, (m.dom().len() - seen.len()) as nat)
@@ -182,6 +242,16 @@ pub(super) fn length(arena: &Store<Node<NodeKind>>, root: NodeId) -> usize {
         #[cfg(verus_keep_ghost)]
         proof! { top_live(m, d, root, seen, stacks, choices); }
         let item = walk::next(arena, &mut stack, &step).expect("nonempty cursor stack");
+        if let Some(id) = target {
+            if item.id() == id {
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    crate::traversal::unique(m, d, root, seen, stacks, choices);
+                    assert(before_target(m, root, id, total, seen, stacks, choices));
+                }
+                return (total, true);
+            }
+        }
         let (_, len) = measure(item);
         #[cfg(verus_keep_ghost)]
         proof! {
@@ -195,6 +265,11 @@ pub(super) fn length(arena: &Store<Node<NodeKind>>, root: NodeId) -> usize {
                 #[trigger] choices.push(expand)[i] == !atomic(m[seen.push(id)[i].0].kind) by {
                 if i < seen.len() { assert(choices.push(expand)[i] == choices[i]); }
             }
+            assert(target != Some(id));
+            if target.is_some() && seen.push(id).contains(target.unwrap()) {
+                let i = seen.push(id).index_of(target.unwrap());
+                assert(seen[i] == target.unwrap());
+            }
             seen = seen.push(id);
             stacks = stacks.push(stack@);
             choices = choices.push(expand);
@@ -207,5 +282,5 @@ pub(super) fn length(arena: &Store<Node<NodeKind>>, root: NodeId) -> usize {
         crate::traversal::remaining_bound(m, d, root, seen, stacks, choices);
         assert(finished(m, root, total, seen, stacks, choices));
     }
-    total
+    (total, false)
 }
