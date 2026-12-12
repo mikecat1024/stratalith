@@ -384,9 +384,13 @@ export function attachEditor(
     destroy();
     throw error;
   }
+  const focus = () => {
+    editor.focus();
+    restore({ ...markdown.current(), selection: renderedSelection }, true);
+  };
   const sync = markdown.sharing;
   if (!sync) {
-    return { destroy, sharing: undefined };
+    return { destroy, focus, sharing: undefined };
   }
   const finishComposition = async () => {
     if (composition && !listeners.signal.aborted) {
@@ -455,5 +459,5 @@ export function attachEditor(
       }
     },
   };
-  return { destroy, sharing };
+  return { destroy, focus, sharing };
 }

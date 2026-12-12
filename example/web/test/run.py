@@ -51,6 +51,36 @@ def check_autosave(page: Page, url: str) -> None:
     expect(page.locator("#editor > h1 + p")).to_have_text("再開")
 
 
+def check_notes(page: Page, url: str) -> None:
+    page.goto(url)
+    notes = page.get_by_role("navigation", name="Notes")
+    expect(notes.get_by_role("button", name="Field notes")).to_be_visible()
+    notes.get_by_role("button", name="New note").click()
+    editor = page.locator("#editor")
+    expect(notes.get_by_role("button", name="Untitled")).to_have_attribute(
+        "aria-current", "page"
+    )
+    page.keyboard.type("# ")
+    page.keyboard.insert_text("Meeting notes")
+    page.keyboard.press("Enter")
+    page.keyboard.insert_text("Follow up tomorrow.")
+    expect(page.locator("#draft-status")).to_have_text("Saved locally")
+
+    notes.get_by_role("button", name="Field notes").click()
+    expect(editor.locator("h1")).to_have_text("Field notes")
+    page.reload()
+    notes.get_by_role("button", name="Meeting notes").click()
+    expect(editor.locator("h1")).to_have_text("Meeting notes")
+    expect(editor.locator("p")).to_have_text("Follow up tomorrow.")
+    editor.locator("h1").evaluate(
+        "(node) => document.getSelection().selectAllChildren(node)"
+    )
+    page.keyboard.insert_text("Meeting follow-up")
+    expect(notes.get_by_role("button", name="Meeting follow-up")).to_have_attribute(
+        "aria-current", "page"
+    )
+
+
 def check_stale_tab_preserves_saved_edits(page: Page, url: str) -> None:
     page.goto(url)
     stale = page.context.new_page()
@@ -123,6 +153,7 @@ def main() -> None:
                 for check in (
                     check_markdown_download,
                     check_autosave,
+                    check_notes,
                     check_stale_tab_preserves_saved_edits,
                     check_caret_navigation,
                 ):

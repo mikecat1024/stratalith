@@ -99,12 +99,17 @@ impl Editor {
         peer
     }
 
-    pub(super) fn shared(address: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub(super) fn shared(
+        address: String,
+        target: [u8; 16],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let random = RandomState::new();
         let mut writer = [0; 16];
         writer[..8].copy_from_slice(&random.hash_one(0u8).to_le_bytes());
         writer[8..].copy_from_slice(&random.hash_one(1u8).to_le_bytes());
-        let session = sync::share(Self::empty_engine(), TargetId(*b"stratalith-demo1"), writer)
+        let session = sync::share(Self::empty_engine(), TargetId(target), writer)
             .expect("valid writer for a new editor");
         let engine = EditingSession::Shared(Peer {
             session,

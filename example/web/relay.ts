@@ -3,6 +3,7 @@ import type { attachEditor } from "../../packages/browser/src/editor.js";
 export function connectRelay(
   sharing: ReturnType<typeof attachEditor>["sharing"],
   address: string,
+  target: Uint8Array,
   setStatus: (message: string) => void,
 ) {
   if (!sharing) {
@@ -17,7 +18,7 @@ export function connectRelay(
   let socket: WebSocket;
   const writer = crypto.getRandomValues(new Uint8Array(16));
   const peer = sharing.joinRelay(
-    new TextEncoder().encode("stratalith-demo1"),
+    target,
     writer,
     (frame) => {
       if (socket.readyState === WebSocket.OPEN) {

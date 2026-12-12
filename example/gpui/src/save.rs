@@ -15,7 +15,7 @@ pub(super) struct Draft {
 }
 
 impl Draft {
-    pub(super) fn for_app() -> io::Result<Self> {
+    pub(super) fn app_directory() -> io::Result<PathBuf> {
         #[cfg(target_os = "macos")]
         let root = std::env::home_dir().map(|home| home.join("Library/Application Support"));
         #[cfg(target_os = "windows")]
@@ -26,7 +26,7 @@ impl Draft {
             .filter(|path| path.is_absolute())
             .or_else(|| std::env::home_dir().map(|home| home.join(".local/share")));
         let root = root.ok_or_else(|| io::Error::other("Missing application data directory"))?;
-        Self::open(&root.join("Stratalith"))
+        Ok(root.join("Stratalith"))
     }
 
     pub(super) fn open(directory: &Path) -> io::Result<Self> {
@@ -225,7 +225,7 @@ impl Editor {
     }
 }
 
-fn write_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
+pub(super) fn write_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
     // Stage beside the destination so a failed write leaves the previous file intact.
     let destination = if path.is_symlink() {
         path.canonicalize()?

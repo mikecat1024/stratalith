@@ -7,15 +7,17 @@ function read<Value>(request: IDBRequest<Value>): Promise<Value> {
   });
 }
 
-export async function openDraft() {
+export async function openDraft(id: string) {
+  // Keep the original keys for drafts created before the notebook.
+  const key = (name: string) => id === "original" ? name : `${id}:${name}`;
   const opening = indexedDB.open("stratalith-editor", 1);
   opening.onupgradeneeded = () => opening.result.createObjectStore("draft");
   const database = await read(opening);
   database.onversionchange = () => database.close();
   const store = database.transaction("draft").objectStore("draft");
   const [saved, snapshot] = await Promise.all([
-    read<unknown>(store.get("revision")),
-    read<unknown>(store.get("snapshot")),
+    read<unknown>(store.get(key("revision"))),
+    read<unknown>(store.get(key("snapshot"))),
   ]);
   if (
     saved !== undefined &&
@@ -34,7 +36,7 @@ export async function openDraft() {
         // Open the transaction during the edit so a subsequent reload sees it in order.
         const tx = database.transaction("draft", "readwrite");
         const target = tx.objectStore("draft");
-        const current = target.get("revision");
+        const current = target.get(key("revision"));
         let conflict: Error | undefined;
         current.onsuccess = () => {
           if ((current.result ?? 0) !== revision) {
@@ -44,8 +46,8 @@ export async function openDraft() {
             tx.abort();
             return;
           }
-          target.put(bytes, "snapshot");
-          target.put(revision + 1, "revision");
+          target.put(bytes, key("snapshot"));
+          target.put(revision + 1, key("revision"));
         };
         tx.oncomplete = () => {
           revision++;

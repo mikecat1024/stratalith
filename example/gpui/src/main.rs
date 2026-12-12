@@ -1,5 +1,6 @@
 mod images;
 mod input;
+mod notes;
 #[cfg(feature = "sync")]
 mod relay;
 mod save;
@@ -756,13 +757,10 @@ fn main() {
         .run(move |cx| {
             cx.on_window_closed(|cx| cx.quit()).detach();
             cx.open_window(WindowOptions::default(), move |window, cx| {
-                #[cfg(feature = "sync")]
-                if let Some(address) = relay {
-                    window.set_window_title("Stratalith · Shared document");
-                    return cx.new(|cx| Editor::shared(address, window, cx));
-                }
-                window.set_window_title("Stratalith Editor");
-                cx.new(|cx| Editor::new(save::Draft::for_app(), window, cx))
+                #[cfg(not(feature = "sync"))]
+                let relay = None;
+                window.set_window_title("Stratalith Notes");
+                cx.new(|cx| notes::Notebook::new(relay, window, cx))
             })
             .expect("open the Markdown editor window");
             cx.activate(true);
