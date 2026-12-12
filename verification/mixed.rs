@@ -698,23 +698,61 @@ pub(crate) proof fn compose_allocated(a: Document, b: Document, c: Document)
     }
 }
 
+pub(crate) type Parents = Map<u64, Option<NodeId>>;
+
+pub(crate) open spec fn parents(doc: Document) -> Parents {
+    let m = doc.arena.nodes@;
+    Map::new(m.dom(), |k: u64| m[k].parent)
+}
+
+pub(crate) open spec fn reparent(p: Parents, e: Edit, base: int) -> Parents {
+    let first = NodeId(base as u64);
+    let second = NodeId((base+1) as u64);
+    match e {
+        Edit::WrapInQuote(b) => p.insert(first.0, p[b.0]).insert(b.0, Some(first)),
+        Edit::WrapInList { block: b, list: crate::ListTarget::Existing(list) } =>
+            p.insert(first.0, Some(list)).insert(b.0, Some(first)),
+        Edit::WrapInList { block: b, list: crate::ListTarget::New(_) } =>
+            p.insert(first.0, p[b.0]).insert(second.0, Some(first)).insert(b.0, Some(second)),
+        _ => p,
+    }
+}
+
+pub(crate) open spec fn parent_batch(p: Parents, base: int, es: Seq<Edit>, i: int) -> Parents
+    decreases i,
+{
+    if i <= 0 { p } else {
+        reparent(parent_batch(p, base, es, i-1), es[i-1], base + budget(es, i-1))
+    }
+}
+
+proof fn same_parents(a: Document, b: Document)
+    requires same_shape(a, b),
+    ensures parents(a) == parents(b),
+{
+    assert(parents(a) =~= parents(b));
+}
+
 proof fn shape_prefix<H: EditHandler>(
     doc: Document, start: Staged, states: Seq<Staged>, es: Seq<Edit>, i: int,
 )
     requires origin(doc, start), staged_prefix(start, es, Staged::apply::<H>, states),
         0 <= i < states.len(),
     ensures allocated(doc, states[i].document),
+        parents(states[i].document) == parent_batch(parents(doc), doc.arena.next_id as int, es, i),
         budget(es, i) == 0 ==> same_shape(doc, states[i].document),
     decreases i,
 {
     if i == 0 {
         assert(crate::tree::same_nodes(doc, start.document));
+        same_parents(doc, start.document);
     } else {
         let a = states[i-1];
         let b = states[i];
         let e = es[i-1];
 
         shape_prefix::<H>(doc, start, states, es, i-1);
+        next_after::<H>(doc, start, states, es, i-1);
         assert(Staged::apply::<H>.ensures((a, e), Ok(b)));
         if only_wrap(e) {
             compose_allocated(doc, a.document, b.document);
@@ -734,6 +772,7 @@ proof fn shape_prefix<H: EditHandler>(
         }
         assert(a.document.arena.nodes@.dom() =~= b.document.arena.nodes@.dom());
         assert(same_shape(a.document, b.document));
+        same_parents(a.document, b.document);
         compose_allocated(doc, a.document, b.document);
         if budget(es, i) == 0 {
             compose_shape(doc, a.document, b.document);
@@ -743,6 +782,7 @@ proof fn shape_prefix<H: EditHandler>(
 
 pub(crate) open spec fn code_result(a: Document, b: Document, es: Seq<Edit>) -> bool {
     (forall|j: int| 0 <= j < es.len() ==> created(b, #[trigger] es[j], a.arena.next_id + budget(es, j)))
+        && parents(b) == parent_batch(parents(a), a.arena.next_id as int, es, es.len() as int)
         && allocated(a, b) && (budget(es, es.len() as int) == 0 ==> same_shape(a, b)) && preserves_kinds(a, b)
         && forall|id: NodeId| #[trigger] code_node(a, id) ==> code_node(b, id)
         && crate::cursor::node_width(b.arena.nodes@[id.0].kind) == code_width(a, es, es.len() as int, id)
@@ -841,6 +881,8 @@ pub(crate) proof fn single_widths<E: std::fmt::Debug>(
         crate::replacement::code_write(copy, b, node, text, result.unwrap()@);
         assert(same_shape(a, copy));
         compose_shape(a, copy, b);
+        same_parents(a, b);
+        reveal_with_fuel(parent_batch, 2);
         assert forall|k: u64| #[trigger] a.arena.nodes@.contains_key(k) implies kept(a, b, k) by {
             assert(copy.arena.nodes@.contains_key(k));
         }

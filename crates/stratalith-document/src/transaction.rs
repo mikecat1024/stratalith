@@ -312,6 +312,10 @@ mod tests {
                 assert_eq!(doc.node(ids[0]).unwrap().children(), &[ids[1]]);
                 assert_eq!(doc.node(ids[1]).unwrap().children(), &[ids[2]]);
                 assert_eq!(doc.node(ids[2]).unwrap().children(), &[second]);
+                assert_eq!(doc.node(ids[0]).unwrap().parent(), None);
+                assert_eq!(doc.node(ids[1]).unwrap().parent(), Some(ids[0]));
+                assert_eq!(doc.node(ids[2]).unwrap().parent(), Some(ids[1]));
+                assert_eq!(doc.node(second).unwrap().parent(), Some(ids[2]));
                 assert!(doc.node(ids[1]).unwrap().is_kind(kind::List {
                     kind: kind::ListKind::Bullet, tight: true,
                 }));
@@ -1100,7 +1104,13 @@ mod tests {
             assert_eq!(doc.node(list).unwrap().children().len(), i + 2);
             let item = *doc.node(list).unwrap().children().last().unwrap();
             assert_eq!(item, ids[2 * i + 1]);
+            assert_eq!(doc.node(paragraph).unwrap().parent(), Some(item));
+            assert_eq!(doc.node(node).unwrap().parent(), Some(paragraph));
+            let mut previous = None;
             for pair in ids[..2 * (i + 1)].chunks_exact(2) {
+                assert_eq!(doc.node(pair[0]).unwrap().parent(), previous);
+                assert_eq!(doc.node(pair[1]).unwrap().parent(), Some(list));
+                previous = Some(pair[1]);
                 assert!(doc.node(pair[0]).unwrap().is_kind(kind::BlockQuote));
                 assert!(doc.node(pair[1]).unwrap().is_kind(kind::ListItem));
             }

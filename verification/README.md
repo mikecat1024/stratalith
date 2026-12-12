@@ -330,6 +330,16 @@ by a `ListItem` at the next ID. Later edits may change their children.
 The prediction does not require the current links to match the original
 links at creation.
 
+For the same code transaction sequences, `predicted_parents` computes the
+parent of every live node after every prefix, including new wrappers.
+A quote inherits the block's old parent and becomes the block's parent.
+A new list inherits the old parent and contains a new item. Appending
+to an existing list places a new item under that list. In both cases
+the item becomes the block's parent. Other existing parent links stay
+unchanged. A rejected batch leaves the whole parent map intact. This
+determines root membership and direct parent links. Sibling order after
+committed wraps remains outside this prediction.
+
 `initial::discharge` proves support from `initial::sufficient` given the
 structural invariants and ID budget. For an initially valid selection or
 no selection, success follows if all wrap targets are eligible at the outset

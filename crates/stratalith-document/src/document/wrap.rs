@@ -335,6 +335,8 @@ impl super::tree::Staged {
                 &&& if only_wrap(edit) {
                     &&& crate::mixed::allocated(self.document, next.document)
                     &&& crate::mixed::created(next.document, edit, self.document.arena.next_id as int)
+                    &&& crate::mixed::parents(next.document) == crate::mixed::reparent(
+                        crate::mixed::parents(self.document), edit, self.document.arena.next_id as int)
                     &&& next.changes@ == self.changes@
                     &&& crate::wrapping::retained_kinds(self.document, next.document)
                     &&& crate::wrapping::unchanged(self.document.arena.nodes@, next.document.arena.nodes@)
@@ -409,6 +411,18 @@ impl super::tree::Staged {
         #[cfg(verus_keep_ghost)]
         proof! {
             crate::wrapping::preserve_positions(before, self.document);
+            let expected = crate::mixed::reparent(crate::mixed::parents(before), edit,
+                before.arena.next_id as int);
+            let actual = crate::mixed::parents(self.document);
+            assert(actual =~= expected) by {
+                assert forall|k: u64| #[trigger] actual.contains_key(k) == expected.contains_key(k)
+                    && (actual.contains_key(k) ==> actual[k] == expected[k]) by {
+                    let m = before.arena.nodes@;
+                    let n = self.document.arena.nodes@;
+                    assert(n.contains_key(k) == (m.contains_key(k)
+                        || before.arena.next_id <= k < self.document.arena.next_id));
+                }
+            }
             assert(self.changes@.skip(prior.len() as int) =~= Seq::<crate::remap::Change>::empty());
             assert(prior + seq![] =~= prior);
         }

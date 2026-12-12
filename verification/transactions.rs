@@ -320,6 +320,8 @@ proof fn from_initial<H: EditHandler>(
         forall|i: int| 0 <= i < n && (#[trigger] results[i]).is_err() ==> states[i+1] == states[i],
     decreases n,
 {
+    hide(crate::initial::stable);
+    hide(prepared);
     hide(crate::mixed::exact_result);
     hide(crate::plain::batch);
     hide(crate::plain::result);
@@ -531,6 +533,19 @@ proof fn predict_call(doc: Document, w: Widths, es: Seq<Edit>)
     }
 }
 
+spec fn predicted_parents(doc: Document, edits: Batches, n: int) -> crate::mixed::Parents
+    decreases n,
+{
+    if n <= 0 { crate::mixed::parents(doc) } else {
+        let prior = predicted_parents(doc, edits, n-1);
+        let es = edits[n-1]@;
+        if offsets_fit(predicted(doc, edits, n-1), es) {
+            crate::mixed::parent_batch(prior, doc.arena.next_id + predicted_ids(doc, edits, n-1),
+                es, es.len() as int)
+        } else { prior }
+    }
+}
+
 proof fn predict_sequence<H: EditHandler>(
     states: Seq<State>, edits: Batches, results: Seq<Outcome<H::Error>>, n: int,
 )
@@ -550,6 +565,7 @@ proof fn predict_sequence<H: EditHandler>(
         carries(states[0], states[n], combined(results, n)),
         crate::mixed::preserves_kinds(states[0].0, states[n].0),
         crate::mixed::allocated(states[0].0, states[n].0),
+        crate::mixed::parents(states[n].0) == predicted_parents(states[0].0, edits, n),
         predicted_ids(states[0].0, edits, n) == 0 ==> crate::mixed::same_shape(states[0].0, states[n].0),
         targets(states[0].0, states[n].0),
         states[n].0.arena.next_id == states[0].0.arena.next_id + predicted_ids(states[0].0, edits, n),
@@ -560,6 +576,8 @@ proof fn predict_sequence<H: EditHandler>(
     decreases n,
 {
     hide(planned);
+    hide(crate::mixed::parents);
+    hide(crate::mixed::parent_batch);
     hide(crate::mixed::exact_result);
     hide(crate::mixed::supported);
     hide(crate::mixed::available);
