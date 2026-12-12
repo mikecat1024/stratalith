@@ -8,6 +8,7 @@ mod join;
 mod walk;
 mod store;
 mod edit;
+pub(crate) use edit::DocumentEdits;
 mod placement;
 mod wrap;
 pub use placement::DocumentError;
@@ -29,7 +30,6 @@ pub use arena::NodeId;
 
 mod tree;
 pub use tree::Document;
-pub(crate) use tree::Staged;
 
 /// Inspect `Node::kind()` to decide how to render its children.
 /// For example, a strong inline wraps its children in bold formatting.

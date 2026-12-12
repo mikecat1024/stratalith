@@ -282,6 +282,16 @@ impl Document {
 #[cfg(verus_keep_ghost)]
 use crate::wrapping::{clean, cost, only_wrap, in_bounds};
 
+// Wrapping has no cursor records. Other edits share the same preparation
+// step but may append records to the transaction log.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub(crate) trait EditHandler {
+    type Error: std::fmt::Debug;
+    fn wrap_error(error: MoveError) -> Self::Error;
+    fn other(doc: &mut Document, edit: crate::Edit, changes: &mut Vec<crate::remap::Change>)
+        -> Result<(), Self::Error>;
+}
+
 impl super::tree::Staged {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires clean(self), only_wrap(edit),
@@ -291,20 +301,27 @@ impl super::tree::Staged {
             r.is_ok() ==> {
                 let next = r.unwrap();
                 &&& crate::wrapping::retained_kinds(self.document, next.document)
+                &&& crate::wrapping::unchanged(self.document.arena.nodes@, next.document.arena.nodes@)
                 &&& clean(next)
                 &&& next.document.arena.next_id == self.document.arena.next_id + cost(edit)
                 &&& forall|p: crate::TextBlockPosition| #[trigger] in_bounds(self.document, p)
                     ==> in_bounds(next.document, p)
             },
     ))]
-    pub(super) fn apply_wrap(mut self, edit: crate::Edit) -> Result<Self, MoveError> {
+    pub(crate) fn apply<H: EditHandler>(mut self, edit: crate::Edit) -> Result<Self, H::Error> {
         self.removed_blocks.prepare(&self.document, &edit, &mut self.changes);
         #[cfg(verus_keep_ghost)]
         proof_decl! { let ghost before = self.document; }
-        match edit {
-            crate::Edit::WrapInQuote(block) => self.document.wrap_block(block, None)?,
-            crate::Edit::WrapInList { block, list } => self.document.wrap_block(block, Some(list))?,
-            _ => return Err(MoveError::Incompatible),
+        let result = match edit {
+            crate::Edit::WrapInQuote(block) => self.document.wrap_block(block, None),
+            crate::Edit::WrapInList { block, list } => self.document.wrap_block(block, Some(list)),
+            other => {
+                H::other(&mut self.document, other, &mut self.changes)?;
+                return Ok(self);
+            }
+        };
+        if let Err(error) = result {
+            return Err(H::wrap_error(error));
         }
         #[cfg(verus_keep_ghost)]
         proof! { crate::wrapping::preserve_positions(before, self.document); }

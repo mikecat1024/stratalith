@@ -15,14 +15,17 @@ fn move_error(error: super::relocate::MoveError) -> EditError {
     }
 }
 
-impl super::Staged {
-    pub(crate) fn apply(mut self, edit: Edit) -> Result<Self, EditError> {
-        if matches!(edit, Edit::WrapInQuote(_) | Edit::WrapInList { .. }) {
-            return self.apply_wrap(edit).map_err(move_error);
-        }
-        self.removed_blocks.prepare(&self.document, &edit, &mut self.changes);
-        self.document.apply(edit, &mut self.changes)?;
-        Ok(self)
+pub(crate) struct DocumentEdits;
+
+impl super::wrap::EditHandler for DocumentEdits {
+    type Error = EditError;
+
+    fn wrap_error(error: super::relocate::MoveError) -> EditError {
+        move_error(error)
+    }
+
+    fn other(doc: &mut Document, edit: Edit, changes: &mut Vec<Change>) -> Result<(), EditError> {
+        doc.apply(edit, changes)
     }
 }
 

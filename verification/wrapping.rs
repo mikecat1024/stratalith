@@ -151,7 +151,7 @@ proof fn chain(docs: Seq<Document>, i: int, p: TextBlockPosition)
 
 }
 
-use crate::{Edit, tree::Staged, stage::{prefix, completed}};
+use crate::{Edit, tree::Staged, stage::prefix};
 
 verus! {
 pub(crate) open spec fn clean(s: Staged) -> bool {
@@ -189,13 +189,13 @@ pub(crate) open spec fn cost(e: Edit) -> nat {
     if matches!(e, Edit::WrapInList { list: ListTarget::New(_), .. }) { 2 } else { 1 }
 }
 
-spec fn budget(es: Seq<Edit>, i: int) -> nat
+pub(crate) open spec fn budget(es: Seq<Edit>, i: int) -> nat
     decreases i,
 {
     if i <= 0 { 0 } else { budget(es, i-1) + cost(es[i-1]) }
 }
 
-proof fn monotone(es: Seq<Edit>, i: int, j: int)
+pub(crate) proof fn monotone(es: Seq<Edit>, i: int, j: int)
     requires 0 <= i <= j <= es.len(),
     ensures budget(es, i) <= budget(es, j),
     decreases j,
@@ -203,27 +203,30 @@ proof fn monotone(es: Seq<Edit>, i: int, j: int)
     if i < j { monotone(es, i, j-1); }
 }
 
-proof fn path(start: Staged, es: Seq<Edit>, states: Seq<Staged>, i: int)
-    requires clean(start), prefix(start, es, Staged::apply_wrap, states),
+pub(crate) proof fn path<H: crate::wrap::EditHandler>(start: Staged, es: Seq<Edit>, states: Seq<Staged>, i: int)
+    requires clean(start), prefix(start, es, Staged::apply::<H>, states),
         0 <= i < states.len(),
         forall|j: int| 0 <= j < es.len() ==> only_wrap(#[trigger] es[j]),
         start.document.arena.next_id + budget(es, es.len() as int) <= u64::MAX,
     ensures clean(states[i]), retained_kinds(start.document, states[i].document),
+        unchanged(start.document.arena.nodes@, states[i].document.arena.nodes@),
         states[i].document.arena.next_id == start.document.arena.next_id + budget(es, i),
         forall|p: TextBlockPosition| #[trigger] in_bounds(start.document, p)
             ==> in_bounds(states[i].document, p),
     decreases i,
 {
     if i > 0 {
-        path(start, es, states, i-1);
+        path::<H>(start, es, states, i-1);
         monotone(es, i, es.len() as int);
-        let apply = Staged::apply_wrap;
+        let apply = Staged::apply::<H>;
         assert(apply.requires((states[i-1], es[i-1])));
         assert(apply.ensures((states[i-1], es[i-1]), Ok(states[i])));
+        compose(start.document.arena.nodes@, states[i-1].document.arena.nodes@,
+            states[i].document.arena.nodes@);
     }
 }
 
-fn wrap_and_commit(
+fn wrap_and_commit<H: crate::wrap::EditHandler>(
     doc: &mut Document, selection: &mut BlockSpan, edits: Vec<Edit>,
 ) -> (success: bool)
     requires
@@ -236,50 +239,12 @@ fn wrap_and_commit(
         in_bounds(*final(doc), final(selection).anchor), in_bounds(*final(doc), final(selection).focus),
         (forall|i: int| 0 <= i < edits.len() ==> eligible(*old(doc), #[trigger] edits@[i])) ==> success,
         !success ==> *final(doc) == *old(doc),
+        success ==> retained_kinds(*old(doc), *final(doc)),
+        success ==> unchanged(old(doc).arena.nodes@, final(doc).arena.nodes@),
         success ==> sound(*final(doc)) && final(doc).arena.next_id ==
             old(doc).arena.next_id + budget(edits@, edits.len() as int),
 {
-    let initial = doc.begin_stage();
-    let apply = Staged::apply_wrap;
-    let finish = Staged::finish;
-    proof {
-        assert forall|states: Seq<Staged>| #[trigger] prefix(initial, edits@, apply, states) implies
-            if states.len() - 1 < edits.len() {
-                apply.requires((states.last(), edits@[states.len() - 1]))
-            } else { finish.requires((states.last(),)) } by {
-            let i = states.len()-1;
-            path(initial, edits@, states, i);
-            if i < edits.len() {
-                monotone(edits@, i+1, edits.len() as int);
-                assert(budget(edits@, i+1) == budget(edits@, i) + cost(edits@[i]));
-            }
-        }
-    }
-    let output = crate::stage::run(initial, edits, apply, finish);
-    let Ok((staged, changes)) = output else {
-        proof {
-            let states = choose|states: Seq<Staged>| #[trigger] completed(initial, edits@, apply, finish, states, output);
-            let i = states.len()-1;
-            path(initial, edits@, states, i);
-            monotone(edits@, i+1, edits.len() as int);
-            assert(budget(edits@, i+1) == budget(edits@, i) + cost(edits@[i]));
-            assert(apply.requires((states.last(), edits@[i])));
-            assert(!eligible(states.last().document, edits@[i]));
-            assert(retained_kinds(*doc, initial.document));
-            assert(!eligible(*doc, edits@[i]));
-        }
-        return false
-    };
-    proof {
-        let states = choose|states: Seq<Staged>| #[trigger] completed(initial, edits@, apply, finish, states, output);
-        path(initial, edits@, states, states.len()-1);
-        assert(finish.ensures((states.last(),), (staged, changes)));
-        assert(changes@.len() == 0);
-        assert(in_bounds(initial.document, selection.anchor));
-        assert(in_bounds(initial.document, selection.focus));
-        assert(in_bounds(staged, selection.anchor));
-        assert(in_bounds(staged, selection.focus));
-    }
+    let Ok((staged, changes)) = doc.stage_edits::<H>(edits) else { return false };
     let result = crate::commit::commit(doc, Some(selection), staged, changes.as_slice());
     proof { assert(result.is_ok()); }
     true

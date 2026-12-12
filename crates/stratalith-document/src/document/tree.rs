@@ -167,3 +167,83 @@ impl Staged {
         (self.document, self.changes)
     }
 }
+
+#[cfg(verus_keep_ghost)]
+use crate::{stage::{prefix, completed}, wrapping::{budget, cost, eligible, in_bounds, monotone,
+    only_wrap, path, retained_kinds}};
+
+impl Document {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            sound(*self),
+            forall|i: int| 0 <= i < edits.len() ==> only_wrap(#[trigger] edits@[i]),
+            self.arena.next_id + budget(edits@, edits.len() as int) <= u64::MAX,
+        ensures
+            (forall|i: int| 0 <= i < edits.len() ==> eligible(*self, #[trigger] edits@[i])) ==> r.is_ok(),
+            r.is_ok() ==> {
+                let (doc, changes) = r.unwrap();
+                &&& sound(doc)
+                &&& retained_kinds(*self, doc)
+                &&& wrapping::unchanged(self.arena.nodes@, doc.arena.nodes@)
+                &&& changes@.len() == 0
+                &&& doc.arena.next_id == self.arena.next_id + budget(edits@, edits.len() as int)
+                &&& forall|p: crate::TextBlockPosition| #[trigger] in_bounds(*self, p) ==> in_bounds(doc, p)
+            },
+    ))]
+    pub(crate) fn stage_edits<H: super::wrap::EditHandler>(
+        &self,
+        edits: Vec<crate::Edit>,
+    ) -> Result<(Document, Vec<crate::remap::Change>), H::Error> {
+        let initial = self.begin_stage();
+        let apply = Staged::apply::<H>;
+        let finish = Staged::finish;
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert forall|states: Seq<Staged>| #[trigger] prefix(initial, edits@, apply, states) implies
+                if states.len() - 1 < edits.len() {
+                    apply.requires((states.last(), edits@[states.len() - 1]))
+                } else { finish.requires((states.last(),)) } by {
+                let i = states.len()-1;
+                path::<H>(initial, edits@, states, i);
+                if i < edits.len() {
+                    monotone(edits@, i+1, edits.len() as int);
+                    assert(budget(edits@, i+1) == budget(edits@, i) + cost(edits@[i]));
+                }
+            }
+        }
+        let output = crate::stage::run(initial, edits, apply, finish);
+        let (staged, changes) = match output {
+            Ok(pair) => pair,
+            Err(error) => {
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    let states = choose|states: Seq<Staged>| #[trigger] completed(initial, edits@, apply, finish, states, output);
+                    let i = states.len()-1;
+                    path::<H>(initial, edits@, states, i);
+                    monotone(edits@, i+1, edits.len() as int);
+                    assert(budget(edits@, i+1) == budget(edits@, i) + cost(edits@[i]));
+                    assert(apply.requires((states.last(), edits@[i])));
+                    assert(!eligible(states.last().document, edits@[i]));
+                    assert(retained_kinds(*self, initial.document));
+                    assert(!eligible(*self, edits@[i]));
+                }
+                return Err(error);
+            }
+        };
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let states = choose|states: Seq<Staged>| #[trigger] completed(initial, edits@, apply, finish, states, output);
+            path::<H>(initial, edits@, states, states.len()-1);
+            assert(finish.ensures((states.last(),), (staged, changes)));
+            assert(changes@.len() == 0);
+            assert(retained_kinds(*self, initial.document));
+            assert(wrapping::unchanged(self.arena.nodes@, initial.document.arena.nodes@));
+            wrapping::compose(self.arena.nodes@, initial.document.arena.nodes@, staged.arena.nodes@);
+            assert forall|p: crate::TextBlockPosition| #[trigger] in_bounds(*self, p)
+                implies in_bounds(staged, p) by {
+                assert(in_bounds(initial.document, p));
+            }
+        }
+        Ok((staged, changes))
+    }
+}

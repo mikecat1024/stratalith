@@ -1,4 +1,3 @@
-use crate::document::Staged;
 use crate::{Change, BlockSpan, Document, NodeId, PositionError, TextBlockPosition};
 
 pub use crate::command::{Edit, ListTarget, SplitPlacement};
@@ -112,9 +111,8 @@ impl Transaction {
     /// ```
     pub fn stage(self, document: &Document) -> Result<(Document, ChangeSet), EditError> {
         // Apply to an independent tree so a failed edit leaves the source intact.
-        let initial = document.begin_stage();
         let (document, changes) =
-            crate::stage::run(initial, self.edits, Staged::apply, Staged::finish)?;
+            document.stage_edits::<crate::document::DocumentEdits>(self.edits)?;
         Ok((document, ChangeSet(changes)))
     }
 }
@@ -249,6 +247,26 @@ mod tests {
 
     fn caret(at: TextBlockPosition) -> BlockSpan {
         BlockSpan::caret(at)
+    }
+
+    #[test]
+    fn wrapping_between_insertions_preserves_both_cursor_changes() {
+        let mut doc = document([paragraph([text("ab")])]).unwrap();
+        let block = doc.blocks()[0];
+        let original = caret(pos(block, 1));
+        let mut selection = original;
+        let changes = Transaction::new([
+            Edit::InsertText { at: pos(block, 0), text: "猫".into() },
+            Edit::WrapInQuote(block),
+            Edit::InsertText { at: pos(block, 2), text: "😀".into() },
+        ])
+        .apply(&mut doc, Some(&mut selection))
+        .unwrap();
+
+        assert_eq!(doc.text_content(block).as_deref(), Some("猫a😀b"));
+        assert!(doc.node(doc.blocks()[0]).unwrap().is_kind(kind::BlockQuote));
+        assert_eq!(selection, caret(pos(block, 3)));
+        assert_eq!(changes.map_selection(original).unwrap(), selection);
     }
 
     #[test]
