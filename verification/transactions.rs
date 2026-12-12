@@ -65,6 +65,7 @@ fn invoke<H: EditHandler>(s: State, edits: Vec<Edit>) -> (out: (State, Outcome<H
     requires ready(s), supported::<H>(s.0, edits@),
     ensures
         crate::plain::batch(s.0, edits@) ==> {
+            &&& out.0.0.arena.next_id == s.0.arena.next_id
             &&& out.1.is_ok() == crate::plain::valid(s.0, edits@)
             &&& out.1.is_ok() ==> crate::plain::result(s.0, out.0.0, edits@)
                 && out.1.unwrap()@ == crate::plain::log(edits@, edits.len() as int)
@@ -1302,6 +1303,42 @@ spec fn predicted_log(initial: Document, edits: Batches, n: int) -> Log
     }
 }
 
+proof fn plain_kinds(a: Document, b: Document, values: Contents, k: u64)
+    requires plain::frame(a, b), reflects(a, b, values), a.arena.nodes@.contains_key(k),
+    ensures ({
+        let x = a.arena.nodes@[k].kind;
+        let y = b.arena.nodes@[k].kind;
+        &&& (x is CodeBlock) == (y is CodeBlock)
+        &&& (x is Text) == (y is Text)
+        &&& (x is Code) == (y is Code)
+        &&& crate::wrap::inline_block(x) == crate::wrap::inline_block(y)
+    }),
+{
+    if a.arena.nodes@[k].kind != b.arena.nodes@[k].kind {
+        let id = choose|id: NodeId| plain::plain(a, id) && #[trigger] plain::leaf(a, id).0 == k;
+        assert(plain::metadata(a, b, id));
+    }
+}
+
+proof fn plain_compose(a: Document, b: Document, c: Document, values: Contents)
+    requires plain::frame(a, b), reflects(a, b, values), plain::frame(b, c),
+    ensures plain::frame(a, c),
+{
+    crate::mixed::compose_shape(a, b, c);
+    assert forall|k: u64| #[trigger] a.arena.nodes@.contains_key(k) implies
+        a.arena.nodes@[k].kind == c.arena.nodes@[k].kind
+        || exists|id: NodeId| plain::plain(a, id) && #[trigger] plain::leaf(a, id).0 == k by {
+        assert(b.arena.nodes@.contains_key(k));
+        if b.arena.nodes@[k].kind != c.arena.nodes@[k].kind {
+            let id = choose|id: NodeId| plain::plain(b, id) && #[trigger] plain::leaf(b, id).0 == k;
+            plain_kinds(a, b, values, id.0);
+            plain_kinds(a, b, values, k);
+            assert(plain::plain(a, id));
+            assert(plain::leaf(a, id).0 == k);
+        }
+    }
+}
+
 proof fn plain_sequence<H: EditHandler>(
     states: Seq<State>, edits: Batches, results: Seq<Outcome<H::Error>>, n: int,
 )
@@ -1313,6 +1350,8 @@ proof fn plain_sequence<H: EditHandler>(
         forall|i: int| 0 <= i < edits.len() ==>
             invoke::<H>.ensures((states[i], edits[i]), (states[i+1], #[trigger] results[i])),
     ensures
+        plain::frame(states[0].0, states[n].0),
+        states[n].0.arena.next_id == states[0].0.arena.next_id,
         carries(states[0], states[n], combined(results, n)),
         combined(results, n) == predicted_log(states[0].0, edits, n),
         reflects(states[0].0, states[n].0, texts(states[0].0, edits, n)),
@@ -1343,7 +1382,9 @@ proof fn plain_sequence<H: EditHandler>(
     hide(code_fits);
     hide(crate::initial::sufficient);
     hide(crate::mixed::offsets_ok);
-    if n > 0 {
+    if n == 0 {
+        assert(plain::frame(states[0].0, states[0].0));
+    } else {
         let i = n-1;
         plain_sequence::<H>(states, edits, results, i);
         let initial = states[0].0;
@@ -1357,6 +1398,7 @@ proof fn plain_sequence<H: EditHandler>(
         if results[i].is_err() {
             assert(combined(results, n) =~= combined(results, i));
         } else {
+            plain_compose(initial, states[i].0, states[n].0, prior);
             assert(records(results[i]) == plain::log(es, es.len() as int));
         }
         let next = texts(initial, edits, n);
@@ -2707,8 +2749,9 @@ spec fn equal_payload(a: Document, b: Document, k: u64) -> bool {
     }
 }
 
-proof fn direct_plain_agreement(doc: Document, a: Document, b: Document, es: Seq<Edit>)
-    requires plain::result(doc, a, es), plain::result(doc, b, es),
+proof fn direct_plain_agreement(doc: Document, a: Document, b: Document, values: Contents)
+    requires plain::frame(doc, a), plain::frame(doc, b),
+        reflects(doc, a, values), reflects(doc, b, values),
     ensures crate::mixed::same_shape(a, b),
         forall|k: u64| #[trigger] a.arena.nodes@.contains_key(k) ==> equal_payload(a, b, k),
 {
@@ -2721,11 +2764,54 @@ proof fn direct_plain_agreement(doc: Document, a: Document, b: Document, es: Seq
         assert(doc.arena.nodes@.contains_key(k));
         if exists|id: NodeId| plain::plain(doc, id) && #[trigger] plain::leaf(doc, id).0 == k {
             let id = choose|id: NodeId| plain::plain(doc, id) && #[trigger] plain::leaf(doc, id).0 == k;
-            assert(plain::retained(doc, a, id, es, es.len() as int));
-            assert(plain::retained(doc, b, id, es, es.len() as int));
+            assert(plain::metadata(doc, a, id));
+            assert(plain::metadata(doc, b, id));
             assert(plain::content(a, id) == plain::content(b, id));
         }
     }
+}
+
+proof fn direct_runs<H: EditHandler, G: EditHandler>(
+    xs: Seq<State>, ys: Seq<State>, edits: Batches,
+    rx: Seq<Outcome<H::Error>>, ry: Seq<Outcome<G::Error>>, n: int,
+)
+    requires
+        xs.len() == edits.len()+1, ys.len() == xs.len(),
+        rx.len() == edits.len(), ry.len() == edits.len(),
+        0 <= n <= edits.len(), ready(xs[0]), xs[0] == ys[0],
+        forall|i: int| 0 <= i < edits.len() ==>
+            direct_inputs(xs[0].0, texts(xs[0].0, edits, i), #[trigger] edits[i]@),
+        forall|i: int| 0 <= i < edits.len() ==>
+            invoke::<H>.ensures((xs[i], edits[i]), (xs[i+1], #[trigger] rx[i])),
+        forall|i: int| 0 <= i < edits.len() ==>
+            invoke::<G>.ensures((ys[i], edits[i]), (ys[i+1], #[trigger] ry[i])),
+    ensures
+        combined(rx, n) == combined(ry, n), xs[n].1 == ys[n].1,
+        xs[n].0.arena.next_id == ys[n].0.arena.next_id,
+        crate::mixed::same_shape(xs[n].0, ys[n].0),
+        forall|k: u64| #[trigger] xs[n].0.arena.nodes@.contains_key(k) ==>
+            equal_payload(xs[n].0, ys[n].0, k),
+        forall|i: int| 0 <= i < n ==> (#[trigger] rx[i]).is_ok() == ry[i].is_ok(),
+{
+    hide(direct_inputs);
+    hide(accepts_text);
+    hide(texts);
+    hide(combined);
+    hide(plain::frame);
+    hide(reflects);
+    plain_sequence::<H>(xs, edits, rx, n);
+    plain_sequence::<G>(ys, edits, ry, n);
+    direct_plain_agreement(xs[0].0, xs[n].0, ys[n].0, texts(xs[0].0, edits, n));
+}
+
+proof fn direct_plain_batch(doc: Document, a: Document, b: Document, es: Seq<Edit>)
+    requires plain::result(doc, a, es), plain::result(doc, b, es),
+    ensures crate::mixed::same_shape(a, b),
+        forall|k: u64| #[trigger] a.arena.nodes@.contains_key(k) ==> equal_payload(a, b, k),
+{
+    let values = IMap::new(|id: NodeId| plain::plain(doc, id),
+        |id: NodeId| plain::expected(doc, id, es, es.len() as int));
+    direct_plain_agreement(doc, a, b, values);
 }
 
 fn direct_batch_preview<H: EditHandler>(
@@ -2765,7 +2851,7 @@ fn direct_batch_preview<H: EditHandler>(
                 }
             }
             if plain::batch(doc, es) {
-                direct_plain_agreement(doc, view, actual, es);
+                direct_plain_batch(doc, view, actual, es);
                 assert(view.arena.next_id == doc.arena.next_id == actual.arena.next_id);
                 assert forall|id: NodeId| #[trigger] plain::plain(doc, id) implies {
                     &&& plain::leaf(view, id) == plain::leaf(actual, id)

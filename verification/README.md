@@ -182,6 +182,16 @@ document has those contents. Paragraphs and headings retain their child IDs,
 headings retain their level and code blocks retain their language. The
 combined log maps the initial selection to the current one. Rejected calls preserve both the document and selection.
 
+Each prefix also preserves the tree shape and next ID. The proof of
+`plain_compose` checks that later transactions cannot gain new direct
+insertion targets by changing a node kind. Thus nodes outside the initial
+set of direct leaves retain their values throughout the sequence.
+For two runs from the same document and selection with the same batches,
+`direct_runs` proves agreement at any prefix on the entire tree, node
+values, next ID, selection, combined records and each acceptance decision.
+The runs may use different handlers satisfying the verified contracts.
+This does not compare error payloads or prove equivalence of platform ABIs.
+
 For the same insertion sequences, `plain::log` predicts the exact ordered
 records returned by a successful call. Each nonempty input contributes one
 `Change::Insert` with its requested block and offset and the number of Unicode
