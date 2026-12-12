@@ -422,6 +422,36 @@ mod tests {
         assert_eq!(selection, caret(pos(id, 2)));
     }
 
+    #[test]
+    fn single_text_paragraph_insertion_keeps_the_leaf_and_maps_every_cursor() {
+        let mut leaf = None;
+        let source = "a猫😀e\u{301}";
+        let original = document([paragraph([text(source).capture(&mut leaf)])]).unwrap();
+        let id = original.blocks()[0];
+        let len = source.chars().count();
+        for offset in 0..=len {
+            for affinity in [Affinity::Upstream, Affinity::Downstream] {
+                let mut doc = original.clone();
+                let at = TextBlockPosition { affinity, ..pos(id, offset) };
+                let changes = Transaction::new([Edit::InsertText { at, text: "界😀".into() }])
+                    .apply(&mut doc, None).unwrap();
+                let mut expected = source.to_owned();
+                let byte = source.char_indices().nth(offset).map_or(source.len(), |(i, _)| i);
+                expected.insert_str(byte, "界😀");
+                let NodeKind::Text(t) = doc.node(leaf.unwrap()).unwrap().kind() else { panic!() };
+                assert_eq!(t.0, expected);
+                for i in 0..=len {
+                    for side in [Affinity::Upstream, Affinity::Downstream] {
+                        let p = TextBlockPosition { affinity: side, ..pos(id, i) };
+                        let follows = i > offset || (i == offset && side == Affinity::Downstream);
+                        let next = if follows { i + 2 } else { i };
+                        assert_eq!(changes.map_position(p).unwrap(), TextBlockPosition { offset: next, ..p });
+                    }
+                }
+            }
+        }
+    }
+
     fn caret(at: TextBlockPosition) -> BlockSpan {
         BlockSpan::caret(at)
     }

@@ -1352,14 +1352,17 @@ pub(crate) proof fn replacement_log<E>(
 }
 
 verus! {
-pub(crate) proof fn code_insert_maps(a: Document, b: Document, at: TextBlockPosition, len: usize)
+pub(crate) proof fn direct_insert_maps(a: Document, b: Document, at: TextBlockPosition, leaf: NodeId, len: usize, d: Map<u64, nat>)
     requires crate::wrap::sound(a), ({
         let m = a.arena.nodes@;
         let n = b.arena.nodes@;
-        let id = at.block.0;
+        let id = leaf.0;
         &&& same_tree(m, n)
         &&& m.contains_key(id)
-        &&& m[id].kind is CodeBlock && n[id].kind is CodeBlock
+        &&& crate::ancestor::is_block(m[id].kind) == crate::ancestor::is_block(n[id].kind)
+        &&& forest(m, d) && nearest(m, d, leaf) == Some(at.block)
+        &&& crate::cursor::lookup(m, at.block, Some(leaf)) == Some(0nat)
+        &&& crate::cursor::atomic(m[id].kind) && crate::cursor::atomic(n[id].kind)
         &&& node_width(n[id].kind) == node_width(m[id].kind) + len
         &&& subtree_width(m, at.block) + len <= usize::MAX
         &&& forall|k: u64| k != id && m.contains_key(k) ==> #[trigger] n[k] == m[k]
@@ -1368,7 +1371,6 @@ pub(crate) proof fn code_insert_maps(a: Document, b: Document, at: TextBlockPosi
 {
     let m = a.arena.nodes@;
     let n = b.arena.nodes@;
-    let d = choose|d: Map<u64, nat>| #[trigger] forest(m, d);
     let cs = seq![Change::Insert { block: at.block, offset: at.offset, len }];
     assert(m.dom().len() > 0);
     assert forall|p: TextBlockPosition| #[trigger] in_bounds(a, p) implies {
@@ -1377,14 +1379,14 @@ pub(crate) proof fn code_insert_maps(a: Document, b: Document, at: TextBlockPosi
         &&& in_bounds(b, q) && q.block == p.block && q.affinity == p.affinity
     } by {
         let block = p.block;
-        width_after_write(m, n, d, block, at.block, seq![], seq![block], m.dom().len(), 0);
+        width_after_write(m, n, d, block, leaf, seq![], seq![block], m.dom().len(), 0);
         if block != at.block {
             assert forall|x: NodeId| #[trigger] seq![block].contains(x) implies x == block by {
                 assert(seq![block][seq![block].index_of(x)] == block);
             }
-            other_walk(m, d, block, at.block, seq![block], m.dom().len(), 0);
+            other_walk(m, d, block, leaf, seq![block], m.dom().len(), 0);
         } else {
-            assert(pending_offset(m, seq![block], m.dom().len(), Some(block), 0).is_some());
+            assert(pending_offset(m, seq![block], m.dom().len(), Some(leaf), 0).is_some());
         }
         reveal_with_fuel(prefix, 2);
         assert(valid(p, cs[0]));

@@ -9,15 +9,15 @@ pub(crate) open spec fn available(doc: Document, edit: Edit) -> bool {
 
 pub(crate) open spec fn can_type(doc: Document, edit: Edit) -> bool {
     match crate::typing::insertion(edit) {
-        Some((at, _)) => crate::typing::code(doc, at)
-            && at.offset <= crate::cursor::node_width(doc.arena.nodes@[at.block.0].kind),
+        Some((at, _)) => crate::typing::target(doc, edit, at).is_some()
+            && at.offset <= crate::cursor::node_width(doc.arena.nodes@[crate::typing::target(doc, edit, at).unwrap().0].kind),
         None => false,
     }
 }
 
 pub(crate) open spec fn accepts(doc: Document, edit: Edit) -> bool {
     only_wrap(edit) || available(doc, edit) || match crate::typing::insertion(edit) {
-        Some((at, _)) => crate::typing::code(doc, at),
+        Some((at, _)) => crate::typing::target(doc, edit, at).is_some(),
         None => false,
     }
 }
@@ -26,7 +26,7 @@ pub(crate) open spec fn typed(a: Document, b: Document, edit: Edit, delta: Seq<C
     let (at, input) = crate::typing::insertion(edit).unwrap();
     let m = a.arena.nodes@;
     let n = b.arena.nodes@;
-    let id = at.block.0;
+    let id = crate::typing::target(a, edit, at).unwrap().0;
     let s = crate::text::field(m[id].kind).unwrap()@;
     let v = crate::text::field(n[id].kind);
     &&& can_type(a, edit)

@@ -1,7 +1,7 @@
 use super::{Document, text, validation::PositionError};
 use crate::{Edit, NodeKind, coordinates::byte_offset, remap::Change};
 #[cfg(verus_keep_ghost)]
-use crate::TextBlockPosition;
+use crate::{NodeId, TextBlockPosition};
 #[cfg(verus_keep_ghost)]
 use vstd::{prelude::*, utf8::*};
 
@@ -82,10 +82,50 @@ pub(super) open spec fn insertion(edit: Edit) -> Option<(TextBlockPosition, Seq<
 pub(super) open spec fn code(doc: Document, at: TextBlockPosition) -> bool {
     doc.arena.nodes@.contains_key(at.block.0) && doc.arena.nodes@[at.block.0].kind is CodeBlock
 }
+
+pub(super) open spec fn target(doc: Document, edit: Edit, at: TextBlockPosition) -> Option<NodeId> {
+    let m = doc.arena.nodes@;
+    let id = at.block.0;
+    if code(doc, at) { Some(at.block) }
+    else if edit is InsertText && m.contains_key(id) && m[id].kind is Paragraph
+        && m[id].children@.len() == 1 {
+        let leaf = m[id].children@[0];
+        if m.contains_key(leaf.0) && m[leaf.0].kind is Text { Some(leaf) } else { None }
+    } else { None }
+}
+
+pub(super) proof fn direct_width(doc: Document, edit: Edit, at: TextBlockPosition, leaf: NodeId, d: Map<u64, nat>)
+    requires crate::wrap::sound(doc), crate::forest::forest(doc.arena.nodes@, d),
+        target(doc, edit, at) == Some(leaf),
+    ensures ({
+        let m = doc.arena.nodes@;
+        &&& crate::ancestor::nearest(m, d, leaf) == Some(at.block)
+        &&& crate::cursor::lookup(m, at.block, Some(leaf)) == Some(0nat)
+        &&& crate::cursor::subtree_width(m, at.block) == crate::cursor::node_width(m[leaf.0].kind)
+    }),
+{
+    let m = doc.arena.nodes@;
+    let root = at.block;
+    assert(m.dom().len() > 0);
+    if root != leaf {
+        assert(crate::forest::children(m, root.0).contains(leaf));
+        assert(crate::forest::edge(m, root.0, leaf, d));
+        assert(m.dom().remove(root.0).contains(leaf.0));
+        assert(m.dom().remove(root.0).len() > 0);
+        assert(m.dom().len() >= 2);
+        assert(crate::traversal::advance(m, seq![root], true) =~= seq![leaf]);
+    }
+    assert(crate::traversal::advance(m, seq![leaf], false) =~= Seq::<NodeId>::empty());
+    reveal_with_fuel(crate::cursor::pending_width, 3);
+    reveal_with_fuel(crate::cursor::pending_offset, 2);
+    reveal_with_fuel(crate::ancestor::nearest, 2);
+}
+
 }
 
 impl Document {
-    // A code block owns its text directly and has no inline children to normalize.
+    // Neither direct code nor a sole plain text child needs sibling merging.
+    // Paragraph hard breaks still go through inline splitting.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires crate::wrap::sound(*old(self)),
         ensures
@@ -95,10 +135,10 @@ impl Document {
             final(self).blocks@ == old(self).blocks@,
             final(self).arena.next_id == old(self).arena.next_id,
             match insertion(*edit) {
-                Some((at, input)) if code(*old(self), at) => {
+                Some((at, input)) if target(*old(self), *edit, at).is_some() => {
                     let m = old(self).arena.nodes@;
                     let n = final(self).arena.nodes@;
-                    let id = at.block.0;
+                    let id = target(*old(self), *edit, at).unwrap().0;
                     let s = text::field(m[id].kind).unwrap()@;
                     let v = text::field(n[id].kind);
                     if at.offset > s.len() {
@@ -118,7 +158,7 @@ impl Document {
                 _ => r == Ok(false) && *final(self) == *old(self) && final(changes)@ == old(changes)@,
             },
     ))]
-    pub(super) fn insert_code(
+    pub(super) fn insert_direct(
         &mut self,
         edit: &Edit,
         changes: &mut Vec<Change>,
@@ -133,15 +173,23 @@ impl Document {
             _ => return Ok(false),
         };
         let Some(node) = self.arena.get(at.block) else { return Ok(false) };
-        let NodeKind::CodeBlock(block) = &node.kind else { return Ok(false) };
-        let len = block.code.chars().count();
+        let (leaf, len) = match &node.kind {
+            NodeKind::CodeBlock(block) => (at.block, block.code.chars().count()),
+            NodeKind::Paragraph(_) if matches!(edit, Edit::InsertText { .. }) && node.children.len() == 1 => {
+                let id = node.children[0];
+                let Some(child) = self.arena.get(id) else { return Ok(false) };
+                let NodeKind::Text(t) = &child.kind else { return Ok(false) };
+                (id, t.0.chars().count())
+            }
+            _ => return Ok(false),
+        };
         if at.offset > len {
             return Err(PositionError::OffsetOutOfBounds { offset: at.offset, len });
         }
         if input.is_empty() {
             return Ok(true);
         }
-        let target = text::text_mut(&mut self.arena, at.block).unwrap();
+        let target = text::text_mut(&mut self.arena, leaf).unwrap();
         insert(target, at.offset, len, input);
         // The byte length witnesses the scalar count bound without another scan.
         let _bytes = target.as_str().as_bytes().len();
@@ -155,15 +203,13 @@ impl Document {
             let value = *target;
             let m = old(self).arena.nodes@;
             let d = choose|d: Map<u64, nat>| #[trigger] crate::forest::forest(m, d);
-            crate::trace::write_preserves(m, d, self.blocks@, at.block, value);
-            crate::placement_invariant::after_write(m, self.arena.nodes@, d, at.block, value);
+            crate::trace::write_preserves(m, d, self.blocks@, leaf, value);
+            crate::placement_invariant::after_write(m, self.arena.nodes@, d, leaf, value);
             scalar_bound(value@);
-            assert(m.dom().len() > 0);
-            assert(crate::traversal::advance(m, seq![at.block], false) =~= Seq::<crate::NodeId>::empty());
-            reveal_with_fuel(crate::cursor::pending_width, 2);
+            direct_width(*old(self), *edit, at, leaf, d);
             assert(crate::cursor::subtree_width(m, at.block) + input@.len() == value@.len());
             let len = input@.len() as usize;
-            crate::trace::code_insert_maps(*old(self), *self, at, len);
+            crate::trace::direct_insert_maps(*old(self), *self, at, leaf, len, d);
             assert(changes@.skip(old(changes)@.len() as int) =~= seq![Change::Insert {
                 block: at.block, offset: at.offset, len,
             }]);

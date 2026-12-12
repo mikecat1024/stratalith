@@ -350,7 +350,7 @@ impl super::tree::Staged {
                 return Ok(self);
             }
             other => {
-                match self.document.insert_code(&other, &mut self.changes) {
+                match self.document.insert_direct(&other, &mut self.changes) {
                     Ok(true) => {
                         #[cfg(verus_keep_ghost)]
                         proof! {
