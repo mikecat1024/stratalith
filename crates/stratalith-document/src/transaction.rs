@@ -1205,6 +1205,43 @@ mod tests {
         }
     }
 
+    #[test]
+    fn code_replacement_records_reconstruct_text_from_inserted_slices() {
+        let samples = ["", "a", "aaaa", "aaa", "猫😀b", "猫界b", "猫b", "e\u{301}\nb"];
+        for old in samples {
+            for new in samples {
+                let mut doc = document([
+                    block(kind::CodeBlock { language: None, code: old.into() }, []),
+                ]).unwrap();
+                let id = doc.blocks()[0];
+                let mut selection = caret(pos(id, 0));
+                let changes = Transaction::new([
+                    Edit::ReplaceNodeText { node: id, text: new.into() },
+                ]).apply(&mut doc, Some(&mut selection)).unwrap();
+                let mut replay: Vec<_> = old.chars().collect();
+                let target: Vec<_> = new.chars().collect();
+                assert!(changes.changes().len() <= 2);
+                for change in changes.changes() {
+                    match *change {
+                        crate::Change::Delete { block, start, end } => {
+                            assert_eq!(block, id);
+                            assert!(start < end);
+                            replay.drain(start..end);
+                        }
+                        crate::Change::Insert { block, offset, len } => {
+                            assert_eq!(block, id);
+                            assert!(len > 0);
+                            replay.splice(offset..offset, target[offset..offset + len].iter().copied());
+                        }
+                        _ => panic!("unexpected replacement record"),
+                    }
+                }
+                assert_eq!(replay, target);
+                assert_eq!(doc.text_content(id).as_deref(), Some(new));
+            }
+        }
+    }
+
     fn caret(at: TextBlockPosition) -> BlockSpan {
         BlockSpan::caret(at)
     }

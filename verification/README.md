@@ -287,6 +287,23 @@ document and input batches. It tests offsets against predicted widths before
 appending a batch's records. A rejected batch contributes no changes, even
 when some of its staged edits succeeded.
 
+`replacement::replay_code_write` starts from a sound document, a code
+block, scalar lengths representable as `usize`, and the production
+`write_result` contract for a successful replacement with its own records.
+There are at most two records. Each deletion removes a nonempty range
+within the current scalar sequence. Each insertion uses a valid offset
+in the intermediate sequence and a nonempty slice at that offset in the
+replacement argument. The records contain lengths, so the inserted
+characters must come from that argument. Replay reconstructs the actual
+post-write text. Adding inserted lengths and subtracting deleted lengths
+gives its scalar count, with all intermediate counts in range. This
+theorem concerns an individual code write. It does not reconstruct an
+arbitrary transaction from a change log alone.
+
+The Rust test `code_replacement_records_reconstruct_text_from_inserted_slices`
+replays 64 input pairs, including empty strings, overlapping repeated
+characters, emoji, a combining mark and a line break.
+
 `transactions::record_origin` associates each position in the cumulative
 production log with a unique successful transaction and an edit within it.
 The transaction and edit prefix lengths stay at or below the position
