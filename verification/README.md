@@ -298,8 +298,13 @@ integer offsets agree with production offsets at every record boundary,
 and that block and affinity are preserved. Document bounds hold at every
 transaction boundary.
 
-Under the hypotheses of `exact_sequence`, `transactions::compare_runs`
-compares two executions with the same initial document and input batches.
+`transactions::compare_runs` compares two executions with the same initial
+document and input batches. It uses the hypotheses of `exact_sequence`
+except that the initial document need not contain a code block.
+Without one, the predicted set of code targets stays empty. The planning
+conditions then allow only wrapping operations. `no_code_batches` proves
+that every prefix has an empty cursor change log, even when successful
+wraps change the tree or rejected batches roll back.
 The tracked selections may differ, and each handler must satisfy the
 contract of `invoke`. At every transaction boundary the executions agree
 on tree shape, node values (including code language and scalar contents),
@@ -313,6 +318,8 @@ cover arbitrary editor commands.
 The Rust test `different_tracked_selections_observe_the_same_code_transactions`
 checks a concrete example with Unicode replacement, rollback and wrapping.
 It also applies each run's records to the other run's initial selection.
+`wraps_without_code_preserve_independent_selections_and_emit_no_records`
+checks successful wrapping and rollback on a two-paragraph document.
 
 For two valid initial cursors in the same block with offsets `p <= q`,
 `cursor_order` characterizes strict reversal at every record boundary.

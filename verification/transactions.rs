@@ -69,6 +69,7 @@ fn invoke<H: EditHandler>(s: State, edits: Vec<Edit>) -> (out: (State, Outcome<H
             &&& out.1.is_ok() ==> crate::plain::result(s.0, out.0.0, edits@)
                 && out.1.unwrap()@ == crate::plain::log(edits@, edits.len() as int)
         },
+        crate::mixed::wraps(edits@) ==> records(out.1).len() == 0,
         carries(s, out.0, records(out.1)), out.1.is_err() ==> out.0 == s,
         eligible_wraps(s.0, edits@) && (crate::initial::sufficient(s.0, edits@)
             || crate::mixed::code_fits(s.0, edits@) || crate::mixed::offsets_ok::<H>(s.0, edits@)) ==> out.1.is_ok(),
@@ -132,6 +133,9 @@ fn invoke<H: EditHandler>(s: State, edits: Vec<Edit>) -> (out: (State, Outcome<H
         }
         if result.is_ok() && single_replace(edits@) && crate::mixed::code_batch(s.0, edits@) {
             crate::mixed::single_widths(s.0, doc, edits@, result);
+        }
+        assert(crate::mixed::wraps(edits@) ==> !single_replace(edits@)) by {
+            reveal(only_wrap);
         }
         let cs = records(result);
         assert forall|p: TextBlockPosition| #[trigger] in_bounds(s.0, p) implies {
@@ -1665,12 +1669,66 @@ proof fn compare_shape(a: Document, b: Document)
     }
 }
 
-proof fn compare_runs<H: EditHandler, G: EditHandler>(
+proof fn no_code_batches<H: EditHandler>(
+    xs: Seq<State>, edits: Batches, rx: Seq<Outcome<H::Error>>, n: int,
+)
+    requires code_run::<H>(xs, edits, rx), 0 <= n <= edits.len(),
+        forall|id: NodeId| !#[trigger] code_node(xs[0].0, id),
+    ensures combined(rx, n) == seq![],
+        forall|id: NodeId| !#[trigger] predicted(xs[0].0, edits, n).contains_key(id),
+    decreases n,
+{
+    hide(succeeds);
+    hide(code_node);
+    if n > 0 {
+        let i = n-1;
+        no_code_batches::<H>(xs, edits, rx, i);
+        let es = edits[i]@;
+        let w = predicted(xs[0].0, edits, i);
+        assert(planned(w, es));
+        assert forall|j: int| 0 <= j < es.len() implies only_wrap(#[trigger] es[j]) by {
+            if let Some((at, _)) = insertion(es[j]) {
+                assert(!w.contains_key(at.block));
+            } else {
+                match es[j] {
+                    Edit::ReplaceNodeText { node, .. } => { assert(!w.contains_key(node)); },
+                    Edit::Delete(span) => { assert(!w.contains_key(span.anchor.block)); },
+                    _ => {},
+                }
+            }
+        }
+        assert(crate::mixed::wraps(es));
+        assert(invoke::<H>.ensures((xs[i], edits[i]), (xs[n], rx[i])));
+        assert(records(rx[i]) =~= seq![]);
+        assert(combined(rx, n) =~= seq![]);
+    }
+}
+
+proof fn compare_logs<H: EditHandler, G: EditHandler>(
     xs: Seq<State>, ys: Seq<State>, edits: Batches, rx: Seq<Outcome<H::Error>>,
-    ry: Seq<Outcome<G::Error>>, n: int, id: NodeId,
+    ry: Seq<Outcome<G::Error>>, n: int,
 )
     requires code_run::<H>(xs, edits, rx), code_run::<G>(ys, edits, ry),
-        xs[0].0 == ys[0].0, 0 <= n <= edits.len(), code_node(xs[0].0, id),
+        xs[0].0 == ys[0].0, 0 <= n <= edits.len(),
+    ensures combined(rx, n) == combined(ry, n),
+{
+    hide(code_run);
+    if exists|id: NodeId| code_node(xs[0].0, id) {
+        let id = choose|id: NodeId| code_node(xs[0].0, id);
+        run_text::<H>(xs, edits, rx, n, id);
+        run_text::<G>(ys, edits, ry, n, id);
+    } else {
+        no_code_batches::<H>(xs, edits, rx, n);
+        no_code_batches::<G>(ys, edits, ry, n);
+    }
+}
+
+proof fn compare_runs<H: EditHandler, G: EditHandler>(
+    xs: Seq<State>, ys: Seq<State>, edits: Batches, rx: Seq<Outcome<H::Error>>,
+    ry: Seq<Outcome<G::Error>>, n: int,
+)
+    requires code_run::<H>(xs, edits, rx), code_run::<G>(ys, edits, ry),
+        xs[0].0 == ys[0].0, 0 <= n <= edits.len(),
     ensures
         same_document(xs[n].0, ys[n].0),
         combined(rx, n) == combined(ry, n),
@@ -1694,8 +1752,7 @@ proof fn compare_runs<H: EditHandler, G: EditHandler>(
     hide(sound);
     run_summary::<H>(xs, edits, rx, n);
     run_summary::<G>(ys, edits, ry, n);
-    run_text::<H>(xs, edits, rx, n, id);
-    run_text::<G>(ys, edits, ry, n, id);
+    compare_logs::<H, G>(xs, ys, edits, rx, ry, n);
     compare_shape(xs[n].0, ys[n].0);
     assert forall|k: u64| #[trigger] xs[n].0.arena.nodes@.contains_key(k) implies
         same_value(xs[n].0, ys[n].0, k) by {
@@ -1703,10 +1760,8 @@ proof fn compare_runs<H: EditHandler, G: EditHandler>(
     }
     assert forall|i: int| 0 <= i < n implies (#[trigger] rx[i]).is_ok() == ry[i].is_ok()
         && records(rx[i]) == records(ry[i]) by {
-        run_text::<H>(xs, edits, rx, i, id);
-        run_text::<G>(ys, edits, ry, i, id);
-        run_text::<H>(xs, edits, rx, i+1, id);
-        run_text::<G>(ys, edits, ry, i+1, id);
+        compare_logs::<H, G>(xs, ys, edits, rx, ry, i);
+        compare_logs::<H, G>(xs, ys, edits, rx, ry, i+1);
         let prior = combined(rx, i);
         assert(prior + records(rx[i]) == prior + records(ry[i]));
         compare_tail(prior, records(rx[i]), records(ry[i]));

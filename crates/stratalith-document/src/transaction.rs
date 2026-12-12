@@ -1072,6 +1072,34 @@ mod tests {
         assert_eq!(y.focus(), pos(p, 2));
     }
 
+    #[test]
+    fn wraps_without_code_preserve_independent_selections_and_emit_no_records() {
+        let mut left = document([paragraph([text("猫")]), paragraph([text("ab")])]).unwrap();
+        let mut right = left.clone();
+        let [a, b] = *left.blocks() else { panic!() };
+        let mut x = caret(pos(a, 1));
+        let mut y = BlockSpan::new(pos(b, 2), pos(a, 0));
+        let original = (x, y);
+        let wrap = || Transaction::new([
+            Edit::WrapInQuote(a),
+            Edit::WrapInList { block: b, list: crate::ListTarget::New(kind::ListKind::Bullet) },
+        ]);
+        for (doc, selection) in [(&mut left, &mut x), (&mut right, &mut y)] {
+            let changes = wrap().apply(doc, Some(selection)).unwrap();
+            assert!(changes.changes().is_empty());
+            let before = doc.clone();
+            let rejected = Transaction::new([
+                Edit::WrapInQuote(a),
+                Edit::WrapInList { block: b, list: crate::ListTarget::Existing(a) },
+            ]);
+            assert!(rejected.apply(doc, Some(selection)).is_err());
+            assert_eq!(*doc, before);
+            assert_eq!(doc.unissued_node_ids().next(), before.unissued_node_ids().next());
+        }
+        assert_eq!(left, right);
+        assert_eq!((x, y), original);
+    }
+
     fn caret(at: TextBlockPosition) -> BlockSpan {
         BlockSpan::caret(at)
     }
