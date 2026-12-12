@@ -970,6 +970,28 @@ mod tests {
     }
 
     #[test]
+    fn empty_typing_preserves_a_range_but_empty_replacement_deletes_it() {
+        let code = kind::CodeBlock { language: None, code: "a猫😀b".into() };
+        let doc = document([block(code, [])]).unwrap();
+        let id = doc.blocks()[0];
+        let range = BlockSpan::new(block_position(id, 3), block_position(id, 1));
+        let mut editor = EditorEngine::new(doc, range).unwrap();
+        let dispatch = editor.selection();
+        let changes = editor.execute(Command::InsertText(String::new()), dispatch, None).unwrap();
+        assert!(changes.is_empty());
+        assert_eq!(editor.view().selection_positions(), range);
+        assert_eq!(editor.document().text_content(id).as_deref(), Some("a猫😀b"));
+
+        let delete = Command::ReplaceRange { target: dispatch, text: String::new() };
+        editor.execute(delete, dispatch, None).unwrap();
+        assert_eq!(editor.document().text_content(id).as_deref(), Some("ab"));
+        assert_eq!(editor.view().selection_positions(), BlockSpan::caret(range.focus()));
+        editor.execute(Command::Undo, editor.selection(), None).unwrap();
+        assert_eq!(editor.document().text_content(id).as_deref(), Some("a猫😀b"));
+        assert_eq!(editor.view().selection_positions(), range);
+    }
+
+    #[test]
     fn code_replacement_tracks_direction_and_affinity_through_undo() {
         for (a, b, expected) in [(3, 1, "a界b"), (1, 3, "a界b"), (1, 1, "a界猫😀b")] {
             for affinity in [Affinity::Upstream, Affinity::Downstream] {

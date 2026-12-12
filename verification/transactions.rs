@@ -3158,6 +3158,7 @@ fn replacement_caret<H: EditHandler>(
         plain::content(out.0, start.block) == plain::content(*doc, start.block).take(start.offset as int)
             + text@ + plain::content(*doc, start.block).skip(last.offset as int),
 {
+    let len = text.chars().count();
     let (cursor, affinity) = crate::command_replacement::cursor(start, !text.is_empty());
     proof {
         let d = choose|d: Map<u64, nat>| #[trigger] crate::forest::forest(doc.arena.nodes@, d);
@@ -3172,7 +3173,10 @@ fn replacement_caret<H: EditHandler>(
         assert(in_bounds(after, mapped));
         replacement_offset(start, last, text@.len(), cursor);
     }
-    (after, crate::caret::after_mapping(mapped, affinity))
+    let caret = crate::caret::after_mapping(mapped, affinity);
+    let direct = crate::command_replacement::splice_cursor(start, len);
+    proof { assert(direct == caret.focus); }
+    (after, caret)
 }
 }
 
@@ -3195,7 +3199,7 @@ spec fn typed_state(initial: State, inputs: Seq<String>, n: int, current: State)
     &&& current.1.anchor.block == a.block && current.1.focus.block == a.block
     &&& current.0.arena.next_id == initial.0.arena.next_id
     &&& crate::mixed::same_shape(initial.0, current.0)
-    &&& if n == 0 { current == initial } else {
+    &&& if inserted.len() == 0 { current == initial } else {
         &&& current.1.anchor == current.1.focus
         &&& current.1.focus.offset == start + inserted.len()
         &&& current.1.focus.affinity == crate::Affinity::Upstream
@@ -3207,7 +3211,6 @@ spec fn typed_state(initial: State, inputs: Seq<String>, n: int, current: State)
 fn typing_run<H: EditHandler>(initial: State, inputs: Vec<String>) -> (out: State)
     requires ready(initial), code_node(initial.0, initial.1.anchor.block),
         initial.1.anchor.block == initial.1.focus.block,
-        forall|i: int| 0 <= i < inputs.len() ==> (#[trigger] inputs@[i])@.len() > 0,
     ensures typed_state(initial, inputs@, inputs.len() as int, out),
 {
     proof {
@@ -3224,7 +3227,6 @@ fn typing_run<H: EditHandler>(initial: State, inputs: Vec<String>) -> (out: Stat
             0 <= n <= inputs@.len(),
             initial.1.anchor.offset <= plain::content(initial.0, initial.1.anchor.block).len(),
             initial.1.focus.offset <= plain::content(initial.0, initial.1.anchor.block).len(),
-            forall|i: int| 0 <= i < inputs@.len() ==> (#[trigger] inputs@[i])@.len() > 0,
             typed_state(initial, inputs@, n, current),
             iter.obeys_prophetic_iter_laws(),
             iter.remaining() == inputs@.skip(n),
@@ -3234,6 +3236,16 @@ fn typing_run<H: EditHandler>(initial: State, inputs: Vec<String>) -> (out: Stat
             proof { assert(n == inputs@.len()); }
             return current;
         };
+        if input.is_empty() {
+            proof {
+                assert(input == inputs@[n]);
+                assert(typed_text(inputs@, n+1) =~= typed_text(inputs@, n));
+                assert(typed_state(initial, inputs@, n+1, current));
+                assert(iter.remaining() =~= inputs@.skip(n+1));
+                n = n+1;
+            }
+            continue;
+        }
         let next = replacement_selection::<H>(&current.0, current.1.anchor, current.1.focus, input);
         proof {
             assert(input == inputs@[n]);
@@ -3245,7 +3257,7 @@ fn typing_run<H: EditHandler>(initial: State, inputs: Vec<String>) -> (out: Stat
             let s = plain::content(current.0, a.block);
             assert(start <= last <= old.len());
             assert(typed_text(inputs@, n+1) == typed_text(inputs@, n) + input@);
-            if n > 0 {
+            if typed_text(inputs@, n).len() > 0 {
                 let x = current.1.focus.offset as int;
                 assert(s.take(x) =~= old.take(start) + typed_text(inputs@, n));
                 assert(s.skip(x) =~= old.skip(last));

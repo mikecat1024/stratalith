@@ -749,13 +749,24 @@ The standard `From` conversions and construction of the full `EditStep`
 remain outside the proof.
 
 The `typing_run` verification loop starts with two valid endpoints in one
-code block. It feeds each nonempty input string to the replacement step
-using the selection returned by the preceding step. With no inputs the
-entire state is unchanged. After any positive number of steps, the block
+code block. It skips empty strings as in `InsertText` and feeds each
+nonempty string to the replacement step using the current selection.
+If all inputs are empty, the entire state is unchanged, including a
+nonempty or backward selection. Once any input is nonempty, the block
 contains the original prefix, the concatenated inputs in order and the
 original suffix. The caret follows those inputs with upstream affinity.
 The tree shape and next ID are preserved. This models repeated staged
 replacements before shortcuts, replica updates or history grouping.
+The loop models the empty-input guard. The actual dispatch distinction
+between empty `InsertText` (no edit) and empty `ReplaceRange` (delete the
+target range) is also covered by an engine regression test.
+
+For ordered valid code-block endpoints, `replacement_caret` calls the
+production `splice_cursor` used for direct partial splices with the input
+scalar count. The staged result establishes that the offset addition fits
+in `usize`. The direct calculation agrees with the mapped caret on block,
+offset and affinity, including deletion-only replacements. This comparison
+does not verify the replica commit or selection of the fast path.
 
 An engine regression test checks forward, backward and collapsed selections
 with opposite affinities through insertion, Undo and Redo. The history

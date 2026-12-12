@@ -145,15 +145,7 @@ impl EditorEngine {
                 && !shortcuts::may_trigger(&text)
             {
                 let inserts_text = !text.is_empty();
-                let after = TextBlockPosition {
-                    offset: at.offset + text.chars().count(),
-                    affinity: if inserts_text {
-                        Affinity::Upstream
-                    } else {
-                        at.affinity
-                    },
-                    ..at
-                };
+                let after = replacement::splice_cursor(at, text.chars().count());
                 let splice = stratalith_replica::text::TextSplice {
                     range: at.offset..end.offset,
                     insert: text,

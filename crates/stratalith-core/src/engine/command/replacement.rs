@@ -65,3 +65,16 @@ pub(super) fn cursor(
     let affinity = if inserts_text { crate::Affinity::Upstream } else { start.affinity };
     (cursor, affinity)
 }
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires start.offset + len <= usize::MAX,
+    ensures r.block == start.block, r.offset == start.offset + len,
+        r.affinity == (if len > 0 { crate::Affinity::Upstream } else { start.affinity }),
+))]
+pub(super) fn splice_cursor(start: TextBlockPosition, len: usize) -> TextBlockPosition {
+    TextBlockPosition {
+        offset: start.offset + len,
+        affinity: if len > 0 { crate::Affinity::Upstream } else { start.affinity },
+        ..start
+    }
+}
