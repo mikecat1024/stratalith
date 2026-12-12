@@ -829,6 +829,39 @@ mod tests {
     }
 
     #[test]
+    fn identical_records_keep_their_positions_across_noops_and_rollback() {
+        let mut doc = document([
+            block(kind::CodeBlock { language: None, code: "a猫".into() }, []),
+        ]).unwrap();
+        let id = doc.blocks()[0];
+        let mut span = caret(pos(id, 2));
+        let replace = |s: &str| Edit::ReplaceNodeText { node: id, text: s.into() };
+        let mut log = Vec::new();
+        for (i, batch) in [
+            vec![replace("a😀"), replace("a😀"), replace("a界")],
+            vec![replace("a猫"), Edit::InsertHardBreak(pos(id, 3))],
+            vec![replace("a界")],
+            vec![replace("a猫")],
+        ].into_iter().enumerate() {
+            let result = Transaction::new(batch).apply(&mut doc, Some(&mut span));
+            if i == 1 {
+                assert!(result.is_err());
+                assert_eq!(doc.text_content(id).as_deref(), Some("a界"));
+            } else {
+                log.extend(result.unwrap().0);
+            }
+            assert_eq!(log.len(), [4, 4, 4, 6][i]);
+        }
+        for pair in log.chunks_exact(2) {
+            assert!(matches!(pair, [
+                crate::Change::Delete { block: a, start: 1, end: 2 },
+                crate::Change::Insert { block: b, offset: 1, len: 1 },
+            ] if *a == id && *b == id));
+        }
+        assert_eq!(doc.text_content(id).as_deref(), Some("a猫"));
+    }
+
+    #[test]
     fn replacement_can_reverse_then_collapse_a_selection() {
         let mut doc = document([
             block(kind::CodeBlock { language: None, code: "a猫b".into() }, []),

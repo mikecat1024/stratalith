@@ -2121,3 +2121,117 @@ proof fn issued_edit<H: EditHandler>(
     (i, j)
 }
 }
+
+verus! {
+// Index records by position: separate edits can emit identical changes.
+proof fn record_batch<X>(rx: Seq<Outcome<X>>, n: int, r: int) -> (i: int)
+    requires 0 <= n <= rx.len(), 0 <= r < combined(rx, n).len(),
+    ensures 0 <= i < n, rx[i].is_ok(),
+        combined(rx, i).len() <= r < combined(rx, i+1).len(),
+        combined(rx, n)[r] == records(rx[i])[r - combined(rx, i).len()],
+        forall|b: int| 0 <= b <= n ==> ((#[trigger] combined(rx, b)).len() <= r) == (b <= i),
+    decreases n,
+{
+    let prior = combined(rx, n-1);
+    if r < prior.len() {
+        let i = record_batch(rx, n-1, r);
+        assert(combined(rx, n)[r] == prior[r]);
+        i
+    } else {
+        assert(records(rx[n-1]).len() > 0);
+        assert forall|b: int| 0 <= b <= n implies
+            ((#[trigger] combined(rx, b)).len() <= r) == (b <= n-1) by {
+            if b < n { combined_growth(rx, b, n-1); }
+        }
+        n-1
+    }
+}
+
+proof fn combined_growth<X>(rx: Seq<Outcome<X>>, a: int, b: int)
+    requires 0 <= a <= b <= rx.len(),
+    ensures combined(rx, a).len() <= combined(rx, b).len(),
+    decreases b-a,
+{
+    if a < b { combined_growth(rx, a, b-1); }
+}
+
+spec fn emitted(v: crate::mixed::Texts, e: Edit) -> Log {
+    match e {
+        Edit::ReplaceNodeText { node, text } => crate::replacement::log(node, v[node], text@),
+        _ => crate::mixed::code_delta(e),
+    }
+}
+
+proof fn edit_log_growth(v: crate::mixed::Texts, es: Seq<Edit>, a: int, b: int)
+    requires 0 <= a <= b <= es.len(),
+    ensures crate::mixed::code_history(v, es, a).1.len() <= crate::mixed::code_history(v, es, b).1.len(),
+    decreases b-a,
+{
+    if a < b { edit_log_growth(v, es, a, b-1); }
+}
+
+proof fn record_edit(v: crate::mixed::Texts, es: Seq<Edit>, n: int, r: int) -> (j: int)
+    requires 0 <= n <= es.len(), 0 <= r < crate::mixed::code_history(v, es, n).1.len(),
+    ensures 0 <= j < n,
+        forall|t: int| 0 <= t <= n ==>
+            ((#[trigger] crate::mixed::code_history(v, es, t)).1.len() <= r) == (t <= j),
+        ({
+            let prior = crate::mixed::code_history(v, es, j);
+            let delta = emitted(prior.0, es[j]);
+            &&& 0 <= r - prior.1.len() < delta.len()
+            &&& crate::mixed::code_history(v, es, n).1[r] == delta[r - prior.1.len()]
+        }),
+    decreases n,
+{
+    let prior = crate::mixed::code_history(v, es, n-1);
+    let log = crate::mixed::code_history(v, es, n).1;
+    assert(log == prior.1 + emitted(prior.0, es[n-1]));
+    if r < prior.1.len() {
+        let j = record_edit(v, es, n-1, r);
+        assert(log[r] == prior.1[r]);
+        j
+    } else {
+        assert forall|t: int| 0 <= t <= n implies
+            ((#[trigger] crate::mixed::code_history(v, es, t)).1.len() <= r) == (t <= n-1) by {
+            if t < n { edit_log_growth(v, es, t, n-1); }
+        }
+        n-1
+    }
+}
+
+proof fn record_origin<H: EditHandler>(
+    xs: Seq<State>, edits: Batches, rx: Seq<Outcome<H::Error>>, n: int, r: int,
+) -> (origin: (int, int))
+    requires code_run::<H>(xs, edits, rx), 0 <= n <= edits.len(), 0 <= r < combined(rx, n).len(),
+    ensures ({
+        let (i, j) = origin;
+        let es = edits[i]@;
+        let v = predicted_history(xs[0].0, edits, i).0;
+        let local = r - combined(rx, i).len();
+        let prior = crate::mixed::code_history(v, es, j);
+        let delta = emitted(prior.0, es[j]);
+        &&& 0 <= i < n && rx[i].is_ok() && 0 <= j < es.len()
+        &&& forall|b: int| 0 <= b <= n ==> ((#[trigger] combined(rx, b)).len() <= r) == (b <= i)
+        &&& forall|t: int| 0 <= t <= es.len() ==>
+            ((#[trigger] crate::mixed::code_history(v, es, t)).1.len() <= local) == (t <= j)
+        &&& 0 <= local - prior.1.len() < delta.len()
+        &&& combined(rx, n)[r] == delta[local - prior.1.len()]
+    }),
+{
+    hide(succeeds);
+    hide(crate::mixed::code_history);
+    hide(emitted);
+    let i = record_batch(rx, n, r);
+    run_summary::<H>(xs, edits, rx, n);
+    run_history::<H>(xs, edits, rx, i);
+    run_history::<H>(xs, edits, rx, i+1);
+    let prior = predicted_history(xs[0].0, edits, i);
+    let es = edits[i]@;
+    let log = crate::mixed::code_history(prior.0, es, es.len() as int).1;
+    assert(succeeds(xs[0].0, edits, i));
+    assert(prior.1 + records(rx[i]) == prior.1 + log);
+    compare_tail(prior.1, records(rx[i]), log);
+    let j = record_edit(prior.0, es, es.len() as int, r - prior.1.len());
+    (i, j)
+}
+}

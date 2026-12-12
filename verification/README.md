@@ -287,6 +287,17 @@ document and input batches. It tests offsets against predicted widths before
 appending a batch's records. A rejected batch contributes no changes, even
 when some of its staged edits succeeded.
 
+`transactions::record_origin` associates each position in the cumulative
+production log with a unique successful transaction and an edit within it.
+The transaction and edit prefix lengths stay at or below the position
+until the corresponding operation and exceed it thereafter. The record
+equals the entry at the resulting local offset in the predicted edit log,
+using the code text immediately before that edit. This distinguishes even
+identical records. Rejected transactions and edits with empty logs cover
+no positions. The Rust test
+`identical_records_keep_their_positions_across_noops_and_rollback`
+checks three identical deletion/insertion pairs across four transactions.
+
 `transactions::run_history` proves the predicted log equals the cumulative
 production log under the same planning and capacity conditions, including
 documents with no initial code block. In that case every valid initial
