@@ -294,6 +294,10 @@ proof fn from_initial<H: EditHandler>(
         forall|i: int| 0 <= i < n && (#[trigger] results[i]).is_err() ==> states[i+1] == states[i],
     decreases n,
 {
+    hide(crate::mixed::code_batch);
+    hide(crate::mixed::code_result);
+    hide(crate::mixed::code_fits);
+    hide(crate::mixed::offsets_ok);
     hide(eligible_wraps);
     hide(supported);
     hide(sufficient);
@@ -393,6 +397,134 @@ proof fn code_transactions<H: EditHandler>(
         code_transactions::<H>(states, edits, results, i, id);
         assert(invoke::<H>.requires((states[i], edits[i])));
         assert(invoke::<H>.ensures((states[i], edits[i]), (states[n], results[i])));
+    }
+}
+}
+
+use crate::mixed::{code_node, code_batch, code_fits, code_width, width_from};
+use crate::typing::insertion;
+use crate::cursor::node_width;
+
+verus! {
+type Widths = IMap<NodeId, nat>;
+
+spec fn offsets_fit(w: Widths, es: Seq<Edit>) -> bool {
+    forall|i: int| 0 <= i < es.len() ==> match insertion(#[trigger] es[i]) {
+        Some((at, _)) => at.offset <= width_from(w[at.block], es, i, at.block),
+        None => true,
+    }
+}
+
+// The prediction reads only the original tree and the requested commands.
+// A single bad offset discards every tentative width in the batch.
+spec fn predicted(doc: Document, batches: Batches, n: int) -> Widths
+    decreases n,
+{
+    if n <= 0 {
+        IMap::new(|id: NodeId| code_node(doc, id), |id: NodeId| node_width(doc.arena.nodes@[id.0].kind))
+    } else {
+        let prior = predicted(doc, batches, n-1);
+        let es = batches[n-1]@;
+        if offsets_fit(prior, es) {
+            IMap::new(|id: NodeId| prior.contains_key(id),
+                |id: NodeId| width_from(prior[id], es, es.len() as int, id))
+        } else { prior }
+    }
+}
+
+spec fn planned(w: Widths, es: Seq<Edit>) -> bool {
+    forall|i: int| 0 <= i < es.len() ==> match insertion(#[trigger] es[i]) {
+        Some((at, _)) => w.contains_key(at.block),
+        None => match es[i] {
+            Edit::ReplaceNodeText { node, text } => w.contains_key(node)
+                && width_from(w[node], es, i, node) <= usize::MAX && text@.len() <= usize::MAX,
+            _ => false,
+        },
+    }
+}
+
+spec fn matches_widths(doc: Document, w: Widths) -> bool {
+    forall|id: NodeId| #[trigger] w.contains_key(id) ==> code_node(doc, id)
+        && node_width(doc.arena.nodes@[id.0].kind) == w[id]
+}
+
+proof fn no_allocations(w: Widths, es: Seq<Edit>, i: int)
+    requires planned(w, es), 0 <= i <= es.len(),
+    ensures budget(es, i) == 0,
+    decreases i,
+{
+    if i > 0 {
+        no_allocations(w, es, i-1);
+        assert(crate::wrapping::cost(es[i-1]) == 0);
+    }
+}
+
+proof fn predict_call(doc: Document, w: Widths, es: Seq<Edit>)
+    requires matches_widths(doc, w), planned(w, es),
+    ensures code_batch(doc, es), eligible_wraps(doc, es), budget(es, es.len() as int) == 0,
+        code_fits(doc, es) == offsets_fit(w, es),
+{
+    no_allocations(w, es, es.len() as int);
+    assert forall|i: int| 0 <= i < es.len() implies {
+        let edit = #[trigger] es[i];
+        &&& !only_wrap(edit)
+        &&& match insertion(edit) {
+            Some((at, _)) => code_node(doc, at.block)
+                && code_width(doc, es, i, at.block) == width_from(w[at.block], es, i, at.block),
+            None => match edit {
+                Edit::ReplaceNodeText { node, text } => code_node(doc, node)
+                    && code_width(doc, es, i, node) <= usize::MAX && text@.len() <= usize::MAX,
+                _ => false,
+            },
+        }
+    } by {
+        if let Some((at, _)) = insertion(es[i]) { assert(w.contains_key(at.block)); }
+        if let Edit::ReplaceNodeText { node, .. } = es[i] { assert(w.contains_key(node)); }
+    }
+}
+
+proof fn predict_sequence<H: EditHandler>(
+    states: Seq<State>, edits: Batches, results: Seq<Outcome<H::Error>>, n: int,
+)
+    requires
+        states.len() == edits.len()+1, results.len() == edits.len(),
+        0 <= n <= edits.len(), ready(states[0]),
+        forall|i: int| 0 <= i < edits.len() ==> planned(predicted(states[0].0, edits, i), #[trigger] edits[i]@),
+        forall|i: int| 0 <= i < edits.len() ==>
+            invoke::<H>.ensures((states[i], edits[i]), (states[i+1], #[trigger] results[i])),
+    ensures
+        carries(states[0], states[n], combined(results, n)),
+        matches_widths(states[n].0, predicted(states[0].0, edits, n)),
+        forall|i: int| 0 <= i < n ==> (#[trigger] results[i]).is_ok()
+            == offsets_fit(predicted(states[0].0, edits, i), edits[i]@),
+        forall|i: int| 0 <= i < n && (#[trigger] results[i]).is_err() ==> states[i+1] == states[i],
+    decreases n,
+{
+    hide(planned);
+    hide(width_from);
+    hide(code_batch);
+    hide(code_fits);
+    hide(offsets_fit);
+    hide(eligible_wraps);
+    hide(crate::initial::sufficient);
+    hide(crate::initial::effect);
+    hide(crate::mixed::offsets_ok);
+    if n > 0 {
+        let i = n-1;
+        predict_sequence::<H>(states, edits, results, i);
+        let w = predicted(states[0].0, edits, i);
+        let es = edits[i]@;
+        predict_call(states[i].0, w, es);
+        assert(invoke::<H>.requires((states[i], edits[i])));
+        assert(invoke::<H>.ensures((states[i], edits[i]), (states[n], results[i])));
+        assert(results[i].is_ok() == offsets_fit(w, es));
+        compose(states[0], states[i], states[n], combined(results, i), records(results[i]));
+        let next = predicted(states[0].0, edits, n);
+        assert forall|id: NodeId| #[trigger] next.contains_key(id) implies code_node(states[n].0, id)
+            && node_width(states[n].0.arena.nodes@[id.0].kind) == next[id] by {
+            assert(w.contains_key(id));
+            assert(code_node(states[i].0, id));
+        }
     }
 }
 }

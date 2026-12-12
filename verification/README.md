@@ -172,6 +172,18 @@ original document for every code block. The sequence theorem uses actual
 outcomes, so it does not
 predict every call's success from the original document alone.
 
+For sequences limited to code block insertions, hard breaks and whole-field
+replacements, `transactions::predict_sequence` derives every call's success
+from the original document and commands. The initial document and tracked
+selection must be valid. Each target must be an initial code block, and the
+predicted old width and new scalar count at each replacement must fit in
+`usize`. For each batch, `offsets_fit` checks insertion offsets against the
+predicted widths after preceding edits in that batch. If any check fails,
+the next batch starts with the same widths, document and selection. Otherwise
+all updated widths carry forward. The theorem also relates the combined log
+to the actual selection at every prefix. These commands allocate no node IDs.
+Quote and list wraps remain outside this input-only prediction.
+
 `initial::discharge` proves support from `initial::sufficient` given the
 structural invariants and ID budget. For an initially valid selection or
 no selection, success follows if all wrap targets are eligible at the outset
