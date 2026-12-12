@@ -848,10 +848,15 @@ preceding visible offset (or no anchor at zero). This also holds for
 an empty deletion range. For a partial code-block splice, `splice_request`
 connects the editor request and staged text to that production method.
 It requires a valid replica index whose visible length matches the block.
-This proves targeting relative to that index, without establishing that
-the replica and editor contents are synchronized. The run map and tree
-traversal producing those keys, historical revision traversal and the
-subsequent mutation remain outside this proof.
+The caller harness `splice_from_runs` discharges both conditions using
+`materialize` and `build_index`. It relates every index entry to its
+input run key and cumulative visible scalar count, and proves the staged
+block content, anchor and expanded deletion range together. It requires
+aligned runs, representable run IDs, a visible total fitting in `usize`
+and equality between the rendered input and the initial editor block.
+The proof does not establish synchronization, the run map and tree
+traversal producing those keys, historical revision traversal or the
+subsequent replica mutation.
 
 A Rust test checks the anchor and expanded production spans against
 flattened scalar positions for several small layouts. It also checks empty ranges,

@@ -4,9 +4,9 @@ use crate::visible::{append, length, locate, sorted};
 use vstd::prelude::*;
 
 verus! {
-type Runs<K> = Seq<(K, usize, bool)>;
+pub(super) type Runs<K> = Seq<(K, usize, bool)>;
 
-spec fn count<K>(runs: Runs<K>, n: int) -> nat
+pub(super) open spec fn count<K>(runs: Runs<K>, n: int) -> nat
     decreases n,
 {
     if n <= 0 { 0 } else {
@@ -72,7 +72,7 @@ fn lookup<K: Copy>(runs: &[(K, usize, bool)], offset: usize) -> (r: Option<(usiz
 use crate::element::{self, ElementId, OperationId};
 
 verus! {
-spec fn bounded(first: ElementId, len: usize) -> bool {
+pub(super) open spec fn bounded(first: ElementId, len: usize) -> bool {
     first.character + len <= u32::MAX as int + 1
 }
 
@@ -130,15 +130,13 @@ fn resolve(runs: &[(ElementId, usize, bool)], offset: usize) -> (r: Option<Eleme
 }
 
 verus! {
-// Compare the anchor and any deleted scalar with independent point lookup.
-#[verifier::rlimit(30)]
-fn deletion(
-    runs: &[(ElementId, usize, bool)], range: std::ops::Range<usize>, offset: usize, text: String,
-) -> (out: Option<Vec<element::ElementSpan>>)
+fn build_index(runs: &[(ElementId, usize, bool)]) -> (order: Vec<(ElementId, usize)>)
     requires count(runs@, runs.len() as int) <= usize::MAX,
         forall|j: int| 0 <= j < runs.len() ==> bounded((#[trigger] runs@[j]).0, runs@[j].1),
-    ensures out.is_some() == (range.start <= range.end <= count(runs@, runs.len() as int)),
-        out.is_some() ==> element::expand(out.unwrap()@).len() == range.end - range.start,
+    ensures crate::visible::indexed(order@), order.len() == runs.len(),
+        length(order@) == count(runs@, runs.len() as int),
+        forall|j: int| 0 <= j < runs.len() ==> (#[trigger] order@[j]).0 == runs@[j].0
+            && order@[j].1 == count(runs@, j+1),
 {
     let order = build(runs);
     proof {
@@ -149,6 +147,20 @@ fn deletion(
             assert(bounded(runs@[i].0, runs@[i].1));
         }
     }
+    order
+}
+
+// Compare the anchor and any deleted scalar with independent point lookup.
+#[verifier::rlimit(30)]
+fn deletion(
+    runs: &[(ElementId, usize, bool)], range: std::ops::Range<usize>, offset: usize, text: String,
+) -> (out: Option<Vec<element::ElementSpan>>)
+    requires count(runs@, runs.len() as int) <= usize::MAX,
+        forall|j: int| 0 <= j < runs.len() ==> bounded((#[trigger] runs@[j]).0, runs@[j].1),
+    ensures out.is_some() == (range.start <= range.end <= count(runs@, runs.len() as int)),
+        out.is_some() ==> element::expand(out.unwrap()@).len() == range.end - range.start,
+{
+    let order = build_index(runs);
     let edit = crate::visible::head_replace(&order, range.start..range.end, text)?;
     let (anchor, spans) = match edit {
         element::TextEdit::Replace { insert_after, deletes, text: inserted } => {
@@ -183,7 +195,7 @@ fn deletion(
 }
 
 verus! {
-spec fn aligned<K>(runs: Runs<K>, parts: Seq<(bool, &str)>) -> bool {
+pub(super) open spec fn aligned<K>(runs: Runs<K>, parts: Seq<(bool, &str)>) -> bool {
     runs.len() == parts.len() && forall|i: int| 0 <= i < runs.len() ==>
         (#[trigger] parts[i]).0 == runs[i].2 && parts[i].1@.len() == runs[i].1
 }
@@ -214,15 +226,19 @@ proof fn rendered_scalar<K>(runs: Runs<K>, parts: Seq<(bool, &str)>, i: int, loc
     }
 }
 
-fn materialize<K: Copy>(runs: &[(K, usize, bool)], parts: Vec<(bool, &str)>)
-    -> (out: (Vec<(K, usize)>, String))
+pub(super) fn materialize(runs: &[(ElementId, usize, bool)], parts: Vec<(bool, &str)>)
+    -> (out: (Vec<(ElementId, usize)>, String))
     requires aligned(runs@, parts@), count(runs@, runs.len() as int) <= usize::MAX,
-    ensures length(out.0@) == out.1@.len(), sorted(out.0@),
+        forall|j: int| 0 <= j < runs.len() ==> bounded((#[trigger] runs@[j]).0, runs@[j].1),
+    ensures length(out.0@) == out.1@.len(), crate::visible::indexed(out.0@),
+        out.0.len() == runs.len(),
+        forall|j: int| 0 <= j < runs.len() ==> (#[trigger] out.0@[j]).0 == runs@[j].0
+            && out.0@[j].1 == count(runs@, j+1),
         out.1@ == crate::visible::rendered(parts@, parts.len() as int),
         forall|i: int, local: int| 0 <= i < runs.len() && runs@[i].2 && 0 <= local < runs@[i].1
             ==> out.1@[count(runs@, i) + local] == (#[trigger] parts@[i].1@[local]),
 {
-    let order = build(runs);
+    let order = build_index(runs);
     let n = parts.len();
     let text = crate::visible::render(parts.into_iter(), n);
     proof {

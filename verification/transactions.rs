@@ -2692,6 +2692,7 @@ proof fn insertion_finish<H: EditHandler>(xs: Seq<State>, edits: Batches, rx: Se
 
 // Executable verification harness. Only the current state is retained at
 // runtime. The call history exists only in proofs.
+#[verifier::rlimit(30)]
 fn execute_plan<H: EditHandler>(initial: State, edits: Vec<Vec<Edit>>) -> (out: State)
     requires plan(initial, edits@) || insertion_plan(initial, edits@),
     ensures insertion_plan(initial, edits@) ==> insertion_state(initial, edits@, out),
@@ -3341,5 +3342,50 @@ fn splice_request<H: EditHandler>(
     let (splice, _) = request.unwrap();
     let edit = crate::visible::head_replace(order, splice.range, splice.insert).unwrap();
     (preview, edit)
+}
+}
+
+verus! {
+// Build the current index and rendered body from aligned replica runs.
+fn splice_from_runs<H: EditHandler>(
+    doc: &Document, start: TextBlockPosition, last: TextBlockPosition,
+    text: String, staged_text: String,
+    runs: &[(crate::element::ElementId, usize, bool)], parts: Vec<(bool, &str)>,
+) -> (out: (State, crate::element::TextEdit, Vec<(crate::element::ElementId, usize)>))
+    requires sound(*doc), code_node(*doc, start.block), start.block == last.block,
+        start.offset <= last.offset <= plain::content(*doc, start.block).len(),
+        in_bounds(*doc, start), in_bounds(*doc, last),
+        text@ == staged_text@,
+        crate::visible::rendered(parts@, parts.len() as int) == plain::content(*doc, start.block),
+        last.offset - start.offset < plain::content(*doc, start.block).len(),
+        crate::visible_index::aligned(runs@, parts@),
+        crate::visible_index::count(runs@, runs.len() as int) <= usize::MAX,
+        forall|j: int| 0 <= j < runs.len() ==>
+            crate::visible_index::bounded((#[trigger] runs@[j]).0, runs@[j].1),
+    ensures ready(out.0), crate::visible::indexed(out.2@),
+        crate::visible::length(out.2@) == plain::content(*doc, start.block).len(),
+        out.2.len() == runs.len(),
+        forall|j: int| 0 <= j < runs.len() ==> (#[trigger] out.2@[j]).0 == runs@[j].0
+            && out.2@[j].1 == crate::visible_index::count(runs@, j+1),
+        match out.1 {
+            crate::element::TextEdit::Replace { insert_after, deletes, text: inserted } => {
+                &&& inserted@ == text@
+                &&& plain::content(out.0.0, start.block) ==
+                    plain::content(*doc, start.block).take(start.offset as int) + inserted@
+                    + plain::content(*doc, start.block).skip(last.offset as int)
+                &&& insert_after.is_some() == (start.offset > 0)
+                &&& insert_after.is_some() ==> crate::visible::represents(
+                    out.2@, start.offset - 1, insert_after.unwrap())
+                &&& crate::visible::slice(out.2@, start.offset as int, last.offset as int,
+                    crate::element::expand(deletes@))
+            },
+            _ => false,
+        },
+{
+    let (order, body) = crate::visible_index::materialize(runs, parts);
+    let (preview, edit) = splice_request::<H>(
+        doc, start, last, body.as_str(), text, staged_text, &order,
+    );
+    (preview, edit, order)
 }
 }
