@@ -5,6 +5,7 @@
 
 mod element;
 mod revision;
+mod run;
 mod sibling;
 mod splice;
 mod union;

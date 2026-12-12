@@ -72,10 +72,27 @@ impl PartialOrd for OperationId {
 
 /// Identifies a Unicode scalar, ordered by insertion ID and then zero-based scalar index.
 #[cfg_attr(verus_keep_ghost, vstd::prelude::verus_verify)]
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ElementId {
     pub insertion: OperationId,
     pub character: u32,
+}
+
+#[cfg_attr(verus_keep_ghost, vstd::prelude::verus_verify)]
+impl Ord for ElementId {
+    fn cmp(&self, other: &Self) -> Ordering {
+        match self.insertion.cmp(&other.insertion) {
+            Ordering::Equal => self.character.cmp(&other.character),
+            order => order,
+        }
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, vstd::prelude::verus_verify)]
+impl PartialOrd for ElementId {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
 }
 
 // The last zero-based index must fit, even if the length itself exceeds u32.

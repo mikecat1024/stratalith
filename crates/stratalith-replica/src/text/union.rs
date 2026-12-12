@@ -2,17 +2,10 @@
 //! and one set of deletion marks. Splitting preserves the implicit predecessor
 //! links between consecutive scalars, including their concurrent sibling order.
 
-use super::{ElementId, ElementSpan, OperationId, UndoneGroups, element, sibling, visible};
+use super::{ElementId, ElementSpan, OperationId, UndoneGroups, element, run, sibling, visible};
 use std::collections::{BTreeMap, BTreeSet};
 
-pub(super) struct Run {
-    pub(super) first: ElementId,
-    pub(super) text: String,
-    pub(super) len: usize,
-    deletions: BTreeSet<OperationId>,
-    timestamp: u64,
-    children: Vec<ElementId>,
-}
+pub(super) use super::run::Run;
 
 impl Run {
     pub(super) fn visible(&self, active: impl Fn(&OperationId) -> bool) -> bool {
@@ -35,8 +28,7 @@ pub(super) struct UnionString {
 impl UnionString {
     fn containing(&self, id: ElementId) -> Option<ElementId> {
         let (&key, run) = self.runs.range(..=id).next_back()?;
-        (key.insertion == id.insertion && ((id.character - key.character) as usize) < run.len)
-            .then_some(key)
+        run::contains(key, run.len, id).then_some(key)
     }
 
     pub(super) fn contains(&self, id: ElementId) -> bool {
@@ -51,18 +43,7 @@ impl UnionString {
         if key.character == id.character {
             return;
         }
-        let left = self.runs.get_mut(&key).unwrap();
-        let (offset, text, len) = element::split_text(&mut left.text, left.len, key, id);
-        let right = Run {
-            first: id,
-            text,
-            len,
-            children: element::split_children(&mut left.children, id),
-            timestamp: left.timestamp,
-            deletions: left.deletions.clone(),
-        };
-        left.len = offset;
-        self.runs.insert(id, right);
+        run::split(&mut self.runs, key, id);
     }
 
     fn split_after(&mut self, id: ElementId) {
@@ -202,6 +183,33 @@ impl UnionString {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn split_after_keeps_visible_and_deleted_anchors_at_run_ends() {
+        let insertion = OperationId { writer: [1; 16], sequence: 1, operation: 0 };
+        let id = |character| ElementId { insertion, character };
+        let other = OperationId { writer: [2; 16], ..insertion };
+        let mut union = UnionString::default();
+        union.insert(insertion, 1, None, &"🌱".repeat(1027));
+        union.delete(other, &ElementSpan { first: id(1024), last: 1026 });
+
+        for (anchor, first) in [(1023, 0), (1022, 0), (1024, 1024), (1026, 1025)] {
+            assert_eq!(union.containing(id(anchor)), Some(id(first)));
+            union.split_after(id(anchor));
+            assert_eq!(union.containing(id(anchor)), Some(id(first)));
+            let run = &union.runs[&id(first)];
+            assert_eq!(run.id_at(run.len - 1), id(anchor));
+            assert_eq!(run.deletions.contains(&other), anchor >= 1024);
+            if anchor < 1026 {
+                assert_eq!(union.containing(id(anchor + 1)), Some(id(anchor + 1)));
+            }
+        }
+        for missing in [id(1027), ElementId { insertion: other, character: 1026 }] {
+            assert_eq!(union.containing(missing), None);
+            union.split_after(missing);
+            assert_eq!(union.containing(missing), None);
+        }
+    }
 
     #[test]
     fn sibling_order_survives_all_deliveries_around_a_split_continuation() {

@@ -943,6 +943,29 @@ copying the two slices. A Rust test compares all 1,023 interior cuts
 against UTF-8 byte boundaries for both ASCII and mixed-width runs ending
 at the maximum ID.
 
+The [element order proof](element_order.rs) establishes the BTreeMap key
+laws for the production `ElementId` comparator, ordered by insertion and
+then scalar index. The [run map proof](run_map.rs) assumes a well-formed
+map of nonempty, nonoverlapping runs whose keys match their first IDs,
+whose lengths match their text, and whose final indices fit in `u32`.
+It requires the candidate from `range(..=id).next_back()` to be the
+greatest key at or below the query, or absent if no such key exists.
+The range iterator itself is outside the proof. Under that condition,
+the [production membership check and split](../crates/stratalith-replica/src/text/run.rs)
+identify the owner of a scalar and split an interior run by updating
+the original entry and inserting the new right entry. The proof covers
+the BTreeMap mutations, including preservation of every other entry,
+both halves' timestamps and deletion sets, and the exact text and
+child-list partition. It proves that the resulting run intervals remain
+disjoint and cover exactly the original interval.
+
+For a known anchor, `split_after` combines these results. The original
+owner key still resolves after splitting and the anchor is its last
+scalar, including when the anchor already ended a run or had the maximum
+index. This result concerns the local parent lookup and does not prove
+global tree reachability or that the two replicas have the same parents.
+A Rust test checks real range lookup across chunk boundaries, deleted
+anchors, out-of-range IDs and an unrelated writer.
 
 For an interior split, `split_children` moves the original child list
 to the right run in order and leaves the right ID as the only child of
@@ -1008,8 +1031,8 @@ successor at `u32::MAX`. Given a bounded run that crosses neither split
 point, its key lies in the inclusive ID interval exactly when an arbitrary
 scalar in the run belongs to the expanded span. This excludes other
 insertions. The proof models interval membership by insertion equality
-and character bounds. The derived Rust ordering, BTreeMap traversal,
-run-map updates during splitting and mark insertion remain unverified. A Rust test
+and character bounds. The traversal of the mutable BTreeMap range
+and mark insertion remain unverified. A Rust test
 exercises those operations on multibyte text at the ID limit, including
 neighboring insertions with the same character indices.
 
