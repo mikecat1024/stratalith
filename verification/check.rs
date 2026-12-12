@@ -1,4 +1,4 @@
-// Attribute macros on loops are used only in this verification crate.
+// Attribute macros on loops and closures are used only in this verification crate.
 #![feature(proc_macro_hygiene)]
 use id::NodeId;
 use vstd::prelude::*;
@@ -192,6 +192,14 @@ mod element_order;
 mod run;
 mod run_map;
 mod registration;
+#[path = "../crates/stratalith-replica/src/text/attach.rs"]
+mod attach;
+mod attachment;
+mod attachment_order;
+mod attachment_parent;
+mod attachment_rank;
+mod attachment_values;
+mod attachment_history;
 mod first_success;
 mod registration_history;
 #[path = "../crates/stratalith-replica/src/text/sibling.rs"]

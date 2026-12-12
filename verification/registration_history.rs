@@ -1,7 +1,7 @@
 // Relate the actual BTreeMap registration loop to the history helpers.
 // This harness isolates ID allocation from attachment and deletion.
 use crate::element::{self, ElementId, OperationId, TextEdit, TextOperation};
-use crate::first_success::{advance, eligible, empty, inserted, selected};
+use crate::first_success::{advance, anchor, anchored, eligible, empty, inserted, ready, selected};
 use crate::record_index::{self, Admission};
 use crate::registration::{complete, covered, finish, fresh, piece, prefix};
 use crate::run::{self, Run};
@@ -10,9 +10,31 @@ use std::collections::BTreeMap;
 use vstd::{prelude::*, std_specs::btree::btree_map_wf};
 
 verus! {
-type Log = Map<OperationId, TextOperation>;
+pub(crate) type Log = Map<OperationId, TextOperation>;
 
-spec fn registered(m: Runs, log: Log) -> bool {
+pub(crate) open spec fn causal(
+    records: Seq<&TextOperation>, index: Map<OperationId, usize>, log: Log,
+) -> bool {
+    &&& index.dom() == log.dom()
+    &&& forall|id: OperationId| #[trigger] index.contains_key(id) ==> {
+        &&& index[id] < records.len()
+        &&& *records[index[id] as int] == log[id]
+        &&& records[index[id] as int].id == id
+    }
+    &&& forall|i: int| #![trigger records[i]] 0 <= i < records.len() ==> {
+        let op = *records[i];
+        &&& index.contains_key(op.id)
+        &&& index[op.id] == i
+        &&& inserted(op).len() <= u32::MAX as int + 1
+        &&& match anchor(op) {
+            None => true,
+            Some(id) => index.contains_key(id.insertion) && index[id.insertion] < i
+                && id.character < inserted(log[id.insertion]).len(),
+        }
+    }
+}
+
+pub(crate) open spec fn registered(m: Runs, log: Log) -> bool {
     &&& layout(m)
     &&& forall|k: ElementId| #[trigger] m.contains_key(k) ==> {
         let op = log[k.insertion];
@@ -58,9 +80,10 @@ proof fn recover(m: Runs, log: Log, id: OperationId)
     finish(old, m, id, text, log[id].timestamp);
 }
 
-fn replay<'a>(attempts: &[(&'a TextOperation, bool)])
-    -> (out: (BTreeMap<ElementId, Run>, Ghost<Log>))
+pub(crate) fn replay<'a>(attempts: &[(&'a TextOperation, bool)])
+    -> (out: (BTreeMap<ElementId, Run>, Ghost<Log>, Vec<&'a TextOperation>, BTreeMap<OperationId, usize>))
     ensures selected(attempts@, attempts.len() as int, out.1@), registered(out.0@, out.1@),
+        anchored(attempts@) ==> causal(out.2@, out.3@, out.1@),
         forall|id: OperationId| #[trigger] out.1@.contains_key(id)
             ==> complete(out.0@, id, inserted(out.1@[id])),
 {
@@ -78,6 +101,7 @@ fn replay<'a>(attempts: &[(&'a TextOperation, bool)])
             i <= attempts.len(), selected(attempts@, i as int, log),
             record_index::valid(&index, records.len() as int),
             index@.dom() == log.dom(), btree_map_wf(&runs), registered(runs@, log),
+            anchored(attempts@) ==> causal(records@, index@, log),
             forall|id: OperationId| #[trigger] index@.contains_key(id)
                 ==> *records@[index@[id] as int] == log[id],
         decreases attempts.len() - i,
@@ -104,6 +128,12 @@ fn replay<'a>(attempts: &[(&'a TextOperation, bool)])
                 assert(eligible(attempts@[i as int]));
                 assert(!log.contains_key(op.id));
                 assert(fresh(before, op.id));
+                if anchored(attempts@) {
+                    if let Some(id) = anchor(*op) {
+                        ready(attempts@, i as int, log, id);
+                        assert(index@.contains_key(id.insertion));
+                    }
+                }
             }
             let base = ElementId { insertion: op.id, character: 0 };
             run::register(&mut runs, base, op.timestamp, text);
@@ -124,6 +154,6 @@ fn replay<'a>(attempts: &[(&'a TextOperation, bool)])
             recover(runs@, log, id);
         }
     }
-    (runs, Ghost(log))
+    (runs, Ghost(log), records, index)
 }
 }

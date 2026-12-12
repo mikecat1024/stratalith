@@ -1,4 +1,4 @@
-use crate::element::{OperationId, TextEdit, TextOperation};
+use crate::element::{ElementId, OperationId, TextEdit, TextOperation};
 use vstd::prelude::*;
 
 verus! {
@@ -6,6 +6,14 @@ pub(crate) open spec fn inserted(op: TextOperation) -> Seq<char> {
     match op.edit {
         TextEdit::Replace { text, .. } => text@,
         TextEdit::SetUndone { .. } => seq![],
+    }
+}
+
+pub(crate) open spec fn anchor(op: TextOperation) -> Option<ElementId> {
+    match op.edit {
+        TextEdit::Replace { insert_after, text, .. } =>
+            if text@.len() > 0 { insert_after } else { None },
+        TextEdit::SetUndone { .. } => None,
     }
 }
 
@@ -19,6 +27,15 @@ pub(crate) open spec fn first(attempts: Seq<(&TextOperation, bool)>, i: int) -> 
     &&& eligible(attempts[i])
     &&& forall|j: int| 0 <= j < i && eligible(#[trigger] attempts[j]) ==>
         attempts[j].0.id != attempts[i].0.id
+}
+
+pub(crate) open spec fn anchored(attempts: Seq<(&TextOperation, bool)>) -> bool {
+    forall|i: int| #[trigger] first(attempts, i) ==> match anchor(*attempts[i].0) {
+        None => true,
+        Some(id) => exists|j: int| 0 <= j < i && #[trigger] first(attempts, j)
+            && attempts[j].0.id == id.insertion
+            && id.character < inserted(*attempts[j].0).len(),
+    }
 }
 
 pub(crate) open spec fn selected(
@@ -35,6 +52,25 @@ pub(crate) open spec fn selected(
 pub(crate) proof fn empty(attempts: Seq<(&TextOperation, bool)>)
     ensures selected(attempts, 0, Map::empty()),
 {}
+
+pub(crate) proof fn ready(
+    attempts: Seq<(&TextOperation, bool)>, n: int,
+    committed: Map<OperationId, TextOperation>, id: ElementId,
+)
+    requires anchored(attempts), selected(attempts, n, committed), 0 <= n < attempts.len(),
+        eligible(attempts[n]), !committed.contains_key(attempts[n].0.id),
+        anchor(*attempts[n].0) == Some(id),
+    ensures committed.contains_key(id.insertion),
+        id.character < inserted(committed[id.insertion]).len(),
+{
+    assert(first(attempts, n));
+    let j = choose|j: int| 0 <= j < n && #[trigger] first(attempts, j)
+        && attempts[j].0.id == id.insertion && id.character < inserted(*attempts[j].0).len();
+    assert(committed.contains_key(id.insertion));
+    let i = choose|i: int| 0 <= i < n && #[trigger] first(attempts, i)
+        && attempts[i].0.id == id.insertion && *attempts[i].0 == committed[id.insertion];
+    assert(i == j);
+}
 
 pub(crate) proof fn advance(
     attempts: Seq<(&TextOperation, bool)>, n: int, committed: Map<OperationId, TextOperation>,

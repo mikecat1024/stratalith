@@ -29,11 +29,53 @@ use crate::element::ElementId;
 use crate::sibling::{link, ordered, position, ranked, stable, stamp};
 
 verus! {
-type Times = spec_fn(ElementId) -> u64;
+pub(crate) type Times = spec_fn(ElementId) -> u64;
 
-spec fn arranged(ids: Seq<ElementId>, times: Times) -> bool {
+pub(crate) open spec fn arranged(ids: Seq<ElementId>, times: Times) -> bool {
     forall|i: int, j: int| 0 <= i < j < ids.len() ==>
         earlier((#[trigger] ids[i], times(ids[i])), (#[trigger] ids[j], times(ids[j])))
+}
+
+pub(crate) proof fn linked(before: Seq<ElementId>, new: Sibling, times: Times, pos: usize)
+    requires
+        arranged(before, times), !before.contains(new.0), times(new.0) == new.1,
+        pos <= before.len(),
+        forall|i: int| 0 <= i < before.len() ==>
+            (i < pos) == earlier((#[trigger] before[i], times(before[i])), new),
+    ensures
+        arranged(before.insert(pos as int, new.0), times),
+        before.insert(pos as int, new.0).to_set() == before.to_set().insert(new.0),
+{
+    let after = before.insert(pos as int, new.0);
+    assert forall|i: int, j: int| 0 <= i < j < after.len() implies
+        earlier((#[trigger] after[i], times(after[i])), (#[trigger] after[j], times(after[j]))) by {
+        if i == pos {
+            let y = before[j-1];
+            assert(after[j] == y && y != new.0);
+            assert(!earlier((y, times(y)), new));
+            laws(new, (y, times(y)), new);
+        } else if j == pos {
+            assert(earlier((before[i], times(before[i])), new));
+        } else {
+            let p = if i < pos { i } else { i-1 };
+            let q = if j < pos { j } else { j-1 };
+            assert(after[i] == before[p] && after[j] == before[q]);
+        }
+    }
+    assert forall|id: ElementId| after.contains(id) <==> before.contains(id) || id == new.0 by {
+        if after.contains(id) {
+            let j = choose|j: int| 0 <= j < after.len() && after[j] == id;
+            if j < pos { assert(before[j] == id); }
+            if j > pos { assert(before[j-1] == id); }
+        }
+        if before.contains(id) {
+            let j = choose|j: int| 0 <= j < before.len() && before[j] == id;
+            if j < pos { assert(after[j] == id); }
+            else { assert(after[j+1] == id); }
+        }
+        assert(after[pos as int] == new.0);
+    }
+    assert(after.to_set() =~= before.to_set().insert(new.0));
 }
 
 // The run map is borrowed for the search, then mutably borrowed to link
@@ -57,37 +99,11 @@ fn insert<F: Fn(ElementId) -> u64>(
     let pos = position(ids, new, read);
     link(ids, pos, new.0);
     proof {
-        let before = old(ids)@;
-        let after = ids@;
-        assert forall|i: int, j: int| 0 <= i < j < after.len() implies
-            earlier((#[trigger] after[i], times@(after[i])), (#[trigger] after[j], times@(after[j]))) by {
-            if i == pos {
-                let y = before[j-1];
-                assert(after[j] == y && y != new.0);
-                assert(!earlier(ranked(read, y), new));
-                laws(new, ranked(read, y), new);
-            } else if j == pos {
-                assert(earlier(ranked(read, before[i]), new));
-            } else {
-                let p = if i < pos { i } else { i-1 };
-                let q = if j < pos { j } else { j-1 };
-                assert(after[i] == before[p] && after[j] == before[q]);
-            }
+        assert forall|i: int| 0 <= i < old(ids)@.len() implies
+            (i < pos) == earlier((#[trigger] old(ids)@[i], times@(old(ids)@[i])), new) by {
+            assert((i < pos) == earlier(ranked(read, old(ids)@[i]), new));
         }
-        assert forall|id: ElementId| after.contains(id) <==> before.contains(id) || id == new.0 by {
-            if after.contains(id) {
-                let j = choose|j: int| 0 <= j < after.len() && after[j] == id;
-                if j < pos { assert(before[j] == id); }
-                if j > pos { assert(before[j-1] == id); }
-            }
-            if before.contains(id) {
-                let j = choose|j: int| 0 <= j < before.len() && before[j] == id;
-                if j < pos { assert(after[j] == id); }
-                else { assert(after[j+1] == id); }
-            }
-            assert(after[pos as int] == new.0);
-        }
-        assert(after.to_set() =~= before.to_set().insert(new.0));
+        linked(old(ids)@, new, times@, pos);
     }
 }
 }

@@ -3,6 +3,7 @@
 //! Replicas order concurrent siblings by logical timestamp and element identity.
 //! The local run storage and visible-offset index can be rebuilt without changing those IDs.
 
+mod attach;
 mod element;
 mod revision;
 mod run;

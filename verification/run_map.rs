@@ -73,7 +73,7 @@ pub(crate) open spec fn predecessor(runs: Runs, id: ElementId, found: Option<Ele
         ==> found.is_some() && k.cmp_spec(&found.unwrap()) != Ordering::Greater
 }
 
-proof fn resolve(runs: Runs, id: ElementId, found: Option<ElementId>, key: ElementId)
+pub(crate) proof fn resolve(runs: Runs, id: ElementId, found: Option<ElementId>, key: ElementId)
     requires layout(runs), owner(runs, key, id), predecessor(runs, id, found),
     ensures found == Some(key),
 {
@@ -94,12 +94,20 @@ proof fn resolve(runs: Runs, id: ElementId, found: Option<ElementId>, key: Eleme
 }
 
 verus! {
-proof fn preserve(before: Runs, after: Runs, key: ElementId, cut: ElementId)
+pub(crate) open spec fn divided(before: Runs, after: Runs, key: ElementId, cut: ElementId) -> bool {
+    &&& layout(before) && layout(after)
+    &&& owner(before, key, cut) && key.character < cut.character
+    &&& !before.contains_key(cut) && after.contains_key(key) && after.contains_key(cut)
+    &&& run::divided(before[key], after[key], after[cut], cut)
+    &&& after == before.insert(key, after[key]).insert(cut, after[cut])
+}
+
+pub(crate) proof fn preserve(before: Runs, after: Runs, key: ElementId, cut: ElementId)
     requires layout(before), owner(before, key, cut), key.character < cut.character,
         !before.contains_key(cut), after.contains_key(key), after.contains_key(cut),
         run::divided(before[key], after[key], after[cut], cut),
         after == before.insert(key, after[key]).insert(cut, after[cut]),
-    ensures layout(after),
+    ensures layout(after), divided(before, after, key, cut),
         forall|op: OperationId| #![trigger fresh(before, op)] #![trigger fresh(after, op)]
             fresh(before, op) <==> fresh(after, op),
         forall|id: ElementId| #![trigger covered(before, id)] #![trigger covered(after, id)]
@@ -161,7 +169,7 @@ proof fn preserve(before: Runs, after: Runs, key: ElementId, cut: ElementId)
 
 // Test the candidate from the ordered map, including a candidate that
 // belongs to an entirely different insertion.
-fn containing(
+pub(crate) fn containing(
     runs: &BTreeMap<ElementId, Run>, id: ElementId, found: Option<ElementId>,
 ) -> (out: Option<ElementId>)
     requires layout(runs@), btree_map_wf(runs), predecessor(runs@, id, found),
@@ -195,6 +203,8 @@ pub(crate) fn split_after(
         forall|id: ElementId| #[trigger] follows(anchor, id) ==> predecessor(old(runs)@, id, candidate),
     ensures layout(final(runs)@), btree_map_wf(final(runs)), owner(final(runs)@, parent@, anchor),
         parent@.character + final(runs)@[parent@].len == anchor.character + 1,
+        final(runs)@ == old(runs)@ || exists|cut: ElementId| follows(anchor, cut)
+            && #[trigger] divided(old(runs)@, final(runs)@, parent@, cut),
         forall|op: OperationId| #![trigger fresh(old(runs)@, op)] #![trigger fresh(final(runs)@, op)]
             fresh(old(runs)@, op) <==> fresh(final(runs)@, op),
         forall|id: ElementId| #![trigger covered(old(runs)@, id)] #![trigger covered(final(runs)@, id)]

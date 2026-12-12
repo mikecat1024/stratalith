@@ -997,13 +997,51 @@ splitting preserves both the set of represented scalar IDs and the set
 of unused insertion IDs. In a valid layout, two in-bounds local offsets
 give the same scalar ID exactly when both the run key and offset agree.
 
-For a known anchor, `split_after` combines these results. The original
-owner key still resolves after splitting and the anchor is its last
-scalar, including when the anchor already ended a run or had the maximum
-index. This result concerns the local parent lookup and does not prove
-global tree reachability or that the two replicas have the same parents.
-A Rust test checks real range lookup across chunk boundaries, deleted
-anchors, out-of-range IDs and an unrelated writer.
+For a known anchor, the `split_after` harness combines these results.
+The original owner key still resolves after splitting and the anchor is
+its last scalar, including when the anchor already ended a run or had the
+maximum index. A Rust test checks real range lookup across chunk
+boundaries, deleted anchors, out-of-range IDs and an unrelated writer.
+
+The production [insertion helper](../crates/stratalith-replica/src/text/attach.rs)
+uses one predecessor search for an anchored insertion. It takes the
+candidate key and its stored length from `UnionString::predecessor`.
+Under the range contract above, a covered anchor belongs to that entry.
+If the next scalar is in the same run, the helper splits there and keeps
+the left key as parent. At the start of the document it uses the root
+list. It looks up sibling timestamps in the actual map, finds the ordered
+position, links the first key and registers all chunks. A temporary link
+to the pending key is resolved before return.
+
+The [forest invariant](attachment.rs) requires disjoint valid runs,
+[strictly ordered lists with live targets](attachment_order.rs),
+[one incoming root or child link per key](attachment_parent.rs) and
+[an increasing rank on each edge](attachment_rank.rs). The invariant holds
+after each split and on return from insertion, once all new chunks are
+registered. Every key has a finite path from a root.
+The proof needs a valid initial forest, a well-formed BTreeMap, a fresh
+insertion ID starting at scalar zero, nonempty text of at most 2^32
+scalars and a covered anchor if supplied. Each old ID keeps its
+[scalar value, timestamp and deletion marks](attachment_values.rs)
+even when its owner changes. The set of covered IDs grows by exactly
+the inserted scalars. A Rust test traverses the actual tree after each
+of six equal-timestamp insertions, including a split inside the second
+chunk of an earlier insertion, and checks that it visits every key once.
+A second test inserts after hidden scalars at u32::MAX and u32::MAX - 1
+and checks the visible IDs before and after undoing the deletion.
+
+The [anchored replay proof](attachment_history.rs) takes the committed
+records from the registration history harness and applies the insertion
+part of each record to an initially empty forest. For any finite attempt
+sequence it requires each first eligible nonempty anchored replacement
+to reference a scalar of an earlier first eligible record. Together with
+the predecessor contract, this establishes the helper's preconditions at
+every step. The final forest covers exactly the scalar IDs of the selected
+records, with their original text and timestamps. The proof also derives
+reachability of every key after replay. It does not execute deletion or
+visibility updates, so all deletion sets in this replay remain empty.
+The full validation callback, concrete range iterator and convergence
+of the entire tree across different delivery orders remain open.
 
 For an interior split, `split_children` moves the original child list
 to the right run in order and leaves the right ID as the only child of
@@ -1018,10 +1056,9 @@ the map supplies those runs. A Rust test checks actual reindexing and
 visible IDs for both visible and deleted parents with two children.
 
 Given such runs, `resolve` connects visible lookup to the insertion ID
-and exact scalar index. Connecting parent lookup and sibling attachment
-to registration, deletion and the traversal of the resulting tree remains
-open. The enclosing operation log and replica control flow also remain
-outside these proofs.
+and exact scalar index. Connecting the forest proof to the full index
+traversal and deletion path remains open. The enclosing operation log
+and replica control flow also remain outside these proofs.
 
 For a valid list of inclusive deletion spans and a valid new span,
 `ElementSpan::push` preserves the exact expanded ID sequence. The result

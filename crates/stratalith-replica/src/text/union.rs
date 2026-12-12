@@ -2,7 +2,7 @@
 //! and one set of deletion marks. Splitting preserves the implicit predecessor
 //! links between consecutive scalars, including their concurrent sibling order.
 
-use super::{ElementId, ElementSpan, OperationId, UndoneGroups, element, run, sibling, visible};
+use super::{ElementId, ElementSpan, OperationId, UndoneGroups, attach, element, run, visible};
 use std::collections::BTreeMap;
 
 pub(super) use super::run::Run;
@@ -26,9 +26,14 @@ pub(super) struct UnionString {
 }
 
 impl UnionString {
-    fn containing(&self, id: ElementId) -> Option<ElementId> {
+    fn predecessor(&self, id: ElementId) -> Option<(ElementId, usize)> {
         let (&key, run) = self.runs.range(..=id).next_back()?;
-        run::contains(key, run.len, id).then_some(key)
+        Some((key, run.len))
+    }
+
+    fn containing(&self, id: ElementId) -> Option<ElementId> {
+        let (key, len) = self.predecessor(id)?;
+        run::contains(key, len, id).then_some(key)
     }
 
     pub(super) fn contains(&self, id: ElementId) -> bool {
@@ -90,22 +95,12 @@ impl UnionString {
         if text.is_empty() {
             return;
         }
-        if let Some(anchor) = after {
-            self.split_after(anchor);
-        }
-        let parent = after.map(|anchor| self.containing(anchor).unwrap());
+        let entry = after.and_then(|anchor| self.predecessor(anchor));
         let first = ElementId {
             insertion: id,
             character: 0,
         };
-        let siblings = parent.map_or(&self.roots, |key| &self.runs[&key].children);
-        let position = sibling::position(siblings, (first, timestamp), |key| self.runs[&key].timestamp);
-        let siblings = match parent {
-            Some(key) => &mut self.runs.get_mut(&key).unwrap().children,
-            None => &mut self.roots,
-        };
-        sibling::link(siblings, position, first);
-        run::register(&mut self.runs, first, timestamp, text);
+        attach::insert(&mut self.runs, &mut self.roots, after, entry, first, timestamp, text);
     }
 
     fn delete(&mut self, operation: OperationId, span: &ElementSpan) {
@@ -165,6 +160,36 @@ impl UnionString {
 mod tests {
     use super::*;
     use std::collections::BTreeSet;
+
+    #[test]
+    fn root_and_interior_insertions_keep_every_run_reachable_once() {
+        let op = |writer| OperationId { writer: [writer; 16], sequence: 1, operation: 0 };
+        let id = |writer, character| ElementId { insertion: op(writer), character };
+        let long = "文🌱".repeat(1025);
+        let mut union = UnionString::default();
+        for (writer, after, text) in [
+            (1, None, "abcd"),
+            (2, Some(id(1, 3)), "xy"),
+            (3, Some(id(2, 0)), "z"),
+            (4, None, long.as_str()),
+            (5, Some(id(1, 1)), long.as_str()),
+            (6, Some(id(5, 1500)), "q"),
+        ] {
+            union.insert(op(writer), 7, after, text);
+            let siblings = match after {
+                Some(anchor) => &union.runs[&union.containing(anchor).unwrap()].children,
+                None => &union.roots,
+            };
+            assert!(siblings.contains(&id(writer, 0)));
+            let mut unseen: BTreeSet<_> = union.runs.keys().copied().collect();
+            let mut pending = union.roots.clone();
+            while let Some(key) = pending.pop() {
+                assert!(unseen.remove(&key), "duplicate or missing run {key:?}");
+                pending.extend(&union.runs[&key].children);
+            }
+            assert!(unseen.is_empty(), "unreachable runs {unseen:?}");
+        }
+    }
 
     #[test]
     fn split_after_keeps_visible_and_deleted_anchors_at_run_ends() {
@@ -393,6 +418,41 @@ mod tests {
             assert_eq!(union.runs[&id(0)].children, vec![id(1)]);
             assert_eq!(union.runs[&id(1)].children, children);
             assert_eq!(ids(&union), before);
+        }
+    }
+
+    #[test]
+    fn insert_at_hidden_final_ids_keeps_the_anchor_and_its_descendants() {
+        let op = |sequence| OperationId { writer: [2; 16], sequence, operation: 0 };
+        let id = |sequence, character| ElementId { insertion: op(sequence), character };
+        // Exercise the final two scalar IDs without allocating the preceding text.
+        let left = id(1, u32::MAX - 1);
+        let right = id(1, u32::MAX);
+        let mut union = UnionString::default();
+        union.roots.push(left);
+        union.runs.insert(left, Run {
+            first: left,
+            text: "文🌱".into(),
+            len: 2,
+            timestamp: 1,
+            children: Vec::new(),
+            deletions: BTreeSet::from([op(2)]),
+        });
+        union.insert(op(3), 3, Some(right), "x");
+        assert_eq!(union.runs[&left].children, [id(3, 0)]);
+        union.insert(op(4), 4, Some(left), "y");
+        assert_eq!(union.runs[&left].children, [right, id(4, 0)]);
+        assert_eq!(union.runs[&right].children, [id(3, 0)]);
+        let mut undone = UndoneGroups::default();
+        union.index(&undone);
+        assert_eq!(union.visible_len(), 2);
+        assert_eq!(union.visible_at(0), Some(id(4, 0)));
+        assert_eq!(union.visible_at(1), Some(id(3, 0)));
+        undone.set_undone(op(2), (5, op(5)), true).unwrap();
+        union.index(&undone);
+        assert_eq!(union.visible_len(), 4);
+        for (i, key) in [left, id(4, 0), right, id(3, 0)].into_iter().enumerate() {
+            assert_eq!(union.visible_at(i), Some(key));
         }
     }
 
