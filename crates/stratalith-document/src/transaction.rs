@@ -1109,6 +1109,44 @@ mod tests {
         assert_eq!((x, y), original);
     }
 
+    #[test]
+    fn committed_changes_skip_other_blocks_even_after_a_staged_edit_there() {
+        let mut doc = document([
+            paragraph([text("猫")]),
+            block(kind::CodeBlock { language: None, code: "a".into() }, []),
+            block(kind::CodeBlock { language: None, code: "😀b".into() }, []),
+        ]).unwrap();
+        let [p, edited, other] = *doc.blocks() else { panic!() };
+        let initial = BlockSpan::new(pos(other, 1), pos(p, 0));
+        let mut selection = initial;
+        let before = doc.clone();
+        let rejected = Transaction::new([
+            Edit::InsertHardBreak(pos(other, 0)),
+            Edit::WrapInQuote(edited),
+        ]);
+        assert!(rejected.apply(&mut doc, Some(&mut selection)).is_err());
+        assert_eq!(doc, before);
+        assert_eq!(selection, initial);
+
+        let changes = Transaction::new([
+            Edit::ReplaceNodeText { node: edited, text: "界😀".into() },
+            Edit::WrapInQuote(p),
+        ]).apply(&mut doc, Some(&mut selection)).unwrap();
+        assert_eq!(selection, initial);
+        assert_eq!(changes.changes().len(), 2);
+        for (block, len) in [(other, 2), (p, 1)] {
+            for offset in 0..=len {
+                for affinity in [Affinity::Upstream, Affinity::Downstream] {
+                    let at = TextBlockPosition { block, offset, affinity };
+                    for i in 0..=changes.changes().len() {
+                        assert_eq!(crate::remap::apply(&changes.changes()[..i], at).unwrap(), at);
+                    }
+                    caret(at).validate(&doc).unwrap();
+                }
+            }
+        }
+    }
+
     fn caret(at: TextBlockPosition) -> BlockSpan {
         BlockSpan::caret(at)
     }

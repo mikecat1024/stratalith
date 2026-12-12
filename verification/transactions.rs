@@ -1779,3 +1779,116 @@ proof fn compare_runs<H: EditHandler, G: EditHandler>(
     }
 }
 }
+
+verus! {
+spec fn skips_block(es: Seq<Edit>, id: NodeId) -> bool {
+    forall|j: int| 0 <= j < es.len() ==> match insertion(#[trigger] es[j]) {
+        Some((at, _)) => at.block != id,
+        None => match es[j] {
+            Edit::ReplaceNodeText { node, .. } => node != id,
+            Edit::Delete(span) => span.anchor.block != id,
+            _ => true,
+        },
+    }
+}
+
+spec fn unrelated(c: Change, id: NodeId) -> bool {
+    match c {
+        Change::Insert { block, .. } | Change::Delete { block, .. } => block != id,
+        _ => false,
+    }
+}
+
+spec fn skips_log(cs: Log, id: NodeId) -> bool {
+    forall|i: int| 0 <= i < cs.len() ==> unrelated(#[trigger] cs[i], id)
+}
+
+proof fn append_skipped(a: Log, b: Log, id: NodeId)
+    requires skips_log(a, id), skips_log(b, id),
+    ensures skips_log(a + b, id),
+{
+    assert forall|i: int| 0 <= i < (a+b).len() implies unrelated(#[trigger] (a+b)[i], id) by {
+        if i < a.len() { assert((a+b)[i] == a[i]); }
+        else { assert((a+b)[i] == b[i-a.len()]); }
+    }
+}
+
+proof fn skipped_batch(v: crate::mixed::Texts, es: Seq<Edit>, n: int, id: NodeId)
+    requires 0 <= n <= es.len(), skips_block(es, id),
+    ensures skips_log(crate::mixed::code_history(v, es, n).1, id),
+    decreases n,
+{
+    if n > 0 {
+        skipped_batch(v, es, n-1, id);
+        let (prior, log) = crate::mixed::code_history(v, es, n-1);
+        let delta = match es[n-1] {
+            Edit::ReplaceNodeText { node, text } => crate::replacement::log(node, prior[node], text@),
+            _ => crate::mixed::code_delta(es[n-1]),
+        };
+        assert forall|i: int| 0 <= i < delta.len() implies unrelated(#[trigger] delta[i], id) by {
+            assert(i == 0 || i == 1);
+        }
+        append_skipped(log, delta, id);
+    }
+}
+
+proof fn skipped_history(doc: Document, edits: Batches, n: int, id: NodeId)
+    requires 0 <= n <= edits.len(),
+        forall|i: int| 0 <= i < n ==> planned(predicted(doc, edits, i), #[trigger] edits[i]@),
+        code_node(doc, id) ==> forall|i: int| 0 <= i < n && succeeds(doc, edits, i)
+            ==> skips_block(#[trigger] edits[i]@, id),
+    ensures skips_log(predicted_history(doc, edits, n).1, id),
+        !code_node(doc, id) ==> !predicted(doc, edits, n).contains_key(id),
+    decreases n,
+{
+    hide(succeeds);
+    hide(code_node);
+    if n > 0 {
+        let i = n-1;
+        skipped_history(doc, edits, i, id);
+        let es = edits[i]@;
+        if succeeds(doc, edits, i) {
+            if !code_node(doc, id) {
+                assert(planned(predicted(doc, edits, i), es));
+                assert(skips_block(es, id));
+            }
+            let prior = predicted_history(doc, edits, i);
+            skipped_batch(prior.0, es, es.len() as int, id);
+            append_skipped(prior.1, crate::mixed::code_history(prior.0, es, es.len() as int).1, id);
+        }
+    }
+}
+
+proof fn skipped_prefix(cs: Log, p: TextBlockPosition, j: int)
+    requires 0 <= j <= cs.len(), skips_log(cs, p.block),
+    ensures prefix(cs, p, j) == p,
+    decreases j,
+{
+    if j > 0 {
+        skipped_prefix(cs, p, j-1);
+        assert(unrelated(cs[j-1], p.block));
+    }
+}
+
+proof fn untouched_cursor<H: EditHandler>(
+    xs: Seq<State>, edits: Batches, rx: Seq<Outcome<H::Error>>, n: int, p: TextBlockPosition,
+)
+    requires code_run::<H>(xs, edits, rx), 0 <= n <= edits.len(), in_bounds(xs[0].0, p),
+        code_node(xs[0].0, p.block) ==> forall|i: int| 0 <= i < n && rx[i].is_ok()
+            ==> skips_block(#[trigger] edits[i]@, p.block),
+    ensures in_bounds(xs[n].0, p), end(combined(rx, n), p) == p,
+        forall|j: int| 0 <= j <= combined(rx, n).len() ==>
+            #[trigger] prefix(combined(rx, n), p, j) == p,
+{
+    hide(succeeds);
+    hide(planned);
+    hide(skips_block);
+    run_summary::<H>(xs, edits, rx, n);
+    run_history::<H>(xs, edits, rx, n);
+    skipped_history(xs[0].0, edits, n, p.block);
+    let cs = combined(rx, n);
+    assert forall|j: int| 0 <= j <= cs.len() implies #[trigger] prefix(cs, p, j) == p by {
+        skipped_prefix(cs, p, j);
+    }
+}
+}
