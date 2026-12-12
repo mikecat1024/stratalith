@@ -995,6 +995,8 @@ mod tests {
                 assert_eq!(editor.document().text_content(id).as_deref(), Some(expected));
                 let after = editor.view().selection_positions();
                 assert_eq!(after.focus().offset, 2);
+                assert_eq!(after.focus().affinity, Affinity::Upstream);
+                assert_eq!(after.anchor(), after.focus());
                 editor.execute(Command::Undo, editor.selection(), None).unwrap();
                 assert_eq!(editor.document().text_content(id).as_deref(), Some("a猫😀b"));
                 assert_eq!(editor.view().selection_positions(), range);

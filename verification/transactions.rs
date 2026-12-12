@@ -3035,6 +3035,16 @@ fn runner_pair<H: EditHandler, G: EditHandler>(
 }
 
 verus! {
+spec fn replacement_log(start: TextBlockPosition, end: TextBlockPosition, len: nat) -> Log {
+    let block = start.block;
+    let deleted = if start.offset < end.offset {
+        seq![Change::Delete { block, start: start.offset, end: end.offset }]
+    } else { seq![] };
+    if len == 0 { deleted } else {
+        deleted.push(Change::Insert { block, offset: start.offset, len: len as usize })
+    }
+}
+
 // Start and end have already been ordered by the command layer.
 fn replacement_stage<H: EditHandler>(
     doc: &Document, start: TextBlockPosition, end: TextBlockPosition, text: String,
@@ -3043,6 +3053,9 @@ fn replacement_stage<H: EditHandler>(
         start.offset <= end.offset <= crate::cursor::node_width(doc.arena.nodes@[start.block.0].kind),
     ensures out.is_ok(), sound(out.unwrap().0),
         crate::mixed::same_shape(*doc, out.unwrap().0),
+        code_node(out.unwrap().0, start.block),
+        crate::mixed::maps(*doc, out.unwrap().0, out.unwrap().1.records()),
+        out.unwrap().1.records() == replacement_log(start, end, text@.len()),
         plain::content(out.unwrap().0, start.block) == plain::content(*doc, start.block).take(start.offset as int)
             + text@ + plain::content(*doc, start.block).skip(end.offset as int),
         out.unwrap().0.arena.next_id == doc.arena.next_id,
@@ -3077,6 +3090,7 @@ fn replacement_stage<H: EditHandler>(
         assert(crate::mixed::tracked(*doc, id, values));
         assert(crate::mixed::seed(*doc, es, values));
         let history = crate::mixed::code_history(values, es, es.len() as int);
+        assert(history.1 =~= replacement_log(start, end, text@.len()));
         assert(history.0[id] == plain::content(result.unwrap().0, id));
         let x = start.offset as int;
         let y = end.offset as int;
@@ -3094,26 +3108,70 @@ fn replacement_stage<H: EditHandler>(
 verus! {
 fn replacement_selection<H: EditHandler>(
     doc: &Document, anchor: TextBlockPosition, focus: TextBlockPosition, text: String,
-) -> (out: Result<(Document, crate::dispatch::ChangeSet), H::Error>)
+) -> (out: (Document, TextBlockPosition))
     requires sound(*doc), code_node(*doc, anchor.block), anchor.block == focus.block,
         in_bounds(*doc, anchor), in_bounds(*doc, focus),
-    ensures out.is_ok(), sound(out.unwrap().0),
-        crate::mixed::same_shape(*doc, out.unwrap().0),
-        out.unwrap().0.arena.next_id == doc.arena.next_id,
+    ensures sound(out.0), in_bounds(out.0, out.1), out.1.block == anchor.block,
+        out.1.offset == (if anchor.offset < focus.offset { anchor.offset } else { focus.offset }) + text@.len(),
+        out.1.affinity == (if text@.len() > 0 { crate::Affinity::Upstream }
+            else if anchor.offset < focus.offset { anchor.affinity } else { focus.affinity }),
+        crate::mixed::same_shape(*doc, out.0),
+        out.0.arena.next_id == doc.arena.next_id,
         ({
             let s = plain::content(*doc, anchor.block);
             let x = anchor.offset as int;
             let y = focus.offset as int;
-            plain::content(out.unwrap().0, anchor.block) ==
+            plain::content(out.0, anchor.block) ==
                 s.take(if x < y { x } else { y }) + text@ + s.skip(if x > y { x } else { y })
         }),
 {
     proof {
         span_bounds(*doc, BlockSpan { anchor, focus });
-        let d = choose|d: Map<u64, nat>| #[trigger] crate::forest::forest(doc.arena.nodes@, d);
-        crate::typing::direct_width(*doc, Edit::InsertHardBreak(anchor), anchor, anchor.block, d);
     }
     let positions = crate::command_replacement::local_endpoints(doc, anchor, focus).unwrap();
-    replacement_stage::<H>(doc, positions[0], positions[1], text)
+    replacement_caret::<H>(doc, positions[0], positions[1], text)
+}
+}
+
+verus! {
+proof fn replacement_offset(start: TextBlockPosition, last: TextBlockPosition, len: nat, p: TextBlockPosition)
+    requires start.offset <= last.offset, start.offset + len <= usize::MAX,
+        p.block == start.block, p.offset == start.offset, p.affinity == crate::Affinity::Downstream,
+    ensures end(replacement_log(start, last, len), p).offset == start.offset + len,
+{
+    reveal_with_fuel(prefix, 3);
+    let log = replacement_log(start, last, len);
+    if start.offset < last.offset {
+        assert(prefix(log, p, 1) == p);
+    }
+}
+
+fn replacement_caret<H: EditHandler>(
+    doc: &Document, start: TextBlockPosition, last: TextBlockPosition, text: String,
+) -> (out: (Document, TextBlockPosition))
+    requires sound(*doc), code_node(*doc, start.block), start.block == last.block,
+        start.offset <= last.offset, in_bounds(*doc, start), in_bounds(*doc, last),
+    ensures crate::mixed::same_shape(*doc, out.0), out.0.arena.next_id == doc.arena.next_id,
+        sound(out.0), in_bounds(out.0, out.1), out.1.block == start.block,
+        out.1.offset == start.offset + text@.len(),
+        out.1.affinity == (if text@.len() > 0 { crate::Affinity::Upstream } else { start.affinity }),
+        plain::content(out.0, start.block) == plain::content(*doc, start.block).take(start.offset as int)
+            + text@ + plain::content(*doc, start.block).skip(last.offset as int),
+{
+    let (cursor, affinity) = crate::command_replacement::cursor(start, !text.is_empty());
+    proof {
+        let d = choose|d: Map<u64, nat>| #[trigger] crate::forest::forest(doc.arena.nodes@, d);
+        crate::typing::direct_width(*doc, Edit::InsertHardBreak(start), start, start.block, d);
+        assert(in_bounds(*doc, cursor));
+    }
+    let (after, changes) = replacement_stage::<H>(doc, start, last, text).unwrap();
+    let mapped = crate::mapping::mapped_cursor(&changes, cursor);
+    proof {
+        let d = choose|d: Map<u64, nat>| #[trigger] crate::forest::forest(after.arena.nodes@, d);
+        crate::typing::direct_width(after, Edit::InsertHardBreak(start), start, start.block, d);
+        assert(in_bounds(after, mapped));
+        replacement_offset(start, last, text@.len(), cursor);
+    }
+    (after, TextBlockPosition { affinity, ..mapped })
 }
 }

@@ -50,3 +50,18 @@ pub(super) fn local_endpoints(
         [focus, anchor]
     })
 }
+
+// Map downstream to follow inserted text, then attach the caret to its end.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r.0.block == start.block, r.0.offset == start.offset,
+        r.0.affinity == crate::Affinity::Downstream,
+        r.1 == (if inserts_text { crate::Affinity::Upstream } else { start.affinity }),
+))]
+pub(super) fn cursor(
+    start: TextBlockPosition,
+    inserts_text: bool,
+) -> (TextBlockPosition, crate::Affinity) {
+    let cursor = TextBlockPosition { affinity: crate::Affinity::Downstream, ..start };
+    let affinity = if inserts_text { crate::Affinity::Upstream } else { start.affinity };
+    (cursor, affinity)
+}

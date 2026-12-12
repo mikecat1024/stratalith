@@ -147,3 +147,14 @@ fn map_saved(
     mapped.unwrap()
 }
 }
+
+#[cfg(verus_keep_ghost)]
+verus! {
+pub(crate) fn mapped_cursor(changes: &ChangeSet, p: TextBlockPosition) -> (q: TextBlockPosition)
+    requires crate::remap::mappable(changes.records(), p),
+        crate::remap::admissible(changes.records(), p),
+    ensures q == crate::transactions::end(changes.records(), p),
+{
+    changes.get_position_after_edits(BeforeEditPosition(p)).unwrap().0
+}
+}

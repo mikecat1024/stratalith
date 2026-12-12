@@ -478,17 +478,11 @@ fn replace_text(
         return Ok(Vec::new());
     }
     let check_shortcut = shortcuts::may_trigger(&replacement.text);
+    let (cursor, affinity) = replacement::cursor(at, inserts_text);
     let input = replacement.stage(
         document,
-        TextBlockPosition {
-            affinity: Affinity::Downstream,
-            ..at
-        },
-        if inserts_text {
-            Affinity::Upstream
-        } else {
-            at.affinity
-        },
+        cursor,
+        affinity,
         now.filter(|_| inserts_text && collapsed && before == target),
     )?;
     if check_shortcut

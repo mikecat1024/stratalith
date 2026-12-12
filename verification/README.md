@@ -731,6 +731,20 @@ validation as in the original caret path. Thus success of that branch
 alone does not establish bounds. Given two valid positions in a single
 code block, `replacement_selection` proves the exact splice between the
 smaller and larger scalar offsets for either direction and all affinities.
+
+`replacement_stage` proves that the change set deletes the nonempty range
+and then inserts the nonempty input, omitting either empty operation.
+`replacement_caret` uses the production cursor policy and the public
+`get_position_after_edits` method with the saved position wrapped directly.
+Mapping downstream places the caret at the smaller offset plus the number
+of inserted Unicode scalars. This position is valid in the staged document.
+The resulting affinity is upstream after insertion and otherwise comes
+from the ordered start. For coincident endpoints that start is the focus.
+This describes the replacement step before any shortcut. The engine skips
+the step entirely for empty input at a caret. The verification harness
+applies the resulting affinity itself and does not cover the standard
+`From` conversions or construction of the full `EditStep`.
+
 An engine regression test checks forward, backward and collapsed selections
 with opposite affinities through insertion, Undo and Redo. The history
 behavior here is tested, not formally verified.
