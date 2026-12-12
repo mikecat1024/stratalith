@@ -43,6 +43,8 @@ use kind::{HeadingLevel, InlineFormat, ListKind};
 type NodeArena = store::Store<node::Node<NodeKind>>;
 #[path = "../crates/stratalith-document/src/document/tree.rs"]
 mod tree;
+#[path = "../crates/stratalith-document/src/document/validation.rs"]
+mod validation;
 #[path = "../crates/stratalith-document/src/document/placement.rs"]
 mod placement;
 #[path = "../crates/stratalith-document/src/document/wrap.rs"]

@@ -244,6 +244,36 @@ pub(super) fn scan(
     root: NodeId,
     target: Option<NodeId>,
 ) -> (usize, bool) {
+    scan_until(arena, root, target, None)
+}
+
+// Bounds checks can stop as soon as the requested offset is reachable.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires
+        limit.is_some() ==> target.is_none(),
+        arena.indexed(), arena.nodes@.contains_key(root.0),
+        exists|d: Map<u64, nat>| #[trigger] forest(arena.nodes@, d),
+        subtree_width(arena.nodes@, root) <= usize::MAX,
+    ensures
+        limit.is_none() ==> r.1 == lookup(arena.nodes@, root, target).is_some(),
+        r.1 ==> target.is_some() && lookup(arena.nodes@, root, target) == Some(r.0 as nat)
+            && arena.nodes@.contains_key(target.unwrap().0)
+            && r.0 + node_width(arena.nodes@[target.unwrap().0].kind) <= subtree_width(arena.nodes@, root)
+            && r.0 + subtree_width(arena.nodes@, target.unwrap()) <= subtree_width(arena.nodes@, root),
+        r.1 ==> exists|seen: Seq<NodeId>, stacks: Seq<Seq<NodeId>>, choices: Seq<bool>|
+            #[trigger] before_target(arena.nodes@, root, target.unwrap(), r.0, seen, stacks, choices),
+        !r.1 ==> r.0 <= subtree_width(arena.nodes@, root),
+        !r.1 && r.0 < subtree_width(arena.nodes@, root) ==> limit.is_some() && r.0 >= limit.unwrap(),
+        !r.1 && limit.is_none() ==> exists|seen: Seq<NodeId>, stacks: Seq<Seq<NodeId>>, choices: Seq<bool>|
+            #[trigger] finished(arena.nodes@, root, r.0, seen, stacks, choices)
+            && (target.is_some() ==> !seen.contains(target.unwrap())),
+))]
+pub(super) fn scan_until(
+    arena: &Store<Node<NodeKind>>,
+    root: NodeId,
+    target: Option<NodeId>,
+    limit: Option<usize>,
+) -> (usize, bool) {
     let mut stack = Vec::new();
     stack.push(root);
     let mut total = 0usize;
@@ -271,6 +301,11 @@ pub(super) fn scan(
         decreases m.dom().len() - seen.len(),
     ))]
     while !stack.is_empty() {
+        if let Some(offset) = limit {
+            if total >= offset {
+                return (total, false);
+            }
+        }
         #[cfg(verus_keep_ghost)]
         proof! { top_live(m, d, root, seen, stacks, choices); }
         let item = walk::next(arena, &mut stack, &step).expect("nonempty cursor stack");

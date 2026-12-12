@@ -29,6 +29,8 @@ use arena::NodeArena;
 pub use arena::NodeId;
 
 mod tree;
+mod validation;
+pub use validation::PositionError;
 pub use tree::Document;
 
 /// Inspect `Node::kind()` to decide how to render its children.

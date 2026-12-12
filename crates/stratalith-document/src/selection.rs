@@ -33,24 +33,6 @@ impl BlockSpan {
         self.focus
     }
 
-    /// Checks that both endpoints resolve to text positions in this document.
-    ///
-    /// ```
-    /// use stratalith_document::{builder::*, Affinity, BlockSpan, TextBlockPosition};
-    /// let doc = document([paragraph([text("a")])])?;
-    /// let at = TextBlockPosition { block: doc.blocks()[0], offset: 2, affinity: Affinity::Upstream };
-    ///
-    /// let result = BlockSpan::caret(at).validate(&doc);
-    ///
-    /// assert!(result.is_err());
-    /// # Ok::<(), Box<dyn std::error::Error>>(())
-    /// ```
-    pub fn validate(self, document: &Document) -> Result<(), PositionError> {
-        self.anchor.to_node_position(document)?;
-        self.focus.to_node_position(document)?;
-        Ok(())
-    }
-
     /// Find the first and last positions to copy or replace, regardless of
     /// which way the user dragged. Both endpoints must resolve in this document.
     ///
@@ -116,6 +98,36 @@ mod tests {
         .unwrap();
         let block = doc.blocks()[0];
         (doc, block, left.unwrap(), right.unwrap())
+    }
+
+    #[test]
+    fn validation_matches_resolving_both_endpoints_in_order() {
+        let mut leaf = None;
+        let mut doc = document([
+            paragraph([strong([emphasis([text("猫😀").capture(&mut leaf)])])]),
+            paragraph([]),
+            paragraph([text("removed")]),
+        ])
+        .unwrap();
+        let (block, empty, removed) = (doc.blocks()[0], doc.blocks()[1], doc.blocks()[2]);
+        doc.remove_node(removed).unwrap();
+        let mut positions = Vec::new();
+        for block in [block, empty, leaf.unwrap(), removed] {
+            for offset in [0, 1, 2, 3, usize::MAX] {
+                for affinity in [Affinity::Upstream, Affinity::Downstream] {
+                    positions.push(TextBlockPosition { block, offset, affinity });
+                }
+            }
+        }
+        for &anchor in &positions {
+            for &focus in &positions {
+                let expected = anchor.to_node_position(&doc)
+                    .and_then(|_| focus.to_node_position(&doc))
+                    .map(|_| ());
+                let span = BlockSpan::new(anchor, focus);
+                assert_eq!(span.validate(&doc), expected, "{span:?}");
+            }
+        }
     }
 
     #[test]

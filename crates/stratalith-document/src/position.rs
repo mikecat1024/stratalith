@@ -1,3 +1,4 @@
+use crate::PositionError;
 use crate::{Affinity, Document, NodeId, TextBlock, TextBlockPosition};
 
 /// Locate a caret within a particular text run or atomic inline, for example
@@ -79,16 +80,6 @@ impl TextBlockPosition {
             Err(PositionError::OffsetOutOfBounds { offset, len: start })
         }
     }
-}
-
-#[derive(Debug)]
-#[cfg_attr(test, derive(PartialEq))]
-pub enum PositionError {
-    ForeignEndpoint,
-    NodeNotFound(NodeId),
-    NotTextBlock(NodeId),
-    NoCursorPosition(NodeId),
-    OffsetOutOfBounds { offset: usize, len: usize },
 }
 
 impl std::fmt::Display for PositionError {
