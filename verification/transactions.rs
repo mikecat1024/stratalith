@@ -738,6 +738,57 @@ proof fn scalar_prefix(cs: Log, p: TextBlockPosition, n: int)
     }
 }
 
+// An insertion can separate coincident cursors. A later deletion covering
+// both boundaries cancels that separation, including at its right edge.
+spec fn separated(cs: Log, p: TextBlockPosition, q: TextBlockPosition, n: int) -> bool
+    decreases n,
+{
+    if n <= 0 { false } else {
+        let x = scalar_offset(cs, p, n-1);
+        let y = scalar_offset(cs, q, n-1);
+        match cs[n-1] {
+            Change::Insert { block, offset, len } if block == p.block && len > 0
+                && x == offset && y == offset => true,
+            Change::Delete { block, start, end } if block == p.block
+                && start <= x <= end && start <= y <= end => false,
+            _ => separated(cs, p, q, n-1),
+        }
+    }
+}
+
+spec fn reversed(cs: Log, p: TextBlockPosition, q: TextBlockPosition, n: int) -> bool {
+    p.affinity == crate::Affinity::Downstream && q.affinity == crate::Affinity::Upstream
+        && separated(cs, p, q, n)
+}
+
+proof fn cursor_order(cs: Log, p: TextBlockPosition, q: TextBlockPosition, n: int)
+    requires p.block == q.block, p.offset <= q.offset,
+        text_log(cs), admissible(cs, p), admissible(cs, q), 0 <= n <= cs.len(),
+    ensures (prefix(cs, p, n).offset > prefix(cs, q, n).offset) == reversed(cs, p, q, n),
+    decreases n,
+{
+    scalar_prefix(cs, p, n);
+    scalar_prefix(cs, q, n);
+    if n > 0 {
+        cursor_order(cs, p, q, n-1);
+        scalar_prefix(cs, p, n-1);
+        scalar_prefix(cs, q, n-1);
+        assert(crate::remap::valid(prefix(cs, p, n-1), cs[n-1]));
+        match cs[n-1] {
+            Change::Insert { .. } => {},
+            Change::Delete { start, end, .. } => { assert(start <= end); },
+            _ => { assert(false); },
+        }
+    }
+}
+
+spec fn order_matches(doc: Document, cs: Log) -> bool {
+    forall|p: TextBlockPosition, q: TextBlockPosition|
+        #[trigger] in_bounds(doc, p) && #[trigger] in_bounds(doc, q)
+        && p.block == q.block && p.offset <= q.offset ==>
+            (end(cs, p).offset > end(cs, q).offset) == reversed(cs, p, q, cs.len() as int)
+}
+
 proof fn code_cursors<H: EditHandler>(
     states: Seq<State>, edits: Batches, results: Seq<Outcome<H::Error>>, n: int, id: NodeId,
 )
@@ -756,6 +807,7 @@ proof fn code_cursors<H: EditHandler>(
     ensures ({
         let cs = predicted_history(states[0].0, edits, n).1;
         &&& carries(states[0], states[n], cs)
+        &&& order_matches(states[0].0, cs)
         &&& states[n].1.anchor.offset == scalar_offset(cs, states[0].1.anchor, cs.len() as int)
         &&& states[n].1.focus.offset == scalar_offset(cs, states[0].1.focus, cs.len() as int)
         &&& forall|p: TextBlockPosition| #[trigger] in_bounds(states[0].0, p) ==>
@@ -767,6 +819,12 @@ proof fn code_cursors<H: EditHandler>(
     history_records(states[0].0, edits, n);
     let cs = predicted_history(states[0].0, edits, n).1;
     assert(carries(states[0], states[n], cs));
+    assert forall|p: TextBlockPosition, q: TextBlockPosition|
+        #[trigger] in_bounds(states[0].0, p) && #[trigger] in_bounds(states[0].0, q)
+        && p.block == q.block && p.offset <= q.offset implies
+            (end(cs, p).offset > end(cs, q).offset) == reversed(cs, p, q, cs.len() as int) by {
+        cursor_order(cs, p, q, cs.len() as int);
+    }
     assert forall|p: TextBlockPosition| #[trigger] in_bounds(states[0].0, p) implies
         end(cs, p).offset == scalar_offset(cs, p, cs.len() as int) by {
         scalar_prefix(cs, p, cs.len() as int);

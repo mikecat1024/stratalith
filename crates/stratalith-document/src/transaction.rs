@@ -808,6 +808,25 @@ mod tests {
         assert_eq!(doc.text_content(b).as_deref(), Some("猫界猫"));
     }
 
+    #[test]
+    fn replacement_can_reverse_then_collapse_a_selection() {
+        let mut doc = document([
+            block(kind::CodeBlock { language: None, code: "a猫b".into() }, []),
+        ]).unwrap();
+        let id = doc.blocks()[0];
+        let up = |offset| TextBlockPosition { affinity: Affinity::Upstream, ..pos(id, offset) };
+        let mut selection = BlockSpan::new(pos(id, 1), up(2));
+        let replace = |s: &str| Transaction::new([
+            Edit::ReplaceNodeText { node: id, text: s.into() },
+        ]);
+        replace("a😀界b").apply(&mut doc, Some(&mut selection)).unwrap();
+        assert_eq!(selection, BlockSpan::new(pos(id, 3), up(1)));
+        replace("ab").apply(&mut doc, Some(&mut selection)).unwrap();
+        assert_eq!(selection, BlockSpan::new(pos(id, 1), up(1)));
+        replace("a猫b").apply(&mut doc, Some(&mut selection)).unwrap();
+        assert_eq!(selection, BlockSpan::new(pos(id, 2), up(1)));
+    }
+
     fn caret(at: TextBlockPosition) -> BlockSpan {
         BlockSpan::caret(at)
     }

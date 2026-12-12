@@ -280,6 +280,22 @@ integer offsets agree with production offsets at every record boundary,
 and that block and affinity are preserved. Document bounds hold at every
 transaction boundary.
 
+For two valid initial cursors in the same block with offsets `p <= q`,
+`cursor_order` characterizes strict reversal at every record boundary.
+The mapped offset of `p` exceeds that of `q` exactly when all three
+conditions hold.
+
+- `p` has downstream affinity and `q` has upstream affinity.
+- A nonempty insertion occurred at their shared offset while they coincided.
+- No later deletion in that block covered both current offsets, counting
+  both boundaries of the deleted range.
+
+The last two conditions refer to the most recent such insertion.
+A replacement can collapse the cursors and separate them in the same
+transaction. Cursors with equal affinity retain their weak order.
+This describes the current mapping behavior and makes no claim about
+which selection direction a user would prefer.
+
 `predicted_ids` counts two IDs per new list and one per other wrap in
 successful batches only. Each batch must have room for all its wraps during
 staging, even if an insertion or deletion will fail. The next batch can use all IDs
