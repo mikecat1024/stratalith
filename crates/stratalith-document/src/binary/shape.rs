@@ -1,4 +1,5 @@
-use crate::{Document, DocumentError, NodeKind};
+use super::{Reader, payload};
+use crate::{Document, DocumentError};
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
@@ -81,19 +82,17 @@ fn take<K: Copy>(stack: &mut Vec<Frame<K>>) -> Option<(Option<K>, usize)> {
 }
 
 #[cfg(verus_keep_ghost)]
-use crate::{NodeId, forest::forest, order::{order, insert}, placement::placement,
+use crate::{NodeKind, NodeId, layout, field::word, forest::forest, order::{order, insert}, placement::placement,
     placement_invariant::retained, wrap::sound};
 
 #[cfg(verus_keep_ghost)]
 verus! {
-pub(super) type State<B> = (B, Document, Seq<Slot<NodeId>>);
+pub(super) type State = (Seq<u8>, Document, Seq<Slot<NodeId>>);
+pub(super) type Items = Seq<(NodeKind, u32)>;
 
 // Only the specification materializes all unfilled child positions. Each
-// step must preserve every existing kind and parent and insert in order.
-#[verifier::prophetic]
-pub(super) open spec fn step<B, F: Fn(B) -> Option<(B, NodeKind, u32)>>(
-    record: F, before: State<B>, after: State<B>, item: (NodeKind, u32),
-) -> bool {
+// record places a fresh node and preserves every existing kind and parent.
+pub(super) open spec fn step(before: State, after: State, item: (NodeKind, u32)) -> bool {
     let (input, a, todo) = before;
     let (rest, b, pending) = after;
     let (kind, count) = item;
@@ -102,7 +101,7 @@ pub(super) open spec fn step<B, F: Fn(B) -> Option<(B, NodeKind, u32)>>(
     let m = a.arena.nodes@;
     let n = b.arena.nodes@;
     &&& todo.len() > 0
-    &&& record.ensures((input,), Some((rest, kind, count)))
+    &&& layout::fits(kind) && input == payload::record(kind, count, rest)
     &&& sound(b) && b.arena.next_id == a.arena.next_id + 1
     &&& !m.contains_key(id.0) && n.dom() == m.dom().insert(id.0)
     &&& retained(m, n) && n[id.0].parent == parent && n[id.0].kind == kind
@@ -111,90 +110,93 @@ pub(super) open spec fn step<B, F: Fn(B) -> Option<(B, NodeKind, u32)>>(
     &&& pending == children(Some(id), count) + todo.skip(1)
 }
 
-#[verifier::prophetic]
-pub(super) open spec fn prefix<B, F: Fn(B) -> Option<(B, NodeKind, u32)>>(
-    initial: B, roots: u32, record: F, steps: Seq<State<B>>, items: Seq<(NodeKind, u32)>,
+pub(super) open spec fn prefix(
+    raw: Seq<u8>, roots: u32, steps: Seq<State>, items: Items,
 ) -> bool {
     let first = steps[0];
     &&& steps.len() == items.len() + 1
-    &&& first.0 == initial && first.2 == children(None, roots)
+    &&& raw == word(roots) + first.0 && first.2 == children(None, roots)
     &&& sound(first.1) && first.1.arena.next_id == 0 && first.1.blocks@.len() == 0
     &&& first.1.arena.nodes@ == Map::empty()
-    &&& forall|i: int| 0 <= i < items.len() ==>
-        step(record, steps[i], steps[i+1], #[trigger] items[i])
+    &&& forall|i: int| 0 <= i < items.len() ==> step(steps[i], steps[i+1], #[trigger] items[i])
 }
 
-#[verifier::prophetic]
-pub(super) open spec fn outcome<B, F: Fn(B) -> Option<(B, NodeKind, u32)>>(
-    initial: B, roots: u32, budget: u32, record: F,
-    steps: Seq<State<B>>, items: Seq<(NodeKind, u32)>,
-    result: Result<Option<(B, Document)>, DocumentError>,
+pub(super) open spec fn outcome(
+    raw: Seq<u8>, roots: u32, steps: Seq<State>, items: Items,
+    result: Result<Option<Document>, DocumentError>,
 ) -> bool {
     let (input, doc, todo) = steps.last();
-    &&& prefix(initial, roots, record, steps, items)
-    &&& items.len() <= budget
+    &&& prefix(raw, roots, steps, items)
+    &&& 4 + 5 * items.len() + input.len() <= raw.len()
+    &&& items.len() <= u32::MAX
     &&& sound(doc) && doc.arena.next_id == items.len()
     &&& match result {
-        Ok(Some(pair)) => todo.len() == 0 && pair == (input, doc),
-        Ok(None) => todo.len() > 0 && (items.len() == budget || record.ensures((input,), None)),
-        Err(e) => todo.len() > 0 && items.len() < budget && exists|item: (B, NodeKind, u32)|
-            #[trigger] record.ensures((input,), Some(item)) &&
-            forall|d: Map<u64, nat>| #[trigger] forest(doc.arena.nodes@, d) ==>
-                placement(doc, d, todo[0].0, todo[0].1, item.1) == Err(e),
+        Ok(Some(tree)) => todo.len() == 0 && input.len() == 0 && tree == doc,
+        Ok(None) => if todo.len() == 0 { input.len() > 0 }
+            else { items.len() == u32::MAX || !payload::complete(input) },
+        Err(e) => todo.len() > 0 && items.len() < u32::MAX
+            && exists|k: NodeKind, count: u32, rest: Seq<u8>|
+                layout::fits(k) && input == #[trigger] payload::record(k, count, rest)
+                && forall|d: Map<u64, nat>| #[trigger] forest(doc.arena.nodes@, d) ==>
+                    placement(doc, d, todo[0].0, todo[0].1, k) == Err(e),
     }
 }
 }
 
-// Each successful iteration consumes one record from the input budget,
-// even if its child count is larger than the remaining input.
+// Each iteration consumes a tag and a child count at minimum. Declarations
+// in the input never determine the amount of memory reserved for the stack.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires forall|input: B| #[trigger] record.requires((input,)),
     ensures
-        r matches Ok(Some((_, doc))) ==> sound(doc) && doc.arena.next_id <= budget,
-        exists|steps: Seq<State<B>>, items: Seq<(NodeKind, u32)>|
-            #[trigger] outcome(initial, roots, budget, record, steps, items, r),
+        r matches Ok(Some(doc)) ==> sound(doc) && doc.arena.next_id <= u32::MAX
+            && 4 + 5 * doc.arena.next_id <= raw.len(),
+        if raw.len() < 4 { r == Ok(None) } else {
+            exists|roots: u32, steps: Seq<State>, items: Items|
+                #[trigger] outcome(raw@, roots, steps, items, r)
+        },
 ))]
-pub(super) fn read<B, F: Fn(B) -> Option<(B, NodeKind, u32)>>(
-    initial: B,
-    roots: u32,
-    budget: u32,
-    record: F,
-) -> Result<Option<(B, Document)>, DocumentError> {
+pub(super) fn read(raw: &[u8]) -> Result<Option<Document>, DocumentError> {
+    let mut input = Reader::new(raw);
+    let Some(roots) = input.read_u32_le() else { return Ok(None) };
     let mut stack = Vec::new();
     push(&mut stack, None, roots);
     let mut doc = super::empty();
-    let mut input = initial;
-    let mut left = budget;
+    // The editor seeds its replica with one-based u32 node ordinals.
+    let mut available = u32::MAX;
     #[cfg(verus_keep_ghost)]
     proof_decl! {
-        let ghost mut steps: Seq<State<B>> = seq![(initial, doc, children(None, roots))];
-        let ghost mut items: Seq<(NodeKind, u32)> = seq![];
+        let ghost mut steps: Seq<State> = seq![(input.bytes(), doc, children(None, roots))];
+        let ghost mut items: Items = seq![];
     }
     #[cfg(verus_keep_ghost)]
     proof! { assert(pending(stack@) =~= children(None, roots)); }
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
-            valid(stack@), sound(doc), doc.arena.next_id == items.len(),
-            items.len() + left == budget,
-            steps.last() == (input, doc, pending(stack@)),
-            prefix(initial, roots, record, steps, items),
-            forall|b: B| #[trigger] record.requires((b,)),
-        decreases left,
+            raw.len() >= 4, valid(stack@), sound(doc), doc.arena.next_id == items.len(),
+            items.len() + available == u32::MAX,
+            4 + 5 * items.len() + input.bytes().len() <= raw.len(),
+            steps.last() == (input.bytes(), doc, pending(stack@)),
+            prefix(raw@, roots, steps, items),
+        decreases input.bytes().len(),
     ))]
     loop {
         let Some((parent, index)) = take(&mut stack) else {
+            if input.remaining() != 0 {
+                #[cfg(verus_keep_ghost)]
+                proof! { assert(outcome(raw@, roots, steps, items, Ok(None))); }
+                return Ok(None);
+            }
             #[cfg(verus_keep_ghost)]
-            proof! { assert(outcome(initial, roots, budget, record, steps, items, Ok(Some((input, doc))))); }
-            return Ok(Some((input, doc)));
+            proof! { assert(outcome(raw@, roots, steps, items, Ok(Some(doc)))); }
+            return Ok(Some(doc));
         };
-        if left == 0 {
+        if available == 0 {
             #[cfg(verus_keep_ghost)]
-            proof! { assert(outcome(initial, roots, budget, record, steps, items, Ok(None))); }
+            proof! { assert(outcome(raw@, roots, steps, items, Ok(None))); }
             return Ok(None);
         }
-        let Some((next, kind, count)) = record(input) else {
+        let Some((next, kind, count)) = payload::read_node(input) else {
             #[cfg(verus_keep_ghost)]
-            proof! { assert(outcome(initial, roots, budget, record, steps, items, Ok(None))); }
+            proof! { assert(outcome(raw@, roots, steps, items, Ok(None))); }
             return Ok(None);
         };
         let id = match doc.insert_fresh(parent, index, kind) {
@@ -202,26 +204,26 @@ pub(super) fn read<B, F: Fn(B) -> Option<(B, NodeKind, u32)>>(
             Err(e) => {
                 #[cfg(verus_keep_ghost)]
                 proof! {
-                    assert(record.ensures((input,), Some((next, kind, count))));
+                    assert(input.bytes() == payload::record(kind, count, next.bytes()));
                     assert forall|d: Map<u64, nat>| #[trigger] forest(doc.arena.nodes@, d) implies
                         placement(doc, d, parent, index, kind) == Err(e) by {}
-                    assert(outcome(initial, roots, budget, record, steps, items, Err(e)));
+                    assert(outcome(raw@, roots, steps, items, Err(e)));
                 }
                 return Err(e);
             }
         };
         input = next;
         push(&mut stack, Some(id), count);
-        left -= 1;
+        available -= 1;
         #[cfg(verus_keep_ghost)]
         proof! {
-            let path = steps.push((input, doc, pending(stack@)));
+            let path = steps.push((input.bytes(), doc, pending(stack@)));
             let records = items.push((kind, count));
-            assert(step(record, steps.last(), path.last(), (kind, count)));
+            assert(step(steps.last(), path.last(), (kind, count)));
             assert forall|i: int| 0 <= i < records.len() implies
-                step(record, path[i], path[i+1], #[trigger] records[i]) by {
+                step(path[i], path[i+1], #[trigger] records[i]) by {
                 if i < items.len() {
-                    assert(step(record, steps[i], steps[i+1], items[i]));
+                    assert(step(steps[i], steps[i+1], items[i]));
                 }
             }
             steps = path;

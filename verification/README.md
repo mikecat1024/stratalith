@@ -72,8 +72,11 @@ the annotations or any Verus dependency. Keep executable logic unconditional.
 | [History](../crates/stratalith-history/src/boundary.rs) | For a valid history boundary, undo followed by redo targets the same group and restores the boundary. |
 | [Binary input](../crates/stratalith-codec/src/reader.rs) | Byte slices and little-endian u32 reads consume the specified bytes on success and preserve input on failure. |
 | [Draft selection header](snapshot_header_roundtrip.rs) | The [production codec](../crates/stratalith-core/src/engine/snapshot_header.rs) writes the five little-endian words exactly when both ordinals and scalar offsets fit u32. Decoding recovers ordered endpoints, both affinities and any trailing bytes. Every accepted header re-encodes identically. Short headers and reserved flag bits are rejected. |
-| [Draft strings](snapshot_field.rs) | The [checked writer](../crates/stratalith-codec/src/field.rs) preserves prior bytes on error. On success the reader recovers the exact length and UTF-8 bytes or the absence marker, distinguishing a present empty string. The proof uses byte reads and excludes the final UTF-8 validation call. |
-| [Draft tree reconstruction](../crates/stratalith-document/src/binary/shape.rs) | For a record reader callable on all input states, the production loop starts from the empty forest and fills parent and sibling positions in preorder. Each success calls the checked fresh insertion path, preserves the prior parents and kinds and updates the ordered tree at exactly that position. All successful prefixes are sound and consume one fresh ID per node. Completion requires no unfilled positions. Failure follows a successful prefix and reports exhausted budget, missing record or a placement error. The proof uses a decreasing u32 budget. |
+| [Draft strings](snapshot_field.rs) | A failed field write preserves prior bytes and a failed read preserves the cursor. The [UTF-8 validator](../crates/stratalith-codec/src/utf8.rs) accepts exactly complete sequences of Unicode scalars. A successful write followed by a read recovers the exact scalar sequence or absence marker and leaves any suffix untouched. Empty and absent strings are distinct. |
+| [Node records](snapshot_record.rs) | The [emitter](../crates/stratalith-document/src/binary/emit.rs) and [parser](../crates/stratalith-document/src/binary/payload.rs) agree with the [byte layout](../crates/stratalith-document/src/binary/layout.rs) of all 18 tags, their attributes and child counts. [Prefix uniqueness](payload_injective.rs) recovers the field values and the record boundary independently of subsequent bytes. |
+| [Draft tree reconstruction](../crates/stratalith-document/src/binary/shape.rs) | On arbitrary input the production decoder starts from the empty forest, fills positions in preorder and keeps every successful prefix sound. Each insertion consumes one fresh ID and at least five bytes. Success requires a complete root count, no pending children and no trailing data. The result distinguishes malformed input or exhausted node capacity from a failed placement. |
+| [Document Tree round trip](restore.rs) | For a [storable](restore_model.rs) forest with any prefix bytes, a successful [write](../crates/stratalith-document/src/document/persist.rs) preserves the prefix. Reading the body succeeds and yields a [bijection](restore_equiv.rs) preserving all roots, parent links, sibling positions, kinds and attributes. The proof derives the preorder witness from the source alone. Returned errors on this domain are limited to output capacity and reservation errors. |
+| [Draft endpoints](restore_selection.rs) | Given two in-bounds block positions with u32 scalar offsets on a storable tree, with each referenced text block’s full cursor width fitting `usize`, successful encoding and restoration preserve the anchor and focus under the same bijection as the tree. This includes offsets and affinities. The resulting span passes the production validator. Session-owned handles and replica initialization remain open. |
 | [Normalization](../crates/stratalith-markdown/src/parser/normalize.rs) and [columns](../crates/stratalith-markdown/src/parser/blocks/columns.rs) | CRLF, CR and NUL normalization, indentation and tab expansion under the stated bounds. |
 | [Block markers](../crates/stratalith-markdown/src/parser/blocks/markers.rs) and [emphasis](../crates/stratalith-markdown/src/parser/inlines/delimiters.rs) | Maximal marker runs, ATX prefixes, thematic breaks, bullet and decimal list markers, fence conditions, flanking given neighbor classes, the rule of three, nearest compatible opener and delimiter consumption. Callers supply the line context and Unicode classifications. |
 | [Fence emission](../crates/stratalith-markdown/src/serialize/fence.rs) | The selected width is the smallest allowed width longer than every marker run in the body. |
@@ -82,18 +85,76 @@ the annotations or any Verus dependency. Keep executable logic unconditional.
 The Verus total includes loop and termination obligations and generated methods.
 It is not a percentage of the editor covered by proofs.
 
+## How the draft proof connects
+
+[Storage limits](restore_model.rs) require a sound forest, at most
+`u32::MAX` live nodes, root and child counts fitting u32, and UTF-8 field
+lengths strictly below the absence marker. No Markdown rendering, ID
+allocation order, successful write, or successful parse appears in this
+predicate. The empty forest is included in the tree theorem. The selection
+theorem additionally needs two valid text positions, which an empty forest
+does not contain.
+
+1. [Enumeration](restore_route.rs) constructs a preorder table of original
+   IDs and a byte description by induction on the number of unvisited nodes.
+   [Pending slots](restore_frontier.rs) describe each sibling list’s remaining
+   suffix. [Coverage](restore_cover.rs) uses the parent ranking to exclude
+   unreachable IDs. The proof-only tables consume no space in the editor.
+2. [Stack order](restore_walk.rs) relates those positions to the real
+   last-in-first-out traversal. [Writer induction](restore_save.rs) proves
+   that the bytes already emitted followed by the specified remainder equal
+   the full prefixed stream. The actual decoder uses one frame per open
+   sibling list, even for a forged count of `u32::MAX`.
+3. [Reader induction](restore.rs) uses [placement](restore_placement.rs)
+   and [prefix preservation](restore_advance.rs) to rule out missing records
+   and placement failures on those bytes. [Sibling order](restore_order.rs)
+   and [reindexing](restore_reindex.rs) connect the new IDs to the original
+   forest. [Concrete witnesses](restore_witness.rs) construct the empty tree,
+   an empty paragraph and a paragraph containing any Unicode scalar.
+   These show the domain has members, without requiring a successful
+   heap reservation.
+4. [Ordinal lookup](../crates/stratalith-document/src/document/ordinal.rs)
+   counts every block in preorder, including containers, and skips inline
+   nodes. [Search](restore_lookup.rs) and [rank](restore_rank.rs) identify the
+   original and restored blocks. The ordinal contracts are conditional
+   on the preorder description. Enumeration establishes it at save time,
+   and reindexing establishes it for the restored document.
+   [Paired cursor traversals](restore_width.rs)
+   give equal widths, including when an image hides its children. The
+   [selection proof](restore_selection.rs) composes both lookups, the
+   [header](../crates/stratalith-core/src/engine/snapshot_header.rs), the
+   tree codec and `BlockSpan::validate`.
+
 ## Remaining trust boundaries
 
-The [draft API](../crates/stratalith-core/src/engine/snapshot.rs) stores
-selection ordinals in block preorder and uses the [tree codec](../crates/stratalith-document/src/binary.rs).
-The traversal proof assumes the callback can be called on its input.
-Connecting the actual tag decoder, validating every attribute, proving
-that its records invert the encoder, deriving the byte budget and rejecting
-trailing bytes are open. So are the conversions between ordinals and
-session-owned endpoints, fresh replica initialization, allocation safety
-and publication of the final WASM state. The
-[native draft regressions](../crates/stratalith-core/tests/snapshot.rs)
+The [draft API](../crates/stratalith-core/src/engine/snapshot.rs) starts
+from session-owned selection handles. Their resolution to block positions,
+[public error conversion](../crates/stratalith-document/src/binary.rs),
+the surrounding editor methods, seeding a fresh replica after validation,
+and publication or failure atomicity at the WASM boundary remain open.
+The [native draft regressions](../crates/stratalith-core/tests/snapshot.rs)
 and [WASM checks](wasm.mjs) exercise these paths on finite inputs.
+The WASM fixtures include adjacent empty paragraphs, an empty heading,
+and malformed UTF-8 at word boundaries, constructed without Markdown.
+
+To connect validation to [session anchors](../crates/stratalith-core/src/collaboration/tree/anchors.rs),
+prove that [node position resolution](../crates/stratalith-document/src/position.rs)
+selects the correct side of a boundary and inverts the block offset lookup,
+including zero-width leaves and the fallback for an empty block. The
+initial patch must establish the ID map and match each replicated text’s
+visible width to the corresponding leaf before the first anchor lookup.
+
+The [UTF-8 implementation](../crates/stratalith-codec/src/utf8.rs) calls
+`str::from_utf8_unchecked` only after establishing `valid_utf8` for the same
+immutable slice. The 16-byte ASCII path checks every high bit with two
+word masks, then applies the single-scalar validity rule by induction. All
+other sequences use the scalar path. This uses Verus’s UTF-8 definitions and the
+standard library contract for the conversion. The [writer](../crates/stratalith-codec/src/field.rs)
+checks target buffer length and propagates reservation errors. The current
+model does not guarantee allocation success or safe rejection of every
+heap exhaustion, including string copies, traversal stacks and arena growth.
+The separate operation writer `write_kind` still expects its payload to fit.
+
 A draft reopens with empty undo history. Replica checkpoint and update
 replay have distinct requirements. The browser wire reader and selection
 extraction both use explicit stacks. The [DOM renderer](../packages/browser/src/rich-text.ts)

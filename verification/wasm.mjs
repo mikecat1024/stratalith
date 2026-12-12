@@ -106,6 +106,34 @@ function state() {
   return Buffer.from(output());
 }
 
+// Two empty paragraphs, an empty H2 and a text paragraph. Construct the
+// snapshot directly so the test covers states outside Markdown round trips.
+function literalDraft(text) {
+  const length = Buffer.alloc(4);
+  length.writeUInt32LE(text.length);
+  return draft([3, 1, 0, 0, 2], Buffer.concat([
+    Buffer.of(4, 0, 0, 0,
+      0, 0, 0, 0, 0,
+      0, 0, 0, 0, 0,
+      7, 1, 0, 0, 0, 0,
+      0, 1, 0, 0, 0,
+      9),
+    length, text, Buffer.alloc(4),
+  ]));
+}
+for (const index of [0, 7, 8, 15, 16, 31, 32, 63, 64]) {
+  const prefix = Buffer.alloc(index, 0x61);
+  const suffix = Buffer.alloc(32, 0x7a);
+  const valid = literalDraft(Buffer.concat([prefix, Buffer.from('🌱猫\0'), suffix]));
+  assert.equal(restore(valid), 1);
+  assert.deepEqual(state(), valid);
+  for (const malformed of [[0x80], [0xc0, 0x80], [0xed, 0xa0, 0x80], [0xf4, 0x90, 0x80, 0x80]]) {
+    const bad = literalDraft(Buffer.concat([prefix, Buffer.from(malformed), suffix]));
+    assert.equal(restore(bad), 0);
+    assert.deepEqual(state(), valid);
+  }
+}
+
 const backwards = [0, 2, 0, 1, 1];
 const original = draft(backwards, parse('猫🌱x'));
 assert.equal(restore(original), 1);

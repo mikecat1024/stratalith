@@ -93,3 +93,39 @@ pub(super) fn decode(bytes: &[u8]) -> Result<(Endpoint, Endpoint, &[u8]), &'stat
     let focus = (get(bytes, 8), get(bytes, 12), f);
     Ok((anchor, focus, bytes.split_at(20).1))
 }
+
+use super::{block_at_ordinal, block_ordinal};
+use crate::{Document, TextBlockPosition};
+#[cfg(verus_keep_ghost)]
+use crate::ordinal;
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires ordinal::valid(*doc),
+    ensures match r {
+        Ok(ep) => ordinal::ordinal_of(*doc, p.block, Some(ep.0))
+            && ep.1 == p.offset && ep.2 == p.affinity,
+        Err(e) => ordinal::ordinal_of(*doc, p.block, None) && e == "Invalid snapshot block index",
+    },
+))]
+pub(super) fn store(doc: &Document, p: TextBlockPosition) -> Result<Endpoint, &'static str> {
+    let Some(index) = block_ordinal(doc, p.block) else {
+        return Err("Invalid snapshot block index");
+    };
+    Ok((index, p.offset, p.affinity))
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires ordinal::valid(*doc),
+    ensures match r {
+        Ok(p) => ordinal::resolve(*doc, ep.0, Some(p.block))
+            && ep.1 == p.offset && ep.2 == p.affinity,
+        Err(e) => ordinal::resolve(*doc, ep.0, None) && e == "Invalid snapshot block index",
+    },
+))]
+pub(super) fn position(doc: &Document, ep: Endpoint) -> Result<TextBlockPosition, &'static str> {
+    let (index, offset, affinity) = ep;
+    let Some(block) = block_at_ordinal(doc, index) else {
+        return Err("Invalid snapshot block index");
+    };
+    Ok(TextBlockPosition { block, offset, affinity })
+}

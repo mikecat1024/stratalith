@@ -299,3 +299,36 @@ mod snapshot_shape;
 #[path = "../crates/stratalith-codec/src/field.rs"]
 mod field;
 mod snapshot_field;
+use field::Writer;
+use reader::Reader;
+#[path = "../crates/stratalith-document/src/binary/layout.rs"]
+mod layout;
+#[path = "../crates/stratalith-document/src/binary/emit.rs"]
+mod emit;
+#[path = "../crates/stratalith-document/src/binary/payload.rs"]
+mod payload;
+mod payload_injective;
+mod snapshot_record;
+mod restore_model;
+mod restore_advance;
+mod restore_placement;
+mod restore_equiv;
+mod restore;
+mod restore_walk;
+mod restore_order;
+mod restore_witness;
+mod restore_save;
+#[path = "../crates/stratalith-document/src/document/persist.rs"]
+mod persist;
+
+mod restore_frontier;
+mod restore_cover;
+mod restore_route;
+mod restore_rank;
+mod restore_lookup;
+#[path = "../crates/stratalith-document/src/document/ordinal.rs"]
+mod ordinal;
+mod restore_reindex;
+use ordinal::{block_at_ordinal, block_ordinal};
+mod restore_width;
+mod restore_selection;

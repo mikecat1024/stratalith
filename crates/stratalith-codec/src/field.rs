@@ -7,6 +7,10 @@ pub struct Writer(pub(super) Vec<u8>);
 
 #[cfg(verus_keep_ghost)]
 verus! {
+pub open spec fn capacity_error(e: &str) -> bool {
+    e == "byte stream too large" || e == "cannot reserve byte stream"
+}
+
 pub open spec fn payload(value: Option<&str>) -> Seq<u8> {
     match value { Some(s) => encode_utf8(s@), None => seq![] }
 }
@@ -36,6 +40,32 @@ fn checked_length(len: usize) -> Result<u32, &'static str> {
     Ok(len as u32)
 }
 
+#[cfg_attr(verus_keep_ghost, vstd::prelude::verus_verify)]
+impl Writer {
+    /// Start a byte stream with a copy of the prefix. Returns an error if
+    /// the output buffer cannot be allocated.
+    ///
+    /// ```
+    /// use stratalith_codec::Writer;
+    /// let mut out = Writer::try_from_prefix(b"draft")?;
+    /// out.write_u8(1);
+    /// assert_eq!(out.into_bytes(), b"draft\x01");
+    /// # Ok::<(), &'static str>(())
+    /// ```
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures r.is_ok() ==> r.unwrap().bytes() == prefix@,
+            r matches Err(e) ==> capacity_error(e),
+    ))]
+    pub fn try_from_prefix(prefix: &[u8]) -> Result<Self, &'static str> {
+        let mut out = Self(Vec::new());
+        out.try_reserve(prefix.len())?;
+        out.0.extend_from_slice(prefix);
+        #[cfg(verus_keep_ghost)]
+        proof! { assert(out.0@ =~= prefix@); }
+        Ok(out)
+    }
+}
+
 impl Writer {
     /// Reserve space for additional bytes without changing the output.
     /// Returns an error if the allocation is too large or fails.
@@ -50,6 +80,7 @@ impl Writer {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         ensures final(self).bytes() == old(self).bytes(),
             r.is_ok() ==> old(self).bytes().len() + additional <= isize::MAX,
+            r.is_err() ==> capacity_error(r.unwrap_err()),
     ))]
     pub fn try_reserve(&mut self, additional: usize) -> Result<(), &'static str> {
         if additional > isize::MAX as usize || self.0.len() > isize::MAX as usize - additional {
@@ -81,6 +112,7 @@ impl Writer {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         ensures r.is_err() ==> final(self).bytes() == old(self).bytes(),
             payload(value).len() >= u32::MAX ==> r == Err("string length reaches the reserved length"),
+            payload(value).len() < u32::MAX && r.is_err() ==> capacity_error(r.unwrap_err()),
             old(self).bytes().len() + 4 + payload(value).len() > isize::MAX ==> r.is_err(),
             r.is_ok() ==> {
                 let body = payload(value);
@@ -108,6 +140,23 @@ impl Writer {
     /// use stratalith_codec::Writer;
     /// let mut writer = Writer::default();
     ///
+    /// writer.write_u8(9);
+    ///
+    /// assert_eq!(writer.into_bytes(), [9]);
+    /// ```
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        ensures final(self).bytes() == old(self).bytes() + seq![value],
+    ))]
+    pub fn write_u8(&mut self, value: u8) {
+        self.0.push(value);
+        #[cfg(verus_keep_ghost)]
+        proof! { assert(self.0@ =~= old(self).0@ + seq![value]); }
+    }
+
+    /// ```
+    /// use stratalith_codec::Writer;
+    /// let mut writer = Writer::default();
+    ///
     /// writer.write_u32_le(256);
     ///
     /// assert_eq!(writer.into_bytes(), [0, 1, 0, 0]);
@@ -125,5 +174,18 @@ impl Writer {
         #[cfg(verus_keep_ghost)]
         proof! { assert(bytes@ =~= word(value)); }
         self.0.extend_from_slice(&bytes);
+    }
+
+    /// ```
+    /// use stratalith_codec::Writer;
+    /// let writer = Writer::default();
+    ///
+    /// let bytes = writer.into_bytes();
+    ///
+    /// assert!(bytes.is_empty());
+    /// ```
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r@ == self.bytes()))]
+    pub fn into_bytes(self) -> Vec<u8> {
+        self.0
     }
 }

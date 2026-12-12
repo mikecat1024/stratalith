@@ -231,3 +231,49 @@ fn document_and_editor_round_trip_through_2048_nested_quotes() {
     );
     assert_eq!(restored.snapshot().unwrap(), snapshot);
 }
+
+#[test]
+fn reversed_selection_tracks_block_order_when_ids_are_reassigned() {
+    let mut doc = document([paragraph([text("猫🌱")])]).unwrap();
+    let old = doc.blocks()[0];
+    let inline = doc.node(old).unwrap().children()[0];
+    let mut fresh = doc.unissued_node_ids();
+    let first = fresh.next().unwrap();
+    let missing = fresh.next().unwrap();
+    Transaction::new([Edit::InsertNode {
+        id: first,
+        parent: None,
+        index: 0,
+        kind: kind::Paragraph.into(),
+    }])
+    .apply(&mut doc, None)
+    .unwrap();
+
+    assert_eq!(binary::block_ordinal(&doc, first), Some(0));
+    assert_eq!(binary::block_ordinal(&doc, old), Some(1));
+    assert_eq!(binary::block_ordinal(&doc, missing), None);
+    assert_eq!(binary::block_ordinal(&doc, inline), None);
+    assert_eq!(binary::block_at_ordinal(&doc, 2), None);
+    assert_eq!(binary::block_at_ordinal(&doc, usize::MAX), None);
+    let span = |doc: &Document| {
+        BlockSpan::new(
+            TextBlockPosition {
+                block: doc.blocks()[1],
+                offset: 2,
+                affinity: Affinity::Upstream,
+            },
+            TextBlockPosition {
+                block: doc.blocks()[0],
+                offset: 0,
+                affinity: Affinity::Downstream,
+            },
+        )
+    };
+    let selection = span(&doc);
+    let editor = EditorEngine::new(doc, selection).unwrap();
+    let bytes = editor.snapshot().unwrap();
+    let reopened = EditorEngine::from_snapshot(&bytes).unwrap();
+    assert_ne!(reopened.document().blocks(), editor.document().blocks());
+    assert_eq!(reopened.view().selection_positions(), span(reopened.document()));
+    assert_eq!(reopened.snapshot().unwrap(), bytes);
+}

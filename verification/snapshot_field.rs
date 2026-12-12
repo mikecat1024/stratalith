@@ -1,11 +1,11 @@
-use crate::field::{payload, word, Writer};
-use crate::reader::Reader;
+use crate::field::Writer;
+use crate::reader::{Reader, encoded, starts, view};
 use vstd::prelude::*;
 
 verus! {
-// Check the emitted bytes against the production reader, including the
-// distinction between an absent field and a present empty string.
-fn read_back(out: &mut Writer, value: Option<&str>)
+// Existing bytes survive a failed write. Every field that does fit can
+// be read back before an arbitrary suffix, including None and Some("").
+fn read_back(out: &mut Writer, value: Option<&str>, tail: &[u8])
     ensures old(out).bytes().len() <= final(out).bytes().len(),
 {
     proof { out.expose(); }
@@ -16,20 +16,18 @@ fn read_back(out: &mut Writer, value: Option<&str>)
     }
     proof { out.expose(); }
     let field = out.0.as_slice().split_at(start).1;
-    let mut reader = Reader(field);
-    let tag = reader.read_word().unwrap();
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(field);
+    bytes.extend_from_slice(tail);
+    let mut reader = Reader::new(&bytes);
     proof {
-        let body = payload(value);
-        let expected = if value.is_some() { body.len() as u32 } else { u32::MAX };
-        assert(field@ =~= word(expected) + body);
-        assert(tag == expected);
-        assert((tag == u32::MAX) == value.is_none());
-        assert(reader.0@ =~= body);
+        assert(field@ =~= encoded(view(value)));
+        assert(crate::reader::fits(view(value)));
+        assert(reader.bytes() == field@ + tail@);
+        assert(starts(reader.bytes(), view(value), tail@));
     }
-    if tag != u32::MAX {
-        let bytes = reader.read_bytes(tag as usize).unwrap();
-        assert(bytes@ =~= vstd::utf8::encode_utf8(value.unwrap()@));
-    }
-    assert(reader.0@.len() == 0);
+    let actual = reader.read_optional_str().unwrap();
+    assert(view(actual) == view(value));
+    assert(reader.bytes() == tail@);
 }
 }

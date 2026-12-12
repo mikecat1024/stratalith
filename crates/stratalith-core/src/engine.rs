@@ -11,6 +11,7 @@ use crate::collaboration::{DocumentEdit, NodeEdit, OperationId};
 pub use command::Command;
 pub use error::EditorError;
 use stratalith_crdt::lamport_clock::LamportClock;
+use stratalith_document::binary::{block_at_ordinal, block_ordinal};
 use stratalith_document::kind;
 use stratalith_history::HistoryCommand;
 use stratalith_replica::text::TextSplice;

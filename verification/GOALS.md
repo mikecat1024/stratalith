@@ -228,10 +228,10 @@ the resource model, independently of Markdown.
 The draft format uses little-endian u32 counts, block ordinals and scalar
 offsets, and a u32 UTF-8 byte length strictly below the absence marker
 `u32::MAX`. The current draft path caps total nodes at `u32::MAX` for seed
-IDs. A record needs at least five bytes, bounding decoder iterations by
-the remaining byte count divided by five. Buffer lengths must fit the
-target's `isize`. Successful reservation of one buffer does not establish
-that all other allocations will succeed.
+IDs. The decoder decreases the number of unread bytes. A successful
+prefix of `n` nodes consumes at least `4 + 5n` bytes, including the root count.
+Buffer lengths must fit the target's `isize`. Successful reservation of one
+buffer does not establish that all other allocations will succeed.
 
 ## Proof dependencies and open obligations
 
@@ -244,10 +244,10 @@ production dispatch proof. The final column identifies remaining work.
 | Required connection | Evidence so far | Still to discharge |
 | --- | --- | --- |
 | Constructors → invariant | [Empty forest](../crates/stratalith-document/src/document/tree.rs), [placement](placement.rs), [selection bounds](../crates/stratalith-document/src/document/validation.rs) | Replica seeding, history initialization, empty-editor policy, owned anchor resolution and all imported states |
-| Allocation and traversal → valid mutation | [Forest](forest.rs), [order](order.rs), [walk](traversal.rs) | ID exhaustion, provenance of supplied IDs, all move conditions, complete root iteration and preservation of untouched content |
+| Allocation and traversal → valid mutation | [Forest](forest.rs), [order](order.rs), [walk](traversal.rs) | ID exhaustion, provenance of supplied IDs, all move conditions, root iteration outside snapshots and preservation of untouched content |
 | Mutation → transaction → public command | [Mapping](trace.rs), [mixed stages](mixed.rs), [initial bounds](initial.rs), [plain text](plain.rs) | All handlers, size and placement premises, changes derived for every variant, editor publication and atomic rejection including failures in platform output |
 | Committed command → history → prefixes | [History boundary](../crates/stratalith-history/src/boundary.rs), [selective replay](undo_replay.rs) | Grouping, stacks, document and selection restoration, redo invalidation and every mixed trace from `EditorEngine::execute` |
-| Ordered tree → bytes → fresh session | [Header](snapshot_header_roundtrip.rs), [fields](snapshot_field.rs), [tree reconstruction](../crates/stratalith-document/src/binary/shape.rs) | All tags and payloads, UTF-8 decoding, encoder traversal correspondence, exact end of input, block ordinal lookup, selection resolution, fresh session and host replacement |
+| Ordered tree → bytes → fresh session | [Storage domain](restore_model.rs), [preorder existence](restore_route.rs), [record](snapshot_record.rs), [tree round trip](restore.rs), [directional selection and validation](restore_selection.rs) | Session handle resolution, resource exhaustion, public error paths, fresh replica initialization and atomic host replacement |
 | Delivery and checkpoints → shared tree | [Admission](admission_replay.rs), [undo](undo_saved.rs), [tail extension](chain_display.rs), [capacity](chain_capacity.rs) | Full operation validation, order independence, checkpoint replay, projection and concurrent undo for arbitrary updates |
 | Core trace → platform observations | [UTF-16](../crates/stratalith-wasm/src/utf16.rs), [patches](../crates/stratalith-wasm/src/patch.rs) | All host entry points and integer conversions, grapheme rules, end-to-end compilation and resource behavior |
 | Spec → parser → serializer | [Marker rules](../crates/stratalith-markdown/src/parser/blocks/markers.rs), [delimiters](../crates/stratalith-markdown/src/parser/inlines/delimiters.rs), [fences](../crates/stratalith-markdown/src/serialize/fence.rs) | Independent rule formalization, complete parser and serializer, equivalence, representability, explicit rejection and shortcuts |

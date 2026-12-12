@@ -1,13 +1,6 @@
 use super::{EditorEngine, snapshot_header};
-use crate::{BlockSpan, Document, NodeId, TextBlockPosition};
+use crate::BlockSpan;
 use stratalith_document::binary;
-
-fn blocks(document: &Document) -> impl Iterator<Item = NodeId> + '_ {
-    document
-        .walk()
-        .filter(|node| node.kind().is_block())
-        .map(|node| node.id())
-}
 
 impl EditorEngine {
     /// Stores the document and the selection, including its direction and affinities.
@@ -29,15 +22,9 @@ impl EditorEngine {
     pub fn snapshot(&self) -> Result<Vec<u8>, String> {
         let selection = self.view().resolve_selection(self.selection())
             .map_err(|error| error.to_string())?;
-        let endpoint = |p: TextBlockPosition| {
-            let index = blocks(self.document())
-                .position(|id| id == p.block)
-                .ok_or("Invalid snapshot block index")?;
-            Ok::<_, &'static str>((index, p.offset, p.affinity))
-        };
         let header = snapshot_header::encode(
-            endpoint(selection.anchor())?,
-            endpoint(selection.focus())?,
+            snapshot_header::store(self.document(), selection.anchor())?,
+            snapshot_header::store(self.document(), selection.focus())?,
         )
         .ok_or("Snapshot position exceeds u32")?;
         binary::encode_with_prefix(self.document(), &header)
@@ -56,13 +43,10 @@ impl EditorEngine {
     pub fn from_snapshot(bytes: &[u8]) -> Result<Self, String> {
         let (anchor, focus, body) = snapshot_header::decode(bytes)?;
         let document = binary::decode(body)?;
-        let endpoint = |(index, offset, affinity): snapshot_header::Endpoint| {
-            let block = blocks(&document)
-                .nth(index)
-                .ok_or("Invalid snapshot block index")?;
-            Ok::<_, &'static str>(TextBlockPosition { block, offset, affinity })
-        };
-        let selection = BlockSpan::new(endpoint(anchor)?, endpoint(focus)?);
+        let selection = BlockSpan::new(
+            snapshot_header::position(&document, anchor)?,
+            snapshot_header::position(&document, focus)?,
+        );
         Self::new(document, selection).map_err(|error| error.to_string())
     }
 }
