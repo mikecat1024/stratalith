@@ -222,3 +222,11 @@ mod sibling_order;
 
 #[path = "../crates/stratalith-history/src/record_index.rs"]
 mod record_index;
+
+#[path = "../crates/stratalith-replica/src/text/cut.rs"]
+mod cut;
+mod mark_bounds;
+mod mark_frame;
+#[path = "../crates/stratalith-replica/src/text/deletion.rs"]
+mod deletion;
+mod mark_effect;

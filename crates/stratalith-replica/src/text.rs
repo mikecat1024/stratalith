@@ -4,6 +4,8 @@
 //! The local run storage and visible-offset index can be rebuilt without changing those IDs.
 
 mod attach;
+mod cut;
+mod deletion;
 mod element;
 mod reindex;
 mod revision;

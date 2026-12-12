@@ -264,14 +264,14 @@ pub(super) fn materialize(runs: &[(ElementId, usize, bool)], parts: Vec<(bool, &
 
 verus! {
 // Once a split has completed, no run straddles the split point.
-spec fn separated(key: ElementId, len: usize, cut: ElementId) -> bool {
+pub(crate) open spec fn separated(key: ElementId, len: usize, cut: ElementId) -> bool {
     key.insertion != cut.insertion || cut.character <= key.character
         || key.character + len <= cut.character
 }
 
 // Membership of a run key in the inclusive interval used by UnionString::delete.
 // Both endpoints belong to one insertion, so other insertions cannot be selected.
-spec fn selected(key: ElementId, first: ElementId, last: ElementId) -> bool {
+pub(crate) open spec fn selected(key: ElementId, first: ElementId, last: ElementId) -> bool {
     key.insertion == first.insertion && first.character <= key.character <= last.character
 }
 

@@ -2,7 +2,7 @@
 //! and one set of deletion marks. Splitting preserves the implicit predecessor
 //! links between consecutive scalars, including their concurrent sibling order.
 
-use super::{ElementId, ElementSpan, OperationId, UndoneGroups, attach, element, reindex, run, visible};
+use super::{ElementId, ElementSpan, OperationId, UndoneGroups, attach, deletion, element, reindex, run, visible};
 use std::collections::BTreeMap;
 
 pub(super) use super::run::Run;
@@ -21,35 +21,18 @@ pub(super) struct UnionString {
     order: Vec<(ElementId, usize)>,
 }
 
-impl UnionString {
-    fn predecessor(&self, id: ElementId) -> Option<(ElementId, usize)> {
-        let (&key, run) = self.runs.range(..=id).next_back()?;
-        Some((key, run.len))
-    }
+fn predecessor(runs: &BTreeMap<ElementId, Run>, id: ElementId) -> Option<(ElementId, usize)> {
+    let (&key, run) = runs.range(..=id).next_back()?;
+    Some((key, run.len))
+}
 
+impl UnionString {
     fn containing(&self, id: ElementId) -> Option<ElementId> {
-        run::containing(self.predecessor(id), id)
+        run::containing(predecessor(&self.runs, id), id)
     }
 
     pub(super) fn contains(&self, id: ElementId) -> bool {
         self.containing(id).is_some()
-    }
-
-    // Split before id, transferring all descendants of the old last character.
-    fn split_at(&mut self, id: ElementId) {
-        let Some(key) = self.containing(id) else {
-            return;
-        };
-        if key.character == id.character {
-            return;
-        }
-        run::split(&mut self.runs, key, id);
-    }
-
-    fn split_after(&mut self, id: ElementId) {
-        if let Some(next) = element::successor(id) {
-            self.split_at(next);
-        }
     }
 
     pub(super) fn replace(
@@ -90,7 +73,7 @@ impl UnionString {
         if text.is_empty() {
             return;
         }
-        let entry = after.and_then(|anchor| self.predecessor(anchor));
+        let entry = after.and_then(|anchor| predecessor(&self.runs, anchor));
         let first = ElementId {
             insertion: id,
             character: 0,
@@ -99,12 +82,9 @@ impl UnionString {
     }
 
     fn delete(&mut self, operation: OperationId, span: &ElementSpan) {
-        let first = span.first;
-        self.split_at(first);
-        let last = span.last_id();
-        self.split_after(last);
-        for (_, run) in self.runs.range_mut(first..=last) {
-            run.deletions.insert(operation);
+        let last = deletion::isolate(&mut self.runs, span, predecessor);
+        for (_, run) in self.runs.range_mut(span.first..=last) {
+            deletion::mark(run, operation);
         }
     }
 
@@ -229,7 +209,7 @@ mod tests {
 
         for (anchor, first) in [(1023, 0), (1022, 0), (1024, 1024), (1026, 1025)] {
             assert_eq!(union.containing(id(anchor)), Some(id(first)));
-            union.split_after(id(anchor));
+            deletion::split_after(&mut union.runs, id(anchor), predecessor);
             assert_eq!(union.containing(id(anchor)), Some(id(first)));
             let run = &union.runs[&id(first)];
             assert_eq!(run.id_at(run.len - 1), id(anchor));
@@ -240,7 +220,7 @@ mod tests {
         }
         for missing in [id(1027), ElementId { insertion: other, character: 1026 }] {
             assert_eq!(union.containing(missing), None);
-            union.split_after(missing);
+            deletion::split_after(&mut union.runs, missing, predecessor);
             assert_eq!(union.containing(missing), None);
         }
     }
@@ -376,7 +356,8 @@ mod tests {
         expected.push(id(2, 0));
         for split in [false, true] {
             if split {
-                union.split_at(id(9, 1537));
+                let entry = predecessor(&union.runs, id(9, 1537));
+                crate::text::cut::split_at(&mut union.runs, id(9, 1537), entry);
             }
             union.index(&undone);
             assert_eq!(siblings(&union), before);
@@ -440,7 +421,8 @@ mod tests {
                 (0..u.visible_len()).map(|i| u.visible_at(i).unwrap()).collect::<Vec<_>>()
             };
             let before = ids(&union);
-            union.split_at(id(1));
+            let entry = predecessor(&union.runs, id(1));
+            crate::text::cut::split_at(&mut union.runs, id(1), entry);
             union.index(&undone);
             assert_eq!(union.runs[&id(0)].children, vec![id(1)]);
             assert_eq!(union.runs[&id(1)].children, children);
@@ -480,6 +462,39 @@ mod tests {
         assert_eq!(union.visible_len(), 4);
         for (i, key) in [left, id(4, 0), right, id(3, 0)].into_iter().enumerate() {
             assert_eq!(union.visible_at(i), Some(key));
+        }
+    }
+
+    #[test]
+    fn all_deletion_pairs_keep_exact_marks_and_skip_concurrent_children() {
+        let op = |writer| OperationId { writer: [writer; 16], sequence: 1, operation: 0 };
+        let id = |character| ElementId { insertion: op(1), character };
+        let child = ElementId { insertion: op(2), character: 0 };
+        let ranges = || (0..4).flat_map(|a| (a..4).map(move |b| (a, b)));
+        for first in ranges() {
+            for second in ranges() {
+                let mut union = UnionString::default();
+                union.insert(op(1), 1, None, "a文🌱z");
+                union.insert(op(2), 2, Some(id(1)), "猫");
+                let mut marks = [id(0), id(1), child, id(2), id(3)].map(|k| (k, BTreeSet::new()));
+                for (mark, (lo, hi)) in [(op(3), first), (op(4), second), (op(3), first)] {
+                    union.delete(mark, &ElementSpan { first: id(lo), last: hi });
+                    union.index(&UndoneGroups::default());
+                    let mut offset = 0;
+                    for (key, expected) in &mut marks {
+                        if key.insertion == op(1) && (lo..=hi).contains(&key.character) {
+                            expected.insert(mark);
+                        }
+                        let run = &union.runs[&union.containing(*key).unwrap()];
+                        assert_eq!(run.deletions, *expected, "{first:?} {second:?} {key:?}");
+                        if expected.is_empty() {
+                            assert_eq!(union.visible_at(offset), Some(*key));
+                            offset += 1;
+                        }
+                    }
+                    assert_eq!(union.visible_len(), offset);
+                }
+            }
         }
     }
 

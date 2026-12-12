@@ -965,7 +965,8 @@ parent and updating the run map are outside this result. A Rust test
 covers all 120 permutations of five insertions around a split continuation,
 checking visible text and each visible scalar ID through the real map.
 
-`UnionString::split_at` uses `element::split_text` for an interior cut.
+The [split helper](../crates/stratalith-replica/src/text/cut.rs) uses
+`element::split_text` for an interior cut.
 Given the correct scalar length and a cut ID in the same insertion,
 the production helper leaves exactly the prefix in the original string
 and returns the suffix and both scalar lengths. For a run whose final
@@ -1006,7 +1007,7 @@ boundaries, deleted anchors, out-of-range IDs and an unrelated writer.
 
 The production [insertion helper](../crates/stratalith-replica/src/text/attach.rs)
 uses one predecessor search for an anchored insertion. It takes the
-candidate key and its stored length from `UnionString::predecessor`.
+candidate key and its stored length from [`predecessor`](../crates/stratalith-replica/src/text/union.rs).
 Under the range contract above, a covered anchor belongs to that entry.
 If the next scalar is in the same run, the helper splits there and keeps
 the left key as parent. At the start of the document it uses the root
@@ -1149,11 +1150,40 @@ endpoints. For any such span, `deletion_cuts` checks the production
 successor at `u32::MAX`. Given a bounded run that crosses neither split
 point, its key lies in the inclusive ID interval exactly when an arbitrary
 scalar in the run belongs to the expanded span. This excludes other
-insertions. The proof models interval membership by insertion equality
-and character bounds. The traversal of the mutable BTreeMap range
-and mark insertion remain unverified. A Rust test
-exercises those operations on multibyte text at the ID limit, including
-neighboring insertions with the same character indices.
+insertions. This local proof models interval membership by insertion
+equality and character bounds.
+
+The production [deletion helpers](../crates/stratalith-replica/src/text/deletion.rs)
+establish the split conditions for the whole map. Given the predecessor
+contract for each search, `isolate` splits before the first scalar and
+after the last, searching the updated map for the second cut. A missing
+cut ID leaves the map unchanged. Each split preserves the forest, scalar
+IDs, values, timestamps and previous deletion sets. The [range proof](mark_bounds.rs)
+uses the actual key ordering. For every stored scalar, its run key lies
+in the inclusive map range exactly when the expanded span contains that
+scalar ID. This also covers a span ending at the maximum scalar index.
+
+`mark` inserts the operation into the run's deletion set. Its contract
+covers the production `BTreeSet::insert`, including repeated marks, and
+preserves every other run field. Given this contract on each entry in
+the inclusive range, unchanged entries elsewhere and unchanged map keys,
+the [structural proof](mark_frame.rs) preserves the forest and the
+post-split traversal order. The [scalar proof](mark_effect.rs) relates
+the result to the original map before splitting. Each scalar retains
+its ID, value and insertion timestamp. Only targeted IDs gain the mark.
+For any finite sequence of spans with this effect and one operation ID,
+the same result holds for their concatenated expansion, including overlaps
+and duplicates. Under a fixed undo map a previously visible scalar
+becomes hidden exactly when it is targeted and that operation is active.
+Previously hidden scalars stay hidden.
+
+This composition is conditional on `BTreeMap::range_mut` visiting and
+updating the specified entries. The concrete range iterator and enclosing
+loop remain unverified. A Rust test exercises multibyte text at the ID
+limit, including neighboring insertions with the same character indices.
+Another checks exact marks and visible IDs for all 100 ordered pairs of
+nonempty spans in a four-scalar insertion with a concurrent child.
+It repeats the first deletion after each pair.
 
 A Rust test checks the anchor and expanded production spans against
 flattened scalar positions for several small layouts. It also checks empty ranges,
