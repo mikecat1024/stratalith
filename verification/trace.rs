@@ -309,6 +309,8 @@ fn resolve(
         crate::cursor::subtree_width(arena.nodes@, block) <= usize::MAX,
     ensures
         r.is_some() == exposed(arena.nodes@, d, target),
+        r.is_some() == crate::cursor::lookup(arena.nodes@, block, Some(target)).is_some(),
+        arena.nodes@.contains_key(block.0),
         r.is_some() ==> r.unwrap().block == block
             && r.unwrap().affinity == Affinity::Downstream
             && r.unwrap().offset + crate::cursor::node_width(arena.nodes@[target.0].kind)
@@ -334,24 +336,154 @@ fn resolve(
     at
 }
 
+spec fn same_tree(
+    m: Map<u64, Node<crate::NodeKind>>, n: Map<u64, Node<crate::NodeKind>>,
+) -> bool {
+    &&& n.dom() == m.dom()
+    &&& forall|k: u64| #[trigger] m.contains_key(k) ==>
+        n[k].id == m[k].id && n[k].parent == m[k].parent && n[k].children@ == m[k].children@
+}
+
+proof fn write_preserves(
+    m: Map<u64, Node<crate::NodeKind>>, d: Map<u64, nat>, roots: Seq<NodeId>,
+    target: NodeId, value: String,
+)
+    requires forest(m, d), roots_match(m, roots), m.contains_key(target.0),
+        crate::text::field(m[target.0].kind).is_some(),
+    ensures ({
+        let n = m.insert(target.0, crate::text::written(m[target.0], value));
+        &&& forest(n, d)
+        &&& roots_match(n, roots)
+        &&& same_tree(m, n)
+        &&& crate::text::field(n[target.0].kind) == Some(value)
+        &&& crate::cursor::node_width(n[target.0].kind) == value@.len()
+    }),
+{
+    let n = m.insert(target.0, crate::text::written(m[target.0], value));
+    assert(n.dom() =~= m.dom());
+    assert(same_tree(m, n));
+    assert forall|p: u64| #[trigger] children(n, p).no_duplicates() by {
+        assert(children(n, p) == children(m, p));
+    }
+    assert forall|p: u64, c: NodeId| #[trigger] crate::forest::edge(n, p, c, d) by {
+        assert(crate::forest::edge(m, p, c, d));
+        assert(children(n, p) == children(m, p));
+    }
+    assert forall|id: NodeId| #[trigger] roots.contains(id) ==
+        (n.contains_key(id.0) && n[id.0].parent.is_none()) by {
+        if m.contains_key(id.0) { assert(m[id.0].parent == n[id.0].parent); }
+    }
+    match m[target.0].kind {
+        crate::NodeKind::Text(_) => {},
+        crate::NodeKind::Code(_) => {},
+        crate::NodeKind::CodeBlock(_) => {},
+        _ => {},
+    }
+}
+
+// A text write keeps the stack transitions unchanged. Only the visit to
+// the target can contribute a different width, and it occurs at most once.
+proof fn width_after_write(
+    m: Map<u64, Node<crate::NodeKind>>, n: Map<u64, Node<crate::NodeKind>>,
+    d: Map<u64, nat>, root: NodeId, target: NodeId,
+    seen: Seq<NodeId>, stack: Seq<NodeId>, fuel: nat, base: nat,
+)
+    requires
+        forest(m, d), same_tree(m, n), crate::traversal::frontier(m, d, root, seen, stack),
+        m.contains_key(target.0),
+        crate::cursor::atomic(m[target.0].kind), crate::cursor::atomic(n[target.0].kind),
+        forall|k: u64| k != target.0 && m.contains_key(k) ==> #[trigger] n[k] == m[k],
+    ensures ({
+        let hit = crate::cursor::pending_offset(m, stack, fuel, Some(target), base).is_some();
+        let before = crate::cursor::pending_width(m, stack, fuel);
+        let after = crate::cursor::pending_width(n, stack, fuel);
+        &&& seen.contains(target) ==> !hit
+        &&& !hit ==> before == after
+        &&& hit ==> after + crate::cursor::node_width(m[target.0].kind)
+            == before + crate::cursor::node_width(n[target.0].kind)
+    }),
+    decreases fuel,
+{
+    hide(crate::cursor::atomic);
+    hide(crate::cursor::node_width);
+    if stack.len() > 0 && fuel > 0 {
+        let id = stack.last();
+        assert(stack.contains(id));
+        let expand = !crate::cursor::atomic(m[id.0].kind);
+        let next = crate::traversal::advance(m, stack, expand);
+        if id != target { assert(n[id.0] == m[id.0]); }
+        assert(children(n, id.0) == children(m, id.0));
+        assert(next == crate::traversal::advance(n, stack, !crate::cursor::atomic(n[id.0].kind)));
+        crate::traversal::preserve(m, d, root, seen, stack, expand);
+        if id == target {
+            assert(seen.push(id)[seen.len() as int] == target);
+            assert(seen.push(id).contains(target));
+        } else if seen.contains(target) {
+            assert(seen.push(id)[seen.index_of(target)] == target);
+            assert(seen.push(id).contains(target));
+        }
+        width_after_write(m, n, d, root, target, seen.push(id), next, (fuel - 1) as nat,
+            base + crate::cursor::node_width(m[id.0].kind));
+        let f = (fuel - 1) as nat;
+        let w = crate::cursor::node_width(m[id.0].kind);
+        let v = crate::cursor::node_width(n[id.0].kind);
+        assert(crate::cursor::pending_width(m, stack, fuel) ==
+            w + crate::cursor::pending_width(m, next, f));
+        assert(crate::cursor::pending_width(n, stack, fuel) ==
+            v + crate::cursor::pending_width(n, next, f));
+        if id == target {
+            assert(crate::cursor::pending_offset(m, next, f, Some(target), base + w).is_none());
+            assert(crate::cursor::pending_width(m, next, f) == crate::cursor::pending_width(n, next, f));
+        } else {
+            assert(w == v);
+            assert(crate::cursor::pending_offset(m, stack, fuel, Some(target), base) ==
+                crate::cursor::pending_offset(m, next, f, Some(target), base + w));
+        }
+    }
+}
+
 fn replace_on_path(
-    arena: &Store<Node<crate::NodeKind>>, target: NodeId,
-    field: &mut String, text: String, cursor: TextBlockPosition,
+    arena: &mut Store<Node<crate::NodeKind>>, target: NodeId,
+    text: String, cursor: TextBlockPosition,
     Ghost(s): Ghost<Sizes>, Ghost(block): Ghost<NodeId>, Ghost(d): Ghost<Map<u64, nat>>,
+    Ghost(roots): Ghost<Seq<NodeId>>,
 ) -> (r: Result<TextBlockPosition, NodeId>)
     requires
-        arena.indexed(), forest(arena.nodes@, d), arena.nodes@.contains_key(target.0),
-        nearest(arena.nodes@, d, target) == Some(block), exposed(arena.nodes@, d, target),
+        old(arena).indexed(), forest(old(arena).nodes@, d), old(arena).nodes@.contains_key(target.0),
+        roots_match(old(arena).nodes@, roots),
+        nearest(old(arena).nodes@, d, target) == Some(block), exposed(old(arena).nodes@, d, target),
         inside(s, cursor), s.contains_key(block),
-        crate::cursor::subtree_width(arena.nodes@, block) == s[block],
-        crate::cursor::node_width(arena.nodes@[target.0].kind) == old(field)@.len(),
-        s[block] - old(field)@.len() + text@.len() <= usize::MAX,
+        crate::cursor::subtree_width(old(arena).nodes@, block) == s[block],
+        crate::text::field(old(arena).nodes@[target.0].kind).is_some(),
+        s[block] - crate::cursor::node_width(old(arena).nodes@[target.0].kind) + text@.len() <= usize::MAX,
     ensures
-        final(field)@ == text@, r.is_ok(),
-        inside(s.insert(block, (s[block] - old(field)@.len() + text@.len()) as usize), r.unwrap()),
+        final(arena).indexed(), final(arena).next_id == old(arena).next_id,
+        forest(final(arena).nodes@, d), roots_match(final(arena).nodes@, roots),
+        same_tree(old(arena).nodes@, final(arena).nodes@),
+        ({
+            let n = final(arena).nodes@;
+            let m = old(arena).nodes@;
+            let value = crate::text::field(n[target.0].kind);
+            &&& value.is_some() && value.unwrap()@ == text@
+            &&& crate::cursor::subtree_width(n, block) ==
+                s[block] - crate::cursor::node_width(m[target.0].kind) + text@.len()
+            &&& n == m.insert(target.0, crate::text::written(m[target.0], value.unwrap()))
+            &&& r.is_ok()
+            &&& inside(s.insert(block, (s[block] - crate::cursor::node_width(m[target.0].kind)
+                + text@.len()) as usize), r.unwrap())
+        }),
 {
+    let ghost m = arena.nodes@;
     let at = resolve(arena, target, Ghost(block), Ghost(d));
-    map_replacement(at.unwrap(), field, text, cursor, Ghost(s))
+    let field = crate::text::text_mut(arena, target).unwrap();
+    let result = map_replacement(at.unwrap(), field, text, cursor, Ghost(s));
+    proof {
+        let value = *field;
+        write_preserves(m, d, roots, target, value);
+        let n = m.insert(target.0, crate::text::written(m[target.0], value));
+        width_after_write(m, n, d, block, target, Seq::empty(), seq![block], m.dom().len(), 0);
+    }
+    result
 }
 }
 

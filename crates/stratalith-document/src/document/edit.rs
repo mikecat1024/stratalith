@@ -337,12 +337,7 @@ impl Document {
     }
 
     fn text_mut(&mut self, id: NodeId) -> Option<&mut String> {
-        match &mut self.arena.get_mut(id)?.kind {
-            NodeKind::Text(kind::Text(text))
-            | NodeKind::Code(kind::Code(text))
-            | NodeKind::CodeBlock(kind::CodeBlock { code: text, .. }) => Some(text),
-            _ => None,
-        }
+        super::text::text_mut(&mut self.arena, id)
     }
 
     // At block end, the position resolver falls back to the last inline leaf.

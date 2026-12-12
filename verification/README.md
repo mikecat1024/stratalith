@@ -30,6 +30,7 @@ the annotations or any Verus dependency. Keep executable logic unconditional.
 | [Bulk transfer](../crates/stratalith-document/src/document/suffix.rs) and [paragraph join](../crates/stratalith-document/src/document/join.rs) | For a valid forest, distinct live containers, an in-range cut and a destination outside the transferred subtrees, the source retains its prefix and the destination gains the suffix in order. Only the transferred children change parent. The forest, IDs, node kinds and allocation counter are preserved. Distinct siblings satisfy the cycle condition. Transferring all children between siblings and removing the empty source deletes exactly its ID and concatenates both child lists. For any fixed width per child ID, the resulting width is the sum of both widths. After the adjacency check, the production join emits a single Join record on success. The [production length loop](../crates/stratalith-document/src/document/cursor.rs) computes the offset from the left subtree. Its specified width must agree with the initial block size map. Given a representable combined length, [cursor remapping](trace.rs) shifts right positions into the left block by that offset, preserves all other positions and keeps affinity. |
 | [Subtree removal](../crates/stratalith-document/src/document/prune.rs) and [exact membership](forest.rs) | Given an indexed forest and matching root list, the production removal function preserves these invariants and the allocation counter. It unlinks one sibling in order and iteratively removes exactly the target and the nodes whose original parent chain reaches it. The target's parent survives. Other surviving entries are unchanged. A missing target leaves the map, root list and counter unchanged. |
 | [Ancestor lookup](../crates/stratalith-document/src/document/ancestor.rs) | From a live node in an indexed forest the production loop reads parent links and checks the actual kind to find the nearest paragraph, heading or code block, including the start itself. It returns None if none exists. Strictly decreasing ranks exclude repeats, so the live node count guard cannot cut off the search. |
+| [Editable fields](../crates/stratalith-document/src/document/text.rs) and [replacement](trace.rs) | The production mutable lookup selects only text, inline code and code-block contents. A failed lookup leaves the arena unchanged. The visible replacement proof connects this reference to the write and cursor records. It preserves the forest, roots, IDs, non-text metadata and all other nodes. The new subtree width equals the old width minus the old field length plus the new field length, in Unicode scalars. |
 | [Block offsets](../crates/stratalith-document/src/document/offset.rs) | Under the subtree length preconditions, the same scan stops before measuring the target. A hit gives the sum of the preceding visit widths with downstream affinity. The offset plus target width fits in the block. A miss gives a complete visit trace excluding the target, including the case of a descendant hidden by an image. |
 | [Coordinates](../crates/stratalith-document/src/coordinates.rs) | Insert/delete and split/join round trips, boundary selection, scalar-to-byte offsets and intersection of a deletion with a leaf. |
 | [Change sets](../crates/stratalith-document/src/remap.rs) and [induction](trace.rs) | For any finite sequence of the six change variants satisfying the length transitions, an in-bounds cursor stays in bounds. Fragment insertion can adopt the caret's affinity. Removal requires a valid destination. Text replacement finds the longest equal scalar prefix and longest non-overlapping equal suffix. The changed middle reconstructs the new string. The production helper assigns the requested string to the borrowed node field. Without a cursor location it preserves the change buffer. With a location it appends the corresponding deletion and insertion in order, omitting empty changes. For a single replacement, `map_replacement` connects these records to the production cursor loop and proves the mapped cursor stays in bounds when the old span fits the block and the new block length is representable. |
@@ -70,16 +71,16 @@ append given a valid destination. The choice of destination and equivalence
 of the entire copied subtree to its source remain open. The
 arena bounds proof relates the size of the live map to the lengths of
 a live ancestor path and a duplicate-free traversal of live nodes.
-Selection validation and collaborative history still need proofs. The replacement proof starts with a mutable string reference and an
-optional location. It covers the write and relates the old and final field
-values to the change records. The `resolve` theorem connects both production searches.
+Selection validation and collaborative history still need proofs. The `resolve` theorem connects both production searches.
 For a live target with a nearest text block of representable width, the
 offset lookup succeeds exactly when every proper ancestor through that
-block expands its children. The `replace_on_path` theorem applies this
-result to the write. It requires that the target is exposed, the old field
-length and block size agree with the target and subtree widths, and the
-new size fits. The caller's selection of the field by `text_mut` still
-needs a proof. The trace theorem excludes removal without a cursor
+block expands its children. The `replace_on_path` theorem uses the same
+arena for lookup, field selection, replacement and remapping a valid cursor.
+It requires an indexed forest with matching roots, an exposed editable
+target, a block size matching the subtree width and a representable new
+size. It covers one replacement with an initially empty change buffer.
+The command wrapper, hidden targets and integration with preceding
+transaction records remain outside that theorem. The trace theorem excludes removal without a cursor
 destination.
 
 The proofs do not yet show that every tree mutation preserves the global tree

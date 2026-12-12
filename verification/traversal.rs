@@ -4,7 +4,7 @@ use vstd::prelude::*;
 verus! {
 pub(crate) type Ids = Seq<NodeId>;
 
-spec fn frontier<K>(
+pub(crate) open spec fn frontier<K>(
     m: Map<u64, Node<K>>, d: Map<u64, nat>, root: NodeId, seen: Ids, stack: Ids,
 ) -> bool {
     &&& seen.no_duplicates()
@@ -20,7 +20,7 @@ pub(crate) open spec fn advance<K>(m: Map<u64, Node<K>>, stack: Ids, descend: bo
     else { stack.drop_last() }
 }
 
-proof fn preserve<K>(
+pub(crate) proof fn preserve<K>(
     m: Map<u64, Node<K>>, d: Map<u64, nat>, root: NodeId, seen: Ids, stack: Ids, descend: bool,
 )
     requires forest(m, d), frontier(m, d, root, seen, stack), stack.len() > 0,

@@ -40,6 +40,8 @@ mod remap;
 mod offset;
 #[path = "../crates/stratalith-document/src/document/ancestor.rs"]
 mod ancestor;
+#[path = "../crates/stratalith-document/src/document/text.rs"]
+mod text;
 use remap::{Affinity, TextBlockPosition};
 #[path = "../crates/stratalith-wasm/src/utf16.rs"]
 mod utf16;
