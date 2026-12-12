@@ -21,7 +21,7 @@ the annotations or any Verus dependency. Keep executable logic unconditional.
 | --- | --- |
 | [Node IDs](../crates/stratalith-document/src/document/id.rs) | A successful allocation returns the previous counter and advances it by one. Exhaustion leaves the counter unchanged. The arena caller still panics on exhaustion. |
 | [Coordinates](../crates/stratalith-document/src/coordinates.rs) | Insert/delete and split/join round trips, boundary selection, scalar-to-byte offsets and intersection of a deletion with a leaf. |
-| [Change sets](../crates/stratalith-document/src/remap.rs) and [induction](trace.rs) | For any finite sequence of the six change variants satisfying the length transitions, an in-bounds cursor stays in bounds. Fragment insertion can adopt the caret's affinity. Removal requires a valid destination. Text replacement finds the longest equal scalar prefix and longest non-overlapping equal suffix. The changed middle reconstructs the new string. The production recorder appends the corresponding deletion and insertion in order, omitting empty changes. For a single replacement, `map_replacement` connects these records to the production cursor loop and proves the mapped cursor stays in bounds when the old span fits the block and the new block length is representable. |
+| [Change sets](../crates/stratalith-document/src/remap.rs) and [induction](trace.rs) | For any finite sequence of the six change variants satisfying the length transitions, an in-bounds cursor stays in bounds. Fragment insertion can adopt the caret's affinity. Removal requires a valid destination. Text replacement finds the longest equal scalar prefix and longest non-overlapping equal suffix. The changed middle reconstructs the new string. The production helper assigns the requested string to the borrowed node field. Without a cursor location it preserves the change buffer. With a location it appends the corresponding deletion and insertion in order, omitting empty changes. For a single replacement, `map_replacement` connects these records to the production cursor loop and proves the mapped cursor stays in bounds when the old span fits the block and the new block length is representable. |
 | [History](../crates/stratalith-history/src/boundary.rs) | For a valid history boundary, undo followed by redo targets the same group and restores the boundary. |
 | [Binary input](../crates/stratalith-codec/src/reader.rs) | Byte slices and little-endian u32 reads consume the specified bytes on success and preserve input on failure. |
 | [Normalization](../crates/stratalith-markdown/src/parser/normalize.rs) and [columns](../crates/stratalith-markdown/src/parser/blocks/columns.rs) | CRLF, CR and NUL normalization, indentation and tab expansion under the stated bounds. |
@@ -37,8 +37,12 @@ It is not a percentage of the editor covered by proofs.
 The document crate uses monotonic IDs and a hash map. The previous slot and
 generation proofs do not apply. The map, supplied-ID restoration, recursive
 cursor traversal, selection validation and collaborative history need new
-proofs. The replacement proof takes the starting block offset and both strings as
-inputs. Establishing that they describe the actual tree mutation remains open. The trace theorem excludes removal without a cursor destination.
+proofs. The replacement proof starts with a mutable string reference and an
+optional location. It covers the write and relates the old and final field
+values to the change records. The caller still needs to establish that
+`text_mut` selects the intended node field and `offset_in_text_block` returns
+the correct location. The trace theorem excludes removal without a cursor
+destination.
 
 The proofs do not yet show that every tree mutation preserves the global tree
 and arena invariants, or that every editor command emits the modeled block

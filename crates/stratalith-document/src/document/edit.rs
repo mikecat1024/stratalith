@@ -263,15 +263,7 @@ impl Document {
         let old = self
             .text_mut(node)
             .ok_or(EditError::IncompatibleBlockContents)?;
-        if let Some(location) = location {
-            record_position_changes_for_text_replacement(
-                location,
-                old,
-                &text,
-                cursor_position_changes,
-            );
-        }
-        *old = text;
+        crate::remap::replace_text(location, old, text, cursor_position_changes);
         Ok(())
     }
 

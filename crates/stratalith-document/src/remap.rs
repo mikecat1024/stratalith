@@ -384,3 +384,31 @@ pub(crate) fn record_position_changes_for_text_replacement(
     let (p, s) = matching_ends(before, after, m, n);
     record_replacement(location, p, m - p, n - p, s, changes);
 }
+
+#[cfg_attr(verus_keep_ghost, verus_spec(
+    requires
+        location.is_some() ==> location.unwrap().offset + old(target)@.len() <= usize::MAX,
+        location.is_some() ==> location.unwrap().offset + text@.len() <= usize::MAX,
+    ensures
+        final(target)@ == text@,
+        match location {
+            None => final(changes)@ == old(changes)@,
+            Some(at) => exists|p: usize, s: usize|
+                #[trigger] common_ends(old(target)@, final(target)@, p as int, s as int)
+                && final(changes)@ == replacement_records(
+                    old(changes)@, at, p, (old(target)@.len() - p) as usize,
+                    (final(target)@.len() - p) as usize, s,
+                ),
+        },
+))]
+pub(crate) fn replace_text(
+    location: Option<TextBlockPosition>,
+    target: &mut String,
+    text: String,
+    changes: &mut Vec<Change>,
+) {
+    if let Some(at) = location {
+        record_position_changes_for_text_replacement(at, target, &text, changes);
+    }
+    *target = text;
+}
