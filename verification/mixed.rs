@@ -816,8 +816,81 @@ proof fn shape_prefix<H: EditHandler>(
     }
 }
 
+// Locate the edit responsible for an ID allocated during a successful prefix.
+proof fn allocation_index(es: Seq<Edit>, i: int, offset: int) -> (j: int)
+    requires 0 <= i <= es.len(), 0 <= offset < budget(es, i),
+    ensures 0 <= j < i, budget(es, j) <= offset < budget(es, j) + cost(es[j]),
+    decreases i,
+{
+    if offset < budget(es, i-1) {
+        allocation_index(es, i-1, offset)
+    } else { i-1 }
+}
+
+proof fn target_origin<H: EditHandler>(
+    doc: Document, start: Staged, states: Seq<Staged>, es: Seq<Edit>, i: int, id: NodeId,
+)
+    requires code_batch(doc, es), origin(doc, start),
+        staged_prefix(start, es, Staged::apply::<H>, states), 0 <= i < states.len(),
+        states[i].document.arena.nodes@.contains_key(id.0),
+    ensures ({
+        let kind = states[i].document.arena.nodes@[id.0].kind;
+        let m = doc.arena.nodes@;
+        &&& crate::wrap::inline_block(kind) ==> m.contains_key(id.0) && m[id.0].kind == kind
+        &&& kind is List ==> (m.contains_key(id.0) && m[id.0].kind is List)
+            || earlier_list(es, doc.arena.next_id as int, i, id)
+    }),
+{
+    let base = doc.arena.next_id as int;
+    if doc.arena.nodes@.contains_key(id.0) {
+        kinds_prefix::<H>(doc, start, states, es, i, id.0);
+    } else {
+        shape_prefix::<H>(doc, start, states, es, i);
+        next_after::<H>(doc, start, states, es, i);
+        let j = allocation_index(es, i, id.0 - base);
+        created_prefix::<H>(doc, start, states, es, i, j);
+        assert(states[i].document.arena.next_id == base + budget(es, i));
+        monotone(es, j+1, i);
+        assert(budget(es, j+1) == budget(es, j) + cost(es[j]));
+        if states[i].document.arena.nodes@[id.0].kind is List {
+            assert(crate::transactions::creates_list(es, base, j, id));
+            assert(earlier_list(es, base, i, id));
+        }
+    }
+}
+
+proof fn successful_targets<H: EditHandler>(
+    doc: Document, start: Staged, states: Seq<Staged>, es: Seq<Edit>,
+)
+    requires code_batch(doc, es), origin(doc, start),
+        staged_prefix(start, es, Staged::apply::<H>, states), states.len() == es.len()+1,
+    ensures batch_targets(doc, es),
+{
+    assert forall|i: int| 0 <= i < es.len() && only_wrap(#[trigger] es[i]) implies
+        crate::wrapping::eligible(doc, es[i]) || match es[i] {
+            Edit::WrapInList { block, list: crate::ListTarget::Existing(id) } =>
+                crate::wrapping::eligible(doc, Edit::WrapInQuote(block))
+                    && earlier_list(es, doc.arena.next_id as int, i, id),
+            _ => false,
+        } by {
+        assert(Staged::apply::<H>.ensures((states[i], es[i]), Ok(states[i+1])));
+        assert(crate::wrapping::eligible(states[i].document, es[i]));
+        match es[i] {
+            Edit::WrapInQuote(block) => target_origin::<H>(doc, start, states, es, i, block),
+            Edit::WrapInList { block, list } => {
+                target_origin::<H>(doc, start, states, es, i, block);
+                if let crate::ListTarget::Existing(id) = list {
+                    target_origin::<H>(doc, start, states, es, i, id);
+                }
+            },
+            _ => { assert(false); },
+        }
+    }
+}
+
 pub(crate) open spec fn code_result(a: Document, b: Document, es: Seq<Edit>) -> bool {
-    (forall|j: int| 0 <= j < es.len() ==> created(b, #[trigger] es[j], a.arena.next_id + budget(es, j)))
+    batch_targets(a, es)
+        && (forall|j: int| 0 <= j < es.len() ==> created(b, #[trigger] es[j], a.arena.next_id + budget(es, j)))
         && crate::order::order(b) == crate::order::batch(
             crate::order::order(a), parents(a), a.arena.next_id as int, es, es.len() as int)
         && parents(b) == parent_batch(parents(a), a.arena.next_id as int, es, es.len() as int)
@@ -844,6 +917,7 @@ pub(crate) proof fn completed_code<H: EditHandler>(
     hide(origin);
     hide(typed);
     shape_prefix::<H>(doc, start, states, es, es.len() as int);
+    successful_targets::<H>(doc, start, states, es);
     assert forall|j: int| 0 <= j < es.len() implies
         created(states.last().document, #[trigger] es[j], doc.arena.next_id + budget(es, j)) by {
         created_prefix::<H>(doc, start, states, es, es.len() as int, j);

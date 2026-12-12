@@ -620,6 +620,51 @@ proof fn resolve_targets(doc: Document, edits: Batches, i: int, current: Documen
     }
 }
 
+// A known allocation is a list item when it is the final ID of either
+// kind of list wrap. No other operation can also own that ID.
+spec fn item_id(es: Seq<Edit>, base: int, k: int, id: NodeId) -> bool {
+    &&& 0 <= k < es.len()
+    &&& es[k] is WrapInList
+    &&& id.0 + 1 == base + budget(es, k+1)
+}
+
+proof fn invalid_list_reference<H: EditHandler>(
+    s: State, edits: Vec<Edit>, after: State, result: Outcome<H::Error>,
+    i: int, block: NodeId, id: NodeId,
+)
+    requires ready(s), crate::mixed::code_batch(s.0, edits@),
+        s.0.arena.next_id + budget(edits@, edits.len() as int) <= u64::MAX,
+        0 <= i < edits.len(),
+        edits@[i] == (Edit::WrapInList { block, list: crate::ListTarget::Existing(id) }),
+        id.0 >= s.0.arena.next_id + budget(edits@, i)
+            || (exists|k: int| k < i && #[trigger] item_id(edits@, s.0.arena.next_id as int, k, id)),
+        invoke::<H>.ensures((s, edits), (after, result)),
+    ensures invoke::<H>.requires((s, edits)), result.is_err(), after == s, records(result).len() == 0,
+{
+    let es = edits@;
+    let base = s.0.arena.next_id as int;
+    if result.is_ok() {
+        assert(crate::mixed::batch_targets(s.0, es));
+        let forward = id.0 >= base + budget(es, i);
+        if !forward {
+            let k = choose|k: int| k < i && #[trigger] item_id(es, base, k, id);
+            assert(budget(es, k+1) == budget(es, k) + crate::wrapping::cost(es[k]));
+            assert(id.0 >= base);
+        }
+        assert(!s.0.arena.nodes@.contains_key(id.0));
+        assert(crate::mixed::earlier_list(es, base, i, id));
+        let j = choose|j: int| j < i && #[trigger] creates_list(es, base, j, id);
+        assert(budget(es, j+1) == budget(es, j) + 2);
+        crate::wrapping::monotone(es, j+1, i);
+        let k = choose|k: int| k < i && #[trigger] item_id(es, base, k, id);
+        if k < j {
+            crate::wrapping::monotone(es, k+1, j);
+        } else {
+            crate::wrapping::monotone(es, j+1, k+1);
+        }
+    }
+}
+
 proof fn advance_lists(doc: Document, edits: Batches, i: int, a: Document, b: Document)
     requires 0 <= i < edits.len(), lists_present(doc, edits, i, a), targets(a, b),
         a.arena.next_id == doc.arena.next_id + predicted_ids(doc, edits, i),

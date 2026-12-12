@@ -368,10 +368,22 @@ Within a batch, `mixed::earlier_list` requires a strictly earlier new-list
 edit whose predicted first ID matches the requested list. If execution
 reaches that reference, `mixed::staged_target` proves the list exists in
 the staged document and is still a list. A later invalid offset discards
-both the list and all appended items. Forward references and references
-to a list item instead of its list are outside the prediction hypotheses.
-The regression test `same_batch_list_target_must_already_be_a_list` checks
-rejection and rollback for those invalid inputs.
+both the list and all appended items.
+
+Conversely, `mixed::successful_targets` proves that every successful code
+batch satisfies `batch_targets`. Each paragraph or heading wrapped by the
+batch existed at entry. Each referenced list either existed at entry or
+was created by a strictly earlier new-list edit at the referenced ID.
+
+For one code batch with a valid initial document and tracked selection,
+sufficient ID space and the usual code-target and width conditions,
+`transactions::invalid_list_reference` proves rejection, unchanged document
+and selection, and an empty contribution to the committed log if an
+existing-list reference names either an ID not yet issued at that step or
+a list item allocated earlier in the batch. It does not identify the first
+error if other edits are invalid. The regression test
+`same_batch_list_target_must_already_be_a_list` exercises both cases.
+The multi-transaction prediction still requires valid list references.
 
 `initial::discharge` proves support from `initial::sufficient` given the
 structural invariants and ID budget. For an initially valid selection or
