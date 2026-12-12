@@ -34,21 +34,6 @@ pub(super) fn empty<T>() -> Store<T> {
 
 impl<T> Store<T> {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires old(self).valid(), old(self).next_id < u64::MAX,
-            create.requires((NodeId(old(self).next_id),)),
-        ensures final(self).valid(), r.0 == old(self).next_id,
-            final(self).next_id == old(self).next_id + 1,
-            !old(self).nodes@.contains_key(r.0),
-            final(self).nodes@ == old(self).nodes@.insert(r.0, final(self).nodes@[r.0]),
-            create.ensures((r,), final(self).nodes@[r.0]),
-    ))]
-    pub(super) fn insert_with_new_id(&mut self, create: impl FnOnce(NodeId) -> T) -> NodeId {
-        let id = id::issue(&mut self.next_id).expect("node IDs exhausted");
-        self.nodes.insert(id.0, create(id));
-        id
-    }
-
-    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires old(self).valid(), id.0 < u64::MAX,
         ensures final(self).valid(),
             r == (id.0 <= old(self).next_id && !old(self).nodes@.contains_key(id.0)),

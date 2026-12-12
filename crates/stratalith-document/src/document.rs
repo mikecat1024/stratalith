@@ -1,5 +1,6 @@
 mod id;
 mod arena;
+mod node;
 mod store;
 mod edit;
 mod extract;
@@ -46,13 +47,7 @@ pub struct Document {
 
 /// Inspect a node's [kind](Self::kind) to decide how to render its children.
 /// For example, a strong inline wraps its children in bold formatting.
-#[derive(Debug, Clone)]
-pub struct Node {
-    id: NodeId,
-    parent: Option<NodeId>,
-    kind: NodeKind,
-    children: Vec<NodeId>,
-}
+pub type Node = node::Node<NodeKind>;
 
 impl Default for Document {
     fn default() -> Self {
@@ -110,9 +105,7 @@ impl Document {
     ) -> Result<NodeId, DocumentError> {
         validate_insertion_index(index, self.blocks.len())?;
         let block = BlockKind::from(kind.into());
-        let id = self.allocate(None, block.into());
-        self.blocks.insert(index, id);
-        Ok(id)
+        Ok(self.arena.allocate_root(&mut self.blocks, index, block.into()))
     }
 
     /// On error, neither the document nor its ID allocation state is changed.
@@ -123,13 +116,7 @@ impl Document {
         kind: NodeKind,
     ) -> Result<NodeId, DocumentError> {
         self.validate_node_placement(Some(parent), index, &kind)?;
-        let id = self.allocate(Some(parent), kind);
-        self.arena
-            .get_mut(parent)
-            .expect("parent exists")
-            .children
-            .insert(index, id);
-        Ok(id)
+        Ok(self.arena.allocate_child(parent, index, kind))
     }
 
     fn validate_node_placement(
@@ -242,12 +229,7 @@ impl Document {
     }
 
     fn allocate(&mut self, parent: Option<NodeId>, kind: NodeKind) -> NodeId {
-        self.arena.insert_with_new_id(|id| Node {
-            id,
-            parent,
-            kind,
-            children: Vec::new(),
-        })
+        self.arena.allocate_node(parent, kind)
     }
 }
 

@@ -20,7 +20,7 @@ impl NodeArena {
         node: Node,
     ) -> Result<(), super::DocumentError> {
         let id = node.id();
-        if self.insert_supplied(id, node) {
+        if self.register_node(node) {
             Ok(())
         } else {
             Err(super::DocumentError::NodeUnavailable(id))
@@ -42,23 +42,14 @@ impl NodeArena {
 mod tests {
     use super::{NodeArena, NodeId};
     use crate::kind;
-    use crate::{Node, NodeKind};
-
-    fn node(id: NodeId) -> Node {
-        Node {
-            id,
-            parent: None,
-            kind: NodeKind::from(kind::Paragraph),
-            children: Vec::new(),
-        }
-    }
+    use crate::NodeKind;
 
     #[test]
     fn stale_key_cannot_mutate_or_remove_replacement() {
         let mut arena = NodeArena::default();
-        let old = arena.insert_with_new_id(node);
+        let old = arena.allocate_node(None, NodeKind::from(kind::Paragraph));
         arena.remove(old).unwrap();
-        let new = arena.insert_with_new_id(node);
+        let new = arena.allocate_node(None, NodeKind::from(kind::Paragraph));
 
         let stale_mutation = arena.get_mut(old).is_some();
         let stale_removal = arena.remove(old);
@@ -72,7 +63,7 @@ mod tests {
     #[test]
     fn live_key_allows_mutation() {
         let mut arena = NodeArena::default();
-        let id = arena.insert_with_new_id(node);
+        let id = arena.allocate_node(None, NodeKind::from(kind::Paragraph));
 
         arena.get_mut(id).unwrap().kind = NodeKind::from(kind::Heading {
             level: crate::HeadingLevel::H2,
@@ -104,7 +95,7 @@ mod tests {
     #[test]
     fn removal_invalidates_key() {
         let mut arena = NodeArena::default();
-        let id = arena.insert_with_new_id(node);
+        let id = arena.allocate_node(None, NodeKind::from(kind::Paragraph));
 
         let removed = arena.remove(id).unwrap();
 
