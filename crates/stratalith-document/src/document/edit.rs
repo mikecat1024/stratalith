@@ -1158,9 +1158,7 @@ impl Document {
 #[cfg(test)]
 mod tests {
     use crate::builder::{document, inline, paragraph, text};
-    use crate::coordinates::{byte_offset, cut};
-use crate::kind;
-use crate::remap::record_position_changes_for_text_replacement;
+    use crate::kind;
     use crate::{Affinity, Change, Edit, EditError, PositionError, TextBlockPosition};
 
     #[test]

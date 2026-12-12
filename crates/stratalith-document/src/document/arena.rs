@@ -1,25 +1,16 @@
 use crate::Node;
-use std::collections::HashMap;
+use super::store::{self, Store};
 
 pub use super::id::NodeId;
+pub(super) type NodeArena = Store<Node>;
 
-#[derive(Clone, Default)]
-pub(super) struct NodeArena {
-    nodes: HashMap<NodeId, Node>,
-    next_id: u64,
+impl Default for NodeArena {
+    fn default() -> Self {
+        store::empty()
+    }
 }
 
 impl NodeArena {
-    fn issue_next_id(&mut self) -> NodeId {
-        super::id::issue(&mut self.next_id).expect("node IDs exhausted")
-    }
-
-    pub(super) fn insert_with_new_id(&mut self, create: impl FnOnce(NodeId) -> Node) -> NodeId {
-        let id = self.issue_next_id();
-        self.nodes.insert(id, create(id));
-        id
-    }
-
     pub(super) fn unissued_ids(&self) -> impl Iterator<Item = NodeId> + use<> {
         (self.next_id..u64::MAX).map(NodeId)
     }
@@ -29,30 +20,11 @@ impl NodeArena {
         node: Node,
     ) -> Result<(), super::DocumentError> {
         let id = node.id();
-        if id.0 > self.next_id || self.nodes.contains_key(&id) {
-            return Err(super::DocumentError::NodeUnavailable(id));
+        if self.insert_supplied(id, node) {
+            Ok(())
+        } else {
+            Err(super::DocumentError::NodeUnavailable(id))
         }
-        if id.0 == self.next_id {
-            self.issue_next_id();
-        }
-        self.nodes.insert(id, node);
-        Ok(())
-    }
-
-    pub(super) fn get(&self, id: NodeId) -> Option<&Node> {
-        self.nodes.get(&id)
-    }
-
-    pub(super) fn get_mut(&mut self, id: NodeId) -> Option<&mut Node> {
-        self.nodes.get_mut(&id)
-    }
-
-    pub(super) fn remove(&mut self, id: NodeId) -> Option<Node> {
-        self.nodes.remove(&id)
-    }
-
-    pub(super) fn len(&self) -> usize {
-        self.nodes.len()
     }
 
     #[cfg(test)]

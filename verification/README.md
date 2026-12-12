@@ -20,6 +20,7 @@ the annotations or any Verus dependency. Keep executable logic unconditional.
 | Production code | Proven properties and preconditions |
 | --- | --- |
 | [Node IDs](../crates/stratalith-document/src/document/id.rs) | A successful allocation returns the previous counter and advances it by one. Exhaustion leaves the counter unchanged. The arena caller still panics on exhaustion. |
+| [Arena storage](../crates/stratalith-document/src/document/store.rs) | The empty map satisfies the invariant that all live keys are below the next ID. Fresh insertion, supplied-ID insertion, lookup, mutable borrowing and removal preserve it. Supplied IDs can restore retired entries or consume the next ID. Duplicate and future keys are rejected. Fresh allocation requires counter space and a callable constructor. Supplied insertion requires an ID below u64::MAX. The restoration proof covers removal, an intervening fresh allocation and restoration without overwriting that allocation. |
 | [Ancestor lookup](../crates/stratalith-document/src/ancestor.rs) | With a stable parent and text-block lookup, the bounded loop checks the starting node and follows parents to the nearest text block. A live path ending at the first text block cannot repeat an ID and fits within the arena node count. |
 | [Block offsets](../crates/stratalith-document/src/offset.rs) | For an iterator obeying the Verus iterator laws with at most the supplied node count and representable total width, the production loop returns the sum of widths preceding the first matching ID, with downstream affinity. An absent ID yields no position. |
 | [Coordinates](../crates/stratalith-document/src/coordinates.rs) | Insert/delete and split/join round trips, boundary selection, scalar-to-byte offsets and intersection of a deletion with a leaf. |
@@ -36,10 +37,13 @@ It is not a percentage of the editor covered by proofs.
 
 ## Remaining trust boundaries
 
-The document crate uses monotonic IDs and a hash map. The previous slot and
-generation proofs do not apply. The map, supplied-ID restoration, recursive
-cursor traversal, selection validation and collaborative history need new
-proofs. The replacement proof starts with a mutable string reference and an
+The production arena stores nodes under the u64 carried by NodeId. The
+proof uses the standard Verus HashMap contracts for u64 keys. It covers
+arbitrary payloads. Matching the ID inside each node to its map key and
+validating the node's tree links remain obligations of the callers. The
+arena bounds proof relates the size of the live map to the lengths of
+a live ancestor path and a duplicate-free traversal of live nodes.
+Selection validation and collaborative history still need proofs. The replacement proof starts with a mutable string reference and an
 optional location. It covers the write and relates the old and final field
 values to the change records. The `replace_in_walk` theorem derives the location from
 a bounded visit sequence containing the target. It requires the other visits'
@@ -48,7 +52,7 @@ length to fit. The `replace_on_path` theorem connects the ancestor search to thi
 walk and the write. It derives both search bounds from the live ID set
 and derives successful offset lookup from target membership. It requires a
 live parent path to the first text block and a duplicate-free traversal
-of live nodes including the target. The concrete arena lookup, parent links,
+of live nodes including the target. The projection from an arena entry to its parent and block kind,
 iterator laws, traversal order, widths and selection of the field by
 `text_mut` still need proofs. The trace theorem excludes removal without a cursor
 destination.

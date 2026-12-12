@@ -1,5 +1,6 @@
 mod id;
 mod arena;
+mod store;
 mod edit;
 mod extract;
 mod navigation;

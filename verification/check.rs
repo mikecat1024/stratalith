@@ -5,6 +5,8 @@ use vstd::prelude::*;
 
 #[path = "../crates/stratalith-document/src/document/id.rs"]
 mod id;
+#[path = "../crates/stratalith-document/src/document/store.rs"]
+mod store;
 #[path = "../crates/stratalith-document/src/coordinates.rs"]
 mod coordinates;
 #[path = "../crates/stratalith-markdown/src/parser/inlines/delimiters.rs"]
@@ -85,5 +87,32 @@ fn undo_redo_boundary(applied: usize, len: usize)
     let (index, next) = boundary::HistoryCommand::Undo.target(applied, len).unwrap();
     let (redo, restored) = boundary::HistoryCommand::Redo.target(next, len).unwrap();
     assert(redo == index && restored == applied);
+}
+}
+
+verus! {
+// Restoring a retired ID must not overwrite an intervening allocation.
+fn restore_after_allocation<T>(arena: &mut store::Store<T>, retired: NodeId, value: T)
+    -> (fresh: NodeId)
+    requires
+        old(arena).valid(), old(arena).nodes@.contains_key(retired.0),
+        old(arena).next_id < u64::MAX,
+    ensures
+        final(arena).valid(), fresh != retired,
+        final(arena).next_id == old(arena).next_id + 1,
+        final(arena).nodes@ == old(arena).nodes@.insert(fresh.0, value),
+{
+    let saved = arena.remove(retired).unwrap();
+    let fresh = arena.insert_with_new_id(|_id: NodeId| -> (r: T)
+        ensures r == value,
+    { value });
+    assert(arena.nodes@[fresh.0] == value);
+    assert(fresh != retired);
+    let missing = arena.get(retired);
+    assert(missing.is_none());
+    let restored = arena.insert_supplied(retired, saved);
+    assert(restored);
+    assert(arena.nodes@ =~= old(arena).nodes@.insert(fresh.0, value));
+    fresh
 }
 }

@@ -300,30 +300,41 @@ proof fn distinct_ancestors<F: Fn(NodeId) -> Option<ParentLink>>(
     }
 }
 
+spec fn keys(nodes: Seq<NodeId>) -> Seq<u64> {
+    nodes.map_values(|id: NodeId| id.0)
+}
+
+proof fn live_bound(nodes: Seq<NodeId>, live: Set<u64>)
+    requires nodes.no_duplicates(), keys(nodes).to_set().subset_of(live),
+    ensures nodes.len() <= live.len(),
+{
+    nodes.lemma_no_duplicates_injective(|id: NodeId| id.0);
+    keys(nodes).unique_seq_to_set();
+    vstd::set_lib::lemma_len_subset(keys(nodes).to_set(), live);
+}
+
 proof fn path_bound<F: Fn(NodeId) -> Option<ParentLink>>(
-    get: F, path: Seq<NodeId>, live: Set<NodeId>,
+    get: F, path: Seq<NodeId>, live: Set<u64>,
 )
-    requires block_path(get, path), path.to_set().subset_of(live),
+    requires block_path(get, path), keys(path).to_set().subset_of(live),
     ensures path.len() <= live.len(),
 {
     assert forall|i: int, j: int| 0 <= i < j < path.len()
         implies #[trigger] path[i] != #[trigger] path[j] by {
         distinct_ancestors(get, path, i, j);
     }
-    path.unique_seq_to_set();
-    vstd::set_lib::lemma_len_subset(path.to_set(), live);
+    live_bound(path, live);
 }
 
 spec fn ids(visits: Seq<(NodeId, usize)>) -> Seq<NodeId> {
     visits.map_values(|entry: (NodeId, usize)| entry.0)
 }
 
-proof fn visit_bound(visits: Seq<(NodeId, usize)>, live: Set<NodeId>)
-    requires ids(visits).no_duplicates(), ids(visits).to_set().subset_of(live),
+proof fn visit_bound(visits: Seq<(NodeId, usize)>, live: Set<u64>)
+    requires ids(visits).no_duplicates(), keys(ids(visits)).to_set().subset_of(live),
     ensures visits.len() <= live.len(),
 {
-    ids(visits).unique_seq_to_set();
-    vstd::set_lib::lemma_len_subset(ids(visits).to_set(), live);
+    live_bound(ids(visits), live);
 }
 
 proof fn visited_target(visits: Seq<(NodeId, usize)>, target: NodeId)
@@ -341,15 +352,15 @@ proof fn visited_target(visits: Seq<(NodeId, usize)>, target: NodeId)
 fn replace_on_path<F: Fn(NodeId) -> Option<ParentLink>, I: Iterator<Item = (NodeId, usize)>>(
     target: NodeId, first: ParentLink, get: F, visits: I, limit: usize,
     field: &mut String, text: String, cursor: TextBlockPosition,
-    Ghost(s): Ghost<Sizes>, Ghost(path): Ghost<Seq<NodeId>>, Ghost(live): Ghost<Set<NodeId>>,
+    Ghost(s): Ghost<Sizes>, Ghost(path): Ghost<Seq<NodeId>>, Ghost(live): Ghost<Set<u64>>,
 ) -> (r: Result<TextBlockPosition, NodeId>)
     requires
         stable(get), block_path(get, path),
-        live.len() == limit, path.to_set().subset_of(live),
+        live.len() == limit, keys(path).to_set().subset_of(live),
         path[0] == target, lookup(get, target) == Some(first),
         visits.obeys_prophetic_iter_laws(),
         ids(visits.remaining()).no_duplicates(),
-        ids(visits.remaining()).to_set().subset_of(live),
+        keys(ids(visits.remaining())).to_set().subset_of(live),
         ids(visits.remaining()).contains(target),
         inside(s, cursor), s.contains_key(path.last()),
         width(visits.remaining()) + old(field)@.len() == s[path.last()],
@@ -366,5 +377,34 @@ fn replace_on_path<F: Fn(NodeId) -> Option<ParentLink>, I: Iterator<Item = (Node
     }
     let block = nearest_block(target, first, limit, get).unwrap();
     replace_in_walk(block, target, visits, limit, field, text, cursor, Ghost(s))
+}
+}
+
+verus! {
+// Derive both traversal limits and target visibility from the same arena.
+fn arena_path_bounds<T, F: Fn(NodeId) -> Option<ParentLink>>(
+    arena: &crate::store::Store<T>, target: NodeId,
+    Ghost(get): Ghost<F>, Ghost(path): Ghost<Seq<NodeId>>,
+    Ghost(visits): Ghost<Seq<(NodeId, usize)>>,
+) -> (limit: usize)
+    requires
+        arena.valid(), block_path(get, path), path[0] == target,
+        keys(path).to_set().subset_of(arena.nodes@.dom()),
+        ids(visits).no_duplicates(),
+        keys(ids(visits)).to_set().subset_of(arena.nodes@.dom()),
+    ensures
+        limit == arena.nodes@.dom().len(),
+        path.len() <= limit, visits.len() <= limit,
+        arena.nodes@.contains_key(target.0),
+{
+    proof {
+        path_bound(get, path, arena.nodes@.dom());
+        visit_bound(visits, arena.nodes@.dom());
+        assert(keys(path)[0] == target.0);
+        keys(path).to_set_ensures();
+    }
+    let node = arena.get(target);
+    assert(node.is_some());
+    arena.len()
 }
 }
