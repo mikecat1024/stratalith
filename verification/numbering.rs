@@ -124,7 +124,7 @@ pub(crate) open spec fn mapped_parent(
 
 // An accepted walk visits the parent before the child. Its number is
 // available even before binding the child and stays fixed in later prefixes.
-proof fn resolve_parent(
+pub(crate) proof fn resolve_parent(
     view: Projection, keys: Seq<OperationId>, xs: Seq<Site>, i: int, n: int, ids: NodeMap,
 )
     requires ordered(xs), walk::keys(xs) == keys, prefix(view, keys, n, ids),
@@ -139,6 +139,46 @@ proof fn resolve_parent(
         assert(keys.index_of(k) == j);
         assert(ids.back(k) == Some(number(view, keys, j)));
     }
+}
+
+// One call from either the key-only walk or the structural diff.
+pub(crate) fn bind<I: Iterator<Item = NodeId>>(
+    view: &Projection, ids: &mut NodeMap, key: OperationId, fresh: &mut I,
+    Ghost(keys): Ghost<Seq<OperationId>>, i: usize,
+) -> (r: Result<NodeId, DocumentError>)
+    requires
+        view.can_lookup(), valid(view.document.arena.next_id, view.known@),
+        keys.no_duplicates(), i < keys.len(), key == keys[i as int],
+        prefix(*view, keys, i as int, *old(ids)),
+        supply(*old(fresh), cursor(*view, keys, i as int) as u64),
+    ensures match r {
+        Ok(id) => {
+            &&& id == number(*view, keys, i as int)
+            &&& prefix(*view, keys, i+1, *final(ids))
+            &&& supply(*final(fresh), cursor(*view, keys, i+1) as u64)
+        },
+        Err(e) => {
+            &&& e == DocumentError::NodeIdExhausted && *final(ids) == *old(ids)
+            &&& cursor(*view, keys, i as int) == u64::MAX
+            &&& view.lookup(key).is_none()
+        },
+    },
+{
+    let ghost next = cursor(*view, keys, i as int);
+    let result = bind_visible(view, ids, key, fresh);
+    proof {
+        if view.lookup(key).is_some() || next < u64::MAX {
+            available(*view, keys, i as int, *old(ids));
+            if view.lookup(key).is_none() {
+                assert((*old(fresh)).produces()[0]);
+                assert((*old(fresh)).remaining()[0].0 == next);
+                tail(*old(fresh), *fresh, next as u64);
+            }
+            assert(result == Ok(number(*view, keys, i as int)));
+            extend(*view, keys, i as int, *old(ids), *ids);
+        }
+    }
+    result
 }
 
 // Consume a traversal once, with the actual projection and allocator.
@@ -187,22 +227,7 @@ pub(crate) fn assign(view: &Projection, keys: &[OperationId], sites: Option<&[Si
             }
         }
         let k = keys[i];
-        let ghost a = fresh;
-        let ghost before = ids;
-        let ghost next = cursor(*view, keys@, i as int);
-        let result = bind_visible(view, &mut ids, k, &mut fresh);
-        proof {
-            if view.lookup(k).is_some() || next < u64::MAX {
-                available(*view, keys@, i as int, before);
-                if view.lookup(k).is_none() {
-                    assert(a.produces()[0]);
-                    assert(a.remaining()[0].0 == next);
-                    tail(a, fresh, next as u64);
-                }
-                assert(result == Ok(number(*view, keys@, i as int)));
-                extend(*view, keys@, i as int, before, ids);
-            }
-        }
+        let result = bind(view, &mut ids, k, &mut fresh, Ghost(keys@), i);
         if let Err(error) = result { return (ids, Err((i, error))); }
         i += 1;
     }

@@ -503,9 +503,9 @@ The [structural refresh proof](visible_install.rs) starts with a sound
 tree, a consistent projection and a valid live map. Agreement means
 that each live node has a key in the map, the reverse lookup returns
 that node and the permanent table gives the same answer. The initial
-projection establishes agreement directly. The proof allows extra
-keys in the proposed map. Showing that traversal visits exactly the
-live nodes remains a separate obligation.
+projection establishes agreement directly. This general invariant allows
+extra keys in the proposed map. The [generated diff](#reconstructing-the-visible-tree)
+establishes exact membership on success.
 
 The entry point `replay_and_install` obtains distinct keys from replay.
 Before each binding, [parent lookup](../crates/stratalith-core/src/collaboration/tree/rebind.rs)
@@ -533,11 +533,88 @@ it replaces just the visible map. Otherwise it writes the batch before
 installing that map. Failure leaves the map unchanged and preserves
 the nodes, root order, allocator and permanent assignments. If the
 iterator is exhausted during numbering, the write never starts.
-The proof uses the width hypothesis below and a fresh iterator from
-the current revision. The full editor must still justify the ordered
+The proof uses the [batch width bound](#structural-changes-and-publication)
+and a fresh iterator from the current revision. The full editor must
+still justify the ordered
 patch stream, undo flags and the callback for kind constraints, removals
-and live text. It must derive the retained keys and proposed edits from
-the diff and establish the allocator state across dependent steps.
+and live text. It must also establish the allocator state across dependent
+steps.
+
+### Reconstructing the visible tree
+
+[Reconstruction](reconstruct.rs) connects the placement replay to the
+[production diff](../crates/stratalith-core/src/collaboration/tree/diff.rs).
+It takes a consistent projection with a well-formed assignment map, an
+agreeing live map, the ordered placements and two callbacks. The visibility
+callback must accept any site as input. The value callback must accept
+any site and either repair flag. It supplies the kind of each emitted
+site, including the reserved root added by repair. Proving that the
+real callback supplies a paragraph for that root remains open.
+
+The proof driver records these values in a sequence. Production passes
+them directly to the visitor. Both use the same Rust parent lookup,
+allocator, binding, diff and installation functions. The driver proves
+their composition under these contracts. The calling loop in
+`Replica::edits_to_match_replica` still needs verification.
+
+1. [Sibling indices](../crates/stratalith-document/src/document/sibling_positions.rs)
+   cover exactly the original live IDs. Each gives the position within
+   its parent's child list or the roots. Allocation order is irrelevant.
+2. [Each visit](propose.rs) resolves the parent and assigns the node ID.
+   It retains a node only if its parent is retained or it is a root,
+   the parent and all kind fields agree, and the old position follows
+   the last retained sibling. [Kind comparison](kind_comparison.rs)
+   uses the same field equality as the snapshot proof. Other sites
+   produce insertions at the number of previous visits under that parent.
+   That count cannot exceed the length of the prefix already visited.
+3. [Subtree cuts](../crates/stratalith-document/src/document/cuts.rs)
+   visit the original document in preorder. A cut starts at an unretained
+   node with a retained parent, or an unretained root. The planner retains
+   ancestors of every retained node. [Induction on depth](cut_coverage.rs)
+   shows that the nodes outside the cuts are exactly the retained ones.
+   [Membership](diff_members.rs) traces each retained ID to a visit.
+   A fresh ID is above every live original ID. These facts discharge
+   the retained-key premise of the installation proof.
+4. For a successful write, [the structural trace](diff_live.rs) preserves
+   each retained node's parent and fields, and every insertion survives.
+   [Exact membership](diff_result.rs) follows in both directions. Each
+   requested site has its assigned ID, parent, kind, attributes and text.
+   Every live node corresponds to a request. The live map has no extra
+   entries, while the permanent table can still contain hidden keys.
+5. [Insertion indices](diff_indices.rs) strictly increase within each
+   parent. [Later insertions](diff_insert.rs) cannot displace earlier
+   insertions. The [retained siblings](diff_priority.rs) occur in the
+   same relative order before and after the write. The [order proof](diff_order.rs)
+   fills the remaining positions in order, establishing the requested
+   index for every site, including roots. The empty batch also satisfies
+   the membership, value and order guarantees.
+
+The [first paragraph witness](diff_witness.rs) has no preconditions.
+It starts with the empty document and an empty map, creates a projection,
+then requests one paragraph with an arbitrary shared key. The generated
+batch contains exactly one insertion. The update succeeds, publishes
+the paragraph at local ID zero and advances the allocator to one. A
+lookup through the public projection returns that ID. The empty paragraph
+changes the tree without inserting any text.
+
+The [width bound](diff_budget.rs) reserves the sum of the cursor widths
+of all supplied kinds, including those that stay in place. It must fit
+in `usize` alone and when added to each initial text block's width.
+The bound must hold for every traversal and sequence of values allowed
+by the callback contracts. Removal costs zero. The caller need not supply
+a diff, a post-edit coverage condition or a bound on the generated batch
+itself.
+
+On an error returned by `update`, the current projection's nodes, roots,
+next ID, permanent assignments and the active map are unchanged. Number
+exhaustion can occur before a write. Production can also fail to find
+a kind before calling the visitor. That path is outside this proof.
+For a compound write, publication still depends on finishing the batch.
+The success theorem specifies the resulting tree and change records.
+It leaves open which combinations of valid upstream updates always
+succeed. The callback contracts, ordering and activity of logged
+placements, width bound, and recovery of the rest of the editor are
+still obligations for full history replay.
 
 ### Structural changes and publication
 

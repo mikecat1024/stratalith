@@ -164,13 +164,52 @@ pub(crate) fn refresh(
         }),
 {
     let ghost view = target.current();
-    let ghost a = state(view);
     proof { crate::operation_order::order_laws(); }
     let (ids, numbered) = assign(target.view(), keys, sites);
     if let Err((i, error)) = numbered {
         assert(cursor(view, keys@, i as int) == u64::MAX);
         return Err(EditError::Document(error));
     }
+    install(target, active, edits, ids, Ghost(keys@))
+}
+
+// The arbitrary-batch proof and the generated diff both use the same
+// installation call after assigning the complete visible key sequence.
+pub(crate) fn install(
+    target: &mut Destination<'_>, active: &mut NodeMap, edits: Vec<Edit>, ids: NodeMap,
+    Ghost(keys): Ghost<Seq<OperationId>>,
+) -> (r: Result<Option<ChangeSet>, EditError>)
+    requires
+        consistent(state(old(target).current())), btree_map_wf(&old(target).current().known),
+        aligned(state(old(target).current()), *old(active)),
+        fits(old(target).current().document, budget(edits@, 0)),
+        prefix(old(target).current(), keys, keys.len() as int, ids),
+        retains(state(old(target).current()), edits@, keys),
+    ensures
+        final(target).compound() == old(target).compound(),
+        final(target).published() == old(target).published(),
+        old(target).compound() ==> final(target).owner() == old(target).owner(),
+        consistent(state(final(target).current())), final(target).current().can_stage(),
+        aligned(state(final(target).current()), *final(active)),
+        *final(active) == if r.is_ok() { ids } else { *old(active) },
+        ({
+            let a = state(old(target).current());
+            let b = state(final(target).current());
+            match r {
+                Ok(None) => edits@.len() == 0 && a == b,
+                Ok(Some(cs)) => edits@.len() > 0 && effect(a, b, edits@, ids.keys(), Ok(cs.0@)),
+                Err(e) => {
+                    &&& effect(a, b, edits@, ids.keys(), Err(e))
+                    &&& a.1 == b.1 && a.0.blocks@ == b.0.blocks@
+                    &&& a.0.arena.nodes@ == b.0.arena.nodes@
+                    &&& a.0.arena.next_id == b.0.arena.next_id
+                },
+            }
+        }),
+{
+    let ghost view = target.current();
+    let ghost a = state(view);
+    proof { crate::operation_order::order_laws(); }
     proof { prepare_effect(view, edits@, ids.keys(), 0); }
     let result = target.install(active, edits, ids);
     let ghost observed = result;
@@ -182,7 +221,7 @@ pub(crate) fn refresh(
             assert(effect(a, b, edits@, ids.keys(), reply(answer)));
         }
         match observed {
-            Ok(cs) => installed(view, b, edits@, keys@, ids, match cs {
+            Ok(cs) => installed(view, b, edits@, keys, ids, match cs {
                 None => None, Some(changes) => Some(changes.0@),
             }),
             Err(e) => {

@@ -8,6 +8,8 @@ mod project;
 pub(crate) use project::assigned_id;
 pub(crate) use reservations::{BindingError, publish_bindings};
 mod seed_ids;
+mod sibling_positions;
+mod cuts;
 mod arena;
 mod unissued;
 #[cfg(test)]

@@ -17,6 +17,9 @@ mod child_order;
 mod dependencies;
 #[cfg(test)]
 mod destination_tests;
+mod diff;
+#[cfg(test)]
+mod diff_tests;
 mod frontier;
 mod layout;
 #[cfg(test)]
@@ -31,6 +34,7 @@ mod propagate;
 mod rebind;
 mod replica_write;
 mod selective;
+mod sibling_counts;
 mod splice_patch;
 mod targets;
 mod walk;
@@ -632,49 +636,15 @@ impl Replica {
         doc: &ProjectedDocument<OperationId>,
         mut unissued_ids: impl Iterator<Item = NodeId>,
     ) -> Result<(Vec<Edit>, NodeMap), EditError> {
-        let old_sibling_indices: HashMap<_, _> = std::iter::once(doc.blocks())
-            .chain(doc.walk().map(|node| node.children()))
-            .flat_map(|children| children.iter().enumerate().map(|(i, &id)| (id, i)))
-            .collect();
         let mut ids = NodeMap::default();
-        let mut retained_nodes = HashSet::new();
-        let mut sibling_indices = HashMap::new();
-        let mut insertions = Vec::new();
+        let mut diff = diff::Diff::new(doc);
         self.visit_visible_nodes_from_history(|key, parent, kind| {
             let parent = rebind::parent_id(&ids, parent)?;
             let id = rebind::bind_visible(doc, &mut ids, key, &mut unissued_ids)?;
-            let (new_index, min_old_index) = sibling_indices.entry(parent).or_insert((0, 0));
-            // Keep siblings already in the required relative order. A moved
-            // subtree is removed once and reinserted with its original IDs.
-            if parent.is_none_or(|p| retained_nodes.contains(&p))
-                && let Some(node) = doc.node(id)
-                && node.parent() == parent
-                && node.kind() == &kind
-                && old_sibling_indices[&id] >= *min_old_index
-            {
-                retained_nodes.insert(id);
-                *min_old_index = old_sibling_indices[&id] + 1;
-            } else {
-                insertions.push(Edit::InsertNode {
-                    id,
-                    parent,
-                    index: *new_index,
-                    kind,
-                });
-            }
-            *new_index += 1;
+            diff.visit(doc, id, parent, kind)?;
             Ok(())
         })?;
-        let mut edits: Vec<_> = doc
-            .walk()
-            .filter(|n| {
-                !retained_nodes.contains(&n.id())
-                    && n.parent().is_none_or(|p| retained_nodes.contains(&p))
-            })
-            .map(|n| Edit::RemoveNode(n.id()))
-            .collect();
-        edits.extend(insertions);
-        Ok((edits, ids))
+        Ok((diff.finish(doc), ids))
     }
 }
 

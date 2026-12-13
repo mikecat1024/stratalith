@@ -470,6 +470,27 @@ mod text_validation;
 #[path = "../crates/stratalith-core/src/collaboration/tree/builtin.rs"]
 mod builtin;
 mod replay_layout;
+#[path = "../crates/stratalith-document/src/document/cuts.rs"]
+mod cuts;
+#[path = "../crates/stratalith-document/src/document/sibling_positions.rs"]
+mod sibling_positions;
+#[path = "../crates/stratalith-core/src/collaboration/tree/sibling_counts.rs"]
+mod sibling_counts;
+#[path = "../crates/stratalith-core/src/collaboration/tree/diff.rs"]
+mod diff;
+mod diff_budget;
+mod kind_comparison;
+mod propose;
+mod diff_members;
+mod diff_live;
+mod diff_result;
+mod diff_priority;
+mod diff_order;
+mod diff_indices;
+mod diff_insert;
+mod reconstruct;
+mod diff_witness;
+mod cut_coverage;
 use builtin::{ROOT_PARAGRAPH, FIRST_TEXT, CARET_PARAGRAPH};
 #[path = "../crates/stratalith-core/src/collaboration/tree/patch_check.rs"]
 mod patch_check;
