@@ -1,3 +1,4 @@
+use super::DocumentError;
 use crate::Node;
 use std::collections::HashMap;
 
@@ -12,32 +13,39 @@ pub(super) struct NodeArena {
 }
 
 impl NodeArena {
-    fn issue_next_id(&mut self) -> NodeId {
-        let id = NodeId(self.next_id);
-        self.next_id = self.next_id.checked_add(1).expect("node IDs exhausted");
-        id
+    pub(super) fn previously_issued(&self, id: NodeId) -> bool {
+        id.0 < self.next_id
     }
 
-    pub(super) fn insert_with_new_id(&mut self, create: impl FnOnce(NodeId) -> Node) -> NodeId {
-        let id = self.issue_next_id();
+    fn issue_next_id(&mut self) -> Result<NodeId, DocumentError> {
+        let id = NodeId(self.next_id);
+        self.next_id = self
+            .next_id
+            .checked_add(1)
+            .ok_or(DocumentError::NodeIdExhausted)?;
+        Ok(id)
+    }
+
+    pub(super) fn insert_with_new_id(
+        &mut self,
+        create: impl FnOnce(NodeId) -> Node,
+    ) -> Result<NodeId, DocumentError> {
+        let id = self.issue_next_id()?;
         self.nodes.insert(id, create(id));
-        id
+        Ok(id)
     }
 
     pub(super) fn unissued_ids(&self) -> impl Iterator<Item = NodeId> + use<> {
         (self.next_id..u64::MAX).map(NodeId)
     }
 
-    pub(super) fn insert_with_supplied_id(
-        &mut self,
-        node: Node,
-    ) -> Result<(), super::DocumentError> {
+    pub(super) fn insert_with_supplied_id(&mut self, node: Node) -> Result<(), DocumentError> {
         let id = node.id();
-        if id.0 > self.next_id || self.nodes.contains_key(&id) {
-            return Err(super::DocumentError::NodeUnavailable(id));
+        if id.0 == u64::MAX || id.0 > self.next_id || self.nodes.contains_key(&id) {
+            return Err(DocumentError::NodeUnavailable(id));
         }
         if id.0 == self.next_id {
-            self.issue_next_id();
+            self.issue_next_id()?;
         }
         self.nodes.insert(id, node);
         Ok(())
@@ -87,11 +95,65 @@ mod tests {
     }
 
     #[test]
+    fn exhausted_ids_roll_back_partial_list_creation_and_allow_retry() {
+        use crate::builder::{document, paragraph, text};
+        use crate::{
+            Affinity, BlockSpan, Edit, ListKind, ListTarget, TextBlockPosition, Transaction,
+        };
+
+        let mut doc = document([paragraph([text("a")])]).unwrap();
+        let block = doc.blocks()[0];
+        let at = TextBlockPosition {
+            block,
+            offset: 1,
+            affinity: Affinity::Downstream,
+        };
+        // A new list needs both a list and an item. Only one ID remains.
+        doc.arena.next_id = u64::MAX - 1;
+        let before = doc.clone();
+        let mut selection = BlockSpan::caret(at);
+        let tx = || {
+            Transaction::new([
+                Edit::InsertText {
+                    at,
+                    text: "!".into(),
+                },
+                Edit::WrapInList {
+                    block,
+                    list: ListTarget::New(ListKind::Bullet),
+                },
+            ])
+        };
+        assert!(tx().stage(&doc).is_err());
+        assert!(tx().apply(&mut doc, Some(&mut selection)).is_err());
+        assert_eq!(doc, before);
+        assert_eq!(selection, BlockSpan::caret(at));
+        assert_eq!(doc.unissued_node_ids().next(), Some(NodeId(u64::MAX - 1)));
+
+        Transaction::new([Edit::WrapInQuote(block)])
+            .apply(&mut doc, None)
+            .unwrap();
+        assert_eq!(doc.unissued_node_ids().next(), None);
+        assert!(
+            Transaction::new([Edit::WrapInQuote(block)])
+                .apply(&mut doc, None)
+                .is_err()
+        );
+        Transaction::new([Edit::InsertText {
+            at,
+            text: "!".into(),
+        }])
+        .apply(&mut doc, None)
+        .unwrap();
+        assert_eq!(doc.text_content(block).as_deref(), Some("a!"));
+    }
+
+    #[test]
     fn stale_key_cannot_mutate_or_remove_replacement() {
         let mut arena = NodeArena::default();
-        let old = arena.insert_with_new_id(node);
+        let old = arena.insert_with_new_id(node).unwrap();
         arena.remove(old).unwrap();
-        let new = arena.insert_with_new_id(node);
+        let new = arena.insert_with_new_id(node).unwrap();
 
         let stale_mutation = arena.get_mut(old).is_some();
         let stale_removal = arena.remove(old);
@@ -105,7 +167,7 @@ mod tests {
     #[test]
     fn live_key_allows_mutation() {
         let mut arena = NodeArena::default();
-        let id = arena.insert_with_new_id(node);
+        let id = arena.insert_with_new_id(node).unwrap();
 
         arena.get_mut(id).unwrap().kind = NodeKind::from(kind::Heading {
             level: crate::HeadingLevel::H2,
@@ -137,7 +199,7 @@ mod tests {
     #[test]
     fn removal_invalidates_key() {
         let mut arena = NodeArena::default();
-        let id = arena.insert_with_new_id(node);
+        let id = arena.insert_with_new_id(node).unwrap();
 
         let removed = arena.remove(id).unwrap();
 

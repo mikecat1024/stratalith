@@ -1,4 +1,6 @@
+mod projection;
 use crate::{Affinity, BlockSpan, Document, NodeId, PositionError, TextBlockPosition};
+pub use projection::ProjectedDocument;
 
 /// A document change within a [`Transaction`]. Coordinates refer to the tree
 /// produced by the preceding edits in that transaction.
@@ -20,7 +22,8 @@ use crate::{Affinity, BlockSpan, Document, NodeId, PositionError, TextBlockPosit
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 pub enum Edit {
-    /// Insert a childless node at a sibling index using a fresh or retired ID.
+    /// Insert a childless node with a fresh ID or move a node removed earlier
+    /// in this transaction. IDs retired by an earlier transaction are rejected.
     /// Subsequent edits can address it as a parent.
     InsertNode {
         id: NodeId,
@@ -248,6 +251,18 @@ impl Transaction {
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     pub fn stage(self, document: &Document) -> Result<(Document, ChangeSet), EditError> {
+        for edit in &self.edits {
+            if let Edit::InsertNode { id, .. } = edit
+                && document.previously_issued(*id)
+                && document.node(*id).is_none()
+            {
+                return Err(crate::DocumentError::NodeUnavailable(*id).into());
+            }
+        }
+        self.stage_checked(document)
+    }
+
+    fn stage_checked(self, document: &Document) -> Result<(Document, ChangeSet), EditError> {
         // Apply to an independent tree so a failed edit leaves the source intact.
         let mut staged = document.clone();
         let mut changes = Vec::new();
@@ -259,7 +274,9 @@ impl Transaction {
                     changes.len(),
                     &mut removed_blocks,
                 ),
-                Edit::InsertNode { .. } => {}
+                // A replacement may target another block or an intermediate
+                // value of the moved block. Map the original to its final text.
+                Edit::InsertNode { .. } | Edit::ReplaceNodeText { .. } => {}
                 _ => staged.finalize_position_changes_for_removed_blocks(
                     &mut removed_blocks,
                     &mut changes,
@@ -500,6 +517,110 @@ mod tests {
 
     fn caret(at: TextBlockPosition) -> BlockSpan {
         BlockSpan::caret(at)
+    }
+
+    #[test]
+    fn retired_ids_cannot_be_reassigned_in_a_later_transaction() {
+        let mut doc = document([paragraph([text("old")]), paragraph([])]).unwrap();
+        let (block, other) = (doc.blocks()[0], doc.blocks()[1]);
+        let leaf = doc.node(block).unwrap().children()[0];
+        Transaction::new([Edit::RemoveNode(block)])
+            .apply(&mut doc, None)
+            .unwrap();
+        let next = doc.unissued_node_ids().next();
+        for (id, parent, kind) in [
+            (block, None, NodeKind::from(kind::Paragraph)),
+            (leaf, Some(other), NodeKind::from(kind::Text("new".into()))),
+        ] {
+            let tx = || {
+                Transaction::new([Edit::InsertNode {
+                    id,
+                    parent,
+                    index: 0,
+                    kind: kind.clone(),
+                }])
+            };
+            let expected = crate::DocumentError::NodeUnavailable(id);
+            assert!(matches!(tx().stage(&doc), Err(EditError::Document(e)) if e == expected));
+            assert!(
+                matches!(tx().apply(&mut doc, None), Err(EditError::Document(e)) if e == expected)
+            );
+            assert!(doc.node(id).is_none());
+            assert_eq!(doc.unissued_node_ids().next(), next);
+        }
+    }
+
+    #[test]
+    fn moved_block_keeps_selection_across_an_unrelated_replacement() {
+        let mut doc = document([paragraph([text("猫🌱")]), paragraph([text("xy")])]).unwrap();
+        let (block, other) = (doc.blocks()[0], doc.blocks()[1]);
+        let leaf = doc.node(block).unwrap().children()[0];
+        let other_leaf = doc.node(other).unwrap().children()[0];
+        let original = BlockSpan::new(pos(block, 2), pos(block, 1));
+        let mut selection = original;
+        let changes = Transaction::new([
+            Edit::RemoveNode(block),
+            Edit::ReplaceNodeText {
+                node: other_leaf,
+                text: "x🪴y".into(),
+            },
+            Edit::InsertNode {
+                id: block,
+                parent: None,
+                index: 1,
+                kind: kind::Paragraph.into(),
+            },
+            Edit::InsertNode {
+                id: leaf,
+                parent: Some(block),
+                index: 0,
+                kind: kind::Text("猫🌱".into()).into(),
+            },
+        ])
+        .apply(&mut doc, Some(&mut selection))
+        .unwrap();
+        assert_eq!(doc.blocks(), &[other, block]);
+        assert_eq!(selection, original);
+        assert_eq!(
+            changes.map_selection(caret(pos(other, 1))).unwrap(),
+            caret(pos(other, 2))
+        );
+    }
+
+    #[test]
+    fn restored_block_maps_both_affinities_from_original_to_final_text() {
+        let mut doc = document([paragraph([text("猫🌱")])]).unwrap();
+        let block = doc.blocks()[0];
+        let leaf = doc.node(block).unwrap().children()[0];
+        let up = TextBlockPosition {
+            affinity: Affinity::Upstream,
+            ..pos(block, 1)
+        };
+        let mut selection = BlockSpan::new(pos(block, 1), up);
+        let changes = Transaction::new([
+            Edit::RemoveNode(block),
+            Edit::InsertNode {
+                id: block,
+                parent: None,
+                index: 0,
+                kind: kind::Paragraph.into(),
+            },
+            Edit::InsertNode {
+                id: leaf,
+                parent: Some(block),
+                index: 0,
+                kind: kind::Text("仮".into()).into(),
+            },
+            Edit::ReplaceNodeText {
+                node: leaf,
+                text: "猫e\u{301}🌱".into(),
+            },
+        ])
+        .apply(&mut doc, Some(&mut selection))
+        .unwrap();
+        assert_eq!(selection, BlockSpan::new(pos(block, 3), up));
+        assert!(matches!(changes.changes(),
+            [crate::Change::Insert { block: id, offset: 1, len: 2 }] if *id == block));
     }
 
     #[test]

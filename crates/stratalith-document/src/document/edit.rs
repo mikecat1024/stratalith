@@ -1,4 +1,4 @@
-use super::{Document, NodeId, TextBlock};
+use super::{Document, DocumentError, NodeId, TextBlock};
 use crate::kind;
 use crate::{
     Affinity, BlockKind, BlockSpan, Change, CursorKind, Edit, EditError, InlineFormat, InlineKind,
@@ -110,8 +110,7 @@ impl Document {
                 let id = point.node();
                 if let Some(mark) = self.trailing_mark(at, &point) {
                     let parent = self.live(mark).parent.unwrap();
-                    self.insert_child(parent, self.index_of(mark) + 1, kind::Text(text).into())
-                        .unwrap();
+                    self.insert_child(parent, self.index_of(mark) + 1, kind::Text(text).into())?;
                 } else if let Some(target) = self.text_mut(id) {
                     target.insert_str(byte_offset(target, point.node_offset()), &text);
                 } else {
@@ -123,8 +122,7 @@ impl Document {
                             self.index_of(id) + point.node_offset(),
                         )
                     };
-                    self.insert_child(parent, index, kind::Text(text).into())
-                        .expect("resolved inline insertion site");
+                    self.insert_child(parent, index, kind::Text(text).into())?;
                 }
                 self.normalize(at.block);
                 cursor_position_changes.push(Change::Insert {
@@ -142,9 +140,8 @@ impl Document {
                     let text = self.text_mut(at.block).unwrap();
                     text.insert(byte_offset(text, at.offset), '\n');
                 } else {
-                    let (parent, index) = self.split_inline_leaf(at.block, point);
-                    self.insert_child(parent, index, kind::HardBreak.into())
-                        .expect("resolved inline insertion site");
+                    let (parent, index) = self.split_inline_leaf(at.block, point)?;
+                    self.insert_child(parent, index, kind::HardBreak.into())?;
                 }
                 cursor_position_changes.push(Change::Insert {
                     block: at.block,
@@ -158,7 +155,7 @@ impl Document {
             Edit::SplitParagraph(at) => {
                 self.require_paragraph(at.block)?;
                 let point = at.to_node_position(self)?;
-                let right = self.split_paragraph(at.block, point);
+                let right = self.split_paragraph(at.block, point)?;
                 self.normalize(at.block);
                 self.normalize(right);
                 cursor_position_changes.push(Change::Split {
@@ -195,21 +192,24 @@ impl Document {
             Edit::ConvertToCodeBlock(block) => self.convert_to_code_block(block)?,
             Edit::WrapInQuote(block) => {
                 self.require_inline_block(block)?;
-                let quote = self.sibling_block(block, false, kind::BlockQuote.into());
+                let quote = self.sibling_block(block, false, kind::BlockQuote.into())?;
                 self.append_existing_block(quote, block)?;
             }
             Edit::WrapInList { block, list } => {
                 self.require_inline_block(block)?;
                 let list = match list {
                     crate::ListTarget::New(kind) => {
-                        self.sibling_block(block, false, kind::List { kind, tight: true }.into())
+                        self.sibling_block(block, false, kind::List { kind, tight: true }.into())?
                     }
                     crate::ListTarget::Existing(id) => id,
                 };
                 let node = self.node(list).ok_or(PositionError::NodeNotFound(list))?;
                 let item = self
                     .insert_child(list, node.children.len(), kind::ListItem.into())
-                    .map_err(|_| EditError::IncompatibleBlockContents)?;
+                    .map_err(|error| match error {
+                        DocumentError::NodeIdExhausted => EditError::Document(error),
+                        _ => EditError::IncompatibleBlockContents,
+                    })?;
                 self.append_existing_block(item, block)?;
             }
             Edit::InsertParagraphBefore {
@@ -217,20 +217,20 @@ impl Document {
                 outside_quote,
             } => {
                 self.require_inline_block(block)?;
-                let new = self.sibling_block(block, false, kind::Paragraph.into());
+                let new = self.sibling_block(block, false, kind::Paragraph.into())?;
                 if outside_quote {
                     self.lift_from_quote(new)?;
                 }
             }
             Edit::InsertThematicBreakBefore(block) => {
                 self.require_inline_block(block)?;
-                self.sibling_block(block, false, kind::ThematicBreak.into());
+                self.sibling_block(block, false, kind::ThematicBreak.into())?;
             }
             Edit::ReplaceEmptyBlockWithParagraph(block) => {
                 if TextBlock::new(self, block)?.cursor_len() != 0 {
                     return Err(EditError::IncompatibleBlockContents);
                 }
-                let new = self.sibling_block(block, false, kind::Paragraph.into());
+                let new = self.sibling_block(block, false, kind::Paragraph.into())?;
                 self.remove_node(block).unwrap();
                 cursor_position_changes.push(Change::RemoveBlock {
                     block,
@@ -248,8 +248,7 @@ impl Document {
             } => self.format_inline_range(block, range, style)?,
             Edit::Link { target, url } => {
                 let [start, end] = target.ordered_endpoints(self)?;
-                self.link_range(start, end, &url)
-                    .ok_or(EditError::IncompatibleBlockContents)?;
+                self.link_range(start, end, &url)?;
             }
             Edit::InsertFragment { target, fragment } => {
                 self.insert_fragment(target, &fragment, cursor_position_changes)?
@@ -480,14 +479,12 @@ impl Document {
                 kind::Code(code).into()
             }
         };
-        let first = self.split_inlines_at(block, start_node);
+        let first = self.split_inlines_at(block, start_node)?;
         let end_node = end.to_node_position(self)?;
-        let last = self.split_inlines_at(block, end_node);
+        let last = self.split_inlines_at(block, end_node)?;
         let children = self.live(block).children[first..last].to_vec();
         let literal = matches!(kind, InlineKind::Code(_));
-        let mark = self
-            .insert_child(block, first, kind.into())
-            .expect("validated inline block");
+        let mark = self.insert_child(block, first, kind.into())?;
         for child in children {
             if literal {
                 self.remove_node(child).unwrap();
@@ -504,7 +501,7 @@ impl Document {
         start: TextBlockPosition,
         end: TextBlockPosition,
         url: &str,
-    ) -> Option<()> {
+    ) -> Result<(), EditError> {
         let block = start.block;
         if block != end.block
             || start.offset == end.offset
@@ -513,40 +510,42 @@ impl Document {
                 NodeKind::Paragraph(_) | NodeKind::Heading(_)
             )
         {
-            return None;
+            return Err(EditError::IncompatibleBlockContents);
         }
-        let first = self.split_inlines_at(block, start.to_node_position(self).unwrap());
-        let last = self.split_inlines_at(block, end.to_node_position(self).unwrap());
+        let first = self.split_inlines_at(block, start.to_node_position(self)?)?;
+        let last = self.split_inlines_at(block, end.to_node_position(self)?)?;
         let mut pending = self.live(block).children[first..last].to_vec();
         while let Some(id) = pending.pop() {
             let node = self.live(id);
             match node.kind {
-                NodeKind::Link(_) => return None,
+                NodeKind::Link(_) => return Err(EditError::IncompatibleBlockContents),
                 NodeKind::Strong(_) | NodeKind::Emphasis(_) => pending.extend(node.children()),
                 _ => {}
             }
         }
         let children: Vec<_> = self.live_mut(block).children.drain(first..last).collect();
-        let link = self
-            .insert_child(
-                block,
-                first,
-                kind::Link {
-                    url: url.into(),
-                    title: None,
-                }
-                .into(),
-            )
-            .unwrap();
+        let link = self.insert_child(
+            block,
+            first,
+            kind::Link {
+                url: url.into(),
+                title: None,
+            }
+            .into(),
+        )?;
         for &child in &children {
             self.live_mut(child).parent = Some(link);
         }
         self.live_mut(link).children = children;
-        Some(())
+        Ok(())
     }
 
-    fn split_inlines_at(&mut self, block: NodeId, point: crate::NodePosition) -> usize {
-        let (mut parent, mut cut) = self.split_inline_leaf(block, point);
+    fn split_inlines_at(
+        &mut self,
+        block: NodeId,
+        point: crate::NodePosition,
+    ) -> Result<usize, DocumentError> {
+        let (mut parent, mut cut) = self.split_inline_leaf(block, point)?;
         // Lift the cut to the paragraph, duplicating only containers that
         // actually span it. Whole containers move with their existing IDs.
         while parent != block {
@@ -554,19 +553,23 @@ impl Document {
             let index = self.index_of(parent);
             if cut > 0 && cut < self.live(parent).children.len() {
                 let kind = self.live(parent).kind.clone();
-                let copy = self.insert_child(outer, index + 1, kind).unwrap();
+                let copy = self.insert_child(outer, index + 1, kind)?;
                 self.move_suffix(parent, cut, copy);
             }
             cut = index + usize::from(cut > 0);
             parent = outer;
         }
-        cut
+        Ok(cut)
     }
 
-    fn split_inline_leaf(&mut self, block: NodeId, point: crate::NodePosition) -> (NodeId, usize) {
+    fn split_inline_leaf(
+        &mut self,
+        block: NodeId,
+        point: crate::NodePosition,
+    ) -> Result<(NodeId, usize), DocumentError> {
         let leaf = point.node();
         if leaf == block {
-            return (block, 0);
+            return Ok((block, 0));
         }
         let parent = self.live(leaf).parent.unwrap();
         let mut cut = self.index_of(leaf);
@@ -582,12 +585,12 @@ impl Document {
                         NodeKind::Code(_) => kind::Code(suffix).into(),
                         _ => unreachable!(),
                     };
-                    self.insert_child(parent, cut, kind).unwrap();
+                    self.insert_child(parent, cut, kind)?;
                 }
             }
         }
 
-        (parent, cut)
+        Ok((parent, cut))
     }
 
     /// Normalize the edited inline tree bottom-up, leaving opaque image
@@ -643,17 +646,21 @@ impl Document {
         ) {
             return Err(EditError::IncompatibleBlockContents);
         }
-        Ok(self.split_paragraph(at.block, point))
+        Ok(self.split_paragraph(at.block, point)?)
     }
 
-    fn split_paragraph(&mut self, block: NodeId, point: crate::NodePosition) -> NodeId {
-        let right = self.insert_paragraph_after(block);
-        let cut = self.split_inlines_at(block, point);
+    fn split_paragraph(
+        &mut self,
+        block: NodeId,
+        point: crate::NodePosition,
+    ) -> Result<NodeId, DocumentError> {
+        let right = self.insert_paragraph_after(block)?;
+        let cut = self.split_inlines_at(block, point)?;
         self.move_suffix(block, cut, right);
-        right
+        Ok(right)
     }
 
-    fn insert_paragraph_after(&mut self, block: NodeId) -> NodeId {
+    fn insert_paragraph_after(&mut self, block: NodeId) -> Result<NodeId, DocumentError> {
         self.sibling_block(block, true, kind::Paragraph.into())
     }
 
@@ -685,13 +692,13 @@ impl Document {
         let code = self.text_mut(start.block).expect("validated code block");
         let suffix = code.split_off(byte_offset(code, end.offset));
         code.truncate(byte_offset(code, start.offset));
-        let paragraph = self.insert_paragraph_after(start.block);
+        let paragraph = self.insert_paragraph_after(start.block)?;
         for (index, line) in suffix.split('\n').enumerate() {
             if index > 0 {
-                self.append_copy(Some(paragraph), NodeKind::from(kind::HardBreak));
+                self.append_copy(Some(paragraph), NodeKind::from(kind::HardBreak))?;
             }
             if !line.is_empty() {
-                self.append_copy(Some(paragraph), NodeKind::from(kind::Text(line.into())));
+                self.append_copy(Some(paragraph), NodeKind::from(kind::Text(line.into())))?;
             }
         }
         Ok(paragraph)
@@ -763,7 +770,7 @@ impl Document {
             .last()
             .copied()
             .ok_or(EditError::CannotMoveListItem(item))?;
-        let nested = self.nested_list(previous, list);
+        let nested = self.nested_list(previous, list)?;
         self.move_item(item, list, nested, self.live(nested).children.len());
         if let Some(index) = self
             .live(item)
@@ -793,7 +800,7 @@ impl Document {
         // Keep content after the lifted item after it in document order.
         let tail = self.index_of(item) + 1;
         if tail < self.live(list).children.len() {
-            let nested = self.nested_list(item, list);
+            let nested = self.nested_list(item, list)?;
             self.move_suffix(list, tail, nested);
         }
         self.move_suffix(parent_item, self.index_of(list) + 1, item);
@@ -810,14 +817,14 @@ impl Document {
             .and_then(|n| n.parent())
             .ok_or(EditError::CannotMoveListItem(child))?;
         self.item_list(item)?;
-        let next = self.sibling_block(item, true, kind::ListItem.into());
+        let next = self.sibling_block(item, true, kind::ListItem.into())?;
         self.move_suffix(item, self.index_of(child), next);
         Ok(next)
     }
 
     fn unwrap_list_item(&mut self, item: NodeId) -> Result<(), EditError> {
         self.item_list(item)?;
-        self.lift(item);
+        self.lift(item)?;
         // The item is now between the two halves of its former list. Unwrap
         // its blocks in order, including any nested list following the caret.
         let parent = self.live(item).parent;
@@ -837,7 +844,7 @@ impl Document {
         Ok(node.parent.expect("list items have a list parent"))
     }
 
-    fn nested_list(&mut self, item: NodeId, list: NodeId) -> NodeId {
+    fn nested_list(&mut self, item: NodeId, list: NodeId) -> Result<NodeId, DocumentError> {
         use crate::ListKind;
         let NodeKind::List(kind::List { kind, tight }) = self.live(list).kind else {
             unreachable!("list items have a list parent")
@@ -846,7 +853,7 @@ impl Document {
             && let NodeKind::List(kind::List { kind: existing, .. }) = self.live(last).kind
             && std::mem::discriminant(&existing) == std::mem::discriminant(&kind)
         {
-            return last;
+            return Ok(last);
         }
         let kind = match kind {
             ListKind::Bullet => ListKind::Bullet,
@@ -857,7 +864,6 @@ impl Document {
             self.live(item).children.len(),
             kind::List { kind, tight }.into(),
         )
-        .expect("a list item accepts a list")
     }
 
     fn move_item(&mut self, item: NodeId, from: NodeId, to: NodeId, index: usize) {
@@ -875,25 +881,26 @@ impl Document {
         if !matches!(parent.map(|n| n.kind()), Some(NodeKind::BlockQuote(_))) {
             return Err(EditError::IncompatibleBlockContents);
         }
-        self.lift(block);
+        self.lift(block)?;
         Ok(())
     }
 
     // Split the container around a child and promote it, retaining both
     // surrounding subtrees and their document order.
-    fn lift(&mut self, child: NodeId) {
+    fn lift(&mut self, child: NodeId) -> Result<(), DocumentError> {
         let parent = self.live(child).parent.unwrap();
         let end = self.index_of(child) + 1;
         if end < self.live(parent).children.len() {
             let kind =
                 BlockKind::try_from(self.live(parent).kind.clone()).expect("block container");
-            let right = self.sibling_block(parent, true, kind);
+            let right = self.sibling_block(parent, true, kind)?;
             self.move_suffix(parent, end, right);
         }
         self.relocate(child, self.live(parent).parent, self.index_of(parent) + 1);
         if self.live(parent).children.is_empty() {
-            self.remove_node(parent).unwrap();
+            self.remove_node(parent)?;
         }
+        Ok(())
     }
 
     fn delete_selection(
@@ -1060,17 +1067,17 @@ impl Document {
         {
             self.unwrap_list_item(item)?;
         }
-        let right = self.split_paragraph(left, start.to_node_position(self)?);
+        let right = self.split_paragraph(left, start.to_node_position(self)?)?;
         let mut ids = HashMap::new();
         let mut first_text_block = None;
         let mut last_block = left;
         for node in fragment.walk() {
             let id = if let Some(parent) = node.parent() {
-                self.append_copy(Some(ids[&parent]), node.kind().clone())
+                self.append_copy(Some(ids[&parent]), node.kind().clone())?
             } else {
                 let kind =
                     BlockKind::try_from(node.kind().clone()).expect("document roots are blocks");
-                self.sibling_block(right, false, kind)
+                self.sibling_block(right, false, kind)?
             };
             if first_text_block.is_none() && node.kind().is_text_block() {
                 first_text_block = Some(id);
@@ -1150,7 +1157,12 @@ impl Document {
         Ok(())
     }
 
-    fn sibling_block(&mut self, anchor: NodeId, after: bool, kind: BlockKind) -> NodeId {
+    fn sibling_block(
+        &mut self,
+        anchor: NodeId,
+        after: bool,
+        kind: BlockKind,
+    ) -> Result<NodeId, DocumentError> {
         let index = self.index_of(anchor) + usize::from(after);
         match self.live(anchor).parent {
             Some(parent) => self.insert_child(parent, index, kind.into()),
@@ -1159,7 +1171,6 @@ impl Document {
                 kind::TopLevelBlockKind::try_from(kind).expect("valid top-level sibling"),
             ),
         }
-        .expect("valid sibling block")
     }
 
     /// Moves a suffix intact, retaining all descendant IDs.

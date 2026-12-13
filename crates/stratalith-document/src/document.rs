@@ -100,6 +100,10 @@ impl Document {
         self.arena.unissued_ids()
     }
 
+    pub(crate) fn previously_issued(&self, id: NodeId) -> bool {
+        self.arena.previously_issued(id)
+    }
+
     /// Inserts a new top-level block with a fresh ID.
     pub(crate) fn insert_top_level_block(
         &mut self,
@@ -108,7 +112,7 @@ impl Document {
     ) -> Result<NodeId, DocumentError> {
         validate_insertion_index(index, self.blocks.len())?;
         let block = BlockKind::from(kind.into());
-        let id = self.allocate(None, block.into());
+        let id = self.allocate(None, block.into())?;
         self.blocks.insert(index, id);
         Ok(id)
     }
@@ -121,7 +125,7 @@ impl Document {
         kind: NodeKind,
     ) -> Result<NodeId, DocumentError> {
         self.validate_node_placement(Some(parent), index, &kind)?;
-        let id = self.allocate(Some(parent), kind);
+        let id = self.allocate(Some(parent), kind)?;
         self.arena
             .get_mut(parent)
             .expect("parent exists")
@@ -220,13 +224,17 @@ impl Document {
     }
 
     // Copies a node from an already valid tree into a matching ancestry.
-    fn append_copy(&mut self, parent: Option<NodeId>, kind: NodeKind) -> NodeId {
-        let id = self.allocate(parent, kind);
+    fn append_copy(
+        &mut self,
+        parent: Option<NodeId>,
+        kind: NodeKind,
+    ) -> Result<NodeId, DocumentError> {
+        let id = self.allocate(parent, kind)?;
         match parent {
             Some(parent) => self.arena.get_mut(parent).unwrap().children.push(id),
             None => self.blocks.push(id),
         }
-        id
+        Ok(id)
     }
 
     fn live(&self, id: NodeId) -> &Node {
@@ -239,7 +247,11 @@ impl Document {
             .expect("node ID refers to a live node")
     }
 
-    fn allocate(&mut self, parent: Option<NodeId>, kind: NodeKind) -> NodeId {
+    fn allocate(
+        &mut self,
+        parent: Option<NodeId>,
+        kind: NodeKind,
+    ) -> Result<NodeId, DocumentError> {
         self.arena.insert_with_new_id(|id| Node {
             id,
             parent,
@@ -304,6 +316,7 @@ pub enum DocumentError {
     ListItemNeedsList,
     ExpectedRootBlock,
     NodeUnavailable(NodeId),
+    NodeIdExhausted,
 }
 
 impl std::fmt::Display for DocumentError {
@@ -316,6 +329,7 @@ impl std::fmt::Display for DocumentError {
             Self::InvalidChild { parent } => write!(f, "incompatible child for node {parent:?}"),
             Self::ListItemNeedsList => write!(f, "a list item must be a child of a list"),
             Self::ExpectedRootBlock => f.write_str("a document root must be a block"),
+            Self::NodeIdExhausted => f.write_str("document node IDs exhausted"),
             Self::NodeUnavailable(id) => write!(f, "node {id:?} is unavailable for reuse"),
         }
     }

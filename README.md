@@ -17,6 +17,11 @@ With Docker Compose installed, run `task demo` and open
 GPUI window. Wait for **Shared document · Connected** in both editors. When
 finished, close the native window and run `docker compose down`.
 
+Use **New note** to start a document and the sidebar to reopen earlier notes.
+The first level-one heading becomes the note's label. The note list is stored
+on each client. In the synced demo, edits to each note are stored in the
+relay's SQLite database, and both clients start on the same shared note.
+
 Use **Export Markdown** to save a separate Markdown file. Run `task --list`
 for build and test commands.
 

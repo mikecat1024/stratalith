@@ -3,7 +3,7 @@
 //! use [`write_kind`] and [`read_kind`] for just its kind and attributes.
 
 use crate::kind;
-use crate::{Document, HeadingLevel, ListKind, NodeId, NodeKind};
+use crate::{Document, HeadingLevel, ListKind, NodeKind};
 use stratalith_codec::{Reader, Writer};
 
 // Each sibling list starts with its length. A node consists of its tag,
@@ -34,17 +34,12 @@ const LEVELS: [HeadingLevel; 6] = [
 /// ```
 pub fn encode(document: &Document) -> Vec<u8> {
     let mut output = Writer::default();
-    write_nodes(&mut output, document, document.blocks());
-    output.into_bytes()
-}
-
-fn write_nodes(writer: &mut Writer, document: &Document, ids: &[NodeId]) {
-    writer.write_u32_le(ids.len() as u32);
-    for &id in ids {
-        let node = document.node(id).expect("linked document node");
-        write_kind(writer, node.kind());
-        write_nodes(writer, document, node.children());
+    output.write_u32_le(document.blocks().len() as u32);
+    for node in document.walk() {
+        write_kind(&mut output, node.kind());
+        output.write_u32_le(node.children().len() as u32);
     }
+    output.into_bytes()
 }
 
 /// ```
@@ -133,7 +128,7 @@ pub fn write_kind(writer: &mut Writer, kind: &NodeKind) {
 pub fn decode(input: &[u8]) -> Result<Document, String> {
     let mut reader = Reader::new(input);
     let mut document = Document::new();
-    read_nodes(&mut reader, &mut document, None, 0)?;
+    read_nodes(&mut reader, &mut document)?;
     if reader.remaining() != 0 {
         return Err(INVALID_DOCUMENT.into());
     }
@@ -153,23 +148,18 @@ fn read_string(reader: &mut Reader<'_>) -> Result<String, &'static str> {
     read_optional_string(reader)?.ok_or(INVALID_DOCUMENT)
 }
 
-fn read_nodes(
-    reader: &mut Reader<'_>,
-    document: &mut Document,
-    parent: Option<NodeId>,
-    depth: usize,
-) -> Result<(), String> {
-    let count = reader.read_u32_le().ok_or(INVALID_DOCUMENT)?;
-    if count == 0 {
-        return Ok(());
-    }
-    // List items each add a node level beyond the parser's nesting count.
-    if depth >= 256 {
-        return Err("Editable document is nested too deeply".into());
-    }
-    for index in 0..count as usize {
+fn read_nodes(reader: &mut Reader<'_>, document: &mut Document) -> Result<(), String> {
+    // Each frame resumes a sibling list after the preceding subtree.
+    // Grow the stack only for nodes actually present in the input.
+    let roots = reader.read_u32_le().ok_or(INVALID_DOCUMENT)?;
+    let mut pending = vec![(None, 0..roots as usize)];
+    while let Some((parent, siblings)) = pending.last_mut() {
+        let Some(index) = siblings.next() else {
+            pending.pop();
+            continue;
+        };
         let kind = read_kind(reader)?;
-        let id = match parent {
+        let id = match *parent {
             Some(parent) => document.insert_child(parent, index, kind),
             None => {
                 let block = kind::BlockKind::try_from(kind).map_err(|_| INVALID_DOCUMENT)?;
@@ -179,7 +169,10 @@ fn read_nodes(
             }
         }
         .map_err(|error| error.to_string())?;
-        read_nodes(reader, document, Some(id), depth + 1)?;
+        let children = reader.read_u32_le().ok_or(INVALID_DOCUMENT)?;
+        if children != 0 {
+            pending.push((Some(id), 0..children as usize));
+        }
     }
     Ok(())
 }
