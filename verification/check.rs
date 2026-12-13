@@ -70,6 +70,7 @@ use remap::{Affinity, TextBlockPosition};
 mod utf16;
 mod trace;
 mod transactions;
+mod exhaustion_run;
 #[path = "../crates/stratalith-document/src/transaction/dispatch.rs"]
 mod dispatch;
 #[path = "../crates/stratalith-document/src/transaction/error.rs"]
@@ -151,27 +152,36 @@ fn undo_redo_boundary(applied: usize, len: usize)
 }
 
 verus! {
-// Restoring a retired ID must not overwrite an intervening allocation.
+// Restoration survives a failed allocation and never overwrites a fresh node.
 fn restore_after_allocation<T>(arena: &mut store::Store<node::Node<T>>, retired: NodeId, value: T)
-    -> (fresh: NodeId)
+    -> (fresh: Option<NodeId>)
     requires
         old(arena).indexed(), old(arena).nodes@.contains_key(retired.0),
-        old(arena).next_id < u64::MAX,
     ensures
-        final(arena).indexed(), fresh != retired,
-        final(arena).next_id == old(arena).next_id + 1,
-        final(arena).nodes@ == old(arena).nodes@.insert(fresh.0, final(arena).nodes@[fresh.0]),
-        final(arena).nodes@[fresh.0].kind == value,
+        final(arena).indexed(), fresh.is_some() == (old(arena).next_id < u64::MAX),
+        match fresh {
+            Some(id) => {
+                &&& id != retired && id.0 == old(arena).next_id
+                &&& final(arena).next_id == old(arena).next_id + 1
+                &&& final(arena).nodes@ == old(arena).nodes@.insert(id.0, final(arena).nodes@[id.0])
+                &&& final(arena).nodes@[id.0].kind == value
+            },
+            None => final(arena).nodes@ == old(arena).nodes@ && final(arena).next_id == old(arena).next_id,
+        },
 {
     let saved = arena.remove(retired).unwrap();
     let fresh = arena.allocate_node(None, value);
-    let ghost added = arena.nodes@[fresh.0];
-    assert(fresh != retired);
     let missing = arena.get(retired);
     assert(missing.is_none());
     let restored = arena.register_node(saved);
     assert(restored);
-    assert(arena.nodes@ =~= old(arena).nodes@.insert(fresh.0, added));
+    proof {
+        if let Some(id) = fresh {
+            assert(arena.nodes@ =~= old(arena).nodes@.insert(id.0, arena.nodes@[id.0]));
+        } else {
+            assert(arena.nodes@ =~= old(arena).nodes@);
+        }
+    }
     fresh
 }
 }

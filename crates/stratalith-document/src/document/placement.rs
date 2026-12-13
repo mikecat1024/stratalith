@@ -16,6 +16,7 @@ pub enum DocumentError {
     ListItemNeedsList,
     ExpectedRootBlock,
     NodeUnavailable(NodeId),
+    NodeIdExhausted,
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>

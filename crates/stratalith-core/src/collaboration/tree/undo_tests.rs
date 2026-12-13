@@ -1,4 +1,6 @@
 use super::*;
+use crate::{EditError, EditorError};
+use stratalith_document::DocumentError;
 use stratalith_document::builder::{document, paragraph, text};
 
 const fn id(writer: u8, sequence: u64) -> OperationId {
@@ -16,7 +18,7 @@ fn edited() -> (Replica, ProjectedDocument<OperationId>) {
     let mut replica = Replica::try_new().unwrap();
     let doc = document([paragraph([])]).unwrap();
     replica.ids.insert(doc.blocks()[0], ROOT_PARAGRAPH);
-    let mut doc = replica.ids.project(doc);
+    let mut doc = replica.ids.project(doc).unwrap();
     let after = document([paragraph([text("猫")]), paragraph([text("🌱")])]).unwrap();
     let (patch, _) = replica
         .prepare_local_patch(
@@ -72,7 +74,7 @@ fn state(r: &Replica, d: &ProjectedDocument<OperationId>) -> impl std::fmt::Debu
         d.walk()
             .map(|n| (n.id(), n.parent(), n.kind().clone()))
             .collect::<Vec<_>>(),
-        r.operations().to_vec(),
+        (r.session, r.operations().to_vec()),
         r.heads.clone(),
         r.document_updates.clone(),
         r.known_nodes.clone(),
@@ -128,14 +130,17 @@ fn a_rejected_patch_preserves_all_texts_and_allows_a_corrected_retry() {
         (insert(new, anchor), MissingDependency(missing)),
         (insert(unknown, None), MissingDependency(missing)),
     ] {
-        assert_eq!(replica.apply(&mut doc, &patch(last)), Err(expected));
+        assert!(matches!(
+            replica.apply(&mut doc, &patch(last)),
+            Err(EditorError::SharedOperation(actual)) if actual == expected
+        ));
         assert_eq!(state(&replica, &doc), before);
         assert_eq!(doc.assigned(&new), None);
         assert_eq!(doc.assigned(&unknown), None);
     }
 
     let retry = patch(insert(new, None));
-    assert_eq!(replica.apply(&mut doc, &retry), Ok(ApplyOutcome::Applied));
+    assert!(matches!(replica.apply(&mut doc, &retry), Ok(ApplyOutcome::Applied)));
     assert_eq!(blocks(&doc), ["狐🦋", "🌳"]);
     assert_eq!(replica.operations().last(), Some(&retry));
     assert!(replica.known_nodes.contains(&new));
@@ -146,8 +151,61 @@ fn a_rejected_patch_preserves_all_texts_and_allows_a_corrected_retry() {
         assert_eq!(text.operations().last().unwrap().id, candidate);
     }
     let committed = state(&replica, &doc);
-    assert_eq!(replica.apply(&mut doc, &retry), Ok(ApplyOutcome::Duplicate));
+    assert!(matches!(replica.apply(&mut doc, &retry), Ok(ApplyOutcome::Duplicate)));
     assert_eq!(state(&replica, &doc), committed);
+}
+
+#[test]
+fn exhausted_ids_leave_the_patch_and_its_relocation_available_for_retry() {
+    let (mut replica, mut doc) = edited();
+    let source = TextBlockPosition {
+        block: doc.blocks()[0],
+        offset: 0,
+        affinity: crate::Affinity::Downstream,
+    };
+    let mapped = MappedDocument::new(&doc, &replica.ids);
+    let endpoint = Endpoint {
+        session: replica.session,
+        anchor: replica.anchor_for_position(mapped, source),
+        affinity: source.affinity,
+    };
+    let after = document([
+        paragraph([text("狐")]),
+        paragraph([text("🌱")]),
+        paragraph([text("犬")]),
+    ]).unwrap();
+    let dest = TextBlockPosition { block: after.blocks()[2], ..source };
+    let (op, ids) = replica
+        .prepare_local_patch(id(2, 3), mapped, &after, None, Some((source, dest)))
+        .unwrap();
+    let leaf = after.node(dest.block).unwrap().children()[0];
+    let added = [ids.shared[&dest.block], ids.shared[&leaf]];
+    let before = state(&replica, &doc);
+    for available in [0, 1] {
+        let fresh = doc.unissued_node_ids().take(available);
+        assert!(matches!(
+            replica.apply_with_ids(&mut doc, &op, fresh),
+            Err(EditorError::Edit(EditError::Document(DocumentError::NodeIdExhausted)))
+        ));
+        assert_eq!(state(&replica, &doc), before);
+        assert_eq!(replica.log.get(&op.id), None);
+        assert_eq!(replica.resolve_endpoint(&doc, endpoint), (source.block, 0));
+        for key in added {
+            assert_eq!(doc.assigned(&key), None);
+        }
+    }
+
+    let mut fresh = doc.unissued_node_ids();
+    assert!(matches!(replica.apply(&mut doc, &op), Ok(ApplyOutcome::Applied)));
+    assert_eq!(blocks(&doc), ["狐", "🌱", "犬"]);
+    assert_eq!(replica.resolve_endpoint(&doc, endpoint), (doc.blocks()[2], 0));
+    assert_eq!(replica.log.get(&op.id), Some(&op));
+    assert_eq!(replica.document_updates, [PATCH, SPLICE, op.id]);
+    for key in added {
+        assert_eq!(doc.assigned(&key), fresh.next());
+        assert_eq!(replica.ids.local_id(key), doc.assigned(&key));
+    }
+    assert_eq!(doc.unissued_node_ids().next(), fresh.next());
 }
 
 #[test]
@@ -161,13 +219,13 @@ fn grouped_undo_and_concurrent_redo_order_structure_and_text_together() {
     let redo = set(id(4, 4), &targets, false);
     let tied = set(id(3, 4), &targets, true);
     let stale = set(id(9, 3), &targets, true);
-    assert_eq!(replica.apply(&mut doc, &undo), Ok(ApplyOutcome::Applied));
+    assert!(matches!(replica.apply(&mut doc, &undo), Ok(ApplyOutcome::Applied)));
     assert_eq!(blocks(&doc), [""]);
     for (&key, &id) in &original_ids {
         assert_eq!(doc.assigned(&key), Some(id));
         assert_eq!(doc.node(id).is_some(), key == ROOT_PARAGRAPH);
     }
-    assert_eq!(replica.apply(&mut doc, &undo), Ok(ApplyOutcome::Duplicate));
+    assert!(matches!(replica.apply(&mut doc, &undo), Ok(ApplyOutcome::Duplicate)));
     assert_eq!(replica.document_updates, [PATCH, SPLICE, undo.id]);
     assert_eq!(replica.effects.texts.len(), 2);
     for text in replica.effects.texts.values() {
@@ -184,8 +242,14 @@ fn grouped_undo_and_concurrent_redo_order_structure_and_text_together() {
             }
         );
     }
+    let next = doc.unissued_node_ids().next();
     for op in [&redo, &tied, &stale] {
-        assert_eq!(replica.apply(&mut doc, op), Ok(ApplyOutcome::Applied));
+        let exhausted = doc.unissued_node_ids().take(0);
+        assert!(matches!(
+            replica.apply_with_ids(&mut doc, op, exhausted),
+            Ok(ApplyOutcome::Applied)
+        ));
+        assert_eq!(doc.unissued_node_ids().next(), next);
         assert_eq!(doc.blocks(), original);
         assert_eq!(replica.ids.local, original_ids);
         assert_eq!(blocks(&doc), ["犬", "🌱"]);
@@ -224,12 +288,15 @@ fn rejected_undo_never_commits_a_valid_prefix_or_consumes_the_id() {
         (attempt(&[PATCH, candidate]), ConflictingOperation(candidate)),
         (attempt(&[PATCH, future]), ConflictingOperation(candidate)),
     ] {
-        assert_eq!(replica.apply(&mut doc, &op), Err(expected));
+        assert!(matches!(
+            replica.apply(&mut doc, &op),
+            Err(EditorError::SharedOperation(actual)) if actual == expected
+        ));
         assert_eq!(state(&replica, &doc), before);
     }
 
     let retry = attempt(&[SPLICE]);
-    assert_eq!(replica.apply(&mut doc, &retry), Ok(ApplyOutcome::Applied));
+    assert!(matches!(replica.apply(&mut doc, &retry), Ok(ApplyOutcome::Applied)));
     assert_eq!(blocks(&doc), ["猫", "🌱"]);
     for (&node, text) in &replica.effects.texts {
         if node != FIRST_TEXT {
@@ -238,10 +305,10 @@ fn rejected_undo_never_commits_a_valid_prefix_or_consumes_the_id() {
     }
     let committed = state(&replica, &doc);
     let conflict = set(candidate, &[missing], false);
-    assert_eq!(
+    assert!(matches!(
         replica.apply(&mut doc, &conflict),
-        Err(ConflictingOperation(candidate))
-    );
+        Err(EditorError::SharedOperation(ConflictingOperation(actual))) if actual == candidate
+    ));
     assert_eq!(state(&replica, &doc), committed);
 }
 
@@ -260,13 +327,13 @@ fn duplicate_delivery_compares_the_entire_patch_and_ordered_group() {
     *after = None;
 
     let undo = set(id(2, 3), &[PATCH, SPLICE, PATCH], true);
-    assert_eq!(replica.apply(&mut doc, &undo), Ok(ApplyOutcome::Applied));
+    assert!(matches!(replica.apply(&mut doc, &undo), Ok(ApplyOutcome::Applied)));
     let heads = replica.heads.clone();
     let records = replica.operations().to_vec();
     let blocks_before = doc.blocks().to_vec();
     let text_before = blocks(&doc);
     for retry in [&patch, &undo] {
-        assert_eq!(replica.apply(&mut doc, retry), Ok(ApplyOutcome::Duplicate));
+        assert!(matches!(replica.apply(&mut doc, retry), Ok(ApplyOutcome::Duplicate)));
     }
     let mut changed_dependencies = undo.clone();
     changed_dependencies.dependencies.push(PATCH);
@@ -277,10 +344,11 @@ fn duplicate_delivery_compares_the_entire_patch_and_ordered_group() {
         set(undo.id, &[PATCH, SPLICE], true),
         set(undo.id, &[PATCH, SPLICE, PATCH], false),
     ] {
-        assert_eq!(
+        assert!(matches!(
             replica.apply(&mut doc, &conflict),
-            Err(ApplyError::ConflictingOperation(conflict.id))
-        );
+            Err(EditorError::SharedOperation(ApplyError::ConflictingOperation(actual)))
+                if actual == conflict.id
+        ));
     }
     assert_eq!(doc.blocks(), blocks_before);
     assert_eq!(blocks(&doc), text_before);

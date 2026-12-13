@@ -11,6 +11,8 @@ use vstd::prelude::*;
 pub enum PositionError {
     ForeignEndpoint,
     SessionExhausted,
+    NodeIdExhausted,
+    UnrepresentableDocument,
     NodeNotFound(NodeId),
     NotTextBlock(NodeId),
     NoCursorPosition(NodeId),

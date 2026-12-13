@@ -8,7 +8,7 @@ mod snapshot;
 mod snapshot_header;
 mod selection;
 mod view;
-use crate::collaboration::tree::{MappedDocument, NodeMap, ROOT_PARAGRAPH, Replica};
+use crate::collaboration::tree::{MappedDocument, ROOT_PARAGRAPH, Replica};
 #[cfg(any(feature = "sync", test))]
 use crate::collaboration::ApplyOutcome;
 use crate::collaboration::{DocumentEdit, DocumentOperation, NodeEdit, OperationId};
@@ -67,7 +67,8 @@ pub struct EditorEngine {
 impl EditorEngine {
     /// Initializes the operation log from the complete AST. An empty paragraph
     /// is the common starting point for peers importing this log.
-    /// Returns an error for an invalid selection or if all session IDs have been issued.
+    /// Rejects an invalid selection, an exhausted session or node ID space,
+    /// or content that cannot be represented by the initial replica operation.
     ///
     /// ```
     /// use stratalith_core::{builder, Affinity, TextBlockPosition, EditorEngine, BlockSpan};
@@ -121,12 +122,12 @@ impl EditorEngine {
             if !edits.is_empty() {
                 replica
                     .apply_to_replica_state(&seed)
-                    .expect("valid initial AST");
+                    .map_err(|_| PositionError::UnrepresentableDocument)?;
                 clock.observe(id.sequence);
             }
         }
         replica.ids = initial_node_ids;
-        let document = replica.ids.project(document);
+        let document = replica.ids.project(document)?;
         let selection = Selection::from_positions(
             &replica,
             MappedDocument::new(&document, &replica.ids),
@@ -307,37 +308,6 @@ impl EditorEngine {
         .map(|_| ())
     }
 
-    fn commit_edit_step(
-        &mut self,
-        id: OperationId,
-        before_anchors: Selection,
-        step: EditStep,
-        previous: Option<&CommandPreview>,
-    ) -> Result<CommandPreview, EditorError> {
-        let before = previous.map_or_else(
-            || MappedDocument::new(&self.document, &self.replica.ids),
-            |preview| MappedDocument::new(&preview.document, &preview.ids),
-        );
-        let (op, preview_node_ids) = self.replica.prepare_local_patch(
-            id,
-            before,
-            &step.document,
-            step.splice.as_ref(),
-            step.suffix,
-        )?;
-        self.replica.apply(&mut self.document, &op)?;
-        let after = Selection::from_positions(
-            &self.replica,
-            MappedDocument::new(&step.document, &preview_node_ids),
-            step.after,
-        );
-        self.record_edit(id, before_anchors, after, step.typing_at);
-        Ok(CommandPreview {
-            document: step.document,
-            ids: preview_node_ids,
-        })
-    }
-
     fn commit_text_splice(
         &mut self,
         before: Selection,
@@ -375,12 +345,6 @@ impl EditorEngine {
             typing_at.map(|at| at.as_nanos()),
         );
     }
-}
-
-// The next step of a compound command was staged against this exact preview.
-struct CommandPreview {
-    document: Document,
-    ids: NodeMap,
 }
 
 const PRIVATE_WRITER: [u8; 16] = [0; 16];

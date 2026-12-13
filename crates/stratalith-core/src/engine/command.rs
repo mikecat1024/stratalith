@@ -1,14 +1,14 @@
 mod replacement;
 mod blocks;
 mod shortcuts;
-use super::{EditStep, EditorEngine, HistoryCommand, Selection};
+use super::{EditStep, EditorEngine, HistoryCommand, MappedDocument, Selection};
 use crate::collaboration::DocumentOperation;
 use crate::{
     Affinity, BlockSpan, Document, Edit, EditError, NodeKind, PositionError, TextBlockPosition,
     Transaction,
 };
 use std::time::Duration;
-use stratalith_document::{TextBlock, kind};
+use stratalith_document::{DocumentError, TextBlock, kind};
 
 pub enum Command {
     Undo,
@@ -163,13 +163,53 @@ impl EditorEngine {
         dispatch: Selection,
         steps: Vec<EditStep>,
     ) -> Result<(), super::EditorError> {
+        self.commit_steps_with_ids(dispatch, steps, self.document.unissued_node_ids())
+    }
+
+    fn commit_steps_with_ids(
+        &mut self,
+        dispatch: Selection,
+        steps: Vec<EditStep>,
+        mut fresh: impl Iterator<Item = crate::NodeId>,
+    ) -> Result<(), super::EditorError> {
         let ids = super::issue::reserve(self.writer, &self.clock, steps.len())
             .ok_or(super::EditorError::ClockExhausted)?;
+        if steps.is_empty() {
+            return Ok(());
+        }
+
+        // The next patch addresses nodes from the preceding preview. Publish
+        // history, selection and clock only once the whole command is accepted.
+        let mut records = Vec::with_capacity(steps.len());
+        self.replica.transact(&mut self.document, steps.len() > 1, |replica, target| {
+            let mut previous = None;
+            for (step, id) in steps.into_iter().zip(ids) {
+                let before = match &previous {
+                    None => MappedDocument::new(target.view(), &replica.ids),
+                    Some((doc, ids)) => MappedDocument::new(doc, ids),
+                };
+                let (op, preview_ids) = replica.prepare_local_patch(
+                    id,
+                    before,
+                    &step.document,
+                    step.splice.as_ref(),
+                    step.suffix,
+                )?;
+                replica.apply_to(target, &op, &mut fresh)?;
+                let after = Selection::from_positions(
+                    replica,
+                    MappedDocument::new(&step.document, &preview_ids),
+                    step.after,
+                );
+                records.push((id, after, step.typing_at));
+                previous = Some((step.document, preview_ids));
+            }
+            Ok(())
+        })?;
         let mut before = dispatch;
-        let mut previous = None;
-        for (step, id) in steps.into_iter().zip(ids) {
-            previous = Some(self.commit_edit_step(id, before, step, previous.as_ref())?);
-            before = self.selection();
+        for (id, after, typing_at) in records {
+            self.record_edit(id, before, after, typing_at);
+            before = after;
         }
         Ok(())
     }
@@ -430,6 +470,17 @@ fn selected_endpoints(
     }
 }
 
+// An inapplicable conversion falls back to the original keystroke. Running
+// out of IDs must abort the command before any of its steps are committed.
+fn optional_edit<T>(result: Result<T, EditError>) -> Result<Option<T>, EditError> {
+    match result {
+        Ok(value) => Ok(Some(value)),
+        Err(error @ EditError::Document(DocumentError::NodeIdExhausted))
+        | Err(error @ EditError::Position(PositionError::NodeIdExhausted)) => Err(error),
+        Err(_) => Ok(None),
+    }
+}
+
 fn replace_text(
     document: &Document,
     before: BlockSpan,
@@ -440,12 +491,11 @@ fn replace_text(
     let text = match TextInput::classify(text) {
         TextInput::Url(url) => {
             let [_, end] = target.ordered_endpoints(document)?;
-            if let Ok((document, _)) = Transaction::new([Edit::Link {
+            let link = Transaction::new([Edit::Link {
                 target,
                 url: url.clone(),
-            }])
-            .stage(document)
-            {
+            }]);
+            if let Some((document, _)) = optional_edit(link.stage(document))? {
                 let after = BlockSpan::caret(TextBlockPosition {
                     affinity: Affinity::Downstream,
                     ..end
@@ -473,7 +523,7 @@ fn replace_text(
     )?;
     if check_shortcut
         && let Some((document, caret)) =
-            shortcuts::stage(&input.document, at.offset, input.after.focus())
+            shortcuts::stage(&input.document, at.offset, input.after.focus())?
     {
         return Ok(vec![
             input,
@@ -553,7 +603,7 @@ fn delete(
     }
     if collapsed
         && matches!(direction, Direction::Backward)
-        && let Some((document, caret)) = blocks::stage_block_exit_on_backspace(document, at)
+        && let Some((document, caret)) = blocks::stage_block_exit_on_backspace(document, at)?
     {
         return Ok(vec![EditStep::standalone(
             document,
@@ -619,8 +669,70 @@ fn in_mark_before(document: &Document, at: TextBlockPosition) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::plain_text_for_paste_splice;
+    use super::{
+        DocumentError, EditError, PositionError, optional_edit, plain_text_for_paste_splice,
+    };
     use stratalith_document::builder::{document, paragraph, strong, text};
+
+    #[test]
+    fn a_failed_list_conversion_rolls_back_the_input_and_preserves_redo() {
+        use super::{Command, EditorEngine, replace_text};
+        use crate::{Affinity, BlockSpan, EditorError, NodeKind, TextBlockPosition};
+
+        let doc = document([paragraph([])]).unwrap();
+        let pos = TextBlockPosition {
+            block: doc.blocks()[0],
+            offset: 0,
+            affinity: Affinity::Downstream,
+        };
+        let mut editor = EditorEngine::new(doc, BlockSpan::caret(pos)).unwrap();
+        for command in [Command::InsertText("枝".into()), Command::Undo] {
+            editor.execute(command, editor.selection(), None).unwrap();
+        }
+        let state = |editor: &EditorEngine| (
+            editor.snapshot().unwrap(),
+            editor.selection(),
+            editor.replica.session,
+            editor.replica.operations().to_vec(),
+            editor.replica.document_updates.clone(),
+            editor.document.unissued_node_ids().next(),
+            editor.clock.next_timestamp(),
+        );
+        let before = state(&editor);
+        let span = editor.view().selection_positions();
+        let steps = replace_text(editor.document(), span, span, "- ".into(), None).unwrap();
+        assert_eq!(steps.len(), 2);
+        // The input fits. The new list and its first item cannot both fit.
+        let fresh = editor.document.unissued_node_ids().take(1);
+        assert!(matches!(
+            editor.commit_steps_with_ids(editor.selection(), steps, fresh),
+            Err(EditorError::Edit(EditError::Document(DocumentError::NodeIdExhausted)))
+        ));
+        assert_eq!(state(&editor), before);
+        editor.execute(Command::Redo, editor.selection(), None).unwrap();
+        assert_eq!(editor.document.text_content(pos.block).as_deref(), Some("枝"));
+        editor.execute(Command::Undo, editor.selection(), None).unwrap();
+        let ops = editor.execute(Command::InsertText("- ".into()), editor.selection(), None).unwrap();
+        assert_eq!(ops.len(), 2);
+        assert!(matches!(editor.document.node(editor.document.blocks()[0]).unwrap().kind(), NodeKind::List(_)));
+    }
+
+    #[test]
+    fn shortcuts_fall_back_for_incompatible_content_but_propagate_id_exhaustion() {
+        let attempt = |error| optional_edit::<()>(Err(error));
+        assert!(matches!(
+            attempt(EditError::IncompatibleBlockContents),
+            Ok(None)
+        ));
+        assert!(matches!(
+            attempt(EditError::Document(DocumentError::NodeIdExhausted)),
+            Err(EditError::Document(DocumentError::NodeIdExhausted))
+        ));
+        assert!(matches!(
+            attempt(EditError::Position(PositionError::NodeIdExhausted)),
+            Err(EditError::Position(PositionError::NodeIdExhausted))
+        ));
+    }
 
     #[test]
     fn only_empty_or_single_text_paragraphs_qualify_for_splicing() {

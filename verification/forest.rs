@@ -121,7 +121,7 @@ fn insert_child<K>(
         forest(final(arena).nodes@, depth.insert(r.0, depth[parent.0] + 1)),
 {
     let ghost m = arena.nodes@;
-    let id = arena.allocate_child(parent, index, kind);
+    let id = arena.allocate_child(parent, index, kind).unwrap();
     proof {
         preserve_child(m, arena.nodes@, depth, roots, parent, index as int, id);
     }
@@ -178,7 +178,7 @@ fn insert_root<K>(
 {
     let ghost m = arena.nodes@;
     let ghost prior = roots@;
-    let id = arena.allocate_root(roots, index, kind);
+    let id = arena.allocate_root(roots, index, kind).unwrap();
     proof {
         preserve_root(m, arena.nodes@, depth, prior, index as int, id);
     }
@@ -193,7 +193,7 @@ fn insert_supplied<K>(
     Ghost(depth): Ghost<Map<u64, nat>>,
 ) -> (accepted: bool)
     requires
-        old(arena).indexed(), id.0 < u64::MAX,
+        old(arena).indexed(),
         forest(old(arena).nodes@, depth), roots_match(old(arena).nodes@, old(roots)@),
         match parent {
             None => index <= old(roots)@.len(),
@@ -201,13 +201,13 @@ fn insert_supplied<K>(
                 && index <= old(arena).nodes@[p.0].children@.len(),
         },
     ensures
-        accepted == (id.0 <= old(arena).next_id && !old(arena).nodes@.contains_key(id.0)),
+        accepted == (id.0 < u64::MAX && id.0 <= old(arena).next_id
+            && !old(arena).nodes@.contains_key(id.0)),
         final(arena).indexed(), roots_match(final(arena).nodes@, final(roots)@),
         forest(final(arena).nodes@, if accepted {
             depth.insert(id.0, match parent { None => 0, Some(p) => depth[p.0] + 1 })
         } else { depth }),
-        !accepted ==> final(arena).nodes@ == old(arena).nodes@
-            && final(arena).next_id == old(arena).next_id && final(roots)@ == old(roots)@,
+        !accepted ==> *final(arena) == *old(arena) && *final(roots) == *old(roots),
 {
     let ghost m = arena.nodes@;
     let ghost prior = roots@;
@@ -240,7 +240,7 @@ fn append_copy<K>(
 {
     let ghost m = arena.nodes@;
     let ghost prior = roots@;
-    let id = arena.append_copy(roots, parent, kind);
+    let id = arena.append_copy(roots, parent, kind).unwrap();
     proof {
         match parent {
             None => {

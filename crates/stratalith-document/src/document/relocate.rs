@@ -197,6 +197,7 @@ impl crate::Document {
 #[derive(Debug)]
 pub(crate) enum MoveError {
     Missing(NodeId),
+    NodeIdExhausted,
     Incompatible,
 }
 

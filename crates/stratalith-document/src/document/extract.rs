@@ -8,6 +8,7 @@ impl Document {
     /// of a bold word keeps the bold wrapper around just the selected letters.
     /// Rule and raw HTML blocks are atomic for extraction, with offsets 0 and 1.
     /// Empty headings, code blocks, and containers may likewise be selected as a whole.
+    /// The fragment allocates its own node IDs, even if this document has none left.
     ///
     /// # Examples
     ///
@@ -51,6 +52,11 @@ impl Document {
         if start.block == end.block && start.offset == end.offset {
             return Ok(result);
         }
+        let mut append = |parent, kind| {
+            result
+                .append_copy(parent, kind)
+                .map_err(|_| PositionError::NodeIdExhausted)
+        };
         let mut phase = Phase::Before;
         let mut range = 0..0;
         let mut offset = 0;
@@ -120,10 +126,10 @@ impl Document {
             if let Some(kind) = kind {
                 for &ancestor in &path[copies.len()..] {
                     let parent = copies.last().copied();
-                    copies.push(result.append_copy(parent, self.live(ancestor).kind.clone()));
+                    copies.push(append(parent, self.live(ancestor).kind.clone())?);
                 }
                 let parent = copies.last().copied();
-                copies.push(result.append_copy(parent, kind));
+                copies.push(append(parent, kind)?);
             }
             path.push(id);
             work.extend(
@@ -201,22 +207,39 @@ fn atomic_block(node: &Node) -> bool {
 #[cfg(test)]
 mod tests {
     use crate::builder::{document, emphasis, inline, paragraph, strong, text};
-    use crate::{Affinity, BlockSpan, Document, TextBlockPosition, kind};
+    use crate::{Affinity, BlockSpan, Document, DocumentError, TextBlockPosition, kind};
 
     #[test]
-    fn backward_selection_keeps_deep_quotes_and_the_trailing_paragraph_break() {
+    fn extraction_uses_fresh_ids_when_the_source_is_exhausted() {
+        let mut doc = document([paragraph([strong([text("猫🌱")])])]).unwrap();
+        doc.arena.next_id = u64::MAX;
+        let start = TextBlockPosition {
+            block: doc.blocks()[0],
+            offset: 1,
+            affinity: Affinity::Downstream,
+        };
+        let end = TextBlockPosition { offset: 2, ..start };
+        let expected = document([paragraph([strong([text("🌱")])])]).unwrap();
+
+        assert_eq!(doc.extract(BlockSpan::new(start, end)), Ok(expected));
+        assert_eq!(doc.unissued_node_ids().next(), None);
+    }
+
+    #[test]
+    fn backward_selection_keeps_deep_quotes_and_the_trailing_paragraph_break()
+    -> Result<(), DocumentError> {
         const DEPTH: usize = 8192;
         let mut doc = Document::new();
-        doc.append_copy(None, kind::Paragraph.into());
+        doc.append_copy(None, kind::Paragraph.into())?;
         let mut parent = None;
         for _ in 0..DEPTH {
-            parent = Some(doc.append_copy(parent, kind::BlockQuote.into()));
+            parent = Some(doc.append_copy(parent, kind::BlockQuote.into())?);
         }
-        let first = doc.append_copy(parent, kind::Paragraph.into());
-        doc.append_copy(Some(first), kind::Text("a猫".into()).into());
-        let second = doc.append_copy(parent, kind::Paragraph.into());
-        doc.append_copy(Some(second), kind::Text("outside".into()).into());
-        doc.append_copy(None, kind::Paragraph.into());
+        let first = doc.append_copy(parent, kind::Paragraph.into())?;
+        doc.append_copy(Some(first), kind::Text("a猫".into()).into())?;
+        let second = doc.append_copy(parent, kind::Paragraph.into())?;
+        doc.append_copy(Some(second), kind::Text("outside".into()).into())?;
+        doc.append_copy(None, kind::Paragraph.into())?;
         let start = TextBlockPosition {
             block: first,
             offset: 1,
@@ -240,28 +263,30 @@ mod tests {
         let last = nodes.next().unwrap();
         assert!(last.is_kind(kind::Paragraph) && last.children().is_empty());
         assert!(nodes.next().is_none());
+        Ok(())
     }
 
     #[test]
-    fn deep_inline_selection_copies_the_whole_image_and_part_of_the_next_run() {
+    fn deep_inline_selection_copies_the_whole_image_and_part_of_the_next_run()
+    -> Result<(), DocumentError> {
         const DEPTH: usize = 8192;
         let mut doc = Document::new();
-        let block = doc.append_copy(None, kind::Paragraph.into());
+        let block = doc.append_copy(None, kind::Paragraph.into())?;
         let mut outer = block;
         for _ in 0..DEPTH {
-            outer = doc.append_copy(Some(outer), kind::Strong.into());
+            outer = doc.append_copy(Some(outer), kind::Strong.into())?;
         }
-        doc.append_copy(Some(outer), kind::Text("skip".into()).into());
+        doc.append_copy(Some(outer), kind::Text("skip".into()).into())?;
         let image = kind::Image {
             url: "cat.png".into(),
             title: None,
         };
-        let mut inner = doc.append_copy(Some(outer), image.clone().into());
+        let mut inner = doc.append_copy(Some(outer), image.clone().into())?;
         for _ in 0..DEPTH {
-            inner = doc.append_copy(Some(inner), kind::Emphasis.into());
+            inner = doc.append_copy(Some(inner), kind::Emphasis.into())?;
         }
-        doc.append_copy(Some(inner), kind::Text("cat".into()).into());
-        doc.append_copy(Some(outer), kind::Text("😀z".into()).into());
+        doc.append_copy(Some(inner), kind::Text("cat".into()).into())?;
+        doc.append_copy(Some(outer), kind::Text("😀z".into()).into())?;
         let start = TextBlockPosition {
             block,
             offset: 4,
@@ -286,6 +311,7 @@ mod tests {
         assert!(tail.is_kind(kind::Text("😀".into())));
         assert_eq!(tail.parent(), copied.parent());
         assert!(nodes.next().is_none());
+        Ok(())
     }
 
     #[test]

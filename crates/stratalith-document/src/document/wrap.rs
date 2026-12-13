@@ -18,7 +18,7 @@ pub(super) open spec fn sound(doc: Document) -> bool {
 impl Document {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires
-            old(self).arena.indexed(), old(self).arena.next_id < u64::MAX,
+            old(self).arena.indexed(),
             roots_match(old(self).arena.nodes@, old(self).blocks@),
             exists|d: Map<u64, nat>| #[trigger] forest(old(self).arena.nodes@, d),
         ensures
@@ -28,7 +28,9 @@ impl Document {
             forall|d: Map<u64, nat>| #[trigger] forest(old(self).arena.nodes@, d) ==>
                 r == match super::placement::placement(*old(self), d, parent, index, kind) {
                     Err(err) => Err(err),
-                    Ok(()) => Ok(NodeId(old(self).arena.next_id)),
+                    Ok(()) => if old(self).arena.next_id == u64::MAX {
+                        Err(DocumentError::NodeIdExhausted)
+                    } else { Ok(NodeId(old(self).arena.next_id)) },
                 },
             r.is_err() ==> *final(self) == *old(self),
             r.is_ok() ==> {
@@ -59,6 +61,7 @@ impl Document {
             None => self.arena.allocate_root(&mut self.blocks, index, kind),
             Some(p) => self.arena.allocate_child(p, index, kind),
         };
+        let Some(id) = id else { return Err(DocumentError::NodeIdExhausted) };
         #[cfg(verus_keep_ghost)]
         proof! {
             let m = old(self).arena.nodes@;
@@ -168,6 +171,7 @@ impl Document {
         ensures
             sound(*final(self)),
             crate::wrapping::unchanged(old(self).arena.nodes@, final(self).arena.nodes@),
+            r != Err(MoveError::NodeIdExhausted),
             r.is_err() ==> *final(self) == *old(self),
             r.is_ok() ==> {
                 let n = final(self).arena.nodes@;
@@ -199,14 +203,20 @@ impl Document {
 impl Document {
     // None wraps in a quote. A list target creates one item for the block.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires sound(*old(self)), old(self).arena.next_id
-            + (if matches!(target, Some(ListTarget::New(_))) { 2int } else { 1int }) <= u64::MAX,
+        requires sound(*old(self)),
         ensures
             sound(*final(self)),
             crate::wrapping::unchanged(old(self).arena.nodes@, final(self).arena.nodes@),
             r.is_err() ==> *final(self) == *old(self),
+            (r == Err(MoveError::NodeIdExhausted)) == (
+                old(self).arena.nodes@.contains_key(block.0)
+                && inline_block(old(self).arena.nodes@[block.0].kind)
+                && old(self).arena.next_id
+                    + (if matches!(target, Some(ListTarget::New(_))) { 2int } else { 1int }) > u64::MAX),
             r.is_ok() == (old(self).arena.nodes@.contains_key(block.0)
                 && inline_block(old(self).arena.nodes@[block.0].kind)
+                && old(self).arena.next_id
+                    + (if matches!(target, Some(ListTarget::New(_))) { 2int } else { 1int }) <= u64::MAX
                 && match target {
                     Some(ListTarget::Existing(list)) => old(self).arena.nodes@.contains_key(list.0)
                         && old(self).arena.nodes@[list.0].kind is List,
@@ -245,6 +255,11 @@ impl Document {
         let Some(node) = self.arena.get(block) else { return Err(MoveError::Missing(block)) };
         if !matches!(&node.kind, NodeKind::Paragraph(_) | NodeKind::Heading(_)) {
             return Err(MoveError::Incompatible);
+        }
+        // A new list needs both the list and its first item before the block can move.
+        let needed = if matches!(target, Some(ListTarget::New(_))) { 2 } else { 1 };
+        if u64::MAX - self.arena.next_id < needed {
+            return Err(MoveError::NodeIdExhausted);
         }
         let parent = match target {
             None => self.insert_wrapper(block, NodeKind::BlockQuote(kind::BlockQuote))?,
@@ -341,7 +356,6 @@ impl super::tree::Staged {
         } else {
             ||| edit is ReplaceNodeText && mutation::ready(self, crate::structural_width::cost(edit))
             ||| pending_empty(self) && accepts(self.document, edit)
-                && self.document.arena.next_id + cost(edit) <= u64::MAX
         },
         ensures
             mutation::node_edit(edit) ==> {
@@ -352,6 +366,7 @@ impl super::tree::Staged {
             !mutation::node_edit(edit) && (!(edit is ReplaceNodeText) || accepts(self.document, edit))
                 ==> (r.is_ok() == (if only_wrap(edit) {
                 crate::wrapping::eligible(self.document, edit)
+                    && self.document.arena.next_id + cost(edit) <= u64::MAX
             } else {
                 crate::mixed::offsets_valid(self.document, edit)
             })),

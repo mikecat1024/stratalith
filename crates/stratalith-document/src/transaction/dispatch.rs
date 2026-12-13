@@ -83,7 +83,6 @@ impl Transaction {
             permitted(*old(document), self.edits@) ==>
                 structural::batch(*old(document), self.edits@) || {
                 &&& code_batch(*old(document), self.edits@) || plain::batch(*old(document), self.edits@)
-                &&& old(document).arena.next_id + budget(self.edits@, self.edits.len() as int) <= u64::MAX
                 &&& match selection {
                     Some(span) => checkable(*old(document), *span),
                     None => true,
@@ -92,6 +91,7 @@ impl Transaction {
         ensures
             !permitted(*old(document), self.edits@) ==> r.is_err(),
             code_batch(*old(document), self.edits@) ==> r.is_ok() == (code_fits(*old(document), self.edits@)
+                && old(document).arena.next_id + budget(self.edits@, self.edits.len() as int) <= u64::MAX
                 && batch_targets(*old(document), self.edits@)
                 && match selection {
                     Some(span) => valid_span(*old(document), *span),
@@ -224,13 +224,13 @@ impl Transaction {
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires sound(*document),
-            permitted(*document, self.edits@) ==> structural::batch(*document, self.edits@) || {
-                &&& code_batch(*document, self.edits@) || plain::batch(*document, self.edits@)
-                &&& document.arena.next_id + budget(self.edits@, self.edits.len() as int) <= u64::MAX
-            },
+            permitted(*document, self.edits@) ==> structural::batch(*document, self.edits@)
+                || code_batch(*document, self.edits@) || plain::batch(*document, self.edits@),
         ensures
             !permitted(*document, self.edits@) ==> r.is_err(),
-            code_batch(*document, self.edits@) ==> r.is_ok() == (code_fits(*document, self.edits@) && batch_targets(*document, self.edits@)),
+            code_batch(*document, self.edits@) ==> r.is_ok() == (code_fits(*document, self.edits@)
+                && document.arena.next_id + budget(self.edits@, self.edits.len() as int) <= u64::MAX
+                && batch_targets(*document, self.edits@)),
             plain::batch(*document, self.edits@) ==> r.is_ok() == (plain::valid(*document, self.edits@)),
             r.is_ok() && plain::batch(*document, self.edits@) ==>
                 plain::result(*document, r.unwrap().0, self.edits@)

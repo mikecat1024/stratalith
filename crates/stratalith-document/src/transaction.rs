@@ -7,7 +7,7 @@ mod error;
 pub use error::EditError;
 mod mapping;
 mod projection;
-pub use projection::ProjectedDocument;
+pub use projection::{ProjectedDocument, ProjectionStage};
 pub use mapping::{AfterEditPosition, BeforeEditPosition};
 pub use dispatch::{ChangeSet, Transaction};
 
@@ -30,6 +30,11 @@ impl Transaction {
     /// text at the first removal and its text at the end of the sequence.
     /// Replicas use [`ProjectedDocument::apply`] to restore hidden nodes with
     /// their original shared keys.
+    ///
+    /// An edit that needs a fresh node when none remain returns
+    /// [`crate::DocumentError::NodeIdExhausted`] through [`EditError::Document`].
+    /// The document and supplied selection keep their original values even
+    /// if an earlier edit in this transaction allocated the last ID.
     ///
     /// ```
     /// use stratalith_document::builder::{document, paragraph};

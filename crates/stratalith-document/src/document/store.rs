@@ -34,18 +34,22 @@ pub(super) fn empty<T>() -> Store<T> {
 
 impl<T> Store<T> {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires old(self).valid(), id.0 < u64::MAX,
-        ensures final(self).valid(),
-            r == (id.0 <= old(self).next_id && !old(self).nodes@.contains_key(id.0)),
-            final(self).nodes@ == if r { old(self).nodes@.insert(id.0, value) } else { old(self).nodes@ },
-            final(self).next_id == if id.0 == old(self).next_id { old(self).next_id + 1 } else { old(self).next_id as int },
+        requires old(self).valid(),
+        ensures
+            final(self).valid(),
+            r == (id.0 < u64::MAX && id.0 <= old(self).next_id && !old(self).nodes@.contains_key(id.0)),
+            !r ==> *final(self) == *old(self),
+            r ==> final(self).nodes@ == old(self).nodes@.insert(id.0, value),
+            final(self).next_id == if r && id.0 == old(self).next_id {
+                old(self).next_id + 1
+            } else { old(self).next_id as int },
     ))]
     pub(super) fn insert_supplied(&mut self, id: NodeId, value: T) -> bool {
         if id.0 > self.next_id || self.nodes.contains_key(&id.0) {
             return false;
         }
-        if id.0 == self.next_id {
-            id::issue(&mut self.next_id).expect("node IDs exhausted");
+        if id.0 == self.next_id && id::issue(&mut self.next_id).is_none() {
+            return false;
         }
         self.nodes.insert(id.0, value);
         true

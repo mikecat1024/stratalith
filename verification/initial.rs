@@ -2,7 +2,7 @@
 // field each time, without crediting removed or hidden text.
 use crate::{Document, Edit, NodeId, ancestor::{nearest, is_block},
     cursor::{subtree_width, node_width}, forest::{forest, edge}, text::field,
-    wrap::{sound, EditHandler}, wrapping::{only_wrap, budget, cost, monotone, unchanged},
+    wrap::{sound, EditHandler}, wrapping::{only_wrap, budget, unchanged},
     trace::{write_result, replacement_block}, mixed::{pending_empty, origin, available},
     stage::prefix, tree::Staged, remap::Change};
 use vstd::prelude::*;
@@ -176,7 +176,6 @@ pub(crate) proof fn reachable<H: EditHandler>(
     requires
         sound(doc), origin(doc, start), sufficient(doc, es),
         prefix(start, es, Staged::apply::<H>, states), 0 <= i < states.len(),
-        doc.arena.next_id + budget(es, es.len() as int) <= u64::MAX,
     ensures
         pending_empty(states[i]),
         states[i].document.arena.next_id == doc.arena.next_id + budget(es, i),
@@ -198,8 +197,6 @@ pub(crate) proof fn reachable<H: EditHandler>(
             (remaining(es, 0) - remaining(es, i-1)) as nat, charge(es[i-1]));
     }
     if i < es.len() {
-        monotone(es, i+1, es.len() as int);
-        assert(budget(es, i+1) == budget(es, i) + cost(es[i]));
         assert(room(states[i].document, es[i], remaining(es, i)));
         assert(only_wrap(es[i]) || available(states[i].document, es[i]));
     }
@@ -207,7 +204,6 @@ pub(crate) proof fn reachable<H: EditHandler>(
 
 pub(crate) proof fn discharge<H: EditHandler>(doc: Document, es: Seq<Edit>)
     requires sound(doc), sufficient(doc, es),
-        doc.arena.next_id + budget(es, es.len() as int) <= u64::MAX,
     ensures crate::mixed::supported::<H>(doc, es),
 {
     assert forall|start: Staged, states: Seq<Staged>|

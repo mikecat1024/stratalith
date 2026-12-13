@@ -1,7 +1,7 @@
 use crate::{Document, DocumentError, EditError, NodeId};
 #[cfg(not(verus_keep_ghost))]
 use crate::{
-    document::{BindingError, ProjectionEdits, assigned_id},
+    document::{BindingError, ProjectionEdits, assigned_id, publish_bindings},
     transaction::{ChangeSet, Transaction},
 };
 #[cfg(verus_keep_ghost)]
@@ -9,7 +9,7 @@ use crate::{
     assigned_prefix::{bound, seeded},
     dispatch::{ChangeSet, Transaction}, handler::ProjectionEdits,
     project::{assigned_id, supported, written},
-    reservations::{BindingError, mapping, plan, stable},
+    reservations::{BindingError, mapping, plan, publish_bindings, stable},
     reserved_ids::{covers, valid},
     seed_ids::{bindings, distinct, rejected},
     trace::single_replace, wrap::sound,
@@ -49,6 +49,17 @@ use std::ops::Deref;
 pub struct ProjectedDocument<K> {
     pub(super) document: Document,
     pub(super) known: BTreeMap<K, NodeId>,
+}
+
+/// A private copy of a projection for a sequence of dependent transactions.
+///
+/// Dropping the stage discards all staged edits, including new key assignments.
+/// Call [`Self::commit`] to publish the document and assignments together.
+#[must_use = "dropping the stage discards its changes"]
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub struct ProjectionStage<'a, K> {
+    owner: &'a mut ProjectedDocument<K>,
+    candidate: ProjectedDocument<K>,
 }
 
 impl<K> Deref for ProjectedDocument<K> {
@@ -91,6 +102,21 @@ impl<K: Ord + Copy> ProjectedDocument<K> {
         if self.known@.contains_key(key) { Some(self.known@[key]) } else { None }
     }
 
+    pub open(crate) spec fn can_stage(&self) -> bool {
+        self.can_lookup() && sound(self.document)
+    }
+
+    pub open(crate) spec fn copied(&self, other: Self) -> bool {
+        let a = self.document;
+        let b = other.document;
+        &&& other.can_stage() && self.known@ == other.known@
+        &&& crate::tree::same_nodes(a, b) && b.blocks@ == a.blocks@
+        &&& a.arena.next_id == b.arena.next_id
+        &&& bound(a, self.known@) ==> bound(b, other.known@)
+        &&& forall|p: crate::TextBlockPosition| #[trigger] crate::wrapping::in_bounds(a, p)
+            ==> crate::wrapping::in_bounds(b, p)
+    }
+
     #[verifier::prophetic]
     pub open(crate) spec fn can_apply<F: Fn(NodeId) -> Option<K>>(&self, tx: Transaction, key: F) -> bool {
         let xs = tx.edits@;
@@ -126,6 +152,15 @@ impl<K: Ord + Copy> ProjectedDocument<K> {
             },
         }
     }
+}
+
+impl<'a, K> ProjectionStage<'a, K> {
+    pub closed spec fn pending(&self) -> ProjectedDocument<K> { self.candidate }
+
+    pub closed spec fn initial(&self) -> ProjectedDocument<K> { *self.owner }
+
+    #[verifier::prophetic]
+    pub closed spec fn published(&self) -> ProjectedDocument<K> { *final(self.owner) }
 }
 
 pub(crate) open spec fn binding_error(e: BindingError) -> EditError {
@@ -171,6 +206,32 @@ impl<K: Ord + Copy> ProjectedDocument<K> {
         assigned_id(&self.known, key)
     }
 
+    /// Copies the tree and all assignments, including those of hidden nodes.
+    /// Use this when subsequent transactions depend on earlier results and
+    /// the whole sequence must succeed before publication. For a single
+    /// transaction, [`Self::apply`] avoids copying the assignment table.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires old(self).can_stage(),
+        ensures r.initial() == *old(self), r.published() == *final(self),
+            old(self).copied(r.pending()),
+    ))]
+    pub fn stage(&mut self) -> ProjectionStage<'_, K> {
+        let document = self.document.staged_copy();
+        let mut known = BTreeMap::new();
+        publish_bindings(&mut known, &self.known);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(known@ =~= self.known@);
+            if bound(self.document, self.known@) {
+                assert forall|id: NodeId| #[trigger] document.arena.nodes@.contains_key(id.0)
+                    implies exists|k: K| #[trigger] known@.contains_key(k) && known@[k] == id by {
+                    assert(self.document.arena.nodes@.contains_key(id.0));
+                }
+            }
+        }
+        ProjectionStage { owner: self, candidate: Self { document, known } }
+    }
+
     /// Applies a projection made up of node insertions, removals and text replacements.
     ///
     /// Each insertion must provide the original key for an issued ID or a new key
@@ -195,4 +256,42 @@ impl<K: Ord + Copy> ProjectedDocument<K> {
         )?;
         Ok(ChangeSet(changes))
     }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl<'a, K: Ord + Copy> ProjectionStage<'a, K> {
+    /// Inspects the staged tree and assignments, including all successful edits.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures *r == self.pending()))]
+    pub fn view(&self) -> &ProjectedDocument<K> {
+        &self.candidate
+    }
+
+    /// Applies one transaction privately using [`ProjectedDocument::apply`].
+    /// On error the previous staged edits remain available. Propagate the
+    /// error before calling [`Self::commit`] to discard the entire sequence.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires old(self).pending().can_apply(tx, key),
+        ensures
+            final(self).initial() == old(self).initial(),
+            final(self).published() == old(self).published(),
+            old(self).pending().applied(final(self).pending(), tx, key, r),
+    ))]
+    pub fn apply(
+        &mut self,
+        tx: Transaction,
+        key: impl Fn(NodeId) -> Option<K>,
+    ) -> Result<ChangeSet, EditError> {
+        self.candidate.apply(tx, key)
+    }
+
+    /// Publishes the staged document and assignments together.
+    #[cfg_attr(verus_keep_ghost, verus_spec(ensures self.published() == self.pending()))]
+    pub fn commit(self) {
+        *self.owner = self.candidate;
+    }
+
+    /// Discards every staged change and releases the original projection.
+    /// Dropping the stage has the same effect.
+    #[cfg_attr(verus_keep_ghost, verus_spec(ensures self.published() == self.initial()))]
+    pub fn discard(self) {}
 }

@@ -215,7 +215,6 @@ pub(crate) proof fn path<H: crate::wrap::EditHandler>(start: Staged, es: Seq<Edi
     requires clean(start), prefix(start, es, Staged::apply::<H>, states),
         0 <= i < states.len(),
         forall|j: int| 0 <= j < es.len() ==> only_wrap(#[trigger] es[j]),
-        start.document.arena.next_id + budget(es, es.len() as int) <= u64::MAX,
     ensures clean(states[i]), retained_kinds(start.document, states[i].document),
         unchanged(start.document.arena.nodes@, states[i].document.arena.nodes@),
         states[i].document.arena.next_id == start.document.arena.next_id + budget(es, i),
@@ -225,7 +224,6 @@ pub(crate) proof fn path<H: crate::wrap::EditHandler>(start: Staged, es: Seq<Edi
 {
     if i > 0 {
         path::<H>(start, es, states, i-1);
-        monotone(es, i, es.len() as int);
         let apply = Staged::apply::<H>;
         assert(apply.requires((states[i-1], es[i-1])));
         assert(apply.ensures((states[i-1], es[i-1]), Ok(states[i])));

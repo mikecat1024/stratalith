@@ -106,7 +106,7 @@ impl Document {
             forall|p: crate::TextBlockPosition| #[trigger] wrapping::in_bounds(*self, p)
                 ==> wrapping::in_bounds(r, p),
     ))]
-    fn staged_copy(&self) -> Self {
+    pub(crate) fn staged_copy(&self) -> Self {
         let copy = self.clone();
         #[cfg(verus_keep_ghost)]
         proof! {
@@ -179,9 +179,8 @@ use crate::{mutation, structural_batch as structural, structural_positions as po
 verus! {
 #[verifier::prophetic]
 pub(crate) open spec fn content_batch<H: super::wrap::EditHandler>(doc: Document, xs: Seq<crate::Edit>) -> bool {
-    &&& crate::initial::sufficient(doc, xs) || mixed::code_batch(doc, xs)
+    crate::initial::sufficient(doc, xs) || mixed::code_batch(doc, xs)
         || crate::plain::batch(doc, xs) || mixed::supported::<H>(doc, xs)
-    &&& doc.arena.next_id + budget(xs, xs.len() as int) <= u64::MAX
 }
 }
 
@@ -194,13 +193,15 @@ impl Document {
                 Err(_) => None,
             }),
             content_batch::<H>(*self, edits@)
+            && self.arena.next_id + budget(edits@, edits.len() as int) <= u64::MAX
             && (crate::initial::sufficient(*self, edits@) || mixed::code_fits(*self, edits@)
                 || crate::plain::valid(*self, edits@) || mixed::offsets_ok::<H>(*self, edits@))
             && (forall|i: int| 0 <= i < edits.len() && only_wrap(#[trigger] edits@[i])
                 ==> eligible(*self, edits@[i])) ==> r.is_ok(),
             r.is_ok() && crate::plain::batch(*self, edits@) ==> crate::plain::result(*self, r.unwrap().0, edits@)
                 && r.unwrap().1@ == crate::plain::log(edits@, edits.len() as int),
-            mixed::code_fits(*self, edits@) && mixed::batch_targets(*self, edits@) ==> r.is_ok(),
+            mixed::code_fits(*self, edits@) && mixed::batch_targets(*self, edits@)
+                && self.arena.next_id + budget(edits@, edits.len() as int) <= u64::MAX ==> r.is_ok(),
             r.is_ok() && mixed::code_batch(*self, edits@) ==> mixed::code_fits(*self, edits@)
                 && mixed::code_result(*self, r.unwrap().0, edits@)
                 && mixed::exact_result(*self, r.unwrap().0, edits@, r.unwrap().1@),
@@ -270,9 +271,12 @@ impl Document {
                 proof! {
                     let states = choose|states: Seq<Staged>|
                         #[trigger] completed(initial, edits@, apply, finish, states, output);
-                    if content_batch::<H>(*self, edits@) {
+                    if content_batch::<H>(*self, edits@)
+                        && self.arena.next_id + budget(edits@, edits.len() as int) <= u64::MAX {
                         mixed::path::<H>(*self, initial, edits@, states);
                         let i = states.len()-1;
+                        wrapping::monotone(edits@, i+1, edits.len() as int);
+                        assert(budget(edits@, i+1) == budget(edits@, i) + wrapping::cost(edits@[i]));
                         assert(mixed::accepts(states[i].document, edits@[i]));
                         assert(apply.ensures((states.last(), edits@[i]), Err(error)));
                         if only_wrap(edits@[i]) {
@@ -469,14 +473,16 @@ impl Document {
                     &&& (match selection {
                         Some(span) => valid_span(*old(self), *span),
                         None => true,
-                    }) && (crate::initial::sufficient(*old(self), edits@) || mixed::code_fits(*old(self), edits@)
+                    }) && old(self).arena.next_id + budget(edits@, edits.len() as int) <= u64::MAX
+                    && (crate::initial::sufficient(*old(self), edits@) || mixed::code_fits(*old(self), edits@)
                     || crate::plain::valid(*old(self), edits@) || mixed::offsets_ok::<H>(*old(self), edits@))
                     && (forall|i: int| 0 <= i < edits.len() && only_wrap(#[trigger] edits@[i])
                         ==> eligible(*old(self), edits@[i])) ==> r.is_ok()
                     &&& (match selection {
                         Some(span) => valid_span(*old(self), *span),
                         None => true,
-                    }) && mixed::code_fits(*old(self), edits@)
+                    }) && old(self).arena.next_id + budget(edits@, edits.len() as int) <= u64::MAX
+                        && mixed::code_fits(*old(self), edits@)
                         && mixed::batch_targets(*old(self), edits@) ==> r.is_ok()
                     &&& r.is_err() ==> *final(self) == *old(self)
                     &&& r.is_ok() ==> sound(*final(self))

@@ -324,7 +324,7 @@ impl CopiedSuffix {
         ids: &NodeMap,
         insertion_starts: &HashMap<NodeId, usize>,
         edits: &mut Vec<NodeEdit>,
-    ) {
+    ) -> Result<(), PositionError> {
         for run in &self.runs {
             let from = before.shared[&run.from];
             let to = ids.shared[&run.to];
@@ -333,18 +333,22 @@ impl CopiedSuffix {
             }
             let spans = replica.effects.texts[&from]
                 .element_spans(run.source.clone())
-                .expect("staged suffix is visible");
-            let mut offset = run.destination.start - insertion_starts[&run.to];
+                .ok_or(PositionError::UnrepresentableDocument)?;
+            let mut offset = run.destination.start
+                .checked_sub(insertion_starts[&run.to])
+                .ok_or(PositionError::UnrepresentableDocument)?;
             for span in spans {
-                let len = (span.last - span.first.character) as usize + 1;
+                let len = u64::from(span.last) + 1 - u64::from(span.first.character);
                 edits.push(NodeEdit::Relocate {
                     from,
                     to,
                     source: span,
-                    offset: offset as u32,
+                    offset: u32::try_from(offset).map_err(|_| PositionError::UnrepresentableDocument)?,
                 });
-                offset += len;
+                let len = usize::try_from(len).map_err(|_| PositionError::UnrepresentableDocument)?;
+                offset = offset.checked_add(len).ok_or(PositionError::UnrepresentableDocument)?;
             }
         }
+        Ok(())
     }
 }

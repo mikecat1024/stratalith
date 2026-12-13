@@ -5,9 +5,11 @@ mod registry;
 mod reservations;
 mod project;
 pub(crate) use project::assigned_id;
-pub(crate) use reservations::BindingError;
+pub(crate) use reservations::{BindingError, publish_bindings};
 mod seed_ids;
 mod arena;
+#[cfg(test)]
+mod exhaustion;
 mod node;
 mod prune;
 mod relocate;
@@ -106,7 +108,9 @@ impl Document {
     ) -> Result<NodeId, DocumentError> {
         validate_insertion_index(index, self.blocks.len())?;
         let block = BlockKind::from(kind.into());
-        Ok(self.arena.allocate_root(&mut self.blocks, index, block.into()))
+        self.arena
+            .allocate_root(&mut self.blocks, index, block.into())
+            .ok_or(DocumentError::NodeIdExhausted)
     }
 
     /// On error, neither the document nor its ID allocation state is changed.
@@ -157,8 +161,10 @@ impl Document {
     }
 
     // Copies a node from an already valid tree into a matching ancestry.
-    fn append_copy(&mut self, parent: Option<NodeId>, kind: NodeKind) -> NodeId {
-        self.arena.append_copy(&mut self.blocks, parent, kind)
+    fn append_copy(&mut self, parent: Option<NodeId>, kind: NodeKind) -> Result<NodeId, DocumentError> {
+        self.arena
+            .append_copy(&mut self.blocks, parent, kind)
+            .ok_or(DocumentError::NodeIdExhausted)
     }
 
     fn live(&self, id: NodeId) -> &Node {
@@ -220,6 +226,7 @@ impl std::fmt::Display for DocumentError {
             Self::InvalidChild { parent } => write!(f, "incompatible child for node {parent:?}"),
             Self::ListItemNeedsList => write!(f, "a list item must be a child of a list"),
             Self::ExpectedRootBlock => f.write_str("a document root must be a block"),
+            Self::NodeIdExhausted => f.write_str("node IDs exhausted"),
             Self::NodeUnavailable(id) => write!(f, "node {id:?} is unavailable for reuse"),
         }
     }

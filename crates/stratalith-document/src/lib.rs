@@ -54,5 +54,5 @@ pub use remap::{Affinity, Change, TextBlockPosition};
 pub use commit::BlockSpan;
 pub use transaction::{
     AfterEditPosition, BeforeEditPosition, ChangeSet, Edit, EditError, ListTarget,
-    ProjectedDocument, SplitPlacement, Transaction,
+    ProjectedDocument, ProjectionStage, SplitPlacement, Transaction,
 };

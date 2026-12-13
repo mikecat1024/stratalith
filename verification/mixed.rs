@@ -242,7 +242,6 @@ pub(crate) proof fn path<H: EditHandler>(doc: Document, start: Staged, es: Seq<E
     requires
         origin(doc, start), supported::<H>(doc, es),
         staged_prefix(start, es, Staged::apply::<H>, states),
-        doc.arena.next_id + budget(es, es.len() as int) <= u64::MAX,
     ensures
         pending_empty(states.last()), targets(doc, states.last().document),
         states.last().document.arena.next_id == doc.arena.next_id + budget(es, states.len()-1),
@@ -273,8 +272,6 @@ pub(crate) proof fn path<H: EditHandler>(doc: Document, start: Staged, es: Seq<E
     }
     if i < es.len() {
         excludes_node_edit(states.last().document, es[i]);
-        monotone(es, i+1, es.len() as int);
-        assert(budget(es, i+1) == budget(es, i) + cost(es[i]));
     }
 }
 }

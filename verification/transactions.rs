@@ -1598,7 +1598,7 @@ spec fn code_run<H: EditHandler>(
         invoke::<H>.ensures((states[i], edits[i]), (states[i+1], #[trigger] results[i]))
 }
 
-spec fn same_value(a: Document, b: Document, k: u64) -> bool {
+pub(crate) open spec fn same_value(a: Document, b: Document, k: u64) -> bool {
     match (a.arena.nodes@[k].kind, b.arena.nodes@[k].kind) {
         (crate::NodeKind::CodeBlock(x), crate::NodeKind::CodeBlock(y)) =>
             x.language == y.language && x.code@ == y.code@,
@@ -1606,7 +1606,7 @@ spec fn same_value(a: Document, b: Document, k: u64) -> bool {
     }
 }
 
-spec fn same_document(a: Document, b: Document) -> bool {
+pub(crate) open spec fn same_document(a: Document, b: Document) -> bool {
     &&& a.arena.next_id == b.arena.next_id
     &&& crate::mixed::same_shape(a, b)
     &&& forall|k: u64| #[trigger] a.arena.nodes@.contains_key(k) ==> same_value(a, b, k)
@@ -2883,7 +2883,7 @@ fn execute_plan<H: EditHandler>(initial: State, edits: Vec<Vec<Edit>>) -> (out: 
 }
 
 verus! {
-proof fn direct_agreement(doc: Document, a: Document, b: Document, es: Seq<Edit>, x: Log, y: Log)
+pub(crate) proof fn direct_agreement(doc: Document, a: Document, b: Document, es: Seq<Edit>, x: Log, y: Log)
     requires sound(a), sound(b), code_batch(doc, es),
         crate::mixed::code_result(doc, a, es), crate::mixed::code_result(doc, b, es),
         crate::mixed::exact_result(doc, a, es, x), crate::mixed::exact_result(doc, b, es, y),

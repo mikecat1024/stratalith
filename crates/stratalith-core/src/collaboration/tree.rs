@@ -2,7 +2,8 @@
 //! Structural writes are replayed in Lamport order; child lists retain hidden
 //! siblings as insertion anchors. Each editable leaf has its own text CRDT.
 use super::{ApplyError, ApplyOutcome, OperationId, TextEdit};
-use stratalith_document::{ProjectedDocument, kind};
+use stratalith_document::{DocumentError, ProjectedDocument, ProjectionStage, kind};
+use crate::{EditError, EditorError};
 use stratalith_replica::text::{TextOperation, TextReplica, TextSplice};
 mod anchors;
 mod builtin;
@@ -82,16 +83,16 @@ fn text_replacement_splice(
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct NodeMap {
     shared: HashMap<NodeId, OperationId>,
     local: HashMap<OperationId, NodeId>,
 }
 
 impl NodeMap {
-    pub(crate) fn project(&self, document: Document) -> ProjectedDocument<OperationId> {
+    pub(crate) fn project(&self, document: Document) -> Result<Projection, PositionError> {
         ProjectedDocument::new(document, |id| self.shared.get(&id).copied())
-            .expect("each initial node has a unique shared identity")
+            .map_err(|_| PositionError::UnrepresentableDocument)
     }
 
     pub(crate) fn insert(&mut self, local: NodeId, shared: OperationId) {
@@ -131,6 +132,32 @@ pub(crate) struct Replica {
     pub(crate) ids: NodeMap,
     #[cfg(test)]
     pub(crate) document_updates: Vec<OperationId>,
+}
+
+type Projection = ProjectedDocument<OperationId>;
+
+pub(crate) enum Destination<'a> {
+    Single(&'a mut Projection),
+    Compound(ProjectionStage<'a, OperationId>),
+}
+
+impl Destination<'_> {
+    pub(crate) fn view(&self) -> &Projection {
+        match self {
+            Self::Single(doc) => doc,
+            Self::Compound(stage) => stage.view(),
+        }
+    }
+
+    fn write(&mut self, edits: Vec<Edit>, ids: &NodeMap) -> Result<(), EditError> {
+        let key = |id| ids.shared.get(&id).copied();
+        let tx = Transaction::new(edits);
+        match self {
+            Self::Single(doc) => doc.apply(tx, key)?,
+            Self::Compound(stage) => stage.apply(tx, key)?,
+        };
+        Ok(())
+    }
 }
 
 fn created_nodes(
@@ -211,9 +238,12 @@ fn validate_relocation(
 
 impl Replica {
     pub(crate) fn try_new() -> Result<Self, PositionError> {
-        let session = SessionId::try_new()?;
+        Ok(Self::empty(SessionId::try_new()?))
+    }
+
+    fn empty(session: SessionId) -> Self {
         let (log, effects) = selective::empty();
-        Ok(Self {
+        Self {
             session,
             log,
             heads: BTreeMap::new(),
@@ -224,7 +254,7 @@ impl Replica {
             ids: NodeMap::default(),
             #[cfg(test)]
             document_updates: Vec::new(),
-        })
+        }
     }
 
     pub(crate) fn operations(&self) -> &[DocumentOperation] {
@@ -310,16 +340,13 @@ impl Replica {
                 && after.is_none()
                 && matches!(node.kind(), NodeKind::Text(_))
                 && !self.known_nodes.contains(&FIRST_TEXT);
-            let key = old_ids.shared.get(&node.id()).copied().unwrap_or_else(|| {
-                if canonical_text {
-                    FIRST_TEXT
-                } else {
-                    OperationId {
-                        operation: u32::try_from(index + 1).expect("AST node count fits u32"),
-                        ..id
-                    }
-                }
-            });
+            let key = if let Some(&key) = old_ids.shared.get(&node.id()) {
+                key
+            } else if canonical_text {
+                FIRST_TEXT
+            } else {
+                builtin::created_key(id, index).ok_or(PositionError::NodeIdExhausted)?
+            };
             previous.insert(parent, key);
             ids.insert(node.id(), key);
             let prior = old_ids.local_id(key).and_then(|local| old.node(local));
@@ -395,7 +422,7 @@ impl Replica {
                 edits.push(NodeEdit::Remove(key));
             }
         }
-        moved.append_relocation_edits(self, old_ids, &ids, &insertion_starts, &mut edits);
+        moved.append_relocation_edits(self, old_ids, &ids, &insertion_starts, &mut edits)?;
         Ok((
             self.operation_with_current_dependencies(id, DocumentEdit::Patch(edits)),
             ids,
@@ -456,39 +483,94 @@ impl Replica {
 
     pub(crate) fn apply(
         &mut self,
-        doc: &mut ProjectedDocument<OperationId>,
+        doc: &mut Projection,
         op: &DocumentOperation,
-    ) -> Result<ApplyOutcome, ApplyError> {
+    ) -> Result<ApplyOutcome, EditorError> {
+        self.apply_with_ids(doc, op, doc.unissued_node_ids())
+    }
+
+    fn apply_with_ids(
+        &mut self,
+        doc: &mut Projection,
+        op: &DocumentOperation,
+        fresh: impl Iterator<Item = NodeId>,
+    ) -> Result<ApplyOutcome, EditorError> {
+        self.transact(doc, false, |replica, target| replica.apply_to(target, op, fresh))
+    }
+
+    // For a single update, apply_to must be the last fallible action in
+    // write. A successful call publishes the document and live IDs at once.
+    // Compound commands use the staged IDs to prepare the next patch. Keep
+    // both originals until the last step succeeds.
+    pub(crate) fn transact<T>(
+        &mut self,
+        doc: &mut Projection,
+        compound: bool,
+        write: impl FnOnce(&mut Self, &mut Destination<'_>) -> Result<T, EditorError>,
+    ) -> Result<T, EditorError> {
+        let prefix = self.operations().len();
+        let original = compound.then(|| self.ids.clone());
+        #[cfg(test)]
+        let updates = self.document_updates.len();
+        let mut target = if compound {
+            Destination::Compound(doc.stage())
+        } else {
+            Destination::Single(doc)
+        };
+        match write(self, &mut target) {
+            Ok(value) => {
+                if let Destination::Compound(stage) = target {
+                    stage.commit();
+                }
+                Ok(value)
+            }
+            Err(error) => {
+                if let Destination::Compound(stage) = target {
+                    stage.discard();
+                }
+                if self.operations().len() != prefix {
+                    // Only a failed projection or a later failed step needs
+                    // recovery. Replay the admitted prefix in its original
+                    // order without issuing a session, local IDs or edits.
+                    let mut prior = Self::empty(self.session);
+                    for op in &self.operations()[..prefix] {
+                        prior.apply_to_replica_state(op)?;
+                    }
+                    prior.ids = original.unwrap_or_else(|| std::mem::take(&mut self.ids));
+                    #[cfg(test)]
+                    {
+                        self.document_updates.truncate(updates);
+                        prior.document_updates = std::mem::take(&mut self.document_updates);
+                    }
+                    *self = prior;
+                }
+                Err(error)
+            }
+        }
+    }
+
+    pub(crate) fn apply_to(
+        &mut self,
+        target: &mut Destination<'_>,
+        op: &DocumentOperation,
+        fresh: impl Iterator<Item = NodeId>,
+    ) -> Result<ApplyOutcome, EditorError> {
         let outcome = self.apply_to_replica_state(op)?;
         if outcome == ApplyOutcome::Applied {
-            self.update_document_from_replica(doc, op);
+            let doc = target.view();
+            if let Some(edit) = self.text_replacement_for_patch(doc, op) {
+                target.write(vec![edit], &self.ids)?;
+            } else {
+                let (edits, ids) = self.edits_to_match_replica(doc, fresh)?;
+                if !edits.is_empty() {
+                    target.write(edits, &ids)?;
+                }
+                self.ids = ids;
+            }
             #[cfg(test)]
             self.document_updates.push(op.id);
         }
         Ok(outcome)
-    }
-
-    fn update_document_from_replica(
-        &mut self,
-        doc: &mut ProjectedDocument<OperationId>,
-        op: &DocumentOperation,
-    ) {
-        let (edits, updated_node_ids) = if let Some(edit) = self.text_replacement_for_patch(doc, op)
-        {
-            (vec![edit], None)
-        } else {
-            let mut node_ids_after_edits = NodeMap::default();
-            let edits = self.edits_to_match_replica(doc, &mut node_ids_after_edits);
-            (edits, Some(node_ids_after_edits))
-        };
-        if !edits.is_empty() {
-            let ids = updated_node_ids.as_ref().unwrap_or(&self.ids);
-            doc.apply(Transaction::new(edits), |id| ids.shared.get(&id).copied())
-                .expect("edits derived from the visible document");
-        }
-        if let Some(ids) = updated_node_ids {
-            self.ids = ids;
-        }
     }
 
     fn text_replacement_for_patch(&self, doc: &Document, op: &DocumentOperation) -> Option<Edit> {
@@ -508,8 +590,8 @@ impl Replica {
 
     fn visit_visible_nodes_from_history(
         &self,
-        mut visit: impl FnMut(OperationId, Option<OperationId>, NodeKind),
-    ) {
+        mut visit: impl FnMut(OperationId, Option<OperationId>, NodeKind) -> Result<(), EditError>,
+    ) -> Result<(), EditError> {
         let mut kinds = BTreeMap::from([
             (ROOT_PARAGRAPH, NodeKind::from(kind::Paragraph)),
             (FIRST_TEXT, NodeKind::from(kind::Text(String::new()))),
@@ -621,21 +703,21 @@ impl Replica {
                 id,
                 parent,
                 kinds.remove(&id).expect("visible node has a kind"),
-            );
+            )?;
         }
+        Ok(())
     }
 
     /// The ID mapping becomes valid once the caller applies the returned edits.
     fn edits_to_match_replica(
         &self,
         doc: &ProjectedDocument<OperationId>,
-        node_ids_after_edits: &mut NodeMap,
-    ) -> Vec<Edit> {
+        mut unissued_ids: impl Iterator<Item = NodeId>,
+    ) -> Result<(Vec<Edit>, NodeMap), EditError> {
         let old_sibling_indices: HashMap<_, _> = std::iter::once(doc.blocks())
             .chain(doc.walk().map(|node| node.children()))
             .flat_map(|children| children.iter().enumerate().map(|(i, &id)| (id, i)))
             .collect();
-        let mut unissued_ids = doc.unissued_node_ids();
         let mut ids = NodeMap::default();
         let mut retained_nodes = HashSet::new();
         let mut sibling_indices = HashMap::new();
@@ -644,7 +726,8 @@ impl Replica {
             let parent = parent.map(|p| ids.local_id(p).expect("parent precedes its children"));
             let id = self.ids.local_id(key)
                 .or_else(|| doc.assigned(&key))
-                .unwrap_or_else(|| unissued_ids.next().expect("node IDs exhausted"));
+                .or_else(|| unissued_ids.next())
+                .ok_or(DocumentError::NodeIdExhausted)?;
             ids.insert(id, key);
             let (new_index, min_old_index) = sibling_indices.entry(parent).or_insert((0, 0));
             // Keep siblings already in the required relative order. A moved
@@ -666,7 +749,8 @@ impl Replica {
                 });
             }
             *new_index += 1;
-        });
+            Ok(())
+        })?;
         let mut edits: Vec<_> = doc
             .walk()
             .filter(|n| {
@@ -676,8 +760,7 @@ impl Replica {
             .map(|n| Edit::RemoveNode(n.id()))
             .collect();
         edits.extend(insertions);
-        *node_ids_after_edits = ids;
-        edits
+        Ok((edits, ids))
     }
 }
 
@@ -687,12 +770,23 @@ mod tests {
     use stratalith_document::builder::{document, paragraph};
 
     #[test]
+    fn shared_node_numbers_never_wrap_into_the_patch_number() {
+        let patch = OperationId { writer: [4; 16], sequence: 9, operation: 0 };
+        for (index, operation) in [(0, 1), (u32::MAX as usize - 1, u32::MAX)] {
+            assert_eq!(builtin::created_key(patch, index), Some(OperationId { operation, ..patch }));
+        }
+        for index in [u32::MAX as usize, usize::MAX] {
+            assert_eq!(builtin::created_key(patch, index), None);
+        }
+    }
+
+    #[test]
     fn removing_the_first_paragraph_emits_only_its_removal() {
         let doc = document([paragraph([])]).unwrap();
         let first = doc.blocks()[0];
         let mut replica = Replica::try_new().unwrap();
         replica.ids.insert(first, ROOT_PARAGRAPH);
-        let mut doc = replica.ids.project(doc);
+        let mut doc = replica.ids.project(doc).unwrap();
         let create_id = OperationId {
             writer: [1; 16],
             sequence: 1,
@@ -726,9 +820,8 @@ mod tests {
             DocumentEdit::Patch(vec![NodeEdit::Remove(ROOT_PARAGRAPH)]),
         );
         replica.apply_to_replica_state(&remove).unwrap();
-        let mut node_ids_after_edits = NodeMap::default();
-
-        let edits = replica.edits_to_match_replica(&doc, &mut node_ids_after_edits);
+        let (edits, node_ids_after_edits) = replica
+            .edits_to_match_replica(&doc, doc.unissued_node_ids()).unwrap();
 
         assert!(matches!(edits.as_slice(), [Edit::RemoveNode(id)] if *id == first));
         assert_eq!(node_ids_after_edits.local_id(second), Some(remaining));
@@ -739,7 +832,7 @@ mod tests {
         let doc = document([paragraph([])]).unwrap();
         let mut replica = Replica::try_new().unwrap();
         replica.ids.insert(doc.blocks()[0], ROOT_PARAGRAPH);
-        let mut doc = replica.ids.project(doc);
+        let mut doc = replica.ids.project(doc).unwrap();
         let id = OperationId {
             writer: [1; 16],
             sequence: 1,

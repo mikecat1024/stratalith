@@ -1,7 +1,8 @@
 use crate::{
     Document, Edit, EditError, NodeId, OperationId,
     assigned_prefix::bound,
-    dispatch::Transaction, operation_order, projected::{ProjectedDocument, binding_error}, remap::Change,
+    dispatch::{ChangeSet, Transaction}, operation_order,
+    projected::{ProjectedDocument, ProjectionStage, binding_error}, remap::Change,
     reservations::{mapping, plan, stable}, reserved_ids::{covers, valid},
     seed_ids::{bindings, distinct}, structural_batch::{outcome, remaining, shape},
     structural_width::{budget, cost, fits, narrow, usable, written},
@@ -15,6 +16,13 @@ type State = (Document, Assignments);
 type Reply = Result<Seq<Change>, EditError>;
 type Trace = (Seq<State>, Seq<Reply>);
 type Batch<F> = (Vec<Edit>, F);
+type Projection = ProjectedDocument<OperationId>;
+
+spec fn state(view: Projection) -> State { (view.document, view.known@) }
+
+spec fn reply(answer: Result<ChangeSet, EditError>) -> Reply {
+    match answer { Ok(cs) => Ok(cs.0@), Err(e) => Err(e) }
+}
 
 pub(crate) open spec fn consistent(s: State) -> bool {
     sound(s.0) && bound(s.0, s.1) && valid(s.0.arena.next_id, s.1)
@@ -116,6 +124,66 @@ proof fn extend<F: Fn(NodeId) -> Option<OperationId>>(
     }
 }
 
+// Both the direct and private paths use the same width reserve and the
+// same admission rules, including rejection before the first write.
+proof fn prepare<F: Fn(NodeId) -> Option<OperationId>>(
+    view: Projection, request: Batch<F>, rest: nat,
+)
+    requires consistent(state(view)), btree_map_wf(&view.known), stable(request.1),
+        fits(view.document, budget(request.0@, 0) + rest),
+    ensures view.can_apply(Transaction { edits: request.0 }, request.1),
+{
+    operation_order::order_laws();
+    let xs = request.0@;
+    let keys = mapping(request.1);
+    let doc = view.document;
+    narrow(doc, budget(xs, 0) + rest, budget(xs, 0));
+    if single_replace(xs) {
+        assert(budget(xs, 1) == 0);
+        assert(budget(xs, 0) == cost(xs[0]));
+        usable(doc, xs[0], budget(xs, 0));
+    }
+    if plan(doc.arena.next_id, view.known@, keys, xs, xs.len() as int).is_ok() {
+        admitted(doc.arena.next_id, view.known@, keys, xs, xs.len() as int);
+        assert(shape(xs));
+        assert(crate::project::supported(doc, xs));
+    }
+}
+
+proof fn record<F: Fn(NodeId) -> Option<OperationId>>(
+    before: Projection, after: Projection, request: Batch<F>, answer: Result<ChangeSet, EditError>, rest: nat,
+)
+    requires consistent(state(before)), fits(before.document, budget(request.0@, 0) + rest),
+        before.applied(after, Transaction { edits: request.0 }, request.1, answer),
+    ensures step(state(before), state(after), request, reply(answer)),
+        consistent(state(after)), btree_map_wf(&after.known), fits(after.document, rest),
+{
+    let a = state(before);
+    let b = state(after);
+    let xs = request.0@;
+    let keys = mapping(request.1);
+    let r = reply(answer);
+    if single_replace(xs) {
+        reveal_with_fuel(plan, 2);
+        assert(plan(a.0.arena.next_id, a.1, keys, xs, 1) == Ok(Map::empty()));
+    }
+    if plan(a.0.arena.next_id, a.1, keys, xs, xs.len() as int).is_ok() {
+        admitted(a.0.arena.next_id, a.1, keys, xs, xs.len() as int);
+        assert(shape(xs));
+    }
+    assert(step(a, b, request, r));
+    assert(consistent(b));
+    if r.is_ok() && single_replace(xs) {
+        assert(budget(xs, 1) == 0);
+        written(a.0, b.0, xs[0], r.unwrap(), rest);
+    } else if r.is_ok() {
+        remaining(a.0, b.0, xs, r.unwrap(), rest);
+    } else {
+        assert(a.0.arena.nodes@ == b.0.arena.nodes@);
+        narrow(a.0, budget(xs, 0) + rest, rest);
+    }
+}
+
 // Construct the projection through the public API and use it for every
 // batch. Rejection preserves the revision used for the next request.
 pub(crate) fn run<F: Fn(NodeId) -> Option<OperationId>>(
@@ -156,47 +224,19 @@ pub(crate) fn run<F: Fn(NodeId) -> Option<OperationId>>(
             return (view, Ghost((states, answers)));
         };
         let ghost i = answers.len() as int;
-        let ghost a = (view.document, view.known@);
+        let ghost before = view;
         let ghost rest = reserve(requests@, i+1);
         proof {
-            operation_order::order_laws();
             assert((edits, key) == requests@[i]);
             assert(reserve(requests@, i) == budget(edits@, 0) + rest);
-            narrow(view.document, reserve(requests@, i), budget(edits@, 0));
-            if single_replace(edits@) {
-                assert(budget(edits@, 1) == 0);
-                assert(budget(edits@, 0) == cost(edits@[0]));
-                usable(view.document, edits@[0], budget(edits@, 0));
-                reveal_with_fuel(plan, 2);
-                assert(plan(a.0.arena.next_id, a.1, mapping(key), edits@, 1) == Ok(Map::empty()));
-            }
-            if plan(a.0.arena.next_id, a.1, mapping(key), edits@, edits@.len() as int).is_ok() {
-                admitted(a.0.arena.next_id, a.1, mapping(key), edits@, edits@.len() as int);
-                assert(shape(edits@));
-                assert(crate::project::supported(view.document, edits@));
-            }
+            prepare(view, requests@[i], rest);
         }
         let answer = view.apply(Transaction { edits }, key);
         proof {
-            let b = (view.document, view.known@);
-            let reply = match &answer {
-                Ok(cs) => Ok(cs.0@),
-                Err(e) => Err(*e),
-            };
-            assert(step(a, b, requests@[i], reply));
-            assert(consistent(b));
-            if reply.is_ok() && single_replace(edits@) {
-                written(a.0, b.0, edits@[0], reply.unwrap(), rest);
-            } else if reply.is_ok() {
-                remaining(a.0, b.0, edits@, reply.unwrap(), rest);
-            } else {
-                assert(a.0.arena.nodes@ == b.0.arena.nodes@);
-                narrow(a.0, reserve(requests@, i), rest);
-                assert(fits(view.document, rest));
-            }
-            extend(start, requests@, (states, answers), b, reply);
-            states = states.push(b);
-            answers = answers.push(reply);
+            record(before, view, requests@[i], answer, rest);
+            extend(start, requests@, (states, answers), state(view), reply(answer));
+            states = states.push(state(view));
+            answers = answers.push(reply(answer));
             assert(iter.remaining() =~= requests@.skip(i+1));
         }
     }
@@ -223,5 +263,144 @@ pub(crate) proof fn permanent<F: Fn(NodeId) -> Option<OperationId>>(
     }
     assert(consistent(t.0[j]));
     assert(t.0[j].1.is_injective());
+}
+}
+
+verus! {
+// The failing request belongs to the trace. No request after it runs.
+#[verifier::prophetic]
+spec fn stopped<F: Fn(NodeId) -> Option<OperationId>>(
+    start: State, requests: Seq<Batch<F>>, t: Trace, result: Result<(), EditError>,
+) -> bool {
+    &&& trace(start, requests, t)
+    &&& forall|i: int| 0 <= i < t.1.len() ==>
+        (#[trigger] t.1[i]).is_ok() == (i+1 < t.1.len() || result.is_ok())
+    &&& match result {
+        Ok(()) => t.1.len() == requests.len(),
+        Err(error) => t.1.len() > 0 && t.1.last() == Err(error),
+    }
+}
+
+fn apply_until_error<F: Fn(NodeId) -> Option<OperationId>>(
+    stage: &mut ProjectionStage<'_, OperationId>, requests: Vec<Batch<F>>,
+) -> (r: (Result<(), EditError>, Ghost<Trace>))
+    requires
+        consistent(state(old(stage).pending())), btree_map_wf(&old(stage).pending().known),
+        inputs(requests@), fits(old(stage).pending().document, reserve(requests@, 0)),
+    ensures
+        final(stage).initial() == old(stage).initial(),
+        final(stage).published() == old(stage).published(),
+        stopped(state(old(stage).pending()), requests@, r.1@, r.0),
+        r.1@.0.last() == state(final(stage).pending()),
+        consistent(state(final(stage).pending())), btree_map_wf(&final(stage).pending().known),
+{
+    hide(step);
+    let ghost start = state(old(stage).pending());
+    let ghost mut states = seq![start];
+    let ghost mut answers: Seq<Reply> = seq![];
+    let mut iter = requests.into_iter();
+    loop
+        invariant
+            stage.initial() == old(stage).initial(), stage.published() == old(stage).published(),
+            iter.obeys_prophetic_iter_laws(), iter.remaining() == requests@.skip(answers.len() as int),
+            iter.remaining().len() + answers.len() == requests@.len(), inputs(requests@),
+            start == state(old(stage).pending()),
+            trace(start, requests@, (states, answers)), states.last() == state(stage.pending()),
+            forall|i: int| 0 <= i < answers.len() ==> (#[trigger] answers[i]).is_ok(),
+            consistent(state(stage.pending())), btree_map_wf(&stage.pending().known),
+            fits(stage.pending().document, reserve(requests@, answers.len() as int)),
+        decreases requests@.len()-answers.len(),
+    {
+        let ghost count = iter.remaining().len();
+        let Some((edits, key)) = iter.next() else {
+            assert(count == 0);
+            return (Ok(()), Ghost((states, answers)));
+        };
+        let ghost i = answers.len() as int;
+        let ghost before = stage.pending();
+        let ghost rest = reserve(requests@, i+1);
+        proof {
+            assert((edits, key) == requests@[i]);
+            assert(reserve(requests@, i) == budget(edits@, 0) + rest);
+            prepare(before, requests@[i], rest);
+        }
+        let answer = stage.apply(Transaction { edits }, key);
+        let view = stage.view();
+        proof {
+            record(before, *view, requests@[i], answer, rest);
+            extend(start, requests@, (states, answers), state(*view), reply(answer));
+            states = states.push(state(*view));
+            answers = answers.push(reply(answer));
+            assert(iter.remaining() =~= requests@.skip(i+1));
+        }
+        if let Err(error) = answer {
+            return (Err(error), Ghost((states, answers)));
+        }
+    }
+}
+}
+
+verus! {
+spec fn prefix(t: Trace, n: int) -> Trace {
+    (t.0.take(n+1), t.1.take(n))
+}
+
+proof fn prefixes<F: Fn(NodeId) -> Option<OperationId>>(
+    start: State, requests: Seq<Batch<F>>, t: Trace,
+)
+    requires trace(start, requests, t),
+    ensures forall|n: int| 0 <= n <= t.1.len() ==>
+        trace(start, requests.take(n), #[trigger] prefix(t, n)),
+{
+    hide(step);
+    hide(consistent);
+    assert forall|n: int| 0 <= n <= t.1.len() implies
+        trace(start, requests.take(n), #[trigger] prefix(t, n)) by {
+        let (states, answers) = prefix(t, n);
+        assert forall|i: int| 0 <= i < states.len() implies consistent(#[trigger] states[i]) by {
+            assert(consistent(t.0[i]));
+        }
+        assert forall|i: int| 0 <= i < answers.len() implies
+            step(states[i], states[i+1], requests.take(n)[i], #[trigger] answers[i]) by {
+            assert(step(t.0[i], t.0[i+1], requests[i], t.1[i]));
+        }
+    }
+}
+
+// The owner can include hidden assignments that cannot be reconstructed
+// from live nodes alone. Publish only after every private call succeeds.
+fn staged<F: Fn(NodeId) -> Option<OperationId>>(
+    owner: &mut Projection, requests: Vec<Batch<F>>,
+) -> (r: (Result<(), EditError>, Ghost<(Projection, Trace)>))
+    requires
+        consistent(state(*old(owner))), btree_map_wf(&old(owner).known),
+        inputs(requests@), fits(old(owner).document, reserve(requests@, 0)),
+    ensures ({
+        let (start, t) = r.1@;
+        &&& old(owner).copied(start)
+        &&& stopped(state(start), requests@, t, r.0)
+        &&& forall|n: int| 0 <= n <= t.1.len() ==>
+            trace(state(start), requests@.take(n), #[trigger] prefix(t, n))
+        &&& consistent(state(*final(owner))) && btree_map_wf(&final(owner).known)
+        &&& if r.0.is_ok() { state(*final(owner)) == t.0.last() }
+            else { *final(owner) == *old(owner) }
+    }),
+{
+    proof { operation_order::order_laws(); }
+    let mut stage = owner.stage();
+    let view = stage.view();
+    let ghost start = *view;
+    proof {
+        crate::structural_width::copied(old(owner).document, start.document, reserve(requests@, 0));
+        assert(consistent(state(start)));
+    }
+    let (result, history) = apply_until_error(&mut stage, requests);
+    proof { prefixes(state(start), requests@, history@); }
+    if result.is_ok() {
+        stage.commit();
+    } else {
+        stage.discard();
+    }
+    (result, Ghost((start, history@)))
 }
 }

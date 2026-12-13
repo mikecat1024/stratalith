@@ -47,12 +47,14 @@ impl<F: Fallback> EditHandler for Handler<F> {
         ensures r == match error {
             MoveError::Missing(id) => EditError::Position(PositionError::NodeNotFound(id)),
             MoveError::Incompatible => EditError::IncompatibleBlockContents,
+            MoveError::NodeIdExhausted => EditError::Document(DocumentError::NodeIdExhausted),
         },
     ))]
     fn wrap_error(error: MoveError) -> EditError {
         match error {
             MoveError::Missing(id) => EditError::Position(PositionError::NodeNotFound(id)),
             MoveError::Incompatible => EditError::IncompatibleBlockContents,
+            MoveError::NodeIdExhausted => EditError::Document(DocumentError::NodeIdExhausted),
         }
     }
 
