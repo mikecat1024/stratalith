@@ -222,7 +222,9 @@ impl<'doc> TextBlock<'doc> {
                 | CursorKind::Code(kind::Code(s))
                 | CursorKind::CodeBlock(kind::CodeBlock { code: s, .. }) => text.push_str(s),
                 CursorKind::HardBreak(_) | CursorKind::SoftBreak(_) => text.push('\n'),
-                CursorKind::Image(_) | CursorKind::InlineHtml(_) => text.push('\u{fffc}'),
+                CursorKind::Image(_)
+                | CursorKind::InlineHtml(_)
+                | CursorKind::ExtensionInline(_) => text.push('\u{fffc}'),
             }
         }
         text

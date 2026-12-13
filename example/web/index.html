@@ -28,6 +28,19 @@
   #editor a { color: LinkText; text-decoration: underline; }
   #editor img { max-width: 100%; }
   #editor [data-tight="true"] > li > p { margin-block: 0; }
+  #editor aside { --accent: #4183cd; border-inline-start: .25rem solid var(--accent); padding: .65rem 1rem; background: color-mix(in srgb, var(--accent) 9%, Canvas); }
+  #editor aside[data-callout="warning"] { --accent: #cb8613; }
+  #editor aside::before { content: attr(data-callout); text-transform: capitalize; font-weight: 650; }
+  #editor aside > :first-child { margin-top: .25rem; }
+  #editor aside > :last-child { margin-bottom: 0; }
+  #editor [data-extension-inline] { padding: .1em .3em; background: color-mix(in srgb, LinkText 9%, Canvas); border-radius: .25em; }
+  #editor [data-extension-inline="example.wiki"] { color: LinkText; }
+  #editor figure { margin-inline: 0; }
+  #editor figcaption { text-align: center; font-size: 1.15em; }
+  #editor table { border-collapse: collapse; }
+  #editor th, #editor td { min-width: 3rem; border: 1px solid GrayText; padding: .35rem .75rem; text-align: start; }
+  #editor th { background: color-mix(in srgb, CanvasText 8%, Canvas); }
+  #editor :is(th, td) > p { margin: 0; }
   footer { margin-inline: var(--gutter); padding-bottom: 1rem; display: flex; align-items: baseline; gap: 1rem; font-size: .875rem; }
   footer details { flex: 1; min-width: 0; }
   footer summary { cursor: pointer; }

@@ -18,6 +18,8 @@ const kinds = [
   "emphasis",
   "link",
   "image",
+  "extensionBlock",
+  "extensionInline",
 ] as const;
 
 type Kind = (typeof kinds)[number];
@@ -40,6 +42,8 @@ export type MarkdownNode = { children: MarkdownNode[] } & (
   | { kind: "codeBlock"; language: string | null; value: string }
   | { kind: "htmlBlock" | "htmlInline" | "text" | "code"; value: string }
   | { kind: "link" | "image"; url: string; title: string | null }
+  | { kind: "extensionInline"; id: string; data: string }
+  | { kind: "extensionBlock"; id: string; data: string }
 );
 
 const absent = 0xffffffff;
@@ -88,6 +92,9 @@ class TreeReader {
   // oxlint-disable-next-line complexity -- One case per wire layout.
   private node(kind: Kind): MarkdownNode {
     switch (kind) {
+      case "extensionInline":
+      case "extensionBlock":
+        return { kind, id: this.string(), data: this.string(), children: this.nodes() };
       case "bullet":
         return { kind, tight: this.byte() !== 0, children: this.nodes() };
       case "ordered":
@@ -153,9 +160,13 @@ interface MarkdownExports extends WebAssembly.Exports {
   markdown_output_length(): number;
 }
 
-function isMarkdownApi(api: WebAssembly.Exports): api is MarkdownExports {
+function isMarkdownApi(
+  api: WebAssembly.Exports,
+): api is MarkdownExports & { initialize_markdown?: () => void } {
   return (
     api.memory instanceof WebAssembly.Memory &&
+    (api.initialize_markdown === undefined ||
+      typeof api.initialize_markdown === "function") &&
     [
       "prepare_markdown_input",
       "document_markdown",
@@ -208,6 +219,11 @@ export const EditCommand = {
   Outdent: 8,
   ReplaceRange: 9,
   Paste: 10,
+  Tab: 11,
+  ClearDocument: 12,
+  BackTab: 13,
+  Left: 14,
+  Right: 15,
 } as const;
 
 export type EditCommand = (typeof EditCommand)[keyof typeof EditCommand];
@@ -301,6 +317,7 @@ export async function loadMarkdown(
   if (!isMarkdownApi(api)) {
     throw new Error("Could not load the Wasm API");
   }
+  api.initialize_markdown?.();
 
   const convert = (input: Uint8Array, run: () => number) => {
     const ptr = api.prepare_markdown_input(input.length);
@@ -342,11 +359,22 @@ export async function loadMarkdown(
       typingAt?: number,
       target = selection,
     ) {
-      const output = convert(encoder.encode(text), () =>
-        api.edit_rich_text(command, ...selection, (typingAt ?? -1) + 1, ...target),
-      );
+      let movedCaret = false;
+      const output = convert(encoder.encode(text), () => {
+        const status = api.edit_rich_text(
+          command,
+          ...selection,
+          (typingAt ?? -1) + 1,
+          ...target,
+        );
+        movedCaret = status === 2;
+        return status;
+      });
       if (!output.length) {
         return null;
+      }
+      if (movedCaret) {
+        return { ...readEditorState(output), operations: undefined };
       }
       if (!sharing) {
         return { ...changed(output), operations: undefined };
@@ -374,7 +402,9 @@ export async function loadMarkdown(
     },
     selected(selection: DocumentSelection, { clipboard = false } = {}): string {
       return decoder.decode(
-        convert(new Uint8Array(), () => api.selected_markdown(...selection, Number(clipboard))),
+        convert(new Uint8Array(), () =>
+          api.selected_markdown(...selection, Number(clipboard)),
+        ),
       );
     },
   };

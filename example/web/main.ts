@@ -1,6 +1,7 @@
 import { attachEditor } from "../../packages/browser/src/editor.js";
 import { openDraft } from "./draft.js";
 import { connectRelay } from "./relay.js";
+import { renderExtensions, renderInline } from "./extensions.js";
 import {
   type DocumentSelection,
   EditCommand,
@@ -13,6 +14,15 @@ const sample = `# Field notes
 > Take the scenic route.
 
 Leave room for **one more stop**.
+
+| Stop | Plan |
+| --- | --- |
+| Coast | Walk |
+| Harbor | Lunch |
+
+:::note
+Check [[Tide times]] before heading out.
+:::
 
 - Explore the coast
   - Walk the headland
@@ -63,7 +73,7 @@ function documentRange(nodes: MarkdownNode[]): DocumentSelection {
   const visit = (node: MarkdownNode) => {
     const block = index++;
     if (
-      ["quote", "item", "ordered", "bullet"].includes(node.kind) &&
+      ["quote", "item", "ordered", "bullet", "extensionBlock"].includes(node.kind) &&
       node.children.length
     ) {
       node.children.forEach(visit);
@@ -135,7 +145,13 @@ try {
   if (!relay) {
     await restoreLocalDraft();
   }
-  const mounted = attachEditor(editor, markdown, showError);
+  const mounted = attachEditor(
+    editor,
+    markdown,
+    showError,
+    renderExtensions,
+    renderInline,
+  );
   if (relay) {
     connectRelay(mounted.sharing, relay, (message) => {
       draftStatus.textContent = message;

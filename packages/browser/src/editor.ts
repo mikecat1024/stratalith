@@ -1,4 +1,8 @@
-import { renderEditableDocument } from "./rich-text.js";
+import {
+  type RenderExtensionBlock,
+  type RenderExtensionInline,
+  renderEditableDocument,
+} from "./rich-text.js";
 import { type DocumentSelection, EditCommand, type loadMarkdown } from "./markdown.js";
 
 type Markdown = Awaited<ReturnType<typeof loadMarkdown>>;
@@ -77,6 +81,20 @@ function targetRange(
   return target;
 }
 
+function selectsWholeDocument(editor: HTMLElement) {
+  const selection = document.getSelection();
+  if (!selection || selection.isCollapsed || !selection.rangeCount) {
+    return false;
+  }
+  const range = selection.getRangeAt(0);
+  return (
+    range.startContainer === editor &&
+    range.startOffset === 0 &&
+    range.endContainer === editor &&
+    range.endOffset === editor.childNodes.length
+  );
+}
+
 // oxlint-disable-next-line complexity -- Dispatch by Input Events inputType.
 function inputEdit(
   event: InputEvent,
@@ -130,6 +148,8 @@ function inputEdit(
     case "deleteContentForward": {
       const deletion = target ?? deletionTarget(event.inputType, before, read);
       if (
+        before[0] === before[2] &&
+        before[1] === before[3] &&
         deletion &&
         deletion[0] === deletion[2] &&
         deletion[0] === before[0] &&
@@ -159,6 +179,38 @@ function inputEdit(
   }
 }
 
+function selectAllShortcut(event: KeyboardEvent) {
+  return (
+    (event.metaKey || event.ctrlKey) &&
+    !event.shiftKey &&
+    event.key.toLowerCase() === "a"
+  );
+}
+
+function deleteAllShortcut(event: KeyboardEvent, editor: HTMLElement) {
+  return (
+    (event.key === "Backspace" || event.key === "Delete") &&
+    selectsWholeDocument(editor)
+  );
+}
+
+function isHistoryCommand(command: EditCommand) {
+  return command === EditCommand.Undo || command === EditCommand.Redo;
+}
+
+function horizontalAction(event: KeyboardEvent) {
+  if (event.metaKey || event.ctrlKey || event.shiftKey) {
+    return null;
+  }
+  if (event.key === "ArrowLeft") {
+    return EditCommand.Left;
+  }
+  if (event.key === "ArrowRight") {
+    return EditCommand.Right;
+  }
+  return null;
+}
+
 function shortcut(event: KeyboardEvent) {
   if (event.ctrlKey || event.metaKey) {
     const key = event.key.toLowerCase();
@@ -170,17 +222,19 @@ function shortcut(event: KeyboardEvent) {
     }
   } else if (event.key === "Tab") {
     if (event.shiftKey) {
-      return EditCommand.Outdent;
+      return EditCommand.BackTab;
     }
-    return EditCommand.Indent;
+    return EditCommand.Tab;
   }
-  return null;
+  return horizontalAction(event);
 }
 
 export function attachEditor(
   editor: HTMLElement,
   markdown: Markdown,
   showError: (error: unknown) => void,
+  renderExtension?: RenderExtensionBlock,
+  renderInline?: RenderExtensionInline,
 ) {
   type State = ReturnType<Markdown["current"]>;
   let read: ReadSelection;
@@ -192,9 +246,26 @@ export function attachEditor(
 
   const restore = ({ nodes, selection }: State, reuse = false) => {
     renderedSelection = selection;
-    read = renderEditableDocument(editor, nodes, selection, reuse);
+    read = renderEditableDocument(editor, nodes, selection, reuse, {
+      renderExtension,
+      renderInline,
+    });
   };
   const selectionNow = () => read(document.getSelection()) ?? renderedSelection;
+  const readInput = (
+    event: InputEvent,
+    before: DocumentSelection,
+  ): InputEdit | null => {
+    if (
+      (event.inputType === "deleteContentBackward" ||
+        event.inputType === "deleteContentForward" ||
+        event.inputType === "deleteContent") &&
+      selectsWholeDocument(editor)
+    ) {
+      return [EditCommand.ClearDocument, before];
+    }
+    return inputEdit(event, before, read);
+  };
   const restoreAt = (selection: DocumentSelection) =>
     restore({ ...markdown.current(), selection });
   const listeners = new AbortController();
@@ -251,7 +322,11 @@ export function attachEditor(
         return false;
       }
       return commit(reuse, [
-        operation[0], operation[1], text, operation[3], operation[4],
+        operation[0],
+        operation[1],
+        text,
+        operation[3],
+        operation[4],
       ]);
     }
     return commit(reuse, operation);
@@ -267,7 +342,7 @@ export function attachEditor(
     }
     pending = undefined;
     const before = selectionNow();
-    const operation = inputEdit(event, before, read);
+    const operation = readInput(event, before);
     if (event.cancelable) {
       event.preventDefault();
       applyInput(operation, event, true);
@@ -287,7 +362,7 @@ export function attachEditor(
     if (pending) {
       operation = pending.edit;
     } else {
-      operation = inputEdit(event, before, read);
+      operation = readInput(event, before);
     }
     pending = undefined;
     if (!applyInput(operation, event, false)) {
@@ -319,10 +394,20 @@ export function attachEditor(
     if (composition || event.isComposing || event.altKey) {
       return;
     }
+    if (selectAllShortcut(event)) {
+      event.preventDefault();
+      document.getSelection()?.selectAllChildren(editor);
+      return;
+    }
+    if (deleteAllShortcut(event, editor)) {
+      event.preventDefault();
+      edit(EditCommand.ClearDocument, selectionNow());
+      return;
+    }
     const command = shortcut(event);
     if (command !== null) {
       const applied = edit(command, selectionNow());
-      if (applied || command === EditCommand.Undo || command === EditCommand.Redo) {
+      if (applied || isHistoryCommand(command)) {
         event.preventDefault();
       }
     }
@@ -341,6 +426,10 @@ export function attachEditor(
       event.clipboardData.setData("text/plain", text);
       event.preventDefault();
       if (event.type === "cut") {
+        if (selectsWholeDocument(editor)) {
+          edit(EditCommand.ClearDocument, selectionNow());
+          return;
+        }
         const selection = read(native);
         if (selection) {
           edit(EditCommand.ReplaceRange, selection, "");

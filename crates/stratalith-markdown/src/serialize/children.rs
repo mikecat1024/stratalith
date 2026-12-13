@@ -53,7 +53,20 @@ pub(super) fn children<'a>(
 }
 
 pub(super) fn equivalent(left: &Document, right: &Document) -> bool {
-    same_children(left, left.blocks(), right, right.blocks())
+    // Pasting an atomic block at EOF leaves a caret paragraph that has no Markdown spelling.
+    let roots = match left.blocks() {
+        [.., atom, tail]
+            if left.node(*atom).is_some_and(|node| {
+                matches!(node.kind(), NodeKind::ExtensionBlock(_)) && node.children().is_empty()
+            }) && left.node(*tail).is_some_and(|node| {
+                matches!(node.kind(), NodeKind::Paragraph(_)) && node.children().is_empty()
+            }) =>
+        {
+            &left.blocks()[..left.blocks().len() - 1]
+        }
+        roots => roots,
+    };
+    same_children(left, roots, right, right.blocks())
 }
 
 fn same_children(

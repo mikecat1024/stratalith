@@ -6,6 +6,7 @@ pub enum MarkdownError {
     Document(DocumentError),
     Position(PositionError),
     NestingLimit,
+    MissingExtension(String),
     Unrepresentable(&'static str),
 }
 
@@ -21,6 +22,7 @@ impl fmt::Display for MarkdownError {
             Self::Document(error) => error.fmt(f),
             Self::Position(error) => error.fmt(f),
             Self::NestingLimit => f.write_str("Markdown nesting exceeds 128 levels"),
+            Self::MissingExtension(id) => write!(f, "No Markdown extension registered for {id}"),
             Self::Unrepresentable(reason) => f.write_str(reason),
         }
     }

@@ -1,17 +1,42 @@
 mod blocks;
-mod html;
+pub(crate) mod html;
 mod inlines;
 mod links;
 mod syntax;
 
-use crate::MarkdownError;
+use crate::{Markdown, MarkdownError};
 use stratalith_document::Document;
 
 /// Allocates fresh document-local node IDs. Deeply nested input returns
 /// [`MarkdownError::NestingLimit`] to bound parser stack usage.
 pub fn parse(markdown: &str) -> Result<Document, MarkdownError> {
+    Markdown::COMMONMARK.parse(markdown)
+}
+
+pub(crate) fn parse_with(
+    markdown: &str,
+    options: &Markdown<'_>,
+) -> Result<Document, MarkdownError> {
     let source = normalize_line_endings_and_nul(markdown);
-    blocks::parse(&source)?.into_document()
+    blocks::parse(&source, &options.blocks)?.into_document(&options.inlines)
+}
+
+#[cfg_attr(test, derive(Debug, PartialEq))]
+pub(crate) struct ParsedAtom {
+    pub(crate) value: stratalith_document::kind::ExtensionInline,
+    pub(crate) start: usize,
+}
+
+pub(crate) fn parse_inline_shortcut(
+    source: &str,
+    rules: &[crate::InlineRule<'_>],
+) -> Result<Option<ParsedAtom>, MarkdownError> {
+    Ok(
+        match inlines::parse_with(source, &links::References::default(), 0, rules)?.pop() {
+            Some(syntax::Inline::Extension(value)) => Some(value),
+            _ => None,
+        },
+    )
 }
 
 fn normalize_line_endings_and_nul(source: &str) -> std::borrow::Cow<'_, str> {

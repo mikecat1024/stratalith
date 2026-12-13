@@ -212,6 +212,7 @@ impl CursorNode<'_> {
             .into(),
             CursorKind::Image(_)
             | CursorKind::InlineHtml(_)
+            | CursorKind::ExtensionInline(_)
             | CursorKind::SoftBreak(_)
             | CursorKind::HardBreak(_) => {
                 return range.contains(&0).then_some(Fragment::Whole(self.id()));
@@ -226,6 +227,7 @@ fn atomic_block(node: &Node) -> bool {
         && (matches!(
             node.kind,
             NodeKind::BlockHtml(_)
+                | NodeKind::ExtensionBlock(_)
                 | NodeKind::ThematicBreak(_)
                 | NodeKind::Heading(_)
                 | NodeKind::BlockQuote(_)

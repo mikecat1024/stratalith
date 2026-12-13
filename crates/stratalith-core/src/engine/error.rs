@@ -5,6 +5,7 @@ pub enum EditorError {
     Edit(EditError),
     SharedOperation(ApplyError),
     InvalidWriter,
+    InvalidStructure,
     ClockExhausted,
 }
 
@@ -31,6 +32,9 @@ impl std::fmt::Display for EditorError {
         match self {
             Self::Edit(error) => error.fmt(f),
             Self::SharedOperation(error) => error.fmt(f),
+            Self::InvalidStructure => {
+                f.write_str("Remote operation violates the document structure")
+            }
             Self::InvalidWriter => {
                 f.write_str("a shared session requires a fresh nonzero writer ID")
             }

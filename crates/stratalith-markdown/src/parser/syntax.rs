@@ -11,6 +11,7 @@ use stratalith_document::{BlockKind, Document, HeadingLevel, InlineKind, ListKin
 
 #[cfg_attr(test, derive(Debug, PartialEq))]
 pub(super) enum Block {
+    Extension(&'static str, String, Vec<Block>),
     Paragraph(String),
     Heading(HeadingLevel, String),
     Code {
@@ -29,6 +30,7 @@ pub(super) enum Block {
 
 #[cfg_attr(test, derive(Debug, PartialEq))]
 pub(super) enum Inline {
+    Extension(super::ParsedAtom),
     Text(String),
     Html(String),
     Code(String),
@@ -54,7 +56,8 @@ impl InlineSequence {
             | Inline::Image(_, children)
             | Inline::Strong(children)
             | Inline::Emphasis(children) => children.height + 1,
-            Inline::Text(_)
+            Inline::Extension(_)
+            | Inline::Text(_)
             | Inline::Code(_)
             | Inline::Html(_)
             | Inline::SoftBreak
@@ -93,8 +96,11 @@ pub(super) struct ParsedBlocks {
 
 impl ParsedBlocks {
     // The complete reference table is needed even for the first paragraph.
-    pub(super) fn into_document(self) -> Result<Document, MarkdownError> {
-        let roots = build_blocks(self.roots, &self.references, 0)?;
+    pub(super) fn into_document(
+        self,
+        codecs: &[crate::InlineRule<'_>],
+    ) -> Result<Document, MarkdownError> {
+        let roots = build_blocks(self.roots, &self.references, 0, codecs)?;
         Ok(builder::document(roots)?)
     }
 }
@@ -103,27 +109,29 @@ fn build_blocks(
     blocks: Vec<Block>,
     refs: &References,
     depth: usize,
+    codecs: &[crate::InlineRule<'_>],
 ) -> Result<Vec<builder::NodeBuilder<'static, BlockKind>>, MarkdownError> {
     blocks
         .into_iter()
         .map(|block| {
             Ok(match block {
-                Block::Paragraph(text) => {
-                    builder::paragraph(build_inlines(inlines::parse(&text, refs, depth)?))
-                }
+                Block::Paragraph(text) => builder::paragraph(build_inlines(inlines::parse_with(
+                    &text, refs, depth, codecs,
+                )?)),
                 Block::Heading(level, text) => builder::text_block(
                     kind::Heading { level },
-                    build_inlines(inlines::parse(&text, refs, depth)?),
+                    build_inlines(inlines::parse_with(&text, refs, depth, codecs)?),
                 ),
-                Block::Quote(blocks) => {
-                    builder::block(kind::BlockQuote, build_blocks(blocks, refs, depth + 1)?)
-                }
+                Block::Quote(blocks) => builder::block(
+                    kind::BlockQuote,
+                    build_blocks(blocks, refs, depth + 1, codecs)?,
+                ),
                 Block::List { kind, tight, items } => {
                     let mut children = Vec::with_capacity(items.len());
                     for item in items {
                         children.push(builder::block(
                             kind::ListItem,
-                            build_blocks(item, refs, depth + 1)?,
+                            build_blocks(item, refs, depth + 1, codecs)?,
                         ));
                     }
                     builder::block(kind::List { kind, tight }, children)
@@ -137,6 +145,13 @@ fn build_blocks(
                 ),
                 Block::Html(html) => builder::block(kind::BlockHtml(html), []),
                 Block::Rule => builder::block(kind::ThematicBreak, []),
+                Block::Extension(id, data, children) => builder::block(
+                    kind::ExtensionBlock {
+                        id: id.into(),
+                        data,
+                    },
+                    build_blocks(children, refs, depth + 1, codecs)?,
+                ),
             })
         })
         .collect()
@@ -148,6 +163,7 @@ fn build_inlines(nodes: Vec<Inline>) -> Vec<builder::NodeBuilder<'static, Inline
         .map(|node| {
             let (kind, children): (InlineKind, _) = match node {
                 Inline::Text(s) => (kind::Text(s).into(), vec![]),
+                Inline::Extension(atom) => (atom.value.into(), vec![]),
                 Inline::Html(s) => (kind::InlineHtml(s).into(), vec![]),
                 Inline::Code(s) => (kind::Code(s).into(), vec![]),
                 Inline::SoftBreak => (kind::SoftBreak.into(), vec![]),

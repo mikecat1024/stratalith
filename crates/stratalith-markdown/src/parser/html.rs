@@ -59,7 +59,7 @@ fn after_attribute(input: &str) -> Option<&str> {
     (end > 0).then_some(&value[end..])
 }
 
-pub(super) fn inline(s: &str) -> Option<usize> {
+pub(crate) fn inline(s: &str) -> Option<usize> {
     if let Some(body) = s.strip_prefix("<!--") {
         for close in [">", "->"] {
             if body.starts_with(close) {

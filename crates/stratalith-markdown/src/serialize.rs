@@ -1,7 +1,7 @@
 mod children;
 mod inlines;
 
-use crate::{MarkdownError, error::check_depth, heading::LEVELS};
+use crate::{Markdown, MarkdownError, error::check_depth, heading::LEVELS};
 use children::equivalent;
 use std::fmt::Write;
 use stratalith_document::kind;
@@ -11,13 +11,28 @@ use stratalith_document::{BlockSpan, Document, ListKind, Node, NodeId, NodeKind}
 /// states whose content or structure cannot be preserved by the rendering,
 /// such as empty code spans. Adjacent text nodes are one run of literal text.
 pub fn serialize(doc: &Document) -> Result<String, MarkdownError> {
-    let mut output = serialize_fragment(doc)?;
+    Markdown::COMMONMARK.serialize(doc)
+}
+
+pub(crate) fn serialize_with(
+    doc: &Document,
+    markdown: &Markdown<'_>,
+) -> Result<String, MarkdownError> {
+    let mut output = markdown.serialize_fragment(doc)?;
+    if output.is_empty()
+        && let [root] = doc.blocks()
+        && doc.node(*root).is_some_and(|node| {
+            matches!(node.kind(), NodeKind::Paragraph(_)) && node.children().is_empty()
+        })
+    {
+        return Ok(output);
+    }
     if !output.is_empty() {
         output.push('\n');
     }
     // Editor-created trees can contain boundaries Markdown cannot express
     // (e.g. an empty paragraph between two paragraphs). Check before saving.
-    let parsed = crate::parse(&output)?;
+    let parsed = markdown.parse(&output)?;
     if !equivalent(doc, &parsed) {
         return Err(MarkdownError::Unrepresentable(
             "Markdown cannot preserve this document's content or node boundaries",
@@ -39,25 +54,69 @@ pub fn serialize(doc: &Document) -> Result<String, MarkdownError> {
 /// assert_eq!(markdown, "😀**O**");
 /// ```
 pub fn serialize_fragment(doc: &Document) -> Result<String, MarkdownError> {
-    Renderer(doc).blocks(doc.blocks(), "\n\n", 0)
+    Markdown::COMMONMARK.serialize_fragment(doc)
+}
+
+pub(crate) fn serialize_fragment_with(
+    doc: &Document,
+    markdown: &Markdown<'_>,
+) -> Result<String, MarkdownError> {
+    Renderer(doc, markdown, false).blocks(doc.blocks(), "\n\n", 0)
 }
 
 /// Formats a selection for the clipboard. A selection inside one code block
 /// copies its literal text so it can be pasted back into code without fences.
 pub fn serialize_selection(doc: &Document, selection: BlockSpan) -> Result<String, MarkdownError> {
-    let fragment = doc.extract(selection).map_err(MarkdownError::Position)?;
-    if selection.anchor().block == selection.focus().block
-        && let Some(code) = fragment.walk().find_map(|node| match node.kind() {
-            NodeKind::CodeBlock(kind::CodeBlock { code, .. }) => Some(code),
-            _ => None,
-        })
-    {
-        return Ok(code.clone());
-    }
-    serialize_fragment(&fragment)
+    Markdown::COMMONMARK.serialize_selection(doc, selection)
 }
 
-struct Renderer<'a>(&'a Document);
+pub(crate) fn serialize_selection_with(
+    doc: &Document,
+    selection: BlockSpan,
+    markdown: &Markdown<'_>,
+) -> Result<String, MarkdownError> {
+    let fragment = doc.extract(selection).map_err(MarkdownError::Position)?;
+    let mut current = doc.node(selection.anchor().block);
+    while let Some(node) = current {
+        if let NodeKind::ExtensionBlock(value) = node.kind()
+            && doc
+                .find_ancestor_or_self(selection.focus().block, |other| other.id() == node.id())
+                .is_ok()
+            && let Some(codec) = markdown.extensions().find(|codec| codec.id() == value.id)
+            && let Some(result) = codec.copy(doc, selection)
+        {
+            return result;
+        }
+        current = node.parent().and_then(|id| doc.node(id));
+    }
+    if selection.anchor().block == selection.focus().block {
+        if let Some(code) = fragment.walk().find_map(|node| match node.kind() {
+            NodeKind::CodeBlock(kind::CodeBlock { code, .. }) => Some(code),
+            _ => None,
+        }) {
+            return Ok(code.clone());
+        }
+        if fragment
+            .walk()
+            .any(|node| matches!(node.kind(), NodeKind::ExtensionBlock(_)))
+            && let Some(paragraph) = fragment
+                .walk()
+                .find(|node| matches!(node.kind(), NodeKind::Paragraph(_)))
+        {
+            let mut output = String::new();
+            Renderer(&fragment, markdown, true).write_inlines(
+                &mut output,
+                paragraph.children(),
+                None,
+                0,
+            )?;
+            return Ok(output);
+        }
+    }
+    Renderer(&fragment, markdown, true).blocks(fragment.blocks(), "\n\n", 0)
+}
+
+struct Renderer<'a, 'rules>(&'a Document, &'a Markdown<'rules>, bool);
 
 fn escaped(s: &str, punctuation: &str) -> String {
     let mut out = String::new();
@@ -80,9 +139,33 @@ fn fence_width(s: &str, marker: char, minimum: usize) -> usize {
     minimum.max(longest + 1)
 }
 
-impl Renderer<'_> {
+impl Renderer<'_, '_> {
     fn node(&self, id: NodeId) -> &Node {
         self.0.node(id).expect("linked document node")
+    }
+
+    fn protect_paragraph(&self, output: &mut String, start: usize) {
+        if self.1.extensions().next().is_none() {
+            return;
+        }
+        let mut previous = None;
+        let mut offset = start;
+        let mut escapes = Vec::new();
+        for line in output[start..].split('\n') {
+            if self
+                .1
+                .extensions()
+                .any(|codec| codec.start(previous, line).is_some())
+                && let Some(marker) = line.find(|ch: char| ch.is_ascii_punctuation())
+            {
+                escapes.push(offset + marker);
+            }
+            offset += line.len() + 1;
+            previous = Some(line);
+        }
+        for offset in escapes.into_iter().rev() {
+            output.insert(offset, '\\');
+        }
     }
 
     fn blocks(
@@ -102,21 +185,45 @@ impl Renderer<'_> {
             let children = node.children();
             let kind = node.kind();
             match kind {
-                NodeKind::Paragraph(_) => self.write_inlines(&mut output, children, None, depth)?,
+                NodeKind::Paragraph(_) => {
+                    let start = output.len();
+                    self.write_inlines(&mut output, children, None, depth)?;
+                    self.protect_paragraph(&mut output, start);
+                }
                 NodeKind::Heading(kind::Heading { level }) => {
                     let n = LEVELS.iter().position(|v| v == level).unwrap() + 1;
                     let mut text = String::new();
                     self.write_inlines(&mut text, children, None, depth)?;
-                    if n <= 2 && text.contains('\n') {
+                    let marker = self
+                        .1
+                        .extensions()
+                        .find_map(|codec| codec.heading_marker(*level));
+                    if n <= 2
+                        && (text.contains('\n') || marker.is_none())
+                        && self
+                            .1
+                            .blocks
+                            .iter()
+                            .any(|rule| matches!(rule, crate::BlockRule::SetextHeading))
+                    {
                         output.push_str(&text);
                         output.push_str(if n == 1 { "\n===" } else { "\n---" });
                     } else {
-                        output.extend(std::iter::repeat_n('#', n));
+                        output.push_str(&marker.ok_or(MarkdownError::Unrepresentable(
+                            "No rule can write this heading",
+                        ))?);
                         output.push(' ');
                         output.push_str(&text);
                     }
                 }
-                NodeKind::ThematicBreak(_) => output.push_str("***"),
+                NodeKind::ThematicBreak(_) => output.push_str(
+                    self.1
+                        .extensions()
+                        .find_map(|codec| codec.thematic_break())
+                        .ok_or(MarkdownError::Unrepresentable(
+                            "No rule can write a thematic break",
+                        ))?,
+                ),
                 NodeKind::CodeBlock(kind::CodeBlock { language, code }) => {
                     let info = language.as_deref().unwrap_or_default();
                     let mark = if info.contains('`') { '~' } else { '`' };
@@ -146,11 +253,33 @@ impl Renderer<'_> {
                 NodeKind::BlockHtml(kind::BlockHtml(html)) => {
                     output.push_str(html.strip_suffix('\n').unwrap_or(html))
                 }
+                NodeKind::ExtensionBlock(kind::ExtensionBlock { id, .. }) => {
+                    let codec = self
+                        .1
+                        .extensions()
+                        .find(|codec| codec.id() == id)
+                        .ok_or_else(|| MarkdownError::MissingExtension(id.clone()))?;
+                    let rendered = codec.write(
+                        self.0,
+                        node,
+                        &crate::BlockWriter {
+                            clipboard: self.2,
+                            blocks: &|children| self.blocks(children, "\n\n", depth + 1),
+                            inlines: &|children| {
+                                let mut inline = String::new();
+                                self.write_inlines(&mut inline, children, None, depth + 1)?;
+                                Ok(inline)
+                            },
+                        },
+                    )?;
+                    output.push_str(&rendered);
+                }
                 NodeKind::ListItem(_) => unreachable!("list renders its items"),
                 NodeKind::Text(_)
                 | NodeKind::Code(_)
                 | NodeKind::SoftBreak(_)
                 | NodeKind::HardBreak(_)
+                | NodeKind::ExtensionInline(_)
                 | NodeKind::InlineHtml(_)
                 | NodeKind::Strong(_)
                 | NodeKind::Emphasis(_)

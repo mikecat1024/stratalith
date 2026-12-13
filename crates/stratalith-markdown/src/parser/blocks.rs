@@ -7,10 +7,10 @@ use super::{
     links::References,
     syntax::{Block, ParsedBlocks},
 };
-use crate::{MarkdownError, error::check_depth, escape};
+use crate::{BlockRule, ExtensionBlock, ExtensionChild, MarkdownError, error::check_depth, escape};
 use line::Line;
 use list::OpenList;
-use open::{LineAction, OpenBlock};
+use open::{Extension, LineAction, OpenBlock};
 use start::BlockStart;
 
 // Each block sequence has one open rightmost branch. New lines first try to
@@ -23,16 +23,66 @@ struct BlockParser {
     has_blank_between_blocks: bool,
 }
 
-pub(super) fn parse(input: &str) -> Result<ParsedBlocks, MarkdownError> {
-    let mut root = BlockParser::default();
-    let mut references = References::default();
-    for line in input.lines() {
-        root.push_line(Line::new(line), &mut references, 0)?;
+struct Context<'a> {
+    references: References,
+    rules: &'a [BlockRule<'a>],
+}
+
+impl Context<'_> {
+    fn extension_block(
+        &mut self,
+        id: &'static str,
+        block: ExtensionBlock,
+        depth: usize,
+    ) -> Result<Block, MarkdownError> {
+        check_depth(depth)?;
+        let mut children = Vec::new();
+        for child in block.children {
+            match child {
+                ExtensionChild::Block(child) => {
+                    children.push(self.extension_block(id, child, depth + 1)?)
+                }
+                ExtensionChild::Source(body) => children.push(Block::Code { info: None, body }),
+                ExtensionChild::Inlines(text) => children.push(Block::Paragraph(text)),
+                ExtensionChild::Markdown(source) => {
+                    let mut parser = BlockParser::default();
+                    for line in source.lines() {
+                        parser.push_line(Line::new(line), self, depth + 1)?;
+                    }
+                    parser.finish_open(self)?;
+                    children.extend(parser.blocks);
+                }
+            }
+        }
+        Ok(Block::Extension(id, block.data, children))
     }
-    root.finish_open(&mut references);
+
+    fn definitions<'s>(&mut self, source: &'s str) -> &'s str {
+        if self
+            .rules
+            .iter()
+            .any(|r| matches!(r, BlockRule::LinkDefinition))
+        {
+            self.references.collect_prefix(source)
+        } else {
+            source
+        }
+    }
+}
+
+pub(super) fn parse(input: &str, rules: &[BlockRule<'_>]) -> Result<ParsedBlocks, MarkdownError> {
+    let mut root = BlockParser::default();
+    let mut context = Context {
+        references: References::default(),
+        rules,
+    };
+    for line in input.lines() {
+        root.push_line(Line::new(line), &mut context, 0)?;
+    }
+    root.finish_open(&mut context)?;
     Ok(ParsedBlocks {
         roots: root.blocks,
-        references,
+        references: context.references,
     })
 }
 
@@ -65,31 +115,38 @@ impl BlockParser {
         }
     }
 
-    fn finish_open(&mut self, refs: &mut References) {
-        if let Some(block) = self.open.take().and_then(|open| open.finish(refs)) {
+    fn finish_open(&mut self, context: &mut Context<'_>) -> Result<(), MarkdownError> {
+        if let Some(open) = self.open.take()
+            && let Some(block) = open.finish(context)?
+        {
             self.blocks.push(block);
         }
+        Ok(())
     }
 
     fn push_line(
         &mut self,
         line: Line<'_>,
-        refs: &mut References,
+        context: &mut Context<'_>,
         depth: usize,
     ) -> Result<(), MarkdownError> {
         check_depth(depth)?;
         let action = match &mut self.open {
-            Some(open) => open.read_line(line, refs, depth)?,
-            None => LineAction::StartSibling(BlockStart::read(line)),
+            Some(open) => open.read_line(line, context, depth)?,
+            None => LineAction::StartSibling(BlockStart::read(line, context.rules, None, depth)),
         };
         match action {
             LineAction::Continue => {}
-            LineAction::Close => self.finish_open(refs),
+            LineAction::Close => self.finish_open(context)?,
+            LineAction::Extension(extension) => {
+                self.finish_open(context)?;
+                self.open = Some(OpenBlock::Extension(extension));
+            }
             LineAction::SetextHeading(level, text) => {
                 self.open = None;
                 self.blocks.push(Block::Heading(level, text));
             }
-            LineAction::StartSibling(start) => self.begin(line, start, refs, depth)?,
+            LineAction::StartSibling(start) => self.begin(line, start, context, depth)?,
         }
         Ok(())
     }
@@ -98,11 +155,11 @@ impl BlockParser {
         &mut self,
         line: Line<'_>,
         start: BlockStart<'_>,
-        refs: &mut References,
+        context: &mut Context<'_>,
         depth: usize,
     ) -> Result<(), MarkdownError> {
         let after_blank_line = self.ends_blank();
-        self.finish_open(refs);
+        self.finish_open(context)?;
         if matches!(start, BlockStart::Blank) {
             self.after_blank_line = true;
             return Ok(());
@@ -112,8 +169,10 @@ impl BlockParser {
         self.open = match start {
             BlockStart::Blank => unreachable!(),
             BlockStart::Plain => Some(OpenBlock::Paragraph(line.content().into())),
+            BlockStart::Extension(extension) => Some(OpenBlock::Extension(extension)),
+            BlockStart::Setext(_) => unreachable!("only recognized inside a paragraph"),
             BlockStart::Heading(level, text) => {
-                self.blocks.push(Block::Heading(level, text.into()));
+                self.blocks.push(Block::Heading(level, text));
                 None
             }
             BlockStart::Rule => {
@@ -143,12 +202,12 @@ impl BlockParser {
             }
             BlockStart::Quote(body) => {
                 let mut inner = BlockParser::default();
-                inner.push_line(body, refs, depth + 1)?;
+                inner.push_line(body, context, depth + 1)?;
                 Some(OpenBlock::Quote(Box::new(inner)))
             }
             BlockStart::Item(first) => Some(OpenBlock::List(Box::new(OpenList::new(
                 first,
-                refs,
+                context,
                 depth + 1,
             )?))),
         };
@@ -176,7 +235,7 @@ mod tests {
             ]],
         }])];
 
-        let blocks = parse(&source).unwrap().roots;
+        let blocks = parse(&source, crate::COMMONMARK_BLOCKS).unwrap().roots;
 
         assert_eq!(blocks, expected);
     }

@@ -18,13 +18,19 @@ enum PendingLabel {
     InactiveLink,
 }
 
-pub(super) fn parse(
+#[cfg(test)]
+fn parse(source: &str, refs: &References, depth: usize) -> Result<Vec<Inline>, MarkdownError> {
+    parse_with(source, refs, depth, crate::COMMONMARK_INLINES)
+}
+
+pub(super) fn parse_with(
     source: &str,
     refs: &References,
     depth: usize,
+    codecs: &[crate::InlineRule<'_>],
 ) -> Result<Vec<Inline>, MarkdownError> {
     let mut parser = InlineParser::default();
-    let mut lexer = Lexer::new(source);
+    let mut lexer = Lexer::new(source, codecs);
     while let Some(token) = lexer.next_token() {
         parser.consume(token, refs, depth)?;
     }
@@ -45,9 +51,10 @@ impl InlineParser {
         depth: usize,
     ) -> Result<(), MarkdownError> {
         let node = match token {
+            Token::Extension(value) => Inline::Extension(value),
             Token::Text(s) => Inline::Text(s.to_owned()),
             Token::Entity(s) => Inline::Text(s),
-            Token::Html(s) => Inline::Html(s.into()),
+            Token::Html(s) => Inline::Html(s),
             Token::Code(s) => Inline::Code(s),
             Token::Auto(label, url) => Inline::Link(
                 LinkTarget { url, title: None },

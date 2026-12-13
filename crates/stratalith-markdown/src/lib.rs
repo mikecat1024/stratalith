@@ -17,14 +17,21 @@
 //! # Ok::<(), stratalith_markdown::MarkdownError>(())
 //! ```
 
+pub mod commonmark;
 mod error;
 mod escape;
+mod extensions;
 mod heading;
 mod parser;
 mod paste;
 mod serialize;
 
 pub use error::MarkdownError;
+pub use extensions::{
+    BlockAction, BlockExtension, BlockRule, BlockWriter, COMMONMARK_BLOCKS, COMMONMARK_INLINES,
+    ExtensionBlock, ExtensionChild, ExtensionStart, InlineExtension, InlineMatch, InlineRule,
+    InlineValue, Markdown, OpenExtension,
+};
 pub use parser::parse;
 pub use paste::paste_command;
 pub use serialize::{serialize, serialize_fragment, serialize_selection};

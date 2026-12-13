@@ -81,25 +81,17 @@ fn edit_every_selection(#[case] markdown: &str) {
         .filter_map(|node| TextBlock::new(&document, node.id()).ok())
         .map(|block| block.cursor_len())
         .collect();
-    let mut selections = Vec::new();
-    for (index, &len) in blocks.iter().enumerate() {
-        for offset in 0..=len {
-            let at = position(&document, index, offset);
-            selections.push(BlockSpan::caret(at));
-            for end in offset + 1..=len {
-                let to = position(&document, index, end);
-                selections.extend([BlockSpan::new(at, to), BlockSpan::new(to, at)]);
-            }
-        }
-        if index + 1 < blocks.len() {
-            let end = position(&document, index, len);
-            let next = position(&document, index + 1, 0);
-            selections.extend([BlockSpan::new(end, next), BlockSpan::new(next, end)]);
-        }
-    }
-    let start = position(&document, 0, 1);
-    let end = position(&document, blocks.len() - 1, 1);
-    selections.extend([BlockSpan::new(start, end), BlockSpan::new(end, start)]);
+    let positions: Vec<_> = blocks
+        .iter()
+        .enumerate()
+        .flat_map(|(index, &len)| (0..=len).map(move |offset| (index, offset)))
+        .map(|(index, offset)| position(&document, index, offset))
+        .collect();
+    let selections = positions.iter().flat_map(|&anchor| {
+        positions
+            .iter()
+            .map(move |&focus| BlockSpan::new(anchor, focus))
+    });
 
     for span in selections {
         let clipboard = serialize_selection(&document, span).unwrap();
@@ -114,6 +106,7 @@ fn edit_every_selection(#[case] markdown: &str) {
             "paste blocks",
             "enter",
             "hard break",
+            "clear document",
             "backspace",
             "delete",
             "indent",
@@ -140,6 +133,7 @@ fn edit_every_selection(#[case] markdown: &str) {
                 "paste blocks" => paste("> 猫\n\n- item"),
                 "enter" => Some(Command::Enter),
                 "hard break" => Some(Command::InsertHardBreak),
+                "clear document" => Some(Command::ClearDocument),
                 "backspace" => Some(Command::Backspace),
                 "delete" => Some(Command::Delete),
                 "indent" => Some(Command::IndentListItem),

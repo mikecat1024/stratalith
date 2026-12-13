@@ -1,22 +1,6 @@
 use super::line::Line;
-use crate::{heading::LEVELS, parser::html};
+use crate::parser::html;
 use stratalith_document::{HeadingLevel, ListKind};
-
-fn heading(line: &str) -> Option<(HeadingLevel, &str)> {
-    let body = line.trim_start_matches('#');
-    let level = *LEVELS.get((line.len() - body.len()).checked_sub(1)?)?;
-    if !body.is_empty() && !body.starts_with([' ', '\t']) {
-        return None;
-    }
-    let content = body.trim_end_matches([' ', '\t']);
-    let no_hashes = content.trim_end_matches('#');
-    let content = if no_hashes.ends_with([' ', '\t']) {
-        no_hashes
-    } else {
-        content
-    };
-    Some((level, content.trim_matches([' ', '\t'])))
-}
 
 pub(super) struct Fence {
     marker: char,
@@ -43,14 +27,6 @@ impl Fence {
             && markers.len() >= self.width
             && markers.chars().all(|c| c == self.marker)
     }
-}
-
-fn rule(line: &str) -> bool {
-    let Some(marker @ ('-' | '*' | '_')) = line.chars().next() else {
-        return false;
-    };
-    line.chars().all(|c| c == marker || matches!(c, ' ' | '\t'))
-        && line.matches(marker).count() >= 3
 }
 
 pub(super) struct ListMarker<'a> {
@@ -91,10 +67,12 @@ fn marker(line: Line<'_>) -> Option<ListMarker<'_>> {
 }
 
 pub(super) enum BlockStart<'a> {
+    Extension(super::Extension),
+    Setext(HeadingLevel),
     Blank,
     Indented,
     Plain,
-    Heading(HeadingLevel, &'a str),
+    Heading(HeadingLevel, String),
     FencedCode { fence: Fence, info: &'a str },
     Rule,
     Quote(Line<'a>),
@@ -103,28 +81,62 @@ pub(super) enum BlockStart<'a> {
 }
 
 impl<'a> BlockStart<'a> {
-    pub(super) fn read(line: Line<'a>) -> Self {
+    pub(super) fn read(
+        line: Line<'a>,
+        rules: &[crate::BlockRule<'_>],
+        previous: Option<&str>,
+        depth: usize,
+    ) -> Self {
+        use crate::{BlockRule as R, ExtensionStart};
         let s = line.content();
         if s.is_empty() {
-            Self::Blank
-        } else if line.indent() >= 4 {
-            Self::Indented
-        } else if let Some((level, text)) = heading(s) {
-            Self::Heading(level, text)
-        } else if let Some((fence, info)) = Fence::opening(s) {
-            Self::FencedCode { fence, info }
-        } else if rule(s) {
-            Self::Rule
-        } else if s.starts_with('>') {
-            let body = line.skip(line.indent() + 1);
-            Self::Quote(body.skip(usize::from(body.indent() > 0)))
-        } else if let Some(item) = marker(line) {
-            Self::Item(item)
-        } else if let Some((end, interrupt)) = html::block(s) {
-            Self::Html(end, interrupt)
-        } else {
-            Self::Plain
+            return Self::Blank;
         }
+        let indent = line.indent();
+        for rule_kind in rules {
+            let result = match rule_kind {
+                R::IndentedCode if indent >= 4 => Self::Indented,
+                _ if indent >= 4 => continue,
+                R::SetextHeading
+                    if previous.is_some()
+                        && let Some(level) = setext_level(line) =>
+                {
+                    Self::Setext(level)
+                }
+                R::FencedCode if let Some((fence, info)) = Fence::opening(s) => {
+                    Self::FencedCode { fence, info }
+                }
+
+                R::BlockQuote if s.starts_with('>') => {
+                    let body = line.skip(indent + 1);
+                    Self::Quote(body.skip(usize::from(body.indent() > 0)))
+                }
+                R::List if let Some(item) = marker(line) => Self::Item(item),
+                R::Html if let Some((end, interrupt)) = html::block(s) => {
+                    Self::Html(end, interrupt)
+                }
+                R::Extension(codec) if let Some(start) = codec.start(previous, s) => {
+                    let (block, consume_previous) = match start {
+                        ExtensionStart::Heading(level, text) => return Self::Heading(level, text),
+                        ExtensionStart::ThematicBreak => return Self::Rule,
+                        ExtensionStart::CurrentLine(block) => (block, false),
+                        ExtensionStart::WithPreviousLine(block) if previous.is_some() => {
+                            (block, true)
+                        }
+                        _ => continue,
+                    };
+                    Self::Extension(super::Extension {
+                        id: codec.id(),
+                        block,
+                        consume_previous,
+                        depth,
+                    })
+                }
+                _ => continue,
+            };
+            return result;
+        }
+        Self::Plain
     }
 
     pub(super) fn interrupts_paragraph(&self) -> bool {

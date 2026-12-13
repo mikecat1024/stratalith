@@ -1,5 +1,5 @@
 use super::{
-    Block, BlockParser, BlockStart, Line, LineAction, MarkdownError, References, start::ListMarker,
+    Block, BlockParser, BlockStart, Context, Line, LineAction, MarkdownError, start::ListMarker,
 };
 use stratalith_document::ListKind;
 
@@ -26,14 +26,19 @@ impl CompletedItems {
         }
     }
 
-    fn append(&mut self, mut item: BlockParser, refs: &mut References) {
+    fn append(
+        &mut self,
+        mut item: BlockParser,
+        context: &mut Context<'_>,
+    ) -> Result<(), MarkdownError> {
         let blank_after_item = item.ends_blank();
-        item.finish_open(refs);
+        item.finish_open(context)?;
         if self.blank_after_last || item.has_blank_between_blocks {
             self.tight = false;
         }
         self.blocks.push(item.blocks);
         self.blank_after_last = blank_after_item;
+        Ok(())
     }
 }
 
@@ -46,13 +51,13 @@ struct OpenItem {
 impl OpenItem {
     fn start(
         marker: ListMarker<'_>,
-        refs: &mut References,
+        context: &mut Context<'_>,
         depth: usize,
     ) -> Result<Self, MarkdownError> {
         let mut blocks = BlockParser::default();
         let waiting_for_content = marker.body.blank();
         if !waiting_for_content {
-            blocks.push_line(marker.body, refs, depth)?;
+            blocks.push_line(marker.body, context, depth)?;
         }
         Ok(Self {
             blocks,
@@ -65,14 +70,14 @@ impl OpenItem {
 impl OpenList {
     pub(super) fn new(
         first: ListMarker<'_>,
-        refs: &mut References,
+        context: &mut Context<'_>,
         depth: usize,
     ) -> Result<Self, MarkdownError> {
         Ok(Self {
             kind: first.kind,
             symbol: first.symbol,
             completed: CompletedItems::new(),
-            current: OpenItem::start(first, refs, depth)?,
+            current: OpenItem::start(first, context, depth)?,
         })
     }
 
@@ -84,38 +89,43 @@ impl OpenList {
         !self.current.waiting_for_content && self.current.blocks.ends_blank()
     }
 
-    pub(super) fn finish(mut self, refs: &mut References) -> Block {
-        self.completed.append(self.current.blocks, refs);
-        Block::List {
+    pub(super) fn finish(mut self, context: &mut Context<'_>) -> Result<Block, MarkdownError> {
+        self.completed.append(self.current.blocks, context)?;
+        Ok(Block::List {
             kind: self.kind,
             tight: self.completed.tight,
             items: self.completed.blocks,
-        }
+        })
     }
 
     pub(super) fn read_line<'a>(
         &mut self,
         line: Line<'a>,
-        refs: &mut References,
+        context: &mut Context<'_>,
         depth: usize,
     ) -> Result<LineAction<'a>, MarkdownError> {
         let item = &mut self.current;
         let indent = item.content_indent;
         if line.blank() {
             item.blocks
-                .push_line(line.skip(line.indent().min(indent)), refs, depth)?;
+                .push_line(line.skip(line.indent().min(indent)), context, depth)?;
         } else if line.indent() >= indent {
             if item.waiting_for_content && item.blocks.after_blank_line {
-                return Ok(LineAction::StartSibling(BlockStart::read(line)));
+                return Ok(LineAction::StartSibling(BlockStart::read(
+                    line,
+                    context.rules,
+                    None,
+                    depth,
+                )));
             }
             item.waiting_for_content = false;
-            item.blocks.push_line(line.skip(indent), refs, depth)?;
+            item.blocks.push_line(line.skip(indent), context, depth)?;
         } else {
-            match BlockStart::read(line) {
+            match BlockStart::read(line, context.rules, None, depth) {
                 BlockStart::Item(next) if next.symbol == self.symbol => {
                     self.completed
-                        .append(std::mem::take(&mut item.blocks), refs);
-                    self.current = OpenItem::start(next, refs, depth)?;
+                        .append(std::mem::take(&mut item.blocks), context)?;
+                    self.current = OpenItem::start(next, context, depth)?;
                 }
                 start @ BlockStart::Item(_) => return Ok(LineAction::StartSibling(start)),
                 start => return Ok(item.blocks.lazy_continuation(line, start)),

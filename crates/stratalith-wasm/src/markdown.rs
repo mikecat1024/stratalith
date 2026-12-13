@@ -1,5 +1,6 @@
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 use stratalith_document::binary;
+use stratalith_markdown::Markdown;
 
 #[derive(Default)]
 struct Buffers {
@@ -8,6 +9,22 @@ struct Buffers {
 }
 
 thread_local! { static BUFFERS: RefCell<Buffers> = RefCell::default(); }
+thread_local! { static MARKDOWN: OnceCell<Markdown<'static>> = const { OnceCell::new() }; }
+
+/// Installs the application's Markdown configuration before its first Markdown
+/// operation. Each Wasm instance uses one configuration for parsing and export.
+/// Returns an error if the conversion engine has already been configured or used.
+pub fn configure_markdown(markdown: Markdown<'static>) -> Result<(), &'static str> {
+    MARKDOWN.with(|current| {
+        current
+            .set(markdown)
+            .map_err(|_| "Markdown was already initialized")
+    })
+}
+
+pub(super) fn with_markdown<T>(run: impl FnOnce(&Markdown<'static>) -> T) -> T {
+    MARKDOWN.with(|current| run(current.get_or_init(|| Markdown::COMMONMARK)))
+}
 
 /// The returned input buffer is writable until the next call to this function.
 #[unsafe(no_mangle)]
@@ -27,11 +44,11 @@ extern "C" fn convert_markdown(direction: u32) -> bool {
         0 => std::str::from_utf8(input)
             .map_err(|error| error.to_string())
             .and_then(|source| {
-                stratalith_markdown::parse(source).map_err(|error| error.to_string())
+                with_markdown(|markdown| markdown.parse(source)).map_err(|error| error.to_string())
             })
             .map(|document| binary::encode(&document)),
         1 => binary::decode(input).and_then(|document| {
-            stratalith_markdown::serialize(&document)
+            with_markdown(|markdown| markdown.serialize(&document))
                 .map(String::into_bytes)
                 .map_err(|error| error.to_string())
         }),

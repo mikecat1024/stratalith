@@ -118,7 +118,7 @@ fn text_replacement_splice(
     }
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub(crate) struct NodeMap {
     shared: HashMap<NodeId, OperationId>,
     local: HashMap<OperationId, NodeId>,
@@ -567,9 +567,12 @@ impl Replica {
             })?;
         if outcome == ApplyOutcome::Applied
             && let DocumentEdit::Patch(edits) = &op.edit
-            && edits.iter().any(|edit| matches!(
-                edit, NodeEdit::Kind { .. } | NodeEdit::Place { .. } | NodeEdit::Remove(_)
-            ))
+            && edits.iter().any(|edit| {
+                matches!(
+                    edit,
+                    NodeEdit::Kind { .. } | NodeEdit::Place { .. } | NodeEdit::Remove(_)
+                )
+            })
         {
             self.structural_ops.insert((op.id.sequence, op.id));
         }
@@ -577,6 +580,48 @@ impl Replica {
             .entry(op.id.writer)
             .and_modify(|head| *head = (*head).max(op.id))
             .or_insert(op.id);
+        Ok(outcome)
+    }
+
+    #[cfg(any(feature = "sync", test))]
+    pub(crate) fn apply_checked(
+        &mut self,
+        doc: &mut Document,
+        op: &DocumentOperation,
+        accepts: impl FnOnce(&Document, &Document) -> bool,
+    ) -> Result<ApplyOutcome, crate::EditorError> {
+        let outcome = self.apply_to_replica_state(op)?;
+        if outcome == ApplyOutcome::Duplicate {
+            return Ok(outcome);
+        }
+        let mut candidate = doc.clone();
+        let ids = self.ids.clone();
+        let removed_ids = self.removed_ids.clone();
+        self.update_document_from_replica(&mut candidate, op);
+        if !accepts(doc, &candidate) {
+            // Rejecting an operation must also remove its dependencies, text and undo
+            // effects. Replay the accepted prefix only on this exceptional path.
+            let mut prior = Self {
+                session: self.session,
+                ids,
+                removed_ids,
+                ..Self::default()
+            };
+            for accepted in &self.operations()[..self.operations().len() - 1] {
+                prior
+                    .apply_to_replica_state(accepted)
+                    .expect("previously accepted operation");
+            }
+            #[cfg(test)]
+            {
+                prior.document_updates = std::mem::take(&mut self.document_updates);
+            }
+            *self = prior;
+            return Err(crate::EditorError::InvalidStructure);
+        }
+        *doc = candidate;
+        #[cfg(test)]
+        self.document_updates.push(op.id);
         Ok(outcome)
     }
 

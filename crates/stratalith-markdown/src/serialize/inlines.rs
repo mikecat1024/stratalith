@@ -87,7 +87,21 @@ fn is_word_character(c: char) -> bool {
     !c.is_whitespace() && !crate::escape::punctuation(c)
 }
 
-fn write_text(out: &mut String, text: &str, left: TextEdge, right: TextEdge) {
+fn write_text(
+    out: &mut String,
+    text: &str,
+    left: TextEdge,
+    right: TextEdge,
+    md: &crate::Markdown<'_>,
+) {
+    if !md
+        .inlines
+        .iter()
+        .any(|rule| matches!(rule, crate::InlineRule::Escape))
+    {
+        out.push_str(text);
+        return;
+    }
     let digits = text.bytes().take_while(u8::is_ascii_digit).count();
     for (i, c) in text.char_indices() {
         let first = i == 0;
@@ -103,7 +117,12 @@ fn write_text(out: &mut String, text: &str, left: TextEdge, right: TextEdge) {
         let block_marker = left == TextEdge::SequenceBoundary
             && ((first && ">-+~=".contains(c))
                 || (i == digits && (1..=9).contains(&digits) && ".)".contains(c)));
-        if block_marker || "\\`*_[]!#<&".contains(c) {
+        if block_marker
+            || md
+                .inline_extensions()
+                .any(|codec| codec.marker() == c && codec.parse(&text[i..]).is_some())
+            || "\\`*_[]!#<&".contains(c)
+        {
             out.push('\\');
         }
         out.push(c);
@@ -125,7 +144,7 @@ fn write_code_span(out: &mut String, code: &str) -> Result<(), MarkdownError> {
     Ok(())
 }
 
-impl Renderer<'_> {
+impl Renderer<'_, '_> {
     fn edge_before(&self, next: Option<&Child<'_>>) -> TextEdge {
         let Some(next) = next else {
             return TextEdge::SequenceBoundary;
@@ -199,6 +218,7 @@ impl Renderer<'_> {
                         &text,
                         previous.text_edge(),
                         self.edge_before(children.peek()),
+                        self.1,
                     );
                     previous = PreviousInline::Ordinary;
                     continue;
@@ -214,6 +234,7 @@ impl Renderer<'_> {
                 | NodeKind::ListItem(_)
                 | NodeKind::ThematicBreak(_)
                 | NodeKind::BlockHtml(_)
+                | NodeKind::ExtensionBlock(_)
                 | NodeKind::CodeBlock(_) => unreachable!("expected an inline"),
                 NodeKind::Text(_) => unreachable!("text runs handled above"),
                 NodeKind::Strong(_) => self.write_emphasis(
@@ -262,6 +283,15 @@ impl Renderer<'_> {
                         out.push('"');
                     }
                     out.push(')');
+                    PreviousInline::Ordinary
+                }
+                NodeKind::ExtensionInline(value) => {
+                    let codec = self
+                        .1
+                        .inline_extensions()
+                        .find(|c| c.id() == value.id)
+                        .ok_or_else(|| MarkdownError::MissingExtension(value.id.clone()))?;
+                    out.push_str(&codec.write(&value.data)?);
                     PreviousInline::Ordinary
                 }
                 NodeKind::InlineHtml(kind::InlineHtml(html)) => {

@@ -227,7 +227,6 @@ impl Document {
                 self.sibling_block(block, false, kind::ThematicBreak.into());
             }
             Edit::ReplaceEmptyBlockWithParagraph(block) => {
-                self.require_inline_block(block)?;
                 if TextBlock::new(self, block)?.cursor_len() != 0 {
                     return Err(EditError::IncompatibleBlockContents);
                 }

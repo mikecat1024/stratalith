@@ -107,9 +107,10 @@ impl LabelClosing<'_, '_> {
 }
 
 pub(super) enum Token<'a, 'cursor> {
+    Extension(crate::parser::ParsedAtom),
     Text(&'a str),
     Entity(String),
-    Html(&'a str),
+    Html(String),
     Auto(&'a str, String),
     Code(String),
     Break { hard: bool },
@@ -122,13 +123,15 @@ pub(super) struct Lexer<'a> {
     source: &'a str,
     offset: usize,
     backticks: Backticks,
+    codecs: &'a [crate::InlineRule<'a>],
 }
 
 impl<'a> Lexer<'a> {
-    pub(super) fn new(source: &'a str) -> Self {
+    pub(super) fn new(source: &'a str, codecs: &'a [crate::InlineRule<'a>]) -> Self {
         Self {
             source,
             offset: 0,
+            codecs,
             backticks: Backticks::default(),
         }
     }
@@ -136,71 +139,94 @@ impl<'a> Lexer<'a> {
     pub(super) fn next_token(&mut self) -> Option<Token<'a, '_>> {
         let rest = &self.source[self.offset..];
         let c = rest.chars().next()?;
-        if c == ']' {
-            let prefix = &self.source[..self.offset];
-            self.offset += 1;
-            return Some(Token::CloseLabel(LabelClosing {
-                prefix,
-                suffix: &rest[1..],
-                offset: &mut self.offset,
-            }));
-        }
-        let (width, token) = match c {
-            '&' => match escape::entity(rest) {
-                Some((s, n)) => (n, Token::Entity(s)),
-                None => (1, Token::Text("&")),
-            },
-            '<' => {
-                if let Some((label, url, n)) = html::autolink(rest) {
+        use crate::InlineRule as R;
+        for rule in self.codecs {
+            let (width, token) = match (rule, c) {
+                (R::Extension(codec), _)
+                    if codec.marker() == c
+                        && let Some(found) = codec.parse(rest)
+                        && found.bytes > 0
+                        && rest.is_char_boundary(found.bytes) =>
+                {
+                    (
+                        found.bytes,
+                        match found.value {
+                            crate::InlineValue::Atom(data) => {
+                                Token::Extension(crate::parser::ParsedAtom {
+                                    start: self.offset,
+                                    value: stratalith_document::kind::ExtensionInline {
+                                        id: codec.id().into(),
+                                        data,
+                                    },
+                                })
+                            }
+                            crate::InlineValue::Html(s) => Token::Html(s),
+                            crate::InlineValue::Text(s) => Token::Entity(s),
+                            crate::InlineValue::Code(s) => Token::Code(s),
+                        },
+                    )
+                }
+                (R::Link | R::Image, ']') => {
+                    let prefix = &self.source[..self.offset];
+                    self.offset += 1;
+                    return Some(Token::CloseLabel(LabelClosing {
+                        prefix,
+                        suffix: &rest[1..],
+                        offset: &mut self.offset,
+                    }));
+                }
+                (R::Autolink, '<') if let Some((label, url, n)) = html::autolink(rest) => {
                     (n, Token::Auto(label, url))
-                } else if let Some(n) = html::inline(rest) {
-                    (n, Token::Html(&rest[..n]))
-                } else {
-                    (1, Token::Text("<"))
                 }
-            }
-            '\\' if rest.starts_with("\\\n") => (2, Token::Break { hard: true }),
-            '\\' if rest[1..].starts_with(|c: char| c.is_ascii_punctuation()) => {
-                (2, Token::Text(&rest[1..2]))
-            }
-            '\n' => (1, Token::Break { hard: false }),
-            '`' => {
-                let width = rest.len() - rest.trim_start_matches('`').len();
-                match self.backticks.closing(self.source, self.offset, width) {
-                    Some(end) => {
-                        let literal = self.source[self.offset + width..end].replace('\n', " ");
-                        let padded = literal.starts_with(' ')
-                            && literal.ends_with(' ')
-                            && literal.contains(|c| c != ' ');
-                        let code = if padded {
-                            literal[1..literal.len() - 1].to_owned()
-                        } else {
-                            literal
-                        };
-                        (end - self.offset + width, Token::Code(code))
+                (R::Escape, '\\') if rest.starts_with("\\\n") => (2, Token::Break { hard: true }),
+                (R::Escape, '\\') if rest[1..].starts_with(|c: char| c.is_ascii_punctuation()) => {
+                    (2, Token::Text(&rest[1..2]))
+                }
+                (R::CodeSpan, '`') => {
+                    let width = rest.len() - rest.trim_start_matches('`').len();
+                    match self.backticks.closing(self.source, self.offset, width) {
+                        Some(end) => {
+                            let literal = self.source[self.offset + width..end].replace('\n', " ");
+                            let padded = literal.starts_with(' ')
+                                && literal.ends_with(' ')
+                                && literal.contains(|c| c != ' ');
+                            let code = if padded {
+                                literal[1..literal.len() - 1].to_owned()
+                            } else {
+                                literal
+                            };
+                            (end - self.offset + width, Token::Code(code))
+                        }
+                        None => (width, Token::Text(&rest[..width])),
                     }
-                    None => (width, Token::Text(&rest[..width])),
                 }
-            }
-            '!' if rest.starts_with("![") => (
-                2,
-                Token::OpenLabel(LabelOpening {
-                    kind: LabelKind::Image,
-                    start: self.offset + 2,
-                }),
-            ),
-            '[' => (
-                1,
-                Token::OpenLabel(LabelOpening {
-                    kind: LabelKind::Link,
-                    start: self.offset + 1,
-                }),
-            ),
-            '*' | '_' => {
-                let run = Run::at(self.source, self.offset, c);
-                (run.width, Token::Run(run))
-            }
-            _ => text_run(rest),
+                (R::Image, '!') if rest.starts_with("![") => (
+                    2,
+                    Token::OpenLabel(LabelOpening {
+                        kind: LabelKind::Image,
+                        start: self.offset + 2,
+                    }),
+                ),
+                (R::Link, '[') => (
+                    1,
+                    Token::OpenLabel(LabelOpening {
+                        kind: LabelKind::Link,
+                        start: self.offset + 1,
+                    }),
+                ),
+                (R::Emphasis, '*' | '_') => {
+                    let run = Run::at(self.source, self.offset, c);
+                    (run.width, Token::Run(run))
+                }
+                _ => continue,
+            };
+            self.offset += width;
+            return Some(token);
+        }
+        let (width, token) = if c == '\n' {
+            (1, Token::Break { hard: false })
+        } else {
+            text_run(rest, self.codecs)
         };
         self.offset += width;
         Some(token)
@@ -208,11 +234,16 @@ impl<'a> Lexer<'a> {
 }
 
 // Spaces stay in the surrounding text token unless they introduce a line break.
-fn text_run<'source, 'cursor>(rest: &'source str) -> (usize, Token<'source, 'cursor>) {
+fn text_run<'source, 'cursor>(
+    rest: &'source str,
+    codecs: &[crate::InlineRule<'_>],
+) -> (usize, Token<'source, 'cursor>) {
     let end = rest.as_bytes()[1..]
         .iter()
         .position(|b| {
-            matches!(
+            (b.is_ascii_punctuation() && codecs.iter().any(|rule|{
+                matches!(rule, crate::InlineRule::Extension(codec) if codec.marker() == char::from(*b))
+            })) || matches!(
                 b,
                 b'<' | b'&' | b'\n' | b'\\' | b'`' | b'!' | b'[' | b']' | b'*' | b'_'
             )
@@ -236,7 +267,7 @@ mod tests {
     #[test]
     fn unmatched_opener_leaves_later_matching_widths_available() {
         let source = "``` x `one` and ``two``";
-        let mut lexer = Lexer::new(source);
+        let mut lexer = Lexer::new(source, crate::COMMONMARK_INLINES);
         let expected_spans = ["one", "two"];
 
         let unmatched_is_literal = matches!(lexer.next_token(), Some(Token::Text("```")));

@@ -1,4 +1,4 @@
-use crate::{MarkdownError, parse};
+use crate::{Markdown, MarkdownError};
 use stratalith_core::{Command, EditorEngine, Selection};
 use stratalith_document::NodeKind;
 use stratalith_document::kind;
@@ -28,6 +28,15 @@ pub fn paste_command(
     target: Selection,
     text: &str,
 ) -> Result<Option<Command>, MarkdownError> {
+    Markdown::COMMONMARK.paste_command(editor, target, text)
+}
+
+pub(crate) fn paste_command_with(
+    editor: &EditorEngine,
+    target: Selection,
+    text: &str,
+    markdown: &Markdown<'_>,
+) -> Result<Option<Command>, MarkdownError> {
     if text.is_empty() {
         return Ok(None);
     }
@@ -42,7 +51,7 @@ pub fn paste_command(
         editor.document().node(start.block).unwrap().kind(),
         NodeKind::CodeBlock(_)
     ) {
-        let fragment = parse(text)?;
+        let fragment = markdown.parse(text)?;
         let plain = {
             let mut nodes = fragment.walk().map(|n| n.kind());
             matches!(nodes.next(), Some(NodeKind::Paragraph(_)))

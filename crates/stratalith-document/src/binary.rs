@@ -84,6 +84,8 @@ pub fn write_kind(writer: &mut Writer, kind: &NodeKind) {
         NodeKind::Emphasis(_) => 15,
         NodeKind::Link(_) => 16,
         NodeKind::Image(_) => 17,
+        NodeKind::ExtensionBlock(_) => 18,
+        NodeKind::ExtensionInline(_) => 19,
     };
     writer.write_u8(tag);
     match kind {
@@ -99,6 +101,11 @@ pub fn write_kind(writer: &mut Writer, kind: &NodeKind) {
         NodeKind::CodeBlock(kind::CodeBlock { language, code }) => {
             writer.write_optional_str(language.as_deref());
             writer.write_optional_str(Some(code));
+        }
+        NodeKind::ExtensionBlock(kind::ExtensionBlock { id, data })
+        | NodeKind::ExtensionInline(kind::ExtensionInline { id, data }) => {
+            writer.write_optional_str(Some(id));
+            writer.write_optional_str(Some(data));
         }
         NodeKind::BlockHtml(kind::BlockHtml(value))
         | NodeKind::Text(kind::Text(value))
@@ -234,6 +241,16 @@ pub fn read_kind(reader: &mut Reader<'_>) -> Result<NodeKind, &'static str> {
         17 => kind::Image {
             url: read_string(reader)?,
             title: read_optional_string(reader)?,
+        }
+        .into(),
+        19 => kind::ExtensionInline {
+            id: read_string(reader)?,
+            data: read_string(reader)?,
+        }
+        .into(),
+        18 => kind::ExtensionBlock {
+            id: read_string(reader)?,
+            data: read_string(reader)?,
         }
         .into(),
         _ => return Err(INVALID_DOCUMENT),
