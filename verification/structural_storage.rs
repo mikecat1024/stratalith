@@ -1,7 +1,7 @@
 use crate::{
-    Document, Edit, NodeId, forest::{children, edge, forest}, layout, mutation::changed,
+    Document, Edit, NodeId, forest::{children, edge, forest}, layout, mutation::changed, reader,
     remap::Change, restore_model::storable, structural_batch::{batch, outcome, trace},
-    trace::{keys, live_bound}, tree::Staged, wrap::sound,
+    trace::{keys, live_bound}, tree::{Staged, same_nodes}, wrap::sound,
 };
 use vstd::prelude::*;
 
@@ -9,6 +9,7 @@ verus! {
 pub(crate) open spec fn fields(xs: Seq<Edit>) -> bool {
     forall|i: int| 0 <= i < xs.len() ==> match #[trigger] xs[i] {
         Edit::InsertNode { kind, .. } => layout::fits(kind),
+        Edit::ReplaceNodeText { text, .. } => reader::fits(Some(text@)),
         _ => true,
     }
 }
@@ -62,6 +63,33 @@ proof fn counts(d: Document)
     }
 }
 
+// A code block retains its language field. Only the new body needs a
+// fresh UTF-8 length bound, including when the field is hidden on screen.
+proof fn replacement(
+    a: Document, b: Document, node: NodeId, text: String, cs: Seq<Change>,
+)
+    requires
+        storable(a), reader::fits(Some(text@)),
+        crate::trace::write_result(a, b, Edit::ReplaceNodeText { node, text }, Some(cs)),
+    ensures
+        b.arena.nodes@.dom() == a.arena.nodes@.dom(),
+        forall|k: u64| #[trigger] b.arena.nodes@.contains_key(k) ==> layout::fits(b.arena.nodes@[k].kind),
+{
+    hide(reader::fits);
+    let m = a.arena.nodes@;
+    let n = b.arena.nodes@;
+    let value = crate::text::field(n[node.0].kind).unwrap();
+    assert(reader::fits(Some(value@)));
+    assert(layout::fits(m[node.0].kind));
+    assert(layout::fits(crate::text::written(m[node.0], value).kind));
+    assert forall|k: u64| #[trigger] n.contains_key(k) implies layout::fits(n[k].kind) by {
+        if k != node.0 {
+            assert(m.contains_key(k));
+            assert(n[k] == m[k]);
+        }
+    }
+}
+
 proof fn prefix(xs: Seq<Edit>, states: Seq<Staged>, i: int, rest: nat)
     requires
         0 <= i < states.len() <= xs.len() + 1, fields(xs),
@@ -99,9 +127,44 @@ proof fn prefix(xs: Seq<Edit>, states: Seq<Staged>, i: int, rest: nat)
                     }
                 }
             },
+            Edit::ReplaceNodeText { node, text } => {
+                assert(slots(xs, i-1) == slots(xs, i));
+                assert(reader::fits(Some(text@)));
+                replacement(a.document, b.document, node, text,
+                    b.changes@.skip(a.changes@.len() as int));
+            },
             _ => {},
         }
         counts(b.document);
+    }
+}
+
+proof fn copied(a: Document, copy: Document, rest: nat)
+    requires room(a, rest), sound(copy), same_nodes(a, copy), copy.blocks@ == a.blocks@,
+    ensures room(copy, rest),
+{
+    hide(layout::fits);
+    assert forall|k: u64| #[trigger] copy.arena.nodes@.contains_key(k) implies
+        layout::fits(copy.arena.nodes@[k].kind) && copy.arena.nodes@[k].children@.len() <= u32::MAX by {
+        assert(a.arena.nodes@.contains_key(k));
+    }
+}
+
+pub(crate) proof fn single(
+    a: Document, copy: Document, b: Document, e: Edit, cs: Seq<Change>, rest: nat,
+)
+    requires
+        room(a, rest), sound(copy), sound(b), same_nodes(a, copy),
+        copy.blocks@ == a.blocks@, copy.arena.next_id == a.arena.next_id,
+        fields(seq![e]), crate::trace::write_result(copy, b, e, Some(cs)),
+    ensures room(b, rest),
+{
+    hide(layout::fits);
+    copied(a, copy, rest);
+    assert(seq![e][0] == e);
+    if let Edit::ReplaceNodeText { node, text } = e {
+        replacement(copy, b, node, text, cs);
+        counts(b);
     }
 }
 
@@ -109,14 +172,8 @@ pub(crate) proof fn after(a: Document, b: Document, xs: Seq<Edit>, cs: Seq<Chang
     requires batch(a, xs), fields(xs), room(a, slots(xs, 0) + rest), outcome(a, xs, Some((b, cs))),
     ensures room(b, rest),
 {
-    hide(layout::fits);
     let states = choose|states: Seq<Staged>| #[trigger] trace(a, xs, states, Some((b, cs)));
-    let copy = states[0].document;
-    assert forall|k: u64| #[trigger] copy.arena.nodes@.contains_key(k) implies
-        layout::fits(copy.arena.nodes@[k].kind) && copy.arena.nodes@[k].children@.len() <= u32::MAX by {
-        assert(a.arena.nodes@.contains_key(k));
-    }
-    assert(room(copy, slots(xs, 0) + rest));
+    copied(a, states[0].document, slots(xs, 0) + rest);
     prefix(xs, states, xs.len() as int, rest);
     assert(slots(xs, xs.len() as int) == 0);
 }

@@ -683,7 +683,7 @@ impl Pending {
                         subtree_saved(doc.arena.nodes@, *id, *old(self), *final(self), old(changes)@.len() as usize)
                     } else { *final(self) == *old(self) }
                 },
-                crate::Edit::InsertNode { .. } =>
+                crate::Edit::InsertNode { .. } | crate::Edit::ReplaceNodeText { .. } =>
                     *final(self) == *old(self) && final(changes)@ == old(changes)@,
                 _ => final(self).snapshots@.len() == 0
                     && finalized(*doc, *old(self), old(changes)@, final(changes)@),
@@ -697,7 +697,9 @@ impl Pending {
     ) {
         match edit {
             crate::Edit::RemoveNode(id) => self.before_removal(&doc.arena, *id, changes),
-            crate::Edit::InsertNode { .. } => {}
+            // A node write can occur halfway through a move. Resolve the saved
+            // caret only after the block and its final text have been restored.
+            crate::Edit::InsertNode { .. } | crate::Edit::ReplaceNodeText { .. } => {}
             _ => self.finalize(changes, doc),
         }
     }

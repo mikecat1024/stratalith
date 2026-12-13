@@ -97,7 +97,16 @@ impl Transaction {
                     Some(span) => valid_span(*old(document), *span),
                     None => true,
                 }),
-            r.is_err() ==> *final(document) == *old(document),
+            r.is_err() ==> {
+                &&& final(document).arena.nodes@ == old(document).arena.nodes@
+                &&& final(document).blocks@ == old(document).blocks@
+                &&& final(document).arena.next_id == old(document).arena.next_id
+                &&& (selection.is_some() || !single_replace(self.edits@) || code_batch(*old(document), self.edits@))
+                    ==> *final(document) == *old(document)
+            },
+            selection.is_none() && single_replace(self.edits@) ==>
+                crate::trace::write_result(*old(document), *final(document), self.edits@[0],
+                    match r { Ok(cs) => Some(cs.records()), Err(_) => None }),
             plain::batch(*old(document), self.edits@) ==> r.is_ok() == (plain::valid(*old(document), self.edits@)
                 && match selection {
                     Some(span) => valid_span(*old(document), *span),
@@ -108,13 +117,13 @@ impl Transaction {
                 && r.unwrap().records() == plain::log(self.edits@, self.edits.len() as int),
             r.is_ok() && crate::mixed::wraps(self.edits@) ==> r.unwrap().records().len() == 0,
             r.is_ok() ==> sound(*final(document)),
-            selection.is_none() && permitted(*old(document), self.edits@)
+            selection.is_none() && !single_replace(self.edits@) && permitted(*old(document), self.edits@)
                 && structural::batch(*old(document), self.edits@) ==>
                 structural::outcome(*old(document), self.edits@, match r {
                     Ok(changes) => Some((*final(document), changes.records())),
                     Err(_) => None,
                 }),
-            r.is_ok() && (code_batch(*old(document), self.edits@)
+            r.is_ok() && (single_replace(self.edits@) || code_batch(*old(document), self.edits@)
                 || plain::batch(*old(document), self.edits@)) ==>
                 final(document).arena.next_id == old(document).arena.next_id
                     + budget(self.edits@, self.edits.len() as int)
@@ -125,7 +134,10 @@ impl Transaction {
             match selection {
                 Some(span) => {
                     &&& (r.is_err() || crate::mixed::wraps(self.edits@)) ==> *final(span) == *span
-                    &&& permitted(*old(document), self.edits@)
+                    &&& single_replace(self.edits@) && valid_span(*old(document), *span) ==>
+                        structural::lone(*old(document), *final(document), self.edits@[0],
+                            match r { Ok(changes) => Some(changes.records()), Err(_) => None })
+                    &&& permitted(*old(document), self.edits@) && !single_replace(self.edits@)
                         && structural::batch(*old(document), self.edits@) ==> positions::selected(
                             *old(document), *final(document), self.edits@, *span, *final(span),
                             match r { Ok(changes) => Some(changes.records()), Err(_) => None },
@@ -137,6 +149,7 @@ impl Transaction {
                 None => true,
             },
     ))]
+    #[cfg_attr(verus_keep_ghost, verifier::spinoff_prover)]
     pub(super) fn apply_with<H: EditHandler>(
         self,
         document: &mut Document,
@@ -148,6 +161,10 @@ impl Transaction {
                 if code_batch(*document, self.edits@) || plain::batch(*document, self.edits@) {
                     no_supplied_ids(*document, self.edits@);
                 }
+                if single_replace(self.edits@) {
+                    assert(retired(*document, self.edits@[0]).is_none());
+                    assert(permitted(*document, self.edits@));
+                }
             }
             return Err(H::document_error(error));
         }
@@ -155,18 +172,22 @@ impl Transaction {
         proof! {
             if structural::batch(*document, self.edits@) {
                 if let Some(span) = &selection { positions::check(*document, self.edits@, **span); }
-            }
-            if structural::batch(*document, self.edits@) && self.edits@.len() > 0 {
-                assert(crate::mutation::node_edit(self.edits@[0]));
-                assert(!single_replace(self.edits@));
-                assert(!crate::mixed::wraps(self.edits@));
-                assert(!code_batch(*document, self.edits@));
-                assert(!plain::batch(*document, self.edits@));
+                structural::no_wrap(self.edits@, self.edits.len() as int);
+                if self.edits@.len() > 0 {
+                    assert(crate::mutation::member(self.edits@[0]));
+                    assert(!crate::mixed::wraps(self.edits@));
+                    assert(!plain::batch(*document, self.edits@));
+                }
+                if single_replace(self.edits@) {
+                    let xs = self.edits@;
+                    assert(crate::structural_width::budget(xs, 1) == 0);
+                    crate::structural_width::usable(*document, xs[0], crate::structural_width::budget(xs, 0));
+                }
             }
             if plain::batch(*document, self.edits@) {
                 crate::transactions::plain_conditions(*document, self.edits@, self.edits.len() as int);
             }
-            if single_replace(self.edits@) {
+            if single_replace(self.edits@) && code_batch(*document, self.edits@) {
                 assert(!crate::mixed::wraps(self.edits@));
                 crate::mixed::single_target(*document, self.edits@);
                 let target = choose|id: crate::NodeId|
@@ -179,7 +200,7 @@ impl Transaction {
         let result = document.apply_edits::<H>(self.edits, selection);
         #[cfg(verus_keep_ghost)]
         proof! {
-            if untracked && single_replace(self.edits@) {
+            if untracked && single_replace(self.edits@) && code_batch(*old(document), self.edits@) {
                 crate::mixed::direct_write::<H::Error>(*old(document), *document, self.edits@, result);
             }
         }
@@ -187,7 +208,12 @@ impl Transaction {
         #[cfg(verus_keep_ghost)]
         proof! {
             if single_replace(self.edits@) {
-                crate::mixed::single_widths::<H::Error>(*old(document), *document, self.edits@, Ok(changes));
+                if code_batch(*old(document), self.edits@) {
+                    crate::mixed::single_widths::<H::Error>(*old(document), *document, self.edits@, Ok(changes));
+                } else {
+                    assert(crate::mutation::permitted(*old(document), self.edits@[0]));
+                    structural::target(*old(document), self.edits@);
+                }
                 assert forall|p: crate::TextBlockPosition| #[trigger] crate::wrapping::in_bounds(*old(document), p)
                     implies crate::trace::mapped_replacement(*old(document), *document, self.edits@[0], changes@, p)
                     by {}
@@ -239,12 +265,13 @@ impl Transaction {
         }
         #[cfg(verus_keep_ghost)]
         proof! {
-            if structural::batch(*document, self.edits@) && self.edits@.len() > 0 {
-                assert(crate::mutation::node_edit(self.edits@[0]));
-                assert(!single_replace(self.edits@));
-                assert(!crate::mixed::wraps(self.edits@));
-                assert(!code_batch(*document, self.edits@));
-                assert(!plain::batch(*document, self.edits@));
+            if structural::batch(*document, self.edits@) {
+                structural::no_wrap(self.edits@, self.edits.len() as int);
+                if self.edits@.len() > 0 {
+                    assert(crate::mutation::member(self.edits@[0]));
+                    assert(!crate::mixed::wraps(self.edits@));
+                    assert(!plain::batch(*document, self.edits@));
+                }
             }
             if plain::batch(*document, self.edits@) {
                 crate::transactions::plain_conditions(*document, self.edits@, self.edits.len() as int);

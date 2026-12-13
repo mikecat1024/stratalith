@@ -126,6 +126,57 @@ pub(crate) proof fn usable(a: Document, edit: Edit, room: nat)
     }
 }
 
+// A valid inline has a parent that is either another inline or a text
+// block. Following parent links must eventually reach the latter.
+proof fn enclosing(a: Document, d: Map<u64, nat>, id: NodeId)
+    requires sound(a), forest(a.arena.nodes@, d), a.arena.nodes@.contains_key(id.0),
+        wrapping::content(a.arena.nodes@[id.0].kind),
+    ensures nearest(a.arena.nodes@, d, id).is_some(),
+    decreases d[id.0],
+{
+    let m = a.arena.nodes@;
+    if !crate::ancestor::is_block(m[id.0].kind) {
+        assert(crate::placement_invariant::allowed(m, d, m[id.0].parent, m[id.0].kind));
+        let p = m[id.0].parent.unwrap();
+        assert(crate::forest::edge(m, p.0, id, d));
+        assert(crate::kind::accepts_child(m[p.0].kind, m[id.0].kind));
+        assert(wrapping::content(m[p.0].kind));
+        enclosing(a, d, p);
+    }
+}
+
+pub(crate) proof fn available(a: Document, node: NodeId, text: String)
+    requires sound(a), fits(a, text@.len()), a.arena.nodes@.contains_key(node.0),
+        crate::text::field(a.arena.nodes@[node.0].kind).is_some(),
+    ensures crate::mixed::available(a, Edit::ReplaceNodeText { node, text }),
+{
+    let m = a.arena.nodes@;
+    let d = choose|d: Map<u64, nat>| #[trigger] forest(m, d);
+    enclosing(a, d, node);
+    let block = nearest(m, d, node).unwrap();
+    crate::cut_width::ancestor_rank(m, d, node, block);
+    assert(live_block(m, block));
+    assert(crate::trace::replacement_block(a, Edit::ReplaceNodeText { node, text }, block));
+}
+
+pub(crate) proof fn written(
+    a: Document, b: Document, edit: Edit, delta: Seq<crate::remap::Change>, rest: nat,
+)
+    requires sound(a), sound(b), fits(a, cost(edit) + rest),
+        crate::trace::write_result(a, b, edit, Some(delta)),
+    ensures fits(b, rest),
+{
+    crate::initial::written_widths(a, b, edit, delta);
+    let m = a.arena.nodes@;
+    let n = b.arena.nodes@;
+    assert(crate::initial::charge(edit) == cost(edit));
+    assert forall|x: NodeId| #[trigger] live_block(n, x) implies
+        subtree_width(n, x) + rest <= usize::MAX by {
+        assert(live_block(m, x));
+        assert(subtree_width(n, x) <= subtree_width(m, x) + cost(edit));
+    }
+}
+
 pub(crate) proof fn inserted(a: Document, b: Document, id: NodeId, rest: nat)
     requires ({
         let m = a.arena.nodes@;

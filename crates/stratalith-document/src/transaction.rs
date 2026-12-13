@@ -22,8 +22,12 @@ impl Transaction {
     /// An insertion that reuses an ID missing from the starting document and
     /// below its allocation counter returns [`crate::DocumentError::NodeUnavailable`]
     /// before selection or placement checks. Removing and reinserting a node in
-    /// this transaction is allowed. Replicas use [`ProjectedDocument::apply`]
-    /// to restore hidden nodes with their original shared keys.
+    /// this transaction is allowed. During a sequence of [`Edit::InsertNode`],
+    /// [`Edit::RemoveNode`] and [`Edit::ReplaceNodeText`] edits, a moved text
+    /// block keeps its selection. Positions follow the difference between its
+    /// text at the first removal and its text at the end of the sequence.
+    /// Replicas use [`ProjectedDocument::apply`] to restore hidden nodes with
+    /// their original shared keys.
     ///
     /// ```
     /// use stratalith_document::builder::{document, paragraph};

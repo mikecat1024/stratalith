@@ -1,8 +1,9 @@
 use crate::{
     BlockSpan, Document, Edit, TextBlockPosition, assigned_prefix,
-    deferred_log::compose, dispatch::Transaction, identity::permitted, mutation::node_edit,
-    remap::{Change, admissible, mappable}, structural_batch::{batch, remaining},
+    deferred_log::compose, dispatch::Transaction, identity::permitted, mutation::member,
+    remap::{Change, admissible, mappable}, structural_batch::{batch, lone, remaining},
     structural_positions::{position, selected}, structural_width::{budget, fits, narrow},
+    trace::{single_replace, write_result}, tree::same_nodes,
     transactions::{end, resolved_span}, validation::{span_bounds, valid_span}, wrap::{EditHandler, sound}, wrapping::in_bounds,
 };
 use vstd::{prelude::*, std_specs::iter::IteratorSpec};
@@ -34,7 +35,7 @@ fn resolve(d: &Document, s: BlockSpan)
 
 spec fn inputs(xs: Requests) -> bool {
     forall|i: int, j: int| 0 <= i < xs.len() && 0 <= j < xs[i].len() ==>
-        node_edit(#[trigger] xs[i]@[j])
+        member(#[trigger] xs[i]@[j])
 }
 
 spec fn reserve(xs: Requests, i: int) -> nat
@@ -57,7 +58,11 @@ spec fn step(a: State, b: State, xs: Seq<Edit>, reply: Option<Log>) -> bool {
     &&& batch(a.0, xs)
     &&& retired(a.0, b.0)
     &&& reply.is_none() ==> a == b
-    &&& if permitted(a.0, xs) {
+    &&& if single_replace(xs) {
+        &&& lone(a.0, b.0, xs[0], reply)
+        &&& reply matches Some(cs) ==> b.1.anchor == end(cs, a.1.anchor)
+            && b.1.focus == end(cs, a.1.focus)
+    } else if permitted(a.0, xs) {
         selected(a.0, b.0, xs, a.1, b.1, reply)
     } else { reply.is_none() }
 }
@@ -69,6 +74,27 @@ spec fn trace(start: State, xs: Requests, t: Trace) -> bool {
     &&& forall|i: int| 0 <= i < states.len() ==> valid(#[trigger] states[i]) && located(states[i])
     &&& forall|i: int| 0 <= i < replies.len() ==>
         step(states[i], states[i+1], xs[i]@, #[trigger] replies[i])
+}
+
+proof fn direct(a: Document, b: Document, xs: Seq<Edit>, cs: Log, rest: nat) -> (copy: Document)
+    requires batch(a, xs), single_replace(xs), lone(a, b, xs[0], Some(cs)),
+        fits(a, budget(xs, 0) + rest),
+    ensures retired(a, b), fits(b, rest), sound(copy), same_nodes(a, copy),
+        copy.blocks@ == a.blocks@, copy.arena.next_id == a.arena.next_id,
+        write_result(copy, b, xs[0], Some(cs)),
+{
+    let copy = choose|d: Document| sound(d) && same_nodes(a, d)
+        && d.blocks@ == a.blocks@ && d.arena.next_id == a.arena.next_id
+        && #[trigger] write_result(d, b, xs[0], Some(cs));
+    assert(budget(xs, 1) == 0);
+    assert(budget(xs, 0) == crate::structural_width::cost(xs[0]));
+    crate::structural_width::copied(a, copy, budget(xs, 0) + rest);
+    crate::structural_width::written(copy, b, xs[0], cs, rest);
+    if let Edit::ReplaceNodeText { node, .. } = xs[0] {
+        assert(copy.arena.nodes@.contains_key(node.0));
+        assert(b.arena.nodes@.dom() == a.arena.nodes@.dom());
+    }
+    copy
 }
 
 proof fn extend(start: State, xs: Requests, t: Trace, b: State, r: Option<Log>)
@@ -132,8 +158,8 @@ fn run<H: EditHandler>(doc: &mut Document, span: &mut BlockSpan, requests: Vec<V
             assert(edits == requests@[i]);
             assert(reserve(requests@, i) == budget(edits@, 0) + rest);
             narrow(*doc, reserve(requests@, i), budget(edits@, 0));
-            assert forall|j: int| 0 <= j < edits.len() implies node_edit(#[trigger] edits@[j]) by {
-                assert(node_edit(requests@[i]@[j]));
+            assert forall|j: int| 0 <= j < edits.len() implies member(#[trigger] edits@[j]) by {
+                assert(member(requests@[i]@[j]));
             }
             assert(batch(*doc, edits@));
         }
@@ -144,9 +170,13 @@ fn run<H: EditHandler>(doc: &mut Document, span: &mut BlockSpan, requests: Vec<V
             let reply = if result.is_ok() { Some(result.unwrap().records()) } else { None };
             if result.is_ok() {
                 let cs = result.unwrap().records();
-                assert(selected(a.0, b.0, edits@, a.1, b.1, reply));
-                assigned_prefix::ordinary(a.0, b.0, edits@, cs);
-                remaining(a.0, b.0, edits@, cs, rest);
+                if single_replace(edits@) {
+                    direct(a.0, b.0, edits@, cs, rest);
+                } else {
+                    assert(selected(a.0, b.0, edits@, a.1, b.1, reply));
+                    assigned_prefix::ordinary(a.0, b.0, edits@, cs);
+                    remaining(a.0, b.0, edits@, cs, rest);
+                }
             } else {
                 assert(a == b);
                 narrow(a.0, reserve(requests@, i), rest);
@@ -194,7 +224,12 @@ proof fn transport(start: State, xs: Requests, t: Trace, i: int, j: int, p: Text
         let cs = records(r);
         assert(step(a, b, xs[j-1]@, r));
         if r.is_some() {
-            position(a.0, xs[j-1]@, b.0, cs, at);
+            if single_replace(xs[j-1]@) {
+                assert(crate::mixed::maps(a.0, b.0, cs));
+                assert(in_bounds(b.0, end(cs, at)));
+            } else {
+                position(a.0, xs[j-1]@, b.0, cs, at);
+            }
         } else {
             assert(cs.len() == 0);
         }

@@ -50,8 +50,14 @@ proof fn prepare(start: State, xs: Requests, t: Trace, n: int)
         assert(additions(xs, i) == slots(edits, 0) + additions(xs, n));
         if let Some(cs) = replies[i] {
             assert(fields(edits));
-            after(a.0, b.0, edits, cs, additions(xs, n));
-            remaining(a.0, b.0, edits, cs, rest);
+            if crate::trace::single_replace(edits) {
+                let copy = super::direct(a.0, b.0, edits, cs, rest);
+                assert(edits =~= seq![edits[0]]);
+                crate::structural_storage::single(a.0, copy, b.0, edits[0], cs, additions(xs, n));
+            } else {
+                after(a.0, b.0, edits, cs, additions(xs, n));
+                remaining(a.0, b.0, edits, cs, rest);
+            }
         } else {
             assert(a == b);
             narrow(a.0, margin() + reserve(xs, i), rest);
@@ -80,9 +86,9 @@ proof fn shorter(doc: Document, xs: Requests, n: int)
     let ys = xs.take(n);
     prefix_cost(xs, n, 0);
     assert forall|i: int, j: int| 0 <= i < ys.len() && 0 <= j < ys[i].len()
-        implies crate::mutation::node_edit(#[trigger] ys[i]@[j]) by {
+        implies crate::mutation::member(#[trigger] ys[i]@[j]) by {
         assert(ys[i] == xs[i]);
-        assert(crate::mutation::node_edit(xs[i]@[j]));
+        assert(crate::mutation::member(xs[i]@[j]));
     }
     assert forall|i: int| 0 <= i < ys.len() implies fields(#[trigger] ys[i]@) by {
         assert(fields(xs[i]@));

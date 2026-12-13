@@ -3,8 +3,9 @@ use crate::{
     cursor::{atomic, lookup, node_width, pending_offset, pending_width, prefix_width, subtree_width},
     cut_width::{after_cut, ancestor_rank, ordered}, forest::{exact_cut, forest},
     mutation::{changed, ready}, offset::{deletion_log, insertion_log, location},
-    remap::{Change, admissible, prefix, valid}, removals::live_block, resolve_path,
-    structural_width::{cost, fits}, transactions::end, traversal::{self, follows},
+    pruned_log::simple, remap::{Change, admissible, common_ends, prefix, replacement_records, valid},
+    removals::live_block, resolve_path, structural_width::{cost, fits, narrow},
+    text::{field, recorded}, transactions::end, traversal::{self, follows},
     tree::Staged, wrap::sound, wrapping::in_bounds,
 };
 use vstd::prelude::*;
@@ -123,6 +124,34 @@ proof fn measure(full: Document, cut: Document, d: Rank, target: NodeId, root: N
 }
 
 verus! {
+// A replacement can contribute both a deletion and an insertion. Bound
+// the deletion by the original field at its offset in the visible block.
+proof fn replacement_log(
+    doc: Document, d: Rank, id: NodeId, text: Seq<char>, delta: Seq<Change>,
+)
+    requires ({
+        let m = doc.arena.nodes@;
+        &&& sound(doc) && forest(m, d) && fits(doc, 0)
+        &&& m.contains_key(id.0) && field(m[id.0].kind).is_some()
+        &&& recorded(location(m, d, id), field(m[id.0].kind).unwrap()@, text, seq![], delta)
+    }),
+    ensures simple(delta),
+{
+    let m = doc.arena.nodes@;
+    if let Some(at) = location(m, d, id) {
+        location_bound(doc, d, id);
+        let old = field(m[id.0].kind).unwrap()@;
+        assert(m.dom().len() > 0);
+        assert(old.len() == node_width(m[id.0].kind));
+        assert(old.len() <= subtree_width(m, id));
+        assert(at.offset + old.len() <= usize::MAX);
+        let (p, s) = choose|p: usize, s: usize|
+            #[trigger] common_ends(old, text, p as int, s as int)
+            && delta == replacement_records(seq![], at, p,
+                (old.len() - p) as usize, (text.len() - p) as usize, s);
+    }
+}
+
 pub(crate) proof fn extends(a: Staged, b: Staged, e: Edit)
     requires changed(a, b, e), ready(a, cost(e)),
     ensures
@@ -145,6 +174,22 @@ pub(crate) proof fn extends(a: Staged, b: Staged, e: Edit)
             let d = choose|d: Rank| #[trigger] forest(m, d);
             location_bound(a.document, d, id);
             assert(b.changes@ == deletion_log(m, d, id, a.changes@));
+        },
+        Edit::ReplaceNodeText { node, text } => {
+            let d = choose|d: Rank| #[trigger] forest(m, d);
+            let start = a.changes@.len() as int;
+            let delta = b.changes@.skip(start);
+            assert(crate::trace::write_result(a.document, b.document, e, Some(delta)));
+            narrow(a.document, cost(e), 0);
+            replacement_log(a.document, d, node, text@, delta);
+            assert forall|i: int| start <= i < b.changes@.len() implies
+                match #[trigger] b.changes@[i] {
+                    Change::Insert { .. } => true,
+                    Change::Delete { start, end, .. } => start <= end,
+                    _ => false,
+                } by {
+                assert(delta[i-start] == b.changes@[i]);
+            }
         },
         _ => {},
     }
@@ -198,6 +243,11 @@ pub(crate) proof fn advance(a: Staged, b: Staged, e: Edit, p: TextBlockPosition)
             if tail.len() == 1 { assert(valid(p, tail[0])); }
             if live_block(n, p.block) { assert(in_bounds(b.document, q)); }
             else { assert(q == p); }
+        },
+        Edit::ReplaceNodeText { .. } => {
+            assert(crate::mixed::maps(a.document, b.document, tail));
+            assert(in_bounds(b.document, q));
+            assert(live_block(n, p.block));
         },
         _ => {},
     }

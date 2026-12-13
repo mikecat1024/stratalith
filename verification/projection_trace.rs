@@ -1,10 +1,11 @@
 use crate::{
     Document, Edit, NodeId, OperationId,
     assigned_prefix::{bound, seeded},
-    mutation::node_edit, operation_order, remap::Change,
+    operation_order, remap::Change,
     reservations::{BindingError, mapping, plan, stable}, reserved_ids::{covers, valid},
-    seed_ids::{bindings, distinct}, structural_batch::{outcome, remaining},
-    structural_width::{budget, fits, narrow}, wrap::{EditHandler, sound},
+    seed_ids::{bindings, distinct}, structural_batch::{outcome, remaining, shape},
+    structural_width::{budget, cost, fits, narrow, usable, written},
+    trace::{single_replace, write_result}, wrap::{EditHandler, sound},
 };
 use vstd::{prelude::*, std_specs::{btree::btree_map_wf, iter::IteratorSpec}};
 
@@ -32,7 +33,7 @@ pub(crate) open spec fn inputs<F: Fn(NodeId) -> Option<OperationId>>(requests: S
     forall|i: int| 0 <= i < requests.len() ==> {
         let (edits, key) = #[trigger] requests[i];
         &&& stable(key)
-        &&& forall|j: int| 0 <= j < edits.len() ==> node_edit(#[trigger] edits@[j])
+        &&& shape(edits@)
     }
 }
 
@@ -44,13 +45,26 @@ pub(crate) open spec fn step<F: Fn(NodeId) -> Option<OperationId>>(
     let keys = mapping(request.1);
     let next = a.0.arena.next_id;
     &&& a.1.submap_of(b.1)
-    &&& answer.is_none() ==> b == a
+    // The fast path borrows the live arena. A failed write preserves its
+    // map, roots and allocator. A failed staged batch also keeps the owner.
+    &&& answer.is_none() ==> {
+        &&& b.1 == a.1
+        &&& b.0.arena.nodes@ == a.0.arena.nodes@
+        &&& b.0.blocks@ == a.0.blocks@
+        &&& b.0.arena.next_id == next
+        &&& !single_replace(xs) ==> b == a
+    }
+    &&& single_replace(xs) ==> {
+        &&& b.1 == a.1
+        &&& plan(next, a.1, keys, xs, xs.len() as int) == Ok(Map::empty())
+        &&& write_result(a.0, b.0, xs[0], answer)
+    }
     &&& match plan(next, a.1, keys, xs, xs.len() as int) {
         Err(_) => answer.is_none(),
         Ok(fresh) => match answer {
-            None => outcome(a.0, xs, None),
+            None => !single_replace(xs) ==> outcome(a.0, xs, None),
             Some(cs) => {
-                &&& outcome(a.0, xs, Some((b.0, cs)))
+                &&& !single_replace(xs) ==> outcome(a.0, xs, Some((b.0, cs)))
                 &&& b.1 == a.1.union_prefer_right(fresh)
                 &&& b.0.arena.next_id == next + fresh.len()
                 &&& covers(a.1, fresh, keys, xs, xs.len() as int)
@@ -134,8 +148,15 @@ pub(crate) fn run<H: EditHandler, F: Fn(NodeId) -> Option<OperationId>>(
             assert((edits, key) == requests@[i]);
             assert(reserve(requests@, i) == budget(edits@, 0) + rest);
             narrow(*doc, reserve(requests@, i), budget(edits@, 0));
-            assert(crate::structural_batch::batch(*doc, edits@));
-            if crate::trace::single_replace(edits@) { assert(node_edit(edits@[0])); }
+            if single_replace(edits@) {
+                assert(budget(edits@, 1) == 0);
+                assert(budget(edits@, 0) == cost(edits@[0]));
+                usable(*doc, edits@[0], budget(edits@, 0));
+                reveal_with_fuel(plan, 2);
+                assert(plan(a.0.arena.next_id, a.1, mapping(key), edits@, 1) == Ok(Map::empty()));
+            } else {
+                assert(crate::structural_batch::batch(*doc, edits@));
+            }
             assert(crate::project::supported(*doc, edits@));
         }
         let answer = doc.project_edits::<H, OperationId>(&mut known, edits, key, reject);
@@ -144,11 +165,14 @@ pub(crate) fn run<H: EditHandler, F: Fn(NodeId) -> Option<OperationId>>(
             let reply = if answer.is_ok() { Some(answer.unwrap()@) } else { None };
             assert(step(a, b, requests@[i], reply));
             assert(consistent(b));
-            if reply.is_some() {
+            if reply.is_some() && single_replace(edits@) {
+                written(a.0, b.0, edits@[0], reply.unwrap(), rest);
+            } else if reply.is_some() {
                 remaining(a.0, b.0, edits@, reply.unwrap(), rest);
             } else {
-                assert(a == b);
-                narrow(*doc, reserve(requests@, i), rest);
+                assert(a.0.arena.nodes@ == b.0.arena.nodes@);
+                narrow(a.0, reserve(requests@, i), rest);
+                assert(fits(*doc, rest));
             }
             extend(start, requests@, (states, answers), b, reply);
             states = states.push(b);

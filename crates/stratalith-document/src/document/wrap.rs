@@ -339,7 +339,8 @@ impl super::tree::Staged {
         requires if mutation::node_edit(edit) {
             mutation::ready(self, crate::structural_width::cost(edit))
         } else {
-            pending_empty(self) && accepts(self.document, edit)
+            ||| edit is ReplaceNodeText && mutation::ready(self, crate::structural_width::cost(edit))
+            ||| pending_empty(self) && accepts(self.document, edit)
                 && self.document.arena.next_id + cost(edit) <= u64::MAX
         },
         ensures
@@ -347,7 +348,9 @@ impl super::tree::Staged {
                 &&& r.is_ok() == mutation::permitted(self.document, edit)
                 &&& r.is_ok() ==> mutation::changed(self, r.unwrap(), edit)
             },
-            !mutation::node_edit(edit) ==> (r.is_ok() == (if only_wrap(edit) {
+            edit is ReplaceNodeText ==> r.is_ok() == mutation::permitted(self.document, edit),
+            !mutation::node_edit(edit) && (!(edit is ReplaceNodeText) || accepts(self.document, edit))
+                ==> (r.is_ok() == (if only_wrap(edit) {
                 crate::wrapping::eligible(self.document, edit)
             } else {
                 crate::mixed::offsets_valid(self.document, edit)
@@ -355,7 +358,9 @@ impl super::tree::Staged {
             !mutation::node_edit(edit) && r.is_ok() ==> {
                 let next = r.unwrap();
                 let delta = next.changes@.skip(self.changes@.len() as int);
-                &&& pending_empty(next)
+                &&& sound(next.document)
+                &&& self.removed_blocks.snapshots@.len() == 0 ==> pending_empty(next)
+                &&& edit is ReplaceNodeText ==> next.removed_blocks == self.removed_blocks
                 &&& crate::mixed::targets(self.document, next.document)
                 &&& crate::initial::stable(self.document, next.document)
                 &&& next.document.arena.next_id == self.document.arena.next_id + cost(edit)
@@ -390,6 +395,25 @@ impl super::tree::Staged {
                 Err(error) => Err(H::document_error(error)),
             };
         }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let input = edit;
+            if let crate::Edit::ReplaceNodeText { node, text } = input {
+                if mutation::ready(self, text@.len()) {
+                    crate::structural_width::usable(self.document, edit, text@.len());
+                    if mutation::permitted(self.document, edit) {
+                        crate::structural_width::available(self.document, node, text);
+                    }
+                }
+                if crate::mixed::available(self.document, edit) {
+                    let block = choose|b: NodeId|
+                        #[trigger] crate::trace::replacement_block(self.document, edit, b);
+                    crate::trace::block_fits(self.document, edit, block);
+                    assert(mutation::permitted(self.document, edit));
+                }
+                assert(crate::trace::replacement_fits(self.document, edit));
+            }
+        }
         self.removed_blocks.prepare(&self.document, &edit, &mut self.changes);
         #[cfg(verus_keep_ghost)]
         proof_decl! { let ghost before = self.document; let ghost prior = self.changes@; }
@@ -397,11 +421,6 @@ impl super::tree::Staged {
             crate::Edit::WrapInQuote(block) => self.document.wrap_block(block, None),
             crate::Edit::WrapInList { block, list } => self.document.wrap_block(block, Some(list)),
             crate::Edit::ReplaceNodeText { node, text } => {
-                #[cfg(verus_keep_ghost)]
-                proof! {
-                    let block = choose|b: NodeId| #[trigger] crate::trace::replacement_block(before, edit, b);
-                    crate::trace::block_fits(before, edit, block);
-                }
                 if let Err(error) = super::text::replace(&mut self.document.arena, node, text, &mut self.changes) {
                     return Err(H::replace_error(error));
                 }

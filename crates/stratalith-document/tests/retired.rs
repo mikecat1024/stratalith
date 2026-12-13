@@ -229,6 +229,99 @@ fn repeated_restoration_maps_from_the_first_cut_and_preserves_affinity() {
 }
 
 #[test]
+fn replacement_in_another_block_does_not_redirect_a_temporarily_removed_selection() {
+    let (mut doc, [root, mark, leaf, other]) = tree();
+    let other_leaf = doc.node(other).unwrap().children()[0];
+    let edit = || Transaction::new([
+        Edit::RemoveNode(root),
+        Edit::ReplaceNodeText { node: other_leaf, text: "x🪴y".into() },
+        insert(root, None, 1, kind::Paragraph),
+        insert(mark, Some(root), 0, kind::Strong),
+        insert(leaf, Some(mark), 0, kind::Text("猫🌱".into())),
+    ]);
+    let original = selection(root);
+    let mut tracked = original;
+    let caret = TextBlockPosition { block: other, offset: 1, affinity: Affinity::Downstream };
+    let expected = TextBlockPosition { offset: 2, ..caret };
+    let (staged, preview) = edit().stage(&doc).unwrap();
+    let mut in_other = BlockSpan::caret(caret);
+    edit().apply(&mut doc.clone(), Some(&mut in_other)).unwrap();
+    assert_eq!(in_other, BlockSpan::caret(expected));
+    let applied = edit().apply(&mut doc, Some(&mut tracked)).unwrap();
+    assert_eq!(contents(&doc), contents(&staged));
+    assert_eq!(doc.blocks(), &[other, root]);
+    assert_eq!(doc.text_content(other).as_deref(), Some("x🪴y"));
+    assert_eq!(doc.text_content(root).as_deref(), Some("猫🌱"));
+    assert_eq!(tracked, original);
+    for changes in [preview, applied] {
+        assert_eq!(changes.map_selection(original).unwrap(), original);
+        let mapped = changes.get_position_after_edits(BeforeEditPosition::from(caret)).unwrap();
+        assert_eq!(TextBlockPosition::from(mapped), expected);
+        assert!(matches!(changes.changes(),
+            [Change::Insert { block, offset: 1, len: 1 }] if *block == other));
+    }
+}
+
+#[test]
+fn replacement_after_restoration_maps_only_the_final_unicode_diff() {
+    let mut doc = document([paragraph([text("猫🌱")])]).unwrap();
+    let root = doc.blocks()[0];
+    let leaf = doc.node(root).unwrap().children()[0];
+    let edit = || Transaction::new([
+        Edit::RemoveNode(root),
+        insert(root, None, 0, kind::Paragraph),
+        insert(leaf, Some(root), 0, kind::Text("仮".into())),
+        Edit::ReplaceNodeText { node: leaf, text: "猫e\u{301}🌱".into() },
+    ]);
+    let at = |offset, affinity| TextBlockPosition { block: root, offset, affinity };
+    let up = at(1, Affinity::Upstream);
+    let down = at(1, Affinity::Downstream);
+    let original = BlockSpan::new(down, up);
+    let expected = BlockSpan::new(at(3, Affinity::Downstream), up);
+    let mut tracked = original;
+    let (staged, preview) = edit().stage(&doc).unwrap();
+    let applied = edit().apply(&mut doc, Some(&mut tracked)).unwrap();
+    assert_eq!(contents(&doc), contents(&staged));
+    assert_eq!(doc.text_content(root).as_deref(), Some("猫e\u{301}🌱"));
+    assert_eq!(tracked, expected);
+    for changes in [preview, applied] {
+        assert_eq!(changes.map_selection(original).unwrap(), expected);
+        for (p, q) in [(down, expected.anchor()), (up, expected.focus())] {
+            let mapped = changes.get_position_after_edits(BeforeEditPosition::from(p)).unwrap();
+            assert_eq!(TextBlockPosition::from(mapped), q);
+        }
+        assert!(matches!(changes.changes(),
+            [Change::Insert { block, offset: 1, len: 2 }] if *block == root));
+    }
+}
+
+#[test]
+fn a_late_rejected_replacement_rolls_back_the_move_and_other_text_changes() {
+    let (mut doc, [root, mark, leaf, other]) = tree();
+    let other_leaf = doc.node(other).unwrap().children()[0];
+    let fresh = doc.unissued_node_ids().next().unwrap();
+    let before = contents(&doc);
+    let mut tracked = selection(root);
+    let edit = || Transaction::new([
+        Edit::RemoveNode(root),
+        Edit::ReplaceNodeText { node: other_leaf, text: "変更".into() },
+        insert(root, None, 1, kind::Paragraph),
+        insert(mark, Some(root), 0, kind::Strong),
+        insert(leaf, Some(mark), 0, kind::Text("猫🌱".into())),
+        insert(fresh, None, 2, kind::Paragraph),
+        Edit::ReplaceNodeText { node: mark, text: "invalid".into() },
+    ]);
+    assert!(matches!(edit().stage(&doc), Err(EditError::IncompatibleBlockContents)));
+    assert!(matches!(
+        edit().apply(&mut doc, Some(&mut tracked)),
+        Err(EditError::IncompatibleBlockContents)
+    ));
+    assert_eq!(tracked, selection(root));
+    assert_eq!(contents(&doc), before);
+    assert_eq!(doc.unissued_node_ids().next(), Some(fresh));
+}
+
+#[test]
 fn a_new_nested_destination_can_replace_every_original_text_block() {
     let mut doc = document([paragraph([text("猫🌱")]), paragraph([])]).unwrap();
     let (first, second) = (doc.blocks()[0], doc.blocks()[1]);

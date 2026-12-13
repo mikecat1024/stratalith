@@ -174,7 +174,7 @@ use crate::{mixed::{self, wraps}, stage::{prefix, completed}, wrapping::{budget,
     path, retained_kinds}};
 
 #[cfg(verus_keep_ghost)]
-use crate::{structural_batch as structural, structural_positions as positions};
+use crate::{mutation, structural_batch as structural, structural_positions as positions, structural_width as width};
 #[cfg(verus_keep_ghost)]
 verus! {
 #[verifier::prophetic]
@@ -221,6 +221,7 @@ impl Document {
             },
     ))]
     #[cfg_attr(verus_keep_ghost, verifier::rlimit(20))]
+    #[cfg_attr(verus_keep_ghost, verifier::spinoff_prover)]
     pub(crate) fn stage_edits<H: super::wrap::EditHandler>(
         &self,
         edits: Vec<crate::Edit>,
@@ -230,6 +231,9 @@ impl Document {
         let finish = Staged::finish;
         #[cfg(verus_keep_ghost)]
         proof! {
+            if structural::batch(*self, edits@) {
+                structural::no_wrap(edits@, edits.len() as int);
+            }
             if crate::plain::batch(*self, edits@) {
                 crate::plain::conditions::<H>(*self, edits@);
             }
@@ -269,6 +273,7 @@ impl Document {
                     if content_batch::<H>(*self, edits@) {
                         mixed::path::<H>(*self, initial, edits@, states);
                         let i = states.len()-1;
+                        assert(mixed::accepts(states[i].document, edits@[i]));
                         assert(apply.ensures((states.last(), edits@[i]), Err(error)));
                         if only_wrap(edits@[i]) {
                             assert(!eligible(states.last().document, edits@[i]));
@@ -328,6 +333,41 @@ use crate::validation::{checkable, valid_span, span_bounds};
 #[cfg(verus_keep_ghost)]
 use crate::trace::{single_replace, replacement_fits, replaced, write_preserves};
 
+#[cfg(verus_keep_ghost)]
+verus! {
+// A selected replacement validates the target on a private copy. The
+// width bound also covers attempts that will fail before any text write.
+proof fn replacement_copy(a: Document, b: Document, xs: Seq<crate::Edit>)
+    requires
+        sound(a), sound(b), same_nodes(a, b), wrapping::unchanged(a.arena.nodes@, b.arena.nodes@),
+        a.blocks@ == b.blocks@, a.arena.next_id == b.arena.next_id, single_replace(xs),
+        mixed::available(a, xs[0]) || structural::batch(a, xs),
+    ensures
+        replacement_fits(b, xs[0]),
+        mutation::permitted(a, xs[0]) == mutation::permitted(b, xs[0]),
+        mutation::permitted(a, xs[0]) == mixed::available(a, xs[0]),
+{
+    let edit = xs[0];
+    if let crate::Edit::ReplaceNodeText { node, text } = edit {
+        assert(a.arena.nodes@.contains_key(node.0) == b.arena.nodes@.contains_key(node.0));
+        if structural::batch(a, xs) {
+            reveal_with_fuel(width::budget, 2);
+            assert(width::budget(xs, 0) == text@.len());
+            width::copied(a, b, text@.len());
+            width::usable(b, edit, text@.len());
+            if mutation::permitted(a, edit) {
+                structural::target(a, xs);
+            }
+        }
+        if mixed::available(a, edit) {
+            let target = choose|id: NodeId| #[trigger] crate::trace::replacement_block(a, edit, id);
+            crate::trace::copy_block(a, b, edit, target);
+            crate::trace::block_fits(b, edit, target);
+        }
+    }
+}
+}
+
 impl Document {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires sound(*old(self)), single_replace(edits@), replacement_fits(*old(self), edits@[0]),
@@ -366,8 +406,8 @@ impl Document {
             if single_replace(edits@) {
                 match selection {
                     None => replacement_fits(*old(self), edits@[0]),
-                    Some(_) => exists|block: NodeId|
-                        #[trigger] crate::trace::replacement_block(*old(self), edits@[0], block),
+                    Some(_) => mixed::available(*old(self), edits@[0])
+                        || structural::batch(*old(self), edits@),
                 }
             } else {
                 content_batch::<H>(*old(self), edits@)
@@ -382,7 +422,7 @@ impl Document {
                 Some(span) => {
                     &&& r.is_ok() ==> valid_span(*old(self), *span) && valid_span(*final(self), *final(span))
                     &&& (r.is_err() || wraps(edits@)) ==> *final(span) == *span
-                    &&& structural::batch(*old(self), edits@) ==> positions::selected(
+                    &&& !single_replace(edits@) && structural::batch(*old(self), edits@) ==> positions::selected(
                         *old(self), *final(self), edits@, *span, *final(span),
                         match r { Ok(cs) => Some(cs@), Err(_) => None },
                     )
@@ -408,7 +448,9 @@ impl Document {
                 &&& match selection {
                     None => replaced(*old(self), *final(self), edits@[0], r),
                     Some(span) => {
-                        &&& r.is_ok() == valid_span(*old(self), *span)
+                        &&& r.is_ok() == (valid_span(*old(self), *span)
+                            && mutation::permitted(*old(self), edits@[0]))
+                        &&& mixed::available(*old(self), edits@[0]) ==> r.is_ok() == valid_span(*old(self), *span)
                         &&& r.is_err() ==> *final(self) == *old(self)
                         &&& r.is_ok() ==> exists|copy: Document| sound(copy) && same_nodes(*old(self), copy)
                             && copy.blocks@ == old(self).blocks@ && copy.arena.next_id == old(self).arena.next_id
@@ -453,11 +495,22 @@ impl Document {
                 }
             },
     ))]
+    #[cfg_attr(verus_keep_ghost, verifier::spinoff_prover)]
     pub(crate) fn apply_edits<H: super::wrap::EditHandler>(
         &mut self,
         edits: Vec<crate::Edit>,
         selection: Option<&mut crate::BlockSpan>,
     ) -> Result<Vec<crate::remap::Change>, H::Error> {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            if structural::batch(*self, edits@) {
+                structural::no_wrap(edits@, edits.len() as int);
+                if edits.len() > 0 {
+                    assert(mutation::member(edits@[0]));
+                    assert(!wraps(edits@));
+                }
+            }
+        }
         if let Some(span) = &selection {
             #[cfg(verus_keep_ghost)]
             proof! { span_bounds(*self, **span); }
@@ -485,17 +538,15 @@ impl Document {
             #[cfg(verus_keep_ghost)]
             proof_decl! {
                 let ghost before = staged;
-                let ghost target = choose|block: NodeId|
-                    #[trigger] crate::trace::replacement_block(*self, edits@[0], block);
-            }
-            #[cfg(verus_keep_ghost)]
-            proof! {
-                crate::trace::copy_block(*self, staged, edits@[0], target);
-                crate::trace::block_fits(staged, edits@[0], target);
+                replacement_copy(*self, staged, edits@);
             }
             let changes = staged.replace_one::<H>(edits)?;
             #[cfg(verus_keep_ghost)]
             proof! {
+                assert(mutation::permitted(before, edits@[0]));
+                let target = choose|block: NodeId|
+                    #[trigger] crate::trace::replacement_block(*self, edits@[0], block);
+                crate::trace::copy_block(*self, before, edits@[0], target);
                 crate::trace::replacement_log::<H::Error>(*self, before, staged, edits@[0], target, changes);
                 crate::initial::selected_write::<H::Error>(*self, before, staged, edits@[0], changes);
                 assert(crate::initial::remaining(edits@, 1) == 0);

@@ -69,6 +69,15 @@ pub(crate) proof fn seeded<K>(
     }
 }
 
+proof fn replacement_ids(a: Staged, b: Staged, e: Edit)
+    requires changed(a, b, e), e is ReplaceNodeText,
+    ensures
+        b.document.arena.next_id == a.document.arena.next_id,
+        b.document.arena.nodes@.dom() == a.document.arena.nodes@.dom(),
+{
+    assert(crate::trace::same_tree(a.document.arena.nodes@, b.document.arena.nodes@));
+}
+
 proof fn source(xs: Seq<Edit>, states: Seq<Staged>, n: int, x: NodeId)
     requires
         0 <= n < states.len() <= xs.len() + 1,
@@ -85,6 +94,9 @@ proof fn source(xs: Seq<Edit>, states: Seq<Staged>, n: int, x: NodeId)
             source(xs, states, n-1, x);
         } else {
             assert(changed(states[n-1], states[n], xs[n-1]));
+            if xs[n-1] is ReplaceNodeText {
+                replacement_ids(states[n-1], states[n], xs[n-1]);
+            }
             assert(xs[n-1] matches Edit::InsertNode { id, .. } && id == x);
         }
     }

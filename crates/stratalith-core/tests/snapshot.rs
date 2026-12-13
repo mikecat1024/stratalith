@@ -362,13 +362,25 @@ fn structural_prefixes_reopen_with_their_mapped_endpoints() {
         Edit::RemoveNode(original),
         insert(first, None, 0, kind::Paragraph.into()),
         insert(original, None, 1, kind::Paragraph.into()),
-        insert(leaf, Some(original), 0, kind::Text("猫文🌱".into()).into()),
+        insert(leaf, Some(original), 0, kind::Text("仮".into()).into()),
+        Edit::ReplaceNodeText { node: leaf, text: "猫文🌱".into() },
     ])
     .apply(&mut doc, Some(&mut span))
     .unwrap();
     assert_eq!(span, changes.map_selection(selection(original, 1, 1)).unwrap());
-    check(&doc, span, 1, 2, 1);
+    let saved = check(&doc, span, 1, 2, 1);
+
+    let replace = |node| Transaction::new([Edit::ReplaceNodeText {
+        node,
+        text: "猫文e\u{301}🌱".into(),
+    }]);
+    assert!(replace(original).apply(&mut doc, Some(&mut span)).is_err());
+    assert_eq!(check(&doc, span, 1, 2, 1), saved);
+    replace(leaf).apply(&mut doc, Some(&mut span)).unwrap();
+    check(&doc, span, 1, 4, 1);
 
     remove().apply(&mut doc, Some(&mut span)).unwrap();
-    check(&doc, span, 0, 0, 0);
+    let empty = check(&doc, span, 0, 0, 0);
+    assert!(replace(leaf).apply(&mut doc, Some(&mut span)).is_err());
+    assert_eq!(check(&doc, span, 0, 0, 0), empty);
 }

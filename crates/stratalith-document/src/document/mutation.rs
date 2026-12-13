@@ -19,6 +19,10 @@ pub(crate) open spec fn node_edit(e: Edit) -> bool {
     e is InsertNode || e is RemoveNode
 }
 
+pub(crate) open spec fn member(e: Edit) -> bool {
+    node_edit(e) || e is ReplaceNodeText
+}
+
 pub(crate) open spec fn ready(s: Staged, room: nat) -> bool {
     sound(s.document) && s.removed_blocks.bounded(s.changes@.len()) && fits(s.document, room)
 }
@@ -39,6 +43,8 @@ pub(crate) open spec fn permitted(a: Document, e: Edit) -> bool {
                 placement(a, d, parent, index, kind).is_ok()
         },
         Edit::RemoveNode(id) => m.contains_key(id.0),
+        Edit::ReplaceNodeText { node, .. } =>
+            m.contains_key(node.0) && crate::text::field(m[node.0].kind).is_some(),
         _ => false,
     }
 }
@@ -48,7 +54,7 @@ pub(crate) open spec fn effect(a: Document, b: Document, e: Edit, cs: Seq<Change
     let n = b.arena.nodes@;
     &&& sound(b)
     &&& b.arena.next_id == advance(a.arena.next_id, e)
-    &&& cs.len() <= out.len() <= cs.len() + 1
+    &&& cs.len() <= out.len() <= cs.len() + if e is ReplaceNodeText { 2int } else { 1int }
     &&& forall|rest: nat| #[trigger] fits(a, cost(e) + rest) ==> fits(b, rest)
     &&& match e {
         Edit::InsertNode { id, parent, index, kind } => {
@@ -61,6 +67,12 @@ pub(crate) open spec fn effect(a: Document, b: Document, e: Edit, cs: Seq<Change
                 a.blocks@.remove(a.blocks@.index_of(id))
             } else { a.blocks@ }
             &&& forall|d: Map<u64, nat>| #[trigger] forest(m, d) ==> out == deletion_log(m, d, id, cs)
+        },
+        Edit::ReplaceNodeText { .. } => {
+            let delta = out.skip(cs.len() as int);
+            &&& out == cs + delta
+            &&& crate::trace::write_result(a, b, e, Some(delta))
+            &&& crate::mixed::maps(a, b, delta)
         },
         _ => false,
     }

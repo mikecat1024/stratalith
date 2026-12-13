@@ -1,6 +1,6 @@
 use crate::{
     Document, Edit, NodeId, assigned_prefix::cursor, cursor::subtree_width,
-    mixed::origin, mutation::{advance, changed, node_edit, permitted, ready}, remap::Change,
+    mixed::origin, mutation::{advance, changed, member, permitted, ready}, remap::Change,
     removals::{finalized, live_block, readable}, stage::{completed, prefix},
     structural_width::{budget, copied, cost, fits},
     tree::{Staged, same_nodes}, wrap::{EditHandler, sound},
@@ -9,9 +9,24 @@ use vstd::prelude::*;
 
 verus! {
 pub(crate) open spec fn batch(doc: Document, xs: Seq<Edit>) -> bool {
-    &&& sound(doc)
-    &&& fits(doc, budget(xs, 0))
-    &&& forall|i: int| 0 <= i < xs.len() ==> node_edit(#[trigger] xs[i])
+    sound(doc) && fits(doc, budget(xs, 0)) && shape(xs)
+}
+
+pub(crate) open spec fn shape(xs: Seq<Edit>) -> bool {
+    forall|i: int| 0 <= i < xs.len() ==> member(#[trigger] xs[i])
+}
+
+// Only wrapping consumes implicit IDs. InsertNode has its own explicit
+// allocation rule, including the case where a node moves within the batch.
+pub(crate) proof fn no_wrap(xs: Seq<Edit>, n: int)
+    requires shape(xs), 0 <= n <= xs.len(),
+    ensures crate::wrapping::budget(xs, n) == 0,
+    decreases n,
+{
+    if n > 0 {
+        assert(member(xs[n-1]));
+        no_wrap(xs, n-1);
+    }
 }
 
 pub(crate) proof fn narrow(s: Staged, room: nat, needed: nat)
@@ -25,10 +40,45 @@ pub(crate) proof fn narrow(s: Staged, room: nat, needed: nat)
     }
 }
 
+// The staging callback shares its text writer with typing and wraps.
+// Recover the same width, pending-cut and log invariants for that path.
+proof fn write<H: EditHandler>(a: Staged, b: Staged, e: Edit)
+    requires ready(a, cost(e)), e is ReplaceNodeText,
+        Staged::apply::<H>.ensures((a, e), Ok(b)),
+    ensures changed(a, b, e),
+{
+    let x = a.changes@;
+    let y = b.changes@;
+    let delta = y.skip(x.len() as int);
+    let m = a.document.arena.nodes@;
+    assert(crate::trace::write_result(a.document, b.document, e, Some(delta)));
+    if let Edit::ReplaceNodeText { node, text } = e {
+        let d = choose|d: Map<u64, nat>| #[trigger] crate::forest::forest(m, d);
+        let at = crate::offset::location(m, d, node);
+        let v = crate::text::field(m[node.0].kind).unwrap()@;
+        assert(crate::text::recorded(at, v, text@, seq![], delta));
+        if let Some(pos) = at {
+            let (p, s) = choose|p: usize, s: usize|
+                #[trigger] crate::remap::common_ends(v, text@, p as int, s as int)
+                && delta == crate::remap::replacement_records(seq![], pos, p,
+                    (v.len()-p) as usize, (text@.len()-p) as usize, s);
+        }
+        assert(delta.len() <= 2);
+    }
+    assert(b.removed_blocks.bounded(y.len()));
+    assert forall|rest: nat| #[trigger] fits(a.document, cost(e) + rest)
+        implies fits(b.document, rest) by {
+        crate::structural_width::written(a.document, b.document, e, delta, rest);
+    }
+    assert forall|rest: nat| #[trigger] ready(a, cost(e)+rest) implies ready(b, rest) by {
+        assert(fits(a.document, cost(e)+rest));
+    }
+}
+
 proof fn reachable<H: EditHandler>(initial: Staged, xs: Seq<Edit>, states: Seq<Staged>, i: int)
     requires
         ready(initial, budget(xs, 0)),
-        forall|j: int| 0 <= j < xs.len() ==> node_edit(#[trigger] xs[j]),
+        forall|j: int| 0 <= j < xs.len() ==> member(#[trigger] xs[j]),
         prefix(initial, xs, Staged::apply::<H>, states), 0 <= i < states.len(),
     ensures
         ready(states[i], budget(xs, i)),
@@ -42,16 +92,20 @@ proof fn reachable<H: EditHandler>(initial: Staged, xs: Seq<Edit>, states: Seq<S
         let a = states[i-1];
         let b = states[i];
         let e = xs[i-1];
-        assert(node_edit(e));
+        assert(member(e));
         assert(Staged::apply::<H>.ensures((a, e), Ok(b)));
-        assert(changed(a, b, e));
         assert(budget(xs, i-1) == cost(e) + budget(xs, i));
+        if e is ReplaceNodeText {
+            narrow(a, budget(xs, i-1), cost(e));
+            write::<H>(a, b, e);
+        }
+        assert(changed(a, b, e));
         assert(ready(a, cost(e) + budget(xs, i)));
         assert(ready(b, budget(xs, i)));
         assert(advance(a.document.arena.next_id, e) == cursor(initial.document.arena.next_id, xs, i));
     }
     if i < xs.len() {
-        assert(node_edit(xs[i]));
+        assert(member(xs[i]));
         assert(budget(xs, i) == cost(xs[i]) + budget(xs, i+1));
         narrow(states[i], budget(xs, i), cost(xs[i]));
     }
@@ -158,11 +212,39 @@ pub(crate) proof fn conclude<H: EditHandler>(
         },
         Err(error) => {
             let e = xs[states.len()-1];
-            assert(node_edit(e));
+            assert(member(e));
             assert(Staged::apply::<H>.ensures((states.last(), e), Err(error)));
             assert(!permitted(states.last().document, e));
             assert(trace(doc, xs, states, None));
         },
+    }
+}
+}
+
+verus! {
+// With a selection, the single-write path updates a private copy. An
+// invalid target must fail. On success the exact field write and its log
+// agree with the copy, and every saved position maps from the original.
+pub(crate) open spec fn lone(a: Document, b: Document, e: Edit, r: Option<Seq<Change>>) -> bool {
+    &&& r.is_some() == permitted(a, e)
+    &&& match r {
+        None => a == b,
+        Some(log) => {
+            &&& sound(b) && crate::mixed::maps(a, b, log)
+            &&& exists|copy: Document| sound(copy) && same_nodes(a, copy)
+                && copy.blocks@ == a.blocks@ && copy.arena.next_id == a.arena.next_id
+                && #[trigger] crate::trace::write_result(copy, b, e, Some(log))
+        },
+    }
+}
+
+pub(crate) proof fn target(a: Document, xs: Seq<Edit>)
+    requires batch(a, xs), crate::trace::single_replace(xs), permitted(a, xs[0]),
+    ensures crate::mixed::available(a, xs[0]),
+{
+    assert(budget(xs, 1) == 0);
+    if let Edit::ReplaceNodeText { node, text } = xs[0] {
+        crate::structural_width::available(a, node, text);
     }
 }
 }

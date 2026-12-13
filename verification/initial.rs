@@ -81,7 +81,7 @@ proof fn copied_widths(a: Document, b: Document)
     }
 }
 
-proof fn written_widths(a: Document, b: Document, edit: Edit, cs: Seq<Change>)
+pub(crate) proof fn written_widths(a: Document, b: Document, edit: Edit, cs: Seq<Change>)
     requires sound(a), write_result(a, b, edit, Some(cs)),
     ensures growth(a, b, charge(edit)),
 {

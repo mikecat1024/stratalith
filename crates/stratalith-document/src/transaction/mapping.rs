@@ -215,6 +215,7 @@ spec fn destination(d: Document, p: TextBlockPosition, r: Saved) -> bool {
 // A saved range and two separately saved positions must agree, even
 // when the preview removes the last text block. The range maps its
 // anchor first, so that block determines the error.
+#[verifier::spinoff_prover]
 fn preview_structural<H: crate::wrap::EditHandler>(
     doc: &Document, edits: Vec<Edit>, span: BlockSpan,
 ) -> (r: Result<Preview, H::Error>)
@@ -237,6 +238,17 @@ fn preview_structural<H: crate::wrap::EditHandler>(
         },
     },
 {
+    hide(crate::mixed::exact_result);
+    hide(crate::mixed::code_result);
+    hide(crate::mixed::code_batch);
+    hide(crate::plain::batch);
+    hide(crate::plain::result);
+    hide(crate::mixed::maps);
+    hide(crate::wrap::sound);
+    hide(crate::structural_batch::shape);
+    hide(crate::structural_width::fits);
+    hide(crate::identity::permitted);
+    hide(outcome);
     let (staged, changes) = Transaction { edits }.stage_with::<H>(doc)?;
     proof {
         position(*doc, edits@, staged, changes.records(), span.anchor);

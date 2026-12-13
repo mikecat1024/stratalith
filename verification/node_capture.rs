@@ -124,6 +124,16 @@ pub(crate) proof fn advance(a: Staged, b: Staged, e: Edit, id: NodeId)
                 }
             }
         }
+    } else if let Edit::ReplaceNodeText { node, .. } = e {
+        let delta = b.changes@.skip(a.changes@.len() as int);
+        assert(crate::trace::write_result(a.document, b.document, e, Some(delta)));
+        if node == id {
+            assert(m[id.0].kind is CodeBlock);
+            assert(n[id.0].kind is CodeBlock);
+        } else {
+            assert(n[id.0] == m[id.0]);
+        }
+        assert(live_block(n, id));
     } else {
         assert(n.contains_key(id.0) && n[id.0].kind == m[id.0].kind);
     }
@@ -146,6 +156,8 @@ pub(crate) proof fn keep(a: Staged, b: Staged, e: Edit, id: NodeId)
                 a.removed_blocks, b.removed_blocks, a.changes@.len() as usize);
             assert(b.removed_blocks.starts@.contains_key(id.0));
         }
+    } else {
+        assert(b.removed_blocks == a.removed_blocks);
     }
 }
 }
