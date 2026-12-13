@@ -2935,7 +2935,7 @@ pub(crate) proof fn direct_agreement(doc: Document, a: Document, b: Document, es
 }
 
 fn direct_preview<H: EditHandler>(
-    doc: Document, preview: crate::dispatch::Transaction, apply: crate::dispatch::Transaction,
+    doc: Document, preview: crate::dispatch::Transaction<H>, apply: crate::dispatch::Transaction<H>,
 )
     requires sound(doc), single_replace(preview.edits@), code_batch(doc, preview.edits@),
         preview.edits@ == apply.edits@,
@@ -2945,9 +2945,9 @@ fn direct_preview<H: EditHandler>(
         reveal_with_fuel(budget, 2);
         assert(budget(es, es.len() as int) == 0);
     }
-    let staged = preview.stage_with::<H>(&doc);
+    let staged = preview.stage(&doc);
     let mut actual = doc;
-    let committed = apply.apply_with::<H>(&mut actual, None);
+    let committed = apply.apply(&mut actual, None);
     proof {
         assert(staged.is_ok() && committed.is_ok());
         direct_agreement(doc, staged.unwrap().0, actual, es,
@@ -3044,12 +3044,10 @@ proof fn direct_plain_batch(doc: Document, a: Document, b: Document, es: Seq<Edi
 }
 
 fn direct_batch_preview<H: EditHandler>(
-    doc: Document, preview: crate::dispatch::Transaction, apply: crate::dispatch::Transaction,
+    doc: Document, preview: crate::dispatch::Transaction<H>, apply: crate::dispatch::Transaction<H>,
     selection: Option<&mut BlockSpan>,
 )
     requires sound(doc), code_batch(doc, preview.edits@) || plain::batch(doc, preview.edits@),
-        !plain::batch(doc, preview.edits@) ==>
-            doc.arena.next_id + budget(preview.edits@, preview.edits.len() as int) <= u64::MAX,
         preview.edits@ == apply.edits@,
         match selection {
             Some(span) => crate::validation::checkable(doc, *span),
@@ -3066,9 +3064,9 @@ fn direct_batch_preview<H: EditHandler>(
             plain_conditions(doc, es, es.len() as int);
         }
     }
-    let staged = preview.stage_with::<H>(&doc);
+    let staged = preview.stage(&doc);
     let mut actual = doc;
-    let committed = apply.apply_with::<H>(&mut actual, selection);
+    let committed = apply.apply(&mut actual, selection);
     proof {
         assert(committed.is_ok() == (staged.is_ok() && valid));
         if committed.is_ok() {
@@ -3189,6 +3187,8 @@ spec fn replacement_log(start: TextBlockPosition, end: TextBlockPosition, len: n
 }
 
 // Start and end have already been ordered by the command layer.
+#[verifier::spinoff_prover]
+#[verifier::rlimit(20)]
 fn replacement_stage<H: EditHandler>(
     doc: &Document, start: TextBlockPosition, end: TextBlockPosition, text: String,
 ) -> (out: Result<(Document, crate::dispatch::ChangeSet), H::Error>)
@@ -3206,6 +3206,11 @@ fn replacement_stage<H: EditHandler>(
             == crate::cursor::node_width(doc.arena.nodes@[start.block.0].kind)
                 - (end.offset - start.offset) + text@.len(),
 {
+    hide(sound);
+    hide(plain::batch);
+    hide(plain::result);
+    hide(crate::structural_batch::outcome);
+    hide(crate::mixed::maps);
     let edits = crate::command_replacement::edits(start, end, text);
     proof {
         reveal_with_fuel(budget, 3);
@@ -3224,8 +3229,11 @@ fn replacement_stage<H: EditHandler>(
                 - (end.offset - start.offset) + text@.len());
     }
     let ghost es = edits@;
-    let result = crate::dispatch::Transaction { edits }.stage_with::<H>(doc);
+    let tx = crate::dispatch::Transaction::<H>::collect(edits);
+    assert(tx.input() == es);
+    let result = tx.stage(doc);
     proof {
+        assert(result.is_ok());
         reveal_with_fuel(crate::mixed::code_history, 3);
         let id = start.block;
         let old = plain::content(*doc, id);

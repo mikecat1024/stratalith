@@ -6,6 +6,7 @@ use crate::{
 };
 #[cfg(verus_keep_ghost)]
 use crate::{
+    Edit,
     assigned_prefix::{bound, seeded},
     dispatch::{ChangeSet, Transaction}, handler::ProjectionEdits,
     project::{assigned_id, supported, written},
@@ -118,8 +119,7 @@ impl<K: Ord + Copy> ProjectedDocument<K> {
     }
 
     #[verifier::prophetic]
-    pub open(crate) spec fn can_apply<F: Fn(NodeId) -> Option<K>>(&self, tx: Transaction, key: F) -> bool {
-        let xs = tx.edits@;
+    pub open(crate) spec fn can_apply<F: Fn(NodeId) -> Option<K>>(&self, xs: Seq<Edit>, key: F) -> bool {
         let next = self.document.arena.next_id;
         &&& self.can_lookup() && stable(key) && valid(next, self.known@)
         &&& plan(next, self.known@, mapping(key), xs, xs.len() as int).is_ok()
@@ -128,12 +128,11 @@ impl<K: Ord + Copy> ProjectedDocument<K> {
 
     #[verifier::prophetic]
     pub open(crate) spec fn applied<F: Fn(NodeId) -> Option<K>>(
-        &self, after: Self, tx: Transaction, key: F, r: Result<ChangeSet, EditError>,
+        &self, after: Self, xs: Seq<Edit>, key: F, r: Result<ChangeSet, EditError>,
     ) -> bool {
         let a = self.document;
         let b = after.document;
         let known = self.known@;
-        let xs = tx.edits@;
         let n = xs.len() as int;
         &&& after.can_lookup() && known.submap_of(after.known@)
         &&& r.is_err() ==> after.known == self.known
@@ -240,8 +239,8 @@ impl<K: Ord + Copy> ProjectedDocument<K> {
     /// Keys and IDs are reserved only on success.
     /// Returns an error for other edits, unavailable IDs or invalid tree changes.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires old(self).can_apply(tx, key),
-        ensures old(self).applied(*final(self), tx, key, r),
+        requires old(self).can_apply(tx.input(), key),
+        ensures old(self).applied(*final(self), tx.input(), key, r),
     ))]
     pub fn apply(
         &mut self,
@@ -270,11 +269,11 @@ impl<'a, K: Ord + Copy> ProjectionStage<'a, K> {
     /// On error the previous staged edits remain available. Propagate the
     /// error before calling [`Self::commit`] to discard the entire sequence.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires old(self).pending().can_apply(tx, key),
+        requires old(self).pending().can_apply(tx.input(), key),
         ensures
             final(self).initial() == old(self).initial(),
             final(self).published() == old(self).published(),
-            old(self).pending().applied(final(self).pending(), tx, key, r),
+            old(self).pending().applied(final(self).pending(), tx.input(), key, r),
     ))]
     pub fn apply(
         &mut self,

@@ -163,7 +163,7 @@ fn run<H: EditHandler>(doc: &mut Document, span: &mut BlockSpan, requests: Vec<V
             }
             assert(batch(*doc, edits@));
         }
-        let result = Transaction { edits }.apply_with::<H>(doc, Some(span));
+        let result = Transaction::<H>::collect(edits).apply(doc, Some(span));
         resolve(doc, *span);
         proof {
             let b = (*doc, *span);

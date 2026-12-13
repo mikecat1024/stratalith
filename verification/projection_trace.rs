@@ -131,7 +131,7 @@ proof fn prepare<F: Fn(NodeId) -> Option<OperationId>>(
 )
     requires consistent(state(view)), btree_map_wf(&view.known), stable(request.1),
         fits(view.document, budget(request.0@, 0) + rest),
-    ensures view.can_apply(Transaction { edits: request.0 }, request.1),
+    ensures view.can_apply(request.0@, request.1),
 {
     operation_order::order_laws();
     let xs = request.0@;
@@ -154,7 +154,7 @@ proof fn record<F: Fn(NodeId) -> Option<OperationId>>(
     before: Projection, after: Projection, request: Batch<F>, answer: Result<ChangeSet, EditError>, rest: nat,
 )
     requires consistent(state(before)), fits(before.document, budget(request.0@, 0) + rest),
-        before.applied(after, Transaction { edits: request.0 }, request.1, answer),
+        before.applied(after, request.0@, request.1, answer),
     ensures step(state(before), state(after), request, reply(answer)),
         consistent(state(after)), btree_map_wf(&after.known), fits(after.document, rest),
 {
@@ -231,7 +231,9 @@ pub(crate) fn run<F: Fn(NodeId) -> Option<OperationId>>(
             assert(reserve(requests@, i) == budget(edits@, 0) + rest);
             prepare(view, requests@[i], rest);
         }
-        let answer = view.apply(Transaction { edits }, key);
+        let tx = Transaction::new(edits);
+        assert(tx.input() == requests@[i].0@);
+        let answer = view.apply(tx, key);
         proof {
             record(before, view, requests@[i], answer, rest);
             extend(start, requests@, (states, answers), state(view), reply(answer));
@@ -324,7 +326,9 @@ fn apply_until_error<F: Fn(NodeId) -> Option<OperationId>>(
             assert(reserve(requests@, i) == budget(edits@, 0) + rest);
             prepare(before, requests@[i], rest);
         }
-        let answer = stage.apply(Transaction { edits }, key);
+        let tx = Transaction::new(edits);
+        assert(tx.input() == requests@[i].0@);
+        let answer = stage.apply(tx, key);
         let view = stage.view();
         proof {
             record(before, *view, requests@[i], answer, rest);

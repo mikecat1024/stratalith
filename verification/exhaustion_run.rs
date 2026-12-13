@@ -8,6 +8,7 @@ use vstd::{prelude::*, std_specs::iter::IteratorSpec};
 
 verus! {
 type State = (Document, BlockSpan);
+type Batches = Seq<Vec<Edit>>;
 type Reply<X> = Result<ChangeSet, X>;
 type Trace<X> = (Seq<State>, Seq<Reply<X>>);
 
@@ -46,11 +47,11 @@ proof fn applicable(a: State, es: Seq<Edit>)
 
 // This call also covers an empty transaction, exhausted allocators and
 // targets that no longer exist. No IDs are reserved by the harness.
-fn apply<H: EditHandler>(doc: &mut Document, span: &mut BlockSpan, tx: Transaction)
+fn apply<H: EditHandler>(doc: &mut Document, span: &mut BlockSpan, edits: Vec<Edit>)
     -> (r: Reply<H::Error>)
-    requires valid((*old(doc), *old(span))), wraps(tx.edits@),
+    requires valid((*old(doc), *old(span))), wraps(edits@),
     ensures valid((*final(doc), *final(span))),
-        step((*old(doc), *old(span)), (*final(doc), *final(span)), tx.edits@, r),
+        step((*old(doc), *old(span)), (*final(doc), *final(span)), edits@, r),
 {
     hide(code_result);
     hide(exact_result);
@@ -58,30 +59,30 @@ fn apply<H: EditHandler>(doc: &mut Document, span: &mut BlockSpan, tx: Transacti
     hide(code_batch);
     hide(code_fits);
     hide(sound);
-    proof { applicable((*doc, *span), tx.edits@); }
-    tx.apply_with::<H>(doc, Some(span))
+    proof { applicable((*doc, *span), edits@); }
+    Transaction::<H>::collect(edits).apply(doc, Some(span))
 }
 
-spec fn trace<X>(start: State, txs: Seq<Transaction>, t: Trace<X>) -> bool {
+spec fn trace<X>(start: State, txs: Batches, t: Trace<X>) -> bool {
     let (states, replies) = t;
     &&& states.len() == replies.len()+1 && replies.len() <= txs.len()
     &&& states[0] == start
     &&& forall|i: int| 0 <= i < states.len() ==> valid(#[trigger] states[i]) && states[i].1 == start.1
     &&& forall|i: int| 0 <= i < replies.len() ==>
-        step(states[i], states[i+1], txs[i].edits@, #[trigger] replies[i])
+        step(states[i], states[i+1], txs[i]@, #[trigger] replies[i])
 }
 
-proof fn extend<X>(start: State, txs: Seq<Transaction>, t: Trace<X>, b: State, r: Reply<X>)
+proof fn extend<X>(start: State, txs: Batches, t: Trace<X>, b: State, r: Reply<X>)
     requires trace(start, txs, t), t.1.len() < txs.len(), valid(b),
-        step(t.0.last(), b, txs[t.1.len() as int].edits@, r),
+        step(t.0.last(), b, txs[t.1.len() as int]@, r),
     ensures trace(start, txs, (t.0.push(b), t.1.push(r))),
 {
     let states = t.0.push(b);
     let replies = t.1.push(r);
     assert(t.0.last().1 == start.1);
     assert forall|i: int| 0 <= i < replies.len() implies
-        step(states[i], states[i+1], txs[i].edits@, #[trigger] replies[i]) by {
-        if i < t.1.len() { assert(step(t.0[i], t.0[i+1], txs[i].edits@, t.1[i])); }
+        step(states[i], states[i+1], txs[i]@, #[trigger] replies[i]) by {
+        if i < t.1.len() { assert(step(t.0[i], t.0[i+1], txs[i]@, t.1[i])); }
     }
 }
 
@@ -123,7 +124,7 @@ spec fn preserves(a: Document, b: Document) -> bool {
     &&& forall|p: TextBlockPosition| #[trigger] in_bounds(a, p) ==> in_bounds(b, p)
 }
 
-proof fn interval<X>(start: State, txs: Seq<Transaction>, t: Trace<X>, i: int, j: int)
+proof fn interval<X>(start: State, txs: Batches, t: Trace<X>, i: int, j: int)
     requires trace(start, txs, t), 0 <= i <= j < t.0.len(),
     ensures preserves(t.0[i].0, t.0[j].0),
     decreases j-i,
@@ -133,10 +134,10 @@ proof fn interval<X>(start: State, txs: Seq<Transaction>, t: Trace<X>, i: int, j
         let a = t.0[j-1];
         let b = t.0[j];
         let r = t.1[j-1];
-        assert(step(a, b, txs[j-1].edits@, r));
+        assert(step(a, b, txs[j-1]@, r));
         if let Ok(cs) = r {
             mixed::compose_allocated(t.0[i].0, a.0, b.0);
-            payloads(a.0, b.0, txs[j-1].edits@, cs);
+            payloads(a.0, b.0, txs[j-1]@, cs);
             assert forall|k: u64| #[trigger] t.0[i].0.arena.nodes@.contains_key(k)
                 implies same_value(t.0[i].0, b.0, k) by {
                 assert(a.0.arena.nodes@.contains_key(k));
@@ -152,11 +153,11 @@ proof fn interval<X>(start: State, txs: Seq<Transaction>, t: Trace<X>, i: int, j
 
 // The real responses and intermediate states are retained only in ghost
 // data. A failed batch consumes no IDs and the next request still runs.
-fn run<H: EditHandler>(doc: &mut Document, span: &mut BlockSpan, requests: Vec<Transaction>)
+fn run<H: EditHandler>(doc: &mut Document, span: &mut BlockSpan, requests: Vec<Vec<Edit>>)
     -> (t: Ghost<Trace<H::Error>>)
     requires
         valid((*old(doc), *old(span))),
-        forall|i: int| 0 <= i < requests.len() ==> wraps(#[trigger] requests@[i].edits@),
+        forall|i: int| 0 <= i < requests.len() ==> wraps(#[trigger] requests@[i]@),
     ensures
         trace((*old(doc), *old(span)), requests@, t@), t@.1.len() == requests.len(),
         t@.0.last() == (*final(doc), *final(span)),
@@ -174,13 +175,13 @@ fn run<H: EditHandler>(doc: &mut Document, span: &mut BlockSpan, requests: Vec<T
         invariant
             iter.obeys_prophetic_iter_laws(), iter.remaining() == requests@.skip(replies.len() as int),
             iter.remaining().len() + replies.len() == requests@.len(),
-            forall|i: int| 0 <= i < requests.len() ==> wraps(#[trigger] requests@[i].edits@),
+            forall|i: int| 0 <= i < requests.len() ==> wraps(#[trigger] requests@[i]@),
             start == (*old(doc), *old(span)), trace(start, requests@, (states, replies)),
             states.last() == (*doc, *span), valid((*doc, *span)),
         decreases requests@.len() - replies.len(),
     {
         let ghost count = iter.remaining().len();
-        let Some(tx) = iter.next() else {
+        let Some(edits) = iter.next() else {
             assert(count == 0);
             proof {
                 assert forall|i: int, j: int| 0 <= i <= j < states.len() implies
@@ -191,8 +192,8 @@ fn run<H: EditHandler>(doc: &mut Document, span: &mut BlockSpan, requests: Vec<T
             return Ghost((states, replies));
         };
         let ghost i = replies.len() as int;
-        assert(tx == requests@[i]);
-        let result = apply::<H>(doc, span, tx);
+        assert(edits == requests@[i]);
+        let result = apply::<H>(doc, span, edits);
         proof {
             extend(start, requests@, (states, replies), (*doc, *span), result);
             states = states.push((*doc, *span));
@@ -207,12 +208,13 @@ verus! {
 // Preview and commit each consume their transaction. Equal edit sequences
 // suffice for agreement even at the boundary of the ID space.
 fn preview_agreement<H: EditHandler>(
-    doc: &mut Document, span: &mut BlockSpan, preview: Transaction, commit: Transaction,
+    doc: &mut Document, span: &mut BlockSpan, preview: Vec<Edit>, commit: Vec<Edit>,
 ) -> (results: (Result<(Document, ChangeSet), H::Error>, Reply<H::Error>))
-    requires valid((*old(doc), *old(span))), wraps(commit.edits@), preview.edits@ == commit.edits@,
+    requires valid((*old(doc), *old(span))), wraps(commit@), preview@ == commit@,
     ensures
-        step((*old(doc), *old(span)), (*final(doc), *final(span)), commit.edits@, results.1),
-        results.0.is_ok() == accepts(*old(doc), commit.edits@),
+        valid((*final(doc), *final(span))),
+        step((*old(doc), *old(span)), (*final(doc), *final(span)), commit@, results.1),
+        results.0.is_ok() == accepts(*old(doc), commit@),
         results.0.is_ok() == results.1.is_ok(),
         results.0.is_ok() ==> crate::transactions::same_document(results.0.unwrap().0, *final(doc))
             && results.0.unwrap().1.records() == results.1.unwrap().records(),
@@ -224,14 +226,14 @@ fn preview_agreement<H: EditHandler>(
     hide(code_batch);
     hide(code_fits);
     hide(sound);
-    proof { applicable((*doc, *span), commit.edits@); }
-    let staged = preview.stage_with::<H>(doc);
+    proof { applicable((*doc, *span), commit@); }
+    let staged = Transaction::<H>::collect(preview).stage(doc);
     let result = apply::<H>(doc, span, commit);
     proof {
         if staged.is_ok() {
             assert(result.is_ok());
             let (proposed, changes) = staged.unwrap();
-            crate::transactions::direct_agreement(*old(doc), proposed, *doc, commit.edits@,
+            crate::transactions::direct_agreement(*old(doc), proposed, *doc, commit@,
                 changes.records(), result.unwrap().records());
         }
     }

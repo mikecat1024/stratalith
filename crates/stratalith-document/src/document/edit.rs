@@ -1,6 +1,6 @@
 use super::{
     Document, DocumentError, NodeId, TextBlock,
-    handler::{Fallback, Handler},
+    handler::{Commands, DocumentEdits, Fallback},
     wrap::EditHandler,
 };
 use crate::coordinates::{byte_offset, cut};
@@ -10,9 +10,6 @@ use crate::{
     NodeKind, PositionError, TextBlockPosition,
 };
 use std::collections::{HashMap, HashSet};
-
-pub(crate) struct Commands;
-pub(crate) type DocumentEdits = Handler<Commands>;
 
 impl Fallback for Commands {
     fn other(doc: &mut Document, edit: Edit, changes: &mut Vec<Change>) -> Result<(), EditError> {

@@ -47,7 +47,7 @@ fn paragraph<H: EditHandler>() -> (doc: Document)
         assert(identity::permitted(a, xs));
         assert(batch(a, xs));
     }
-    let result = Transaction { edits }.apply_with::<H>(&mut doc, None);
+    let result = Transaction::<H>::collect(edits).apply(&mut doc, None);
     proof {
         let out = if result.is_ok() { Some((doc, result.unwrap().records())) } else { None };
         let start = single(a, xs, out);
@@ -76,7 +76,7 @@ fn remove<H: EditHandler>() -> (doc: Document)
         assert(identity::permitted(a, xs));
         assert(batch(a, xs));
     }
-    let result = Transaction { edits }.apply_with::<H>(&mut doc, None);
+    let result = Transaction::<H>::collect(edits).apply(&mut doc, None);
     proof {
         let out = if result.is_ok() { Some((doc, result.unwrap().records())) } else { None };
         let start = single(a, xs, out);
@@ -171,7 +171,7 @@ fn remove_selected<H: EditHandler>(doc: &mut Document, span: &mut BlockSpan)
         assert(identity::permitted(a, xs));
         assert(batch(a, xs));
     }
-    let result = Transaction { edits }.apply_with::<H>(doc, Some(span));
+    let result = Transaction::<H>::collect(edits).apply(doc, Some(span));
     proof {
         assert(xs =~= seq![Edit::RemoveNode(NodeId(0))]);
         if result.is_ok() {
@@ -371,7 +371,7 @@ fn replace_restored<H: EditHandler>(c: char) -> (out: (Document, BlockSpan))
         assert(identity::permitted(a, xs));
         assert(batch(a, xs));
     }
-    let result = Transaction { edits }.apply_with::<H>(&mut doc, Some(&mut span));
+    let result = Transaction::<H>::collect(edits).apply(&mut doc, Some(&mut span));
     proof {
         if result.is_err() {
             if outcome(a, xs, None) { recoded(a, xs, blank, text, None); }

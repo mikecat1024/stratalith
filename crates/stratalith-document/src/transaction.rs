@@ -1,5 +1,3 @@
-use crate::{BlockSpan, Document};
-
 pub use crate::command::{Edit, ListTarget, SplitPlacement};
 
 mod dispatch;
@@ -10,86 +8,6 @@ mod projection;
 pub use projection::{ProjectedDocument, ProjectionStage};
 pub use mapping::{AfterEditPosition, BeforeEditPosition};
 pub use dispatch::{ChangeSet, Transaction};
-
-impl Transaction {
-    pub fn new(edits: impl IntoIterator<Item = Edit>) -> Self {
-        Self {
-            edits: edits.into_iter().collect(),
-        }
-    }
-
-    /// Apply all edits atomically. A supplied selection is validated against the
-    /// original document and updated only after all edits succeed.
-    ///
-    /// An insertion that reuses an ID missing from the starting document and
-    /// below its allocation counter returns [`crate::DocumentError::NodeUnavailable`]
-    /// before selection or placement checks. Removing and reinserting a node in
-    /// this transaction is allowed. During a sequence of [`Edit::InsertNode`],
-    /// [`Edit::RemoveNode`] and [`Edit::ReplaceNodeText`] edits, a moved text
-    /// block keeps its selection. Positions follow the difference between its
-    /// text at the first removal and its text at the end of the sequence.
-    /// Replicas use [`ProjectedDocument::apply`] to restore hidden nodes with
-    /// their original shared keys.
-    ///
-    /// An edit that needs a fresh node when none remain returns
-    /// [`crate::DocumentError::NodeIdExhausted`] through [`EditError::Document`].
-    /// The document and supplied selection keep their original values even
-    /// if an earlier edit in this transaction allocated the last ID.
-    ///
-    /// ```
-    /// use stratalith_document::builder::{document, paragraph};
-    /// use stratalith_document::{Affinity, TextBlockPosition, BlockSpan, Edit, Transaction};
-    /// let mut doc = document([paragraph([])])?;
-    /// let at = TextBlockPosition { block: doc.blocks()[0], offset: 0, affinity: Affinity::Downstream };
-    /// let typing = Transaction::new([Edit::InsertText { at, text: "猫".into() }]);
-    /// let mut selection = BlockSpan::caret(at);
-    ///
-    /// typing.apply(&mut doc, Some(&mut selection))?;
-    ///
-    /// assert_eq!(selection.focus().offset, 1);
-    /// # Ok::<(), Box<dyn std::error::Error>>(())
-    /// ```
-    ///
-    /// Pass `None` to edit the document without tracking a selection.
-    ///
-    /// ```
-    /// use stratalith_document::{builder, Edit, Transaction};
-    /// let mut doc = builder::document([builder::paragraph([builder::text("old")])])?;
-    /// let node = doc.node(doc.blocks()[0]).unwrap().children()[0];
-    ///
-    /// Transaction::new([Edit::ReplaceNodeText { node, text: "new".into() }]).apply(&mut doc, None)?;
-    ///
-    /// assert_eq!(doc.text_content(doc.blocks()[0]).as_deref(), Some("new"));
-    /// # Ok::<(), Box<dyn std::error::Error>>(())
-    /// ```
-    pub fn apply(
-        self,
-        document: &mut Document,
-        selection: Option<&mut BlockSpan>,
-    ) -> Result<ChangeSet, EditError> {
-        self.apply_with::<crate::document::DocumentEdits>(document, selection)
-    }
-
-    /// Preview a command on an independent tree. Inspect the proposed document
-    /// and its position changes before deciding whether to adopt it.
-    /// The same ID checks as [`Self::apply`] run before staging.
-    ///
-    /// ```
-    /// use stratalith_document::{builder, Affinity, TextBlockPosition, Edit, Transaction};
-    /// let doc = builder::document([builder::paragraph([builder::text("abc")])])?;
-    /// let at = TextBlockPosition { block: doc.blocks()[0], offset: 1, affinity: Affinity::Downstream };
-    /// let insert = Edit::InsertText { at, text: "!".into() };
-    ///
-    /// let (staged, _) = Transaction::new([insert]).stage(&doc)?;
-    ///
-    /// assert_eq!(staged.text_content(staged.blocks()[0]).as_deref(), Some("a!bc"));
-    /// assert_eq!(doc.text_content(doc.blocks()[0]).as_deref(), Some("abc"));
-    /// # Ok::<(), Box<dyn std::error::Error>>(())
-    /// ```
-    pub fn stage(self, document: &Document) -> Result<(Document, ChangeSet), EditError> {
-        self.stage_with::<crate::document::DocumentEdits>(document)
-    }
-}
 
 impl std::fmt::Display for EditError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -1505,6 +1423,69 @@ mod tests {
         assert_eq!(doc.node(items[0]).unwrap().children(), &[a]);
         assert_eq!(doc.node(items[1]).unwrap().children(), &[b]);
         assert_eq!(selection, original);
+    }
+
+    #[test]
+    fn public_previews_and_commits_agree_across_mixed_batches() {
+        let mut doc = document([
+            paragraph([text("猫")]),
+            block(kind::CodeBlock { language: None, code: "a😀".into() }, []),
+        ]).unwrap();
+        let [p, code] = *doc.blocks() else { panic!() };
+        let leaf = doc.node(p).unwrap().children()[0];
+        let mut selection = BlockSpan::new(pos(code, 2), pos(p, 1));
+        let requests = || [
+            vec![Edit::InsertText { at: pos(p, 1), text: "😀".into() }],
+            vec![Edit::WrapInQuote(p), Edit::InsertHardBreak(pos(code, 3))],
+            vec![],
+            vec![
+                Edit::WrapInQuote(p),
+                Edit::Delete(BlockSpan::new(pos(code, 1), pos(code, 0))),
+                Edit::InsertHardBreak(pos(code, 1)),
+            ],
+            vec![
+                Edit::InsertText { at: pos(p, 2), text: "!".into() },
+                Edit::InsertText { at: pos(code, 0), text: "界".into() },
+            ],
+        ];
+        let mut spans = vec![selection];
+        let mut replies = Vec::new();
+        for (i, (preview, commit)) in requests().into_iter().zip(requests()).enumerate() {
+            let before = doc.clone();
+            let next = doc.unissued_node_ids().next();
+            let staged = Transaction::new(preview).stage(&doc);
+            let result = Transaction::new(commit).apply(&mut doc, Some(&mut selection));
+            if i == 1 {
+                for error in [staged.err().unwrap(), result.err().unwrap()] {
+                    assert!(matches!(error, EditError::Position(
+                        PositionError::OffsetOutOfBounds { offset: 3, len: 2 }
+                    )));
+                }
+                assert_eq!(doc, before);
+                assert_eq!(doc.unissued_node_ids().next(), next);
+                assert_eq!(selection, spans[i]);
+                replies.push(None);
+            } else {
+                let (proposed, changes) = staged.unwrap();
+                assert_eq!(doc, proposed);
+                assert_eq!(changes.map_selection(spans[i]).unwrap(), selection);
+                replies.push(Some(result.unwrap()));
+            }
+            selection.validate(&doc).unwrap();
+            spans.push(selection);
+        }
+        for (i, mut saved) in spans.iter().copied().enumerate() {
+            for j in i..replies.len() {
+                if let Some(changes) = &replies[j] {
+                    saved = changes.map_selection(saved).unwrap();
+                }
+                assert_eq!(saved, spans[j + 1]);
+            }
+        }
+        assert_eq!(doc.node(p).unwrap().children(), &[leaf]);
+        assert_eq!(doc.text_content(p).as_deref(), Some("猫😀!"));
+        assert_eq!(doc.text_content(code).as_deref(), Some("界😀\n"));
+        assert_eq!(selection, BlockSpan::new(pos(code, 3), pos(p, 3)));
     }
 
     #[test]

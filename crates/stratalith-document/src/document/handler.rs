@@ -14,7 +14,7 @@ pub(crate) trait Fallback {
 }
 
 #[cfg_attr(verus_keep_ghost, vstd::prelude::verus_verify)]
-pub(crate) struct Handler<F>(PhantomData<F>);
+pub struct Handler<F>(PhantomData<F>);
 
 #[cfg_attr(verus_keep_ghost, vstd::prelude::verus_verify)]
 impl<F: Fallback> EditHandler for Handler<F> {
@@ -62,6 +62,11 @@ impl<F: Fallback> EditHandler for Handler<F> {
         F::other(doc, edit, changes)
     }
 }
+
+#[cfg_attr(verus_keep_ghost, vstd::prelude::verus_verify)]
+pub struct Commands;
+
+pub(crate) type DocumentEdits = Handler<Commands>;
 
 #[cfg_attr(verus_keep_ghost, vstd::prelude::verus_verify)]
 pub(crate) struct NodesOnly;

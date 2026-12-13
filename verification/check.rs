@@ -73,6 +73,10 @@ mod transactions;
 mod exhaustion_run;
 #[path = "../crates/stratalith-document/src/transaction/dispatch.rs"]
 mod dispatch;
+mod construction;
+mod plain_targets;
+mod public_targets;
+mod public_run;
 #[path = "../crates/stratalith-document/src/transaction/error.rs"]
 mod edit_error;
 use edit_error::EditError;

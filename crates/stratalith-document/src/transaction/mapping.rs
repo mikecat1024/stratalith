@@ -249,7 +249,7 @@ fn preview_structural<H: crate::wrap::EditHandler>(
     hide(crate::structural_width::fits);
     hide(crate::identity::permitted);
     hide(outcome);
-    let (staged, changes) = Transaction { edits }.stage_with::<H>(doc)?;
+    let (staged, changes) = Transaction::<H>::collect(edits).stage(doc)?;
     proof {
         position(*doc, edits@, staged, changes.records(), span.anchor);
         position(*doc, edits@, staged, changes.records(), span.focus);

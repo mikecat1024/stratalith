@@ -66,7 +66,9 @@ pub(crate) fn reject(
                 == Err(BindingError::Unavailable(DocumentError::NodeUnavailable(id))));
         }
     }
-    view.apply(Transaction { edits }, key)
+    let tx = Transaction::new(edits);
+    assert(tx.input() == edits@);
+    view.apply(tx, key)
 }
 
 // A new projection over a cloned tree can only bind its live nodes. Even a

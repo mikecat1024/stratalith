@@ -33,11 +33,11 @@ pub(crate) fn reject<H: EditHandler>(
         assert(retired(*doc, edits@[i]) == Some(id));
         assert(!permitted(*doc, edits@));
     }
-    let tx = Transaction { edits };
+    let tx = Transaction::<H>::collect(edits);
     if preview {
-        tx.stage_with::<H>(doc)?;
+        tx.stage(doc)?;
     } else {
-        tx.apply_with::<H>(doc, selection)?;
+        tx.apply(doc, selection)?;
     }
     Ok(())
 }

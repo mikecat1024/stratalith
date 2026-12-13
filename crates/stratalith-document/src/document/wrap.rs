@@ -339,7 +339,7 @@ use crate::{mutation, mixed::{accepts, maps, pending_empty}, wrapping::{cost, on
 // Wrapping has no cursor records. Other edits share the same preparation
 // step but may append records to the transaction log.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
-pub(crate) trait EditHandler {
+pub trait EditHandler {
     type Error: std::fmt::Debug;
     fn replace_error(error: super::text::ReplaceError) -> Self::Error;
     fn document_error(error: DocumentError) -> Self::Error;
@@ -447,7 +447,10 @@ impl super::tree::Staged {
                 return Ok(self);
             }
             crate::Edit::Delete(span) => {
-                match self.document.delete_code(span, &mut self.changes) {
+                let handled = self.document.delete_code(span, &mut self.changes);
+                #[cfg(verus_keep_ghost)]
+                proof! { assert(handled != Ok(false)); }
+                match handled {
                     Ok(true) => {
                         #[cfg(verus_keep_ghost)]
                         proof! {
@@ -462,7 +465,10 @@ impl super::tree::Staged {
                 return Ok(self);
             }
             other => {
-                match self.document.insert_direct(&other, &mut self.changes) {
+                let handled = self.document.insert_direct(&other, &mut self.changes);
+                #[cfg(verus_keep_ghost)]
+                proof! { assert(handled != Ok(false)); }
+                match handled {
                     Ok(true) => {
                         #[cfg(verus_keep_ghost)]
                         proof! {

@@ -54,7 +54,7 @@ use super::offset;
 use crate::remap::{self, Change};
 
 #[cfg_attr(verus_keep_ghost, vstd::prelude::verus_verify)]
-pub(crate) enum ReplaceError {
+pub enum ReplaceError {
     Missing(NodeId),
     Incompatible,
 }

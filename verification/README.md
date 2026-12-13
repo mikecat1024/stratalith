@@ -29,6 +29,7 @@ the annotations or any Verus dependency. Keep executable logic unconditional.
 | --- | --- |
 | [Node IDs](../crates/stratalith-document/src/document/id.rs) | A successful allocation returns the previous counter and advances it by one. At `u64::MAX` the allocator returns `None` and leaves the counter unchanged. The last issuable ID is `u64::MAX - 1`. |
 | [Arena storage](../crates/stratalith-document/src/document/store.rs) | Every live key is below the next ID. Lookup, mutable borrowing, insertion and removal preserve this invariant. Supplied insertion succeeds exactly for an absent key at or below the counter and below `u64::MAX`. Restoring an older key consumes no ID, even at exhaustion. Callers enforce [identity across revisions](#node-identity-across-revisions). |
+| [Public transaction API](../crates/stratalith-document/src/transaction/dispatch.rs) | [Construction](construction.rs) preserves the exact edit sequence for vectors and fixed-size arrays. The production `stage` and `apply` methods check IDs and dispatch the verified [classes of edits](#public-transaction-api). Starting with the empty forest, both paths can build a paragraph containing an arbitrary Rust string and return the specified change records. |
 | [Ordinary transactions](retirement.rs) | On a sound document, any batch containing an insertion of a previously issued ID already absent from the starting revision fails in preview and application. This includes all descendants of a removed subtree under the measurement preconditions. The document, allocator and optional selection remain unchanged. |
 | [Public projection API](../crates/stratalith-document/src/transaction/projection.rs) | [Seeding](../crates/stratalith-document/src/document/seed_ids.rs) establishes a one-to-one correspondence with the live IDs. [Reservations](reserved_ids.rs) preserve all previous assignments and bind every insertion to its key. Reopening a tree cannot grant a new projection permission to restore a missing older ID. See the [write conditions](#node-identity-across-revisions). |
 | [Structural batches](structural_batch.rs) | Given a sound forest with [width headroom](structural_width.rs), the production staging loop handles any finite sequence of node insertions, subtree removals and whole-field text replacements. Each successful step preserves the forest and records the specified tree transition. Inside staging, the first failing edit discards the batch. [Allocator progress](assigned_prefix.rs) agrees with successful reservations even when some IDs are restored. The proof covers preview and both tracked and untracked application. |
@@ -100,6 +101,124 @@ the annotations or any Verus dependency. Keep executable logic unconditional.
 The Verus total includes loop and termination obligations and generated methods.
 It is not a percentage of the editor covered by proofs.
 
+## Public transaction API
+
+The production [`Transaction<H = DocumentEdits>`](../crates/stratalith-document/src/transaction/dispatch.rs)
+stores an edit vector and a `PhantomData<H>` marker. The public
+`Transaction::new` fixes the default [handler](../crates/stratalith-document/src/document/handler.rs)
+to `DocumentEdits` (`Handler<Commands>`). Its error type is `EditError`.
+The public `stage` and `apply` methods are generic over `H: EditHandler`.
+Verus checks their production bodies, including the insertion ID check
+and the calls to `Document::stage_edits` and `Document::apply_edits`.
+
+### Collecting edits
+
+`Transaction::new` calls the same `Transaction::<H>::collect` used by
+the generic proofs. Both accept `IntoIterator<Item = Edit>`. For the
+proof, `Transaction::supported` requires every iterator permitted by
+the input's `into_iter` contract to satisfy the `IteratorSpec` laws
+(`obeys_prophetic_iter_laws`). The `collected` postcondition identifies
+such an iterator and equates the stored sequence to its entire remaining
+input in order. [`from_vec` and `array`](construction.rs) discharge the
+requirement for `Vec<Edit>` and `[Edit; N]` at any length, including zero,
+and prove that `Transaction::new` preserves the exact sequence.
+Other iterator types need their own evidence for the iterator laws.
+
+### Dispatch and scope
+
+On a sound tree, `can_stage` and `can_apply` allow any batch rejected by
+the [retired-ID check](#node-identity-across-revisions). For inputs that
+pass this check, the caller establishes one of the following conditions.
+
+- [Structural batches](structural_batch.rs) include node insertion,
+  subtree removal and whole-field text replacement. The width bound also
+  establishes checkability of a supplied selection.
+- [Code batches](mixed.rs) cover edits to code blocks interleaved with
+  quote and list wraps. [Plain batches](plain.rs) cover direct insertions
+  into eligible text blocks. For these paths the caller of `apply`
+  establishes checkability of any supplied selection.
+
+The `staged` and `applied` contracts describe the resulting tree and
+records for each class. A successful application with a selection maps
+both valid input endpoints to valid output endpoints. A failed application
+preserves the node map, root order, next ID and any supplied selection.
+
+[`construction::initial`](construction.rs) starts from the production
+empty tree and collects two edits from an array. The first creates the
+sole root paragraph with ID 0. The second inserts its sole text child
+with ID 1. The proof derives the width bound from the string's UTF-8
+byte length and the second insertion's legality from the first insertion.
+For any Rust string, both preview and application without a selection
+succeed, with exactly these two nodes, the original text and next ID 2.
+Empty text keeps the child and produces no records. Nonempty text produces
+one `Change::Insert` at offset zero with the Unicode scalar count.
+
+In [`Staged::apply`](../crates/stratalith-document/src/document/wrap.rs),
+the proofs at both calls to the direct text and deletion handlers rule
+out `Ok(false)` under the staged precondition. This is the branch that
+would call `EditHandler::other`. The
+[ordinary fallback](../crates/stratalith-document/src/document/edit.rs)
+implements `Fallback` for `Commands` outside the driver. Consequently the
+construction proof checks `new` with the default marker, while the
+execution proof above uses the shared collector and an arbitrary
+`H: EditHandler`. Verification of general commands and arbitrary mixtures
+of the classes above remains open. Where the generic contracts establish
+only rejection, the precise error payload remains open too.
+
+### Combining transactions from the initial tree
+
+[`public_run::run`](public_run.rs) calls the shared collector and the
+public `apply` method for each vector in a finite sequence. Its starting
+state is a sound document with a valid directional selection. The
+[batch classes](public_targets.rs) are checked just once against this
+initial document. A request may belong to either class, including both
+for an empty batch.
+
+* Direct insertions target code blocks or paragraphs and headings with
+  exactly one text or inline code child. An inline code target requires
+  upstream affinity here because a downstream insertion can move outside
+  the mark when the text ends at the requested offset. Hard breaks target
+  code blocks.
+* Code block insertions, hard breaks and deletions within a single code
+  block can be mixed with quote and list wraps in any order. This class
+  excludes whole-field replacements, which have separate width premises.
+
+[`after_code`](plain_targets.rs) derives the preservation of the ordered
+children of an existing inline block from the changes to parents and
+sibling order. Even a list created earlier in the same batch cannot be
+that block. Together with `after_plain`, this preserves the target kind,
+leaf ID and metadata. The induction uses `transfer` before each call.
+It requires no assumptions about the outcome of previous calls.
+
+For every prefix, `trace` ties the actual response and state to `step`.
+Offsets use the text at that step. The target and ID checks include
+newly created lists and exhaustion. A rejection preserves the document
+and selection exactly. Success specifies the content, structure,
+allocator and ordered records through `plain::result` and `plain::log`
+or `code_result` and `exact_result`. Between **any two** prefix boundaries,
+`interval` concatenates only committed records. The result maps both
+endpoints to the later selection and every valid saved position to a
+valid position in the same block with the same affinity. Previously
+live IDs remain live and retired IDs remain absent. The trace covers
+document transactions. Editor history, replication and other command
+classes still need their own composition proofs.
+
+[`from_paragraph`](public_run.rs) derives the starting conditions for
+this induction from [`construction::initial`](construction.rs). For an
+arbitrary string and two scalar offsets within it, `selectable` proves
+both positions are valid in the newly created paragraph. Either affinity
+and either endpoint order are allowed, including coincident endpoints
+in empty text. Each subsequent batch may contain insertions in that
+paragraph or consist of wraps. Its classification depends only on the
+requests. The returned trace starts immediately after creation, whose
+two-node tree and change set are specified separately.
+
+The regression test `public_previews_and_commits_agree_across_mixed_batches`
+uses the default command handler. It saves a backwards selection across
+a paragraph and code block at every revision. It compares each preview
+with the committed document, checks rollback after a rejected wrap and
+replays the public selection mapping from each saved revision.
+
 ## Node ID exhaustion
 
 The arena uses a monotone `u64` counter and a map of live nodes. It has no
@@ -135,7 +254,7 @@ accepts any counter value for a sound document and a batch of wraps.
 A supplied selection must be checkable, so the cursor width of each
 referenced live text block must fit in `usize`. Invalid endpoints reject
 application before staging. For a valid selection or no selection,
-`stage_with` and `apply_with` each succeed exactly when both conditions hold.
+`stage` and `apply` each succeed exactly when both conditions hold.
 
 - Every source is a paragraph or heading. An existing-list target names
   a list present at entry or created by a strictly earlier edit in the
@@ -152,7 +271,7 @@ maps that error to `EditError::Document(DocumentError::NodeIdExhausted)`.
 The generic transaction proofs compare success and failure without
 specifying the first error payload.
 
-[`exhaustion_run::run`](exhaustion_run.rs) calls `apply_with` with a tracked,
+[`exhaustion_run::run`](exhaustion_run.rs) calls `apply` with a tracked,
 initially valid selection for any finite sequence of wrap-only transactions.
 The caller reserves no IDs. It continues after rejection and records the
 actual responses and states in ghost data. At every transaction boundary
@@ -409,11 +528,11 @@ mapping preconditions of the production commit from the actual records.
    A tracked one then fails and preserves both inputs. An invalid initial
    selection also leaves both inputs intact.
 
-The [execution proof](structural_run.rs) calls `Transaction::apply_with`
-on an arbitrary finite sequence of these batches, including empty and
-rejected batches. It requires an initially sound document, a valid
-directional selection and the width bound across all requests. At the
-empty prefix and after each request, the production [coordinate
+The [execution proof](structural_run.rs) collects each edit vector and
+calls `Transaction::apply` on an arbitrary finite sequence of these
+batches, including empty and rejected batches. It requires an initially
+sound document, a valid directional selection and the width bound across
+all requests. At the empty prefix and after each request, the production [coordinate
 conversions](resolve_pair.rs) resolve the current anchor and focus.
 For any two prefix lengths in order, concatenate only the successful
 change sets between them. Applying that sequence to any earlier in-bounds
@@ -437,13 +556,17 @@ cover an unrelated write while a block is absent, a provisional value
 overwritten after restoration, and a subsequent invalid write that rolls
 back the entire move.
 
-**Remaining obligations.** The ordinary `Transaction::new`, `stage` and
-`apply` wrappers, general command fallback and the projection’s read-only
-`Deref` are outside the driver. The projection proofs start with a transaction
-containing the supplied vector of edits. They specify the error variant for
-reservation failures. For later failures, the caller still needs the precise
-error from each staged or direct write. The shared conversions are verified
-separately. The caller must also establish the width bounds and agreement of the
+The [rejection proof](projection.rs) and both [projection traces](projection_trace.rs)
+call `Transaction::new` for each attempted batch and prove that `tx.input()`
+equals the original sequence before passing it to `ProjectedDocument::apply`
+or `ProjectionStage::apply`. The projection contracts specify the exact
+error variant for reservation failures.
+
+**Remaining obligations.** The general command fallback and the projection’s
+read-only `Deref` are outside the driver. For failures after reservation,
+the caller still needs the precise error from each staged or direct write.
+The shared conversions are verified separately. The caller must also
+establish the width bounds and agreement of the
 replica's live maps with the resulting document. Combining cuts or
 insertions with commands outside these three variants in the same batch
 remains open. The [replica](../crates/stratalith-core/src/collaboration/tree.rs)
@@ -1589,13 +1712,12 @@ when the input is nonempty. Position equality includes affinity.
 The shared `BlockSpan::new` constructor preserves both endpoints.
 
 For ordered, in-bounds endpoints in one live code block of a sound
-document, `transactions::replacement_stage` passes that vector directly
-to the production generic staging method. Staging succeeds, preserves
-the tree shape and next ID, and replaces exactly the half-open scalar
-range with the input. This includes empty ranges and empty inputs.
-The harness constructs the transaction from its vector directly. The
-public iterator constructor, cross-block ordering, URL handling, shortcuts,
-replica splice tracking and undo grouping are outside this proof.
+document, `transactions::replacement_stage` passes that vector through
+the [shared collector](#collecting-edits) to `Transaction::stage`. Staging
+succeeds, preserves the tree shape and next ID, and replaces exactly the
+half-open scalar range with the input. This includes empty ranges and
+empty inputs. Cross-block ordering, URL handling, shortcuts, replica
+splice tracking and undo grouping are outside this proof.
 
 The same-block branch of `selected_endpoints` uses the shared
 `local_endpoints` helper. Different offsets are validated and ordered.
@@ -2387,9 +2509,9 @@ history command path remains outside the proof.
 
 The production [transaction dispatch](../crates/stratalith-document/src/transaction/dispatch.rs)
 is shared with Verus. For a sound document and a `code_batch`,
-`Transaction::stage_with` succeeds exactly when offsets and wrap targets
+`Transaction::stage` succeeds exactly when offsets and wrap targets
 are valid and there are enough IDs for the requested wraps.
-`Transaction::apply_with` additionally checks any supplied selection.
+`Transaction::apply` additionally checks any supplied selection.
 Its contract requires a checkable selection if present. On rejection
 it preserves the document and any supplied selection, including when
 a later wrap runs out of IDs. On success it proves
@@ -2407,9 +2529,10 @@ also compares the public methods with and without a selection across
 64 pairs of sample strings.
 
 [`direct_batch_preview`](transactions.rs) extends this comparison to any
-finite `code_batch` on a sound document with sufficient ID space. For
-wrap-only batches with a valid selection, [`preview_agreement`](exhaustion_run.rs)
-also covers insufficient ID space. If there is a live code block, its
+finite `code_batch` on a sound document, including cases where a later
+wrap runs out of IDs. For wrap-only batches with a valid selection,
+[`preview_agreement`](exhaustion_run.rs) also exposes the success criterion
+and the results of both calls in its postcondition. If there is a live code block, its
 history determines the record sequence. Without
 one, every edit in the batch must be a quote or list wrap. Both paths
 produce empty change logs on successful wrap-only batches, including the
@@ -2437,11 +2560,10 @@ Code blocks also require equal language metadata.
 The downstream end of inline code, where insertion can create a sibling,
 remains excluded.
 
-The public `apply` and `stage` methods select `DocumentEdits` and delegate
-to these generic methods. [Error conversions](../crates/stratalith-document/src/document/handler.rs)
-are verified separately. The ordinary public wrappers, the full error
-payload of a rejected batch and iterator collection in `Transaction::new`
-remain outside this proof.
+The [public transaction proofs](#public-transaction-api) cover construction
+and dispatch. [Error conversions](../crates/stratalith-document/src/document/handler.rs)
+are verified separately. The comparison establishes agreement on rejection
+without comparing error payloads.
 
 The production [mapping methods](../crates/stratalith-document/src/transaction/mapping.rs)
 `ChangeSet::map_selection` and `get_position_after_edits` preserve the
