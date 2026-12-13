@@ -46,7 +46,7 @@ fn verify_sites(
 
 // The same bijection must witness the tree and both endpoints, including
 // the order of the two endpoints in a backwards selection.
-spec fn preserved(src: Document, before: BlockSpan, dst: Document, after: BlockSpan) -> bool {
+pub(crate) closed spec fn preserved(src: Document, before: BlockSpan, dst: Document, after: BlockSpan) -> bool {
     &&& sound(dst)
     &&& in_bounds(dst, after.anchor) && in_bounds(dst, after.focus)
     &&& exists|f: Map<u64, NodeId>| {
@@ -136,7 +136,7 @@ fn resolve(
 
 // Start where the editor has resolved its session handles. End at the
 // validation performed by EditorEngine::new, before it seeds a replica.
-fn roundtrip(src: &Document, span: BlockSpan)
+pub(crate) fn roundtrip(src: &Document, span: BlockSpan)
     -> (r: Result<(Document, BlockSpan), &'static str>)
     requires storable(*src), in_bounds(*src, span.anchor), in_bounds(*src, span.focus),
         span.anchor.offset <= u32::MAX, span.focus.offset <= u32::MAX,

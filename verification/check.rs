@@ -474,3 +474,5 @@ mod pruned_log;
 mod destination;
 mod structural_positions;
 mod structural_run;
+mod structural_storage;
+mod structural_header;

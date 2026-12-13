@@ -323,3 +323,52 @@ fn undo_redo_recovers_the_complete_cross_block_draft() {
         assert_eq!(editor.snapshot().unwrap(), replaced);
     }
 }
+
+#[test]
+fn structural_prefixes_reopen_with_their_mapped_endpoints() {
+    use Affinity::{Downstream, Upstream};
+
+    let mut doc = document([paragraph([text("猫🌱")])]).unwrap();
+    let original = doc.blocks()[0];
+    let leaf = doc.node(original).unwrap().children()[0];
+    let first = doc.unissued_node_ids().next().unwrap();
+    let selection = |block, anchor, focus| {
+        BlockSpan::new(
+            TextBlockPosition { block, offset: anchor, affinity: Downstream },
+            TextBlockPosition { block, offset: focus, affinity: Upstream },
+        )
+    };
+    let mut span = selection(original, 1, 1);
+    let check = |doc: &Document, span, ordinal: usize, anchor, focus| {
+        assert_eq!(span, selection(doc.blocks()[ordinal], anchor, focus));
+        let bytes = EditorEngine::new(doc.clone(), span).unwrap().snapshot().unwrap();
+        let reopened = EditorEngine::from_snapshot(&bytes).unwrap();
+        assert_eq!(tree(reopened.document()), tree(doc));
+        assert_eq!(
+            reopened.view().selection_positions(),
+            selection(reopened.document().blocks()[ordinal], anchor, focus)
+        );
+        assert_eq!(reopened.snapshot().unwrap(), bytes);
+        bytes
+    };
+
+    let initial = check(&doc, span, 0, 1, 1);
+    let remove = || Transaction::new([Edit::RemoveNode(original)]);
+    assert!(remove().apply(&mut doc, Some(&mut span)).is_err());
+    assert_eq!(check(&doc, span, 0, 1, 1), initial);
+
+    let insert = |id, parent, index, kind| Edit::InsertNode { id, parent, index, kind };
+    let changes = Transaction::new([
+        Edit::RemoveNode(original),
+        insert(first, None, 0, kind::Paragraph.into()),
+        insert(original, None, 1, kind::Paragraph.into()),
+        insert(leaf, Some(original), 0, kind::Text("猫文🌱".into()).into()),
+    ])
+    .apply(&mut doc, Some(&mut span))
+    .unwrap();
+    assert_eq!(span, changes.map_selection(selection(original, 1, 1)).unwrap());
+    check(&doc, span, 1, 2, 1);
+
+    remove().apply(&mut doc, Some(&mut span)).unwrap();
+    check(&doc, span, 0, 0, 0);
+}

@@ -314,6 +314,7 @@ proof fn carry_budget(a: Document, b: Document, batches: Batches, i: int)
 
 // Only the initial state needs to satisfy the bounds. The invocation
 // contracts supply each subsequent state, including a rejected call.
+#[verifier::spinoff_prover]
 proof fn from_initial<H: EditHandler>(
     states: Seq<State>, edits: Batches, results: Seq<Outcome<H::Error>>, n: int,
 )
@@ -331,6 +332,11 @@ proof fn from_initial<H: EditHandler>(
         forall|i: int| 0 <= i < n && (#[trigger] results[i]).is_err() ==> states[i+1] == states[i],
     decreases n,
 {
+    hide(sound);
+    hide(in_bounds);
+    hide(crate::initial::growth);
+    hide(budget);
+    hide(crate::mixed::wraps);
     hide(crate::initial::stable);
     hide(prepared);
     hide(crate::mixed::exact_result);

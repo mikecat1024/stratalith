@@ -90,6 +90,7 @@ the annotations or any Verus dependency. Keep executable logic unconditional.
 | [Draft tree reconstruction](../crates/stratalith-document/src/binary/shape.rs) | On arbitrary input the production decoder starts from the empty forest, fills positions in preorder and keeps every successful prefix sound. Each insertion consumes one fresh ID and at least five bytes. Success requires a complete root count, no pending children and no trailing data. The result distinguishes malformed input or exhausted node capacity from a failed placement. |
 | [Document Tree round trip](restore.rs) | For a [storable](restore_model.rs) forest with any prefix bytes, a successful [write](../crates/stratalith-document/src/document/persist.rs) preserves the prefix. Reading the body succeeds and yields a [bijection](restore_equiv.rs) preserving all roots, parent links, sibling positions, kinds and attributes. The proof derives the preorder witness from the source alone. Returned errors on this domain are limited to output capacity and reservation errors. |
 | [Draft endpoints](restore_selection.rs) | Given two in-bounds block positions with u32 scalar offsets on a storable tree, with each referenced text block’s full cursor width fitting `usize`, successful encoding and restoration preserve the anchor and focus under the same bijection as the tree. Both the block coordinates and resolved node coordinates agree, including offsets and affinities. The resulting span passes the production validator and retains [range order and direction](restore_span_order.rs). Session-owned handles and replica initialization remain open. |
+| [Draft after structural transactions](structural_checkpoint.rs) | The [initial format bounds](#saving-a-structural-prefix) suffice for any chosen prefix of tracked structural transactions. The saved tree and selection are those published by the last successful request, or the starting state if none succeeded. A returned error is limited to output size or reservation failure. |
 | [Normalization](../crates/stratalith-markdown/src/parser/normalize.rs) and [columns](../crates/stratalith-markdown/src/parser/blocks/columns.rs) | CRLF, CR and NUL normalization, indentation and tab expansion under the stated bounds. |
 | [Block markers](../crates/stratalith-markdown/src/parser/blocks/markers.rs) and [emphasis](../crates/stratalith-markdown/src/parser/inlines/delimiters.rs) | Maximal marker runs, ATX prefixes, thematic breaks, bullet and decimal list markers, fence conditions, flanking given neighbor classes, the rule of three, nearest compatible opener and delimiter consumption. Callers supply the line context and Unicode classifications. |
 | [Fence emission](../crates/stratalith-markdown/src/serialize/fence.rs) | The selected width is the smallest allowed width longer than every marker run in the body. |
@@ -345,6 +346,43 @@ does not contain.
    [Existence and uniqueness](preorder.rs) of the traversal itself holds
    for every sound forest, including the empty forest, independently of
    the storage format.
+
+### Saving a structural prefix
+
+The [checkpoint proof](structural_checkpoint.rs) starts with a sound tree,
+a valid directional selection and any finite sequence of tracked
+`InsertNode` and `RemoveNode` transactions. It chooses a prefix length
+from zero through the full length, runs the [transaction loop](structural_run.rs)
+on precisely that prefix, and passes the resulting document and selection
+to the [draft round trip](restore_selection.rs). The proof derives the
+codec's preconditions from three input bounds.
+
+- The initial tree is [storable](restore_model.rs). Every proposed
+  insertion has encodable attributes, even if the node is later removed
+  or the transaction fails.
+- The initial live count plus the number of proposed insertions fits
+  `u32`. [Node counts](structural_storage.rs) bound root and child counts
+  because each sibling list contains distinct live nodes. The calculation
+  charges even moves and rejected insertions and takes no credit for cuts.
+- The sum of inserted node widths in cursor units fits `u32` both alone
+  and added to the width of each initial text block. The [offset proof](structural_header.rs)
+  reserves `usize::MAX - u32::MAX` in the existing width invariant. This
+  leaves the same header limit on 32-bit and 64-bit targets.
+
+These are sufficient conditions for the whole sequence. They do not
+restrict which states the editor accepts or change the storage domain
+of an individual draft. A failed transaction leaves the chosen revision
+unchanged. After successful encoding, the restored tree and both endpoints
+correspond under one bijection of live IDs. The proof permits an output
+size or reservation error. Other allocations, stack limits and a guarantee
+of successful output given sufficient resources remain outside this theorem.
+
+A [public API regression](../crates/stratalith-core/tests/snapshot.rs)
+saves the initial state, a failed deletion, a reinserted Unicode paragraph
+where opposite affinities select different offsets, and a retry that moves
+both endpoints to the remaining empty paragraph. It checks tree contents,
+reindexed positions and the bytes after reopening at each step. Session
+initialization and owned handles are still outside the theorem.
 
 ## From block positions to local anchors
 
@@ -2200,13 +2238,16 @@ remains excluded.
 
 The public `apply` and `stage` methods select `DocumentEdits` and delegate
 to these generic methods. The concrete handler binding, translation into
-`EditError`, iterator collection in `Transaction::new` and the standard
-`From` conversions for saved positions remain outside this proof.
+`EditError` and iterator collection in `Transaction::new` remain outside
+this proof.
 
 The production [mapping methods](../crates/stratalith-document/src/transaction/mapping.rs)
 `ChangeSet::map_selection` and `get_position_after_edits` preserve the
 internal mapping result under the same arithmetic preconditions as the
-underlying remapping routines. When an endpoint loses its destination,
+underlying remapping routines. The production `From` implementations
+wrap and unwrap the exact block ID, offset and affinity. The callers
+exercise `BeforeEditPosition::from` and the corresponding `Into` conversion
+on success. When an endpoint loses its destination,
 the public error is `NoCursorPosition` with the stranded block ID. Anchor
 mapping precedes focus mapping. For successful `code_batch` and `plain::batch`
 calls, `mixed::maps` holds for the returned records. Given this

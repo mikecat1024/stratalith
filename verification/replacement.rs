@@ -418,6 +418,7 @@ proof fn flat_parts(initial: Seq<Change>, a: Seq<Change>, b: Seq<Change>,
     assert(initial + stream.take(pos + delta.len()) =~= b);
 }
 
+#[verifier::spinoff_prover]
 proof fn replay_flat<H: crate::wrap::EditHandler>(
     start: Staged, xs: Seq<Staged>, es: Seq<Edit>, id: NodeId, n: int, tail: Seq<Change>,
 )
@@ -457,12 +458,25 @@ proof fn replay_flat<H: crate::wrap::EditHandler>(
         replay_flat::<H>(start, xs, es, id, n-1, delta + tail);
         assert(a.changes@.skip(base) =~= flatten(deltas(xs), n-1));
         flat_parts(start.changes@, a.changes@, b.changes@, delta, tail);
+        let previous = a.changes@.skip(base) + (delta + tail);
+        assert(stream == previous);
         let prior = read_flat(text, es, stream, n-1);
+        assert(prior.0 == crate::plain::content(a.document, id));
         assert(prior.1 + delta.len() + tail.len() == stream.len());
         let next = prior.1 + delta.len();
         assert(stream.subrange(prior.1, next) == delta);
         assert(start.changes@ + stream.take(next) == b.changes@);
         assert(read_flat(text, es, stream, n) == (crate::plain::content(b.document, id), next));
+        assert forall|i: int| 0 <= i <= n implies {
+            let result = #[trigger] read_flat(text, es, stream, i);
+            &&& result.0 == crate::plain::content(xs[i].document, id)
+            &&& 0 <= result.1 <= stream.len()
+            &&& start.changes@ + stream.take(result.1) == xs[i].changes@
+        } by {
+            if i < n {
+                assert(read_flat(text, es, previous, i) == read_flat(text, es, stream, i));
+            }
+        }
     }
 }
 }

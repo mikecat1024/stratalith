@@ -207,3 +207,6 @@ proof fn transport(start: State, xs: Requests, t: Trace, i: int, j: int, p: Text
     }
 }
 }
+
+#[path = "structural_checkpoint.rs"]
+mod checkpoint;

@@ -3,6 +3,8 @@ use crate::{BlockSpan, PositionError, TextBlockPosition};
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 #[cfg(verus_keep_ghost)]
+use vstd::std_specs::convert::FromSpecImpl;
+#[cfg(verus_keep_ghost)]
 use crate::{
     Affinity, Document, Edit, destination::available, dispatch::Transaction,
     removals::{chosen, live_block}, structural_batch::{batch, outcome},
@@ -46,9 +48,23 @@ impl ChangeSet {
 #[cfg_attr(verus_keep_ghost, vstd::prelude::verus_verify)]
 pub struct BeforeEditPosition(TextBlockPosition);
 
+#[cfg(verus_keep_ghost)]
+verus! {
+impl BeforeEditPosition {
+    pub closed spec fn position(self) -> TextBlockPosition { self.0 }
+}
+
+impl FromSpecImpl<TextBlockPosition> for BeforeEditPosition {
+    open spec fn obeys_from_spec() -> bool { true }
+    closed spec fn from_spec(p: TextBlockPosition) -> Self { Self(p) }
+}
+}
+
+#[cfg_attr(verus_keep_ghost, vstd::prelude::verus_verify)]
 impl From<TextBlockPosition> for BeforeEditPosition {
     /// The position must be valid in the original document of the change set
     /// it will be passed to.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r.position() == position))]
     fn from(position: TextBlockPosition) -> Self {
         Self(position)
     }
@@ -58,7 +74,21 @@ impl From<TextBlockPosition> for BeforeEditPosition {
 #[cfg_attr(verus_keep_ghost, vstd::prelude::verus_verify)]
 pub struct AfterEditPosition(TextBlockPosition);
 
+#[cfg(verus_keep_ghost)]
+verus! {
+impl AfterEditPosition {
+    pub closed spec fn position(self) -> TextBlockPosition { self.0 }
+}
+
+impl FromSpecImpl<AfterEditPosition> for TextBlockPosition {
+    open spec fn obeys_from_spec() -> bool { true }
+    closed spec fn from_spec(p: AfterEditPosition) -> Self { p.0 }
+}
+}
+
+#[cfg_attr(verus_keep_ghost, vstd::prelude::verus_verify)]
 impl From<AfterEditPosition> for TextBlockPosition {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r == position.position()))]
     fn from(position: AfterEditPosition) -> Self {
         position.0
     }
@@ -142,14 +172,11 @@ fn map_saved(
         crate::commit::mapped(changes.records(), selection, Ok(out)),
 {
     let mapped = changes.map_selection(selection);
-    let anchor = changes.get_position_after_edits(BeforeEditPosition(selection.anchor));
-    let focus = changes.get_position_after_edits(BeforeEditPosition(selection.focus));
-    proof {
-        assert(mapped.is_ok());
-        assert(anchor.is_ok() && focus.is_ok());
-        assert(mapped.unwrap().anchor == anchor.unwrap().0);
-        assert(mapped.unwrap().focus == focus.unwrap().0);
-    }
+    let anchor = mapped_cursor(changes, selection.anchor);
+    let focus = mapped_cursor(changes, selection.focus);
+    assert(mapped.is_ok());
+    assert(mapped.unwrap().anchor == anchor);
+    assert(mapped.unwrap().focus == focus);
     mapped.unwrap()
 }
 }
@@ -161,7 +188,7 @@ pub(crate) fn mapped_cursor(changes: &ChangeSet, p: TextBlockPosition) -> (q: Te
         crate::remap::admissible(changes.records(), p),
     ensures q == crate::transactions::end(changes.records(), p),
 {
-    changes.get_position_after_edits(BeforeEditPosition(p)).unwrap().0
+    changes.get_position_after_edits(BeforeEditPosition::from(p)).unwrap().into()
 }
 }
 
@@ -216,8 +243,8 @@ fn preview_structural<H: crate::wrap::EditHandler>(
         position(*doc, edits@, staged, changes.records(), span.focus);
     }
     let range = changes.map_selection(span);
-    let anchor = changes.get_position_after_edits(BeforeEditPosition(span.anchor));
-    let focus = changes.get_position_after_edits(BeforeEditPosition(span.focus));
+    let anchor = changes.get_position_after_edits(BeforeEditPosition::from(span.anchor));
+    let focus = changes.get_position_after_edits(BeforeEditPosition::from(span.focus));
     proof {
         assert(mapped(staged, changes.records(), span.anchor));
         assert(mapped(staged, changes.records(), span.focus));
@@ -228,6 +255,13 @@ fn preview_structural<H: crate::wrap::EditHandler>(
             crate::validation::span_bounds(staged, range.unwrap());
         }
     }
-    Ok((staged, changes, range, anchor, focus))
+    if range.is_ok() {
+        let a: TextBlockPosition = anchor.unwrap().into();
+        let f: TextBlockPosition = focus.unwrap().into();
+        assert(range.unwrap().anchor == a && range.unwrap().focus == f);
+        Ok((staged, changes, range, Ok(AfterEditPosition(a)), Ok(AfterEditPosition(f))))
+    } else {
+        Ok((staged, changes, range, anchor, focus))
+    }
 }
 }
