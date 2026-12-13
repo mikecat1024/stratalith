@@ -457,6 +457,63 @@ and considers any query sequence after the last batch. It calls
 unknown keys. A key assigned at any intermediate revision and queried
 at the end is recovered in both directions. An unknown key is rejected.
 
+### From the committed log to a visible traversal
+
+The structural branch of `Replica::apply_to` calls
+[`History::update`](../crates/stratalith-core/src/collaboration/tree/rebuild.rs).
+Its inputs include the operation log, the undo table at the current
+revision and an ordered index of structural operations. The document
+remains the editing and persistence model. This path projects the
+replica's state into that document without a Markdown conversion.
+
+1. [Index maintenance](../crates/stratalith-core/src/collaboration/tree/structural_index.rs)
+   adds a stamp exactly when an applied patch contains a kind, placement
+   or removal. [Index coverage](structural_log.rs) holds at initialization
+   and is preserved when an indexed log appends a record matching the
+   submitted ID and structural classification. It implies every stamp
+   names a committed structural operation with that stamp.
+2. [Replay](../crates/stratalith-core/src/collaboration/tree/scan.rs)
+   iterates the actual ordered set. Every stamp occurs once, in increasing
+   order of sequence number and then operation ID. The
+   [sorted sequence is unique](scan_order.rs) for a given set. Each
+   operation comes from the log lookup, with its activity determined by
+   the undo table. This uses the current winning registers for the
+   **entire** scan, including writes preceding their undo. A missing log
+   entry stops reconstruction before a write and returns
+   `UnrepresentableDocument`. Exact coverage rules out that branch.
+3. [Patch replay](../crates/stratalith-core/src/collaboration/tree/structure.rs)
+   maintains the [kind table, removal marks and placement trace](catalog.rs)
+   across the processed prefix. A [direct selection rule](kind_choice.rs)
+   recovers the same kind and mark for every key from the flattened
+   input. The last active definition wins. If there is none, the seed
+   takes precedence over the first inactive definition. That first
+   definition creates a hidden anchor for a new key. The last active
+   definition or removal clears or sets the mark, respectively.
+   A removal leaves the recorded kind in place. The runtime uses a
+   standard-library ordered set for [removals](../crates/stratalith-core/src/collaboration/tree/tombstones.rs)
+   with logarithmic lookup and update cost.
+4. [Site admission](../crates/stratalith-core/src/collaboration/tree/admission.rs)
+   needs a recorded kind and a positive placement check. A removed
+   entry is visible only for text or inline code whose current body is
+   nonempty. If no replica supplies a body, the recorded body is used.
+   [The walk trace](admitted.rs) carries those decisions and the
+   text-block flag through subtree pruning and caret repair. All output
+   keys have a recorded kind except possibly the final repair paragraph,
+   which receives its own kind. This discharges the kind-availability
+   premise of the [installation proof](availability.rs).
+
+The [empty-log witness](scan_witness.rs) starts with the production
+constructors and has no preconditions. For a placement check accepting
+all sites and no live text, the initial text key is hidden and only
+the root paragraph appears. Repair is unnecessary.
+
+The log and ordered set must be well formed, and the undo table must
+support lookup. The proof covers index maintenance conditional on a
+successful append. Connecting every delivery and rollback to that
+append contract, deriving the winning registers for mixed edits, and
+justifying the ancestor and live-text callbacks remain open. Equal
+stamp sets alone say nothing about the equality of patch payloads.
+
 ### From placements to a visible traversal
 
 [Replay](replay_layout.rs) starts at the actual
@@ -494,8 +551,9 @@ excluded from the visible traversal until connected to a root.
   placements give the same decisions and sibling lists at every prefix.
   [Walk determinism](walk_unique.rs) then gives the same visible sequence
   and repair flag. This result requires the same ordered placements and
-  activity flags. Deriving those inputs from concurrent deliveries and
-  proving the real visibility predicate are separate obligations.
+  activity flags. The [log scan](#from-the-committed-log-to-a-visible-traversal)
+  derives both from a given log, structural index and undo state.
+  Agreement of those inputs across deliveries remains open.
 
 ### Updating the live map
 
@@ -535,21 +593,20 @@ the nodes, root order, allocator and permanent assignments. If the
 iterator is exhausted during numbering, the write never starts.
 The proof uses the [batch width bound](#structural-changes-and-publication)
 and a fresh iterator from the current revision. The full editor must
-still justify the ordered patch stream, undo flags and the callback for
-kind constraints, removals and live text. It must also establish the allocator state across dependent
-steps.
+still establish the allocator state across dependent steps.
 
 ### Reconstructing the visible tree
 
 [Reconstruction](reconstruct.rs) connects the placement replay to
 [the production loop and write](../crates/stratalith-core/src/collaboration/tree/plan.rs).
-The structural branch of `Replica::apply_to` calls `plan::update` with
-the visible sites, a table of recorded kinds, the caret repair flag, an
-iterator of fresh IDs and a callback for current text. The proof starts
-with a consistent projection, well-formed assignment and kind tables,
-an agreeing live map and an allocator from the current revision. The
-visibility callback must accept any site as input. The text callback
-must accept any shared key.
+The [history path](#from-the-committed-log-to-a-visible-traversal)
+supplies the visible sites, kind table and repair flag to the same
+`plan::update`. It starts with a consistent projection, well-formed
+assignments, an agreeing live map and fresh IDs from the current
+revision. The placement callback must accept every structure, site
+and kind as input. The two text callbacks must accept any shared key.
+Their answers describe the presence of nonempty text and the actual
+body respectively. Their agreement is still a caller obligation.
 
 [The traversal proof](accepted_sites.rs) shows that the visibility
 contract permits acceptance of each emitted site with its actual parent.
@@ -636,9 +693,8 @@ starts a write. After planning, even a rejected batch has a complete
 sequence of materialized values and proposed edits. For a compound
 write, publication still depends on finishing the batch.
 
-Open obligations include deriving the placement order, activity flags,
-kind table and visibility decisions from the log, proving the actual
-text lookup, establishing the allocator position and width bound across
+Open obligations include the [log and callback premises](#from-the-committed-log-to-a-visible-traversal),
+establishing the allocator position and width bound across
 dependent writes, showing when the generated transaction must succeed,
 and recovering the rest of the editor on failure.
 

@@ -5,6 +5,7 @@ use super::{ApplyError, ApplyOutcome, OperationId, TextEdit};
 use stratalith_document::{DocumentError, ProjectedDocument, kind};
 use crate::{EditError, EditorError};
 use stratalith_replica::text::{TextOperation, TextReplica, TextSplice};
+mod admission;
 mod ancestry;
 mod anchors;
 mod binding_projection;
@@ -36,11 +37,19 @@ mod plan;
 mod plan_tests;
 mod propagate;
 mod rebind;
+mod rebuild;
+mod recorded_kind;
 mod replica_write;
+mod scan;
 mod selective;
 mod sibling_counts;
 mod splice_patch;
+mod structural_index;
+mod structure;
+#[cfg(test)]
+mod structure_tests;
 mod targets;
+mod tombstones;
 mod walk;
 #[cfg(test)]
 mod undo_tests;
@@ -450,13 +459,8 @@ impl Replica {
                 result
             }
         };
-        if outcome == ApplyOutcome::Applied
-            && let DocumentEdit::Patch(edits) = &op.edit
-            && edits.iter().any(|edit| matches!(
-                edit, NodeEdit::Kind { .. } | NodeEdit::Place { .. } | NodeEdit::Remove(_)
-            ))
-        {
-            self.structural_ops.insert((op.id.sequence, op.id));
+        if outcome == ApplyOutcome::Applied {
+            structural_index::record(&mut self.structural_ops, op);
         }
         self.heads
             .entry(op.id.writer)
@@ -532,11 +536,20 @@ impl Replica {
             if let Some(edit) = self.text_replacement_for_patch(doc, op) {
                 target.write(vec![edit], &self.ids)?;
             } else {
-                let (sites, kinds, repaired) = self.visible_nodes_from_history();
+                let history = rebuild::History {
+                    log: &self.log,
+                    groups: &self.effects.undone,
+                    index: &self.structural_ops,
+                };
                 let texts = &self.effects.texts;
-                plan::update(target, &mut self.ids, &sites, kinds, repaired, fresh, &|key| {
-                    texts.get(&key).map(|text| text.text())
-                })?;
+                history.update(
+                    target,
+                    &mut self.ids,
+                    fresh,
+                    &Self::allowed,
+                    &|id| texts.get(&id).map(|text| text.visible_len() != 0),
+                    &|id| texts.get(&id).map(|text| text.text()),
+                )?;
             }
             #[cfg(test)]
             self.document_updates.push(op.id);
@@ -559,67 +572,25 @@ impl Replica {
         None
     }
 
-    fn visible_nodes_from_history(&self) -> (Vec<walk::Site>, materialize::Kinds, bool) {
-        let mut kinds = BTreeMap::from([
-            (ROOT_PARAGRAPH, NodeKind::from(kind::Paragraph)),
-            (FIRST_TEXT, NodeKind::from(kind::Text(String::new()))),
-        ]);
-        let mut layout = layout::Layout::seeded();
-        let mut removed = HashSet::from([FIRST_TEXT]);
-        for (_, id) in &self.structural_ops {
-            let op = self.log.get(id).expect("committed structural operation");
-            let DocumentEdit::Patch(edits) = &op.edit else {
-                continue;
-            };
-            let active = !self.effects.undone.is_undone(&op.id);
-            for edit in edits {
-                match edit {
-                    NodeEdit::Kind { node, kind } => {
-                        if active {
-                            kinds.insert(*node, kind.clone());
-                            removed.remove(node);
-                        } else if !kinds.contains_key(node) {
-                            kinds.insert(*node, kind.clone());
-                            removed.insert(*node);
-                        }
-                    }
-                    NodeEdit::Place {
-                        node,
-                        parent,
-                        after,
-                    } => {
-                        layout.place(*node, *parent, *after, active);
-                    }
-                    NodeEdit::Remove(key) => {
-                        if active {
-                            removed.insert(*key);
-                        }
-                    }
-                    NodeEdit::Text { .. } | NodeEdit::Relocate { .. } => {}
-                }
-            }
-        }
-        let (visible, repaired) = walk::visible(&layout, |(id, parent)| {
-            let kind = kinds.get(&id)?;
-            // Only accepted ancestors are on this path. Their kinds are
-            // stable while we check structural constraints such as nested links.
-            let ancestors = std::iter::successors(parent, |p| layout.parent(*p).flatten())
-                .map_while(|p| kinds.get(&p));
-            if !kind.can_be_placed_under(ancestors) {
-                return None;
-            }
-            if removed.contains(&id) {
-                // A concurrent insertion can keep a deleted inline leaf alive.
-                let (NodeKind::Text(kind::Text(body)) | NodeKind::Code(kind::Code(body))) = kind else {
-                    return None;
-                };
-                if self.effects.texts.get(&id).map_or(body.is_empty(), |t| t.visible_len() == 0) {
-                    return None;
-                }
-            }
-            Some(kind.is_text_block())
-        });
-        (visible, kinds, repaired)
+    fn allowed(s: &structure::Structure, (_, parent): walk::Site, kind: &NodeKind) -> bool {
+        // Only accepted ancestors are on this path. Their kinds are
+        // stable while we check structural constraints such as nested links.
+        let ancestors = std::iter::successors(parent, |p| s.layout.parent(*p).flatten())
+            .map_while(|p| s.kinds.get(&p));
+        kind.can_be_placed_under(ancestors)
+    }
+
+    #[cfg(test)]
+    fn visible_nodes_from_history(
+        &self,
+    ) -> Result<(Vec<walk::Site>, materialize::Kinds, bool), PositionError> {
+        let history = rebuild::History {
+            log: &self.log,
+            groups: &self.effects.undone,
+            index: &self.structural_ops,
+        };
+        let live = |id| self.effects.texts.get(&id).map(|text| text.visible_len() != 0);
+        history.gather(&Self::allowed, &live).ok_or(PositionError::UnrepresentableDocument)
     }
 
     #[cfg(test)]
@@ -628,7 +599,7 @@ impl Replica {
         doc: &Projection,
         fresh: impl Iterator<Item = NodeId>,
     ) -> Result<(Vec<Edit>, NodeMap), EditError> {
-        let (sites, kinds, repaired) = self.visible_nodes_from_history();
+        let (sites, kinds, repaired) = self.visible_nodes_from_history()?;
         plan::build(doc, &sites, kinds, repaired, fresh, &|key| {
             self.effects.texts.get(&key).map(|text| text.text())
         })

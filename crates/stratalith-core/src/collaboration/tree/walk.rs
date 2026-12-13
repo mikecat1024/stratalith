@@ -24,18 +24,25 @@ pub(crate) open spec fn ordered(xs: Seq<Site>) -> bool {
 // that prefix contains a text block. The callback supplies both decisions.
 pub(crate) type Frame = (Seq<Site>, Seq<Site>, bool);
 
+pub(crate) open spec fn advance(
+    layout: &Layout, a: Frame, b: Frame, skip: bool, show: bool,
+) -> bool {
+    let s = a.0.last();
+    let rest = a.0.drop_last();
+    &&& a.0.len() > 0
+    &&& (skip && b == (rest, a.1, a.2)) || (
+        show && b.1 == a.1.push(s)
+        && pending::appended(rest, b.0, layout.list(Some(s.0)), Some(s.0))
+    )
+}
+
 #[verifier::prophetic]
 pub(crate) open spec fn step<F: Fn(Site) -> Option<bool>>(
     layout: &Layout, accept: F, a: Frame, b: Frame,
 ) -> bool {
     let s = a.0.last();
-    let rest = a.0.drop_last();
-    &&& a.0.len() > 0
-    &&& (accept.ensures((s,), None) && b == (rest, a.1, a.2)) || (
-        (exists|text: bool| #[trigger] accept.ensures((s,), Some(text)) && b.2 == (a.2 || text))
-        && b.1 == a.1.push(s)
-        && pending::appended(rest, b.0, layout.list(Some(s.0)), Some(s.0))
-    )
+    advance(layout, a, b, accept.ensures((s,), None),
+        exists|text: bool| #[trigger] accept.ensures((s,), Some(text)) && b.2 == (a.2 || text))
 }
 
 #[verifier::prophetic]

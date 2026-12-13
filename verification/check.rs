@@ -483,10 +483,20 @@ mod kind_comparison;
 mod propose;
 #[path = "../crates/stratalith-core/src/collaboration/tree/materialize.rs"]
 mod materialize;
+mod catalog;
+mod kind_choice;
+mod scan_order;
+mod structural_log;
+#[path = "../crates/stratalith-core/src/collaboration/tree/recorded_kind.rs"]
+mod recorded_kind;
+#[path = "../crates/stratalith-core/src/collaboration/tree/tombstones.rs"]
+mod tombstones;
 mod stream;
 mod availability;
 #[path = "../crates/stratalith-core/src/collaboration/tree/plan.rs"]
 mod plan;
+#[path = "../crates/stratalith-core/src/collaboration/tree/rebuild.rs"]
+mod rebuild;
 mod diff_members;
 mod diff_live;
 mod diff_result;

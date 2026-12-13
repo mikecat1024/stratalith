@@ -1,4 +1,19 @@
-use crate::{OperationId, builtin};
+use crate::{
+    DocumentEdit, DocumentOperation, NodeEdit, NodeKind, OperationId, OperationLog, UndoState, builtin, kind, materialize,
+    recorded_kind, tombstones,
+};
+#[path = "../crates/stratalith-core/src/collaboration/tree/structure.rs"]
+pub(crate) mod structure;
+#[path = "../crates/stratalith-core/src/collaboration/tree/scan.rs"]
+pub(crate) mod scan;
+#[path = "../crates/stratalith-core/src/collaboration/tree/structural_index.rs"]
+pub(crate) mod structural_index;
+#[path = "../crates/stratalith-core/src/collaboration/tree/admission.rs"]
+pub(crate) mod admission;
+#[path = "admitted.rs"]
+pub(crate) mod admitted;
+#[path = "scan_witness.rs"]
+mod scan_witness;
 #[path = "../crates/stratalith-core/src/collaboration/tree/ancestry.rs"]
 mod ancestry;
 #[path = "../crates/stratalith-core/src/collaboration/tree/child_order.rs"]
@@ -164,5 +179,53 @@ pub(crate) proof fn deterministic<F: Fn(Site) -> Option<bool>>(
         && walk::projected(&h.last().0, f, y, b);
     agree(ops, u, v, ops.len() as int);
     walk_unique::unique(&u.last().0, &v.last().0, f, x, a, y, b);
+}
+}
+
+verus! {
+// Mixed patches extend the placement history only at Place edits. The
+// current layout is the last revision of that history between placements.
+pub(crate) open spec fn describes(ops: Seq<Move>, l: Layout) -> bool {
+    exists|h: Seq<Revision>| #[trigger] prefix(ops, h, ops.len() as int) && h.last().0 == l
+}
+
+pub(crate) proof fn start(l: Layout)
+    requires l.valid(),
+        l.links() == Map::empty().insert(ROOT_PARAGRAPH, None)
+            .insert(FIRST_TEXT, Some(ROOT_PARAGRAPH)),
+        l.list(None) == seq![ROOT_PARAGRAPH], l.list(Some(ROOT_PARAGRAPH)) == seq![FIRST_TEXT],
+    ensures describes(seq![], l),
+{
+    let h = seq![(l, true)];
+    assert(prefix(seq![], h, 0));
+    assert(h.last().0 == l);
+}
+
+pub(crate) proof fn extend(ops: Seq<Move>, a: Layout, b: Layout, mv: Move, accepted: bool)
+    requires describes(ops, a), b.valid(), a.transition(&b, mv.0, mv.1, mv.2, mv.3, accepted),
+    ensures describes(ops.push(mv), b),
+{
+    let h = choose|h: Seq<Revision>| #[trigger] prefix(ops, h, ops.len() as int) && h.last().0 == a;
+    let n = ops.len() as int;
+    let more = ops.push(mv);
+    assert forall|i: int| 0 <= i < n implies follows(h[i], h[i+1], #[trigger] more[i]) by {
+        assert(more[i] == ops[i]);
+    }
+    assert(prefix(more, h, n));
+    assert(more[n] == mv);
+    advance(more, h, n, (b, accepted));
+    let next = h.push((b, accepted));
+    assert(prefix(more, next, more.len() as int));
+    assert(next.last().0 == b);
+}
+
+pub(crate) proof fn project<F: Fn(Site) -> Option<bool>>(
+    ops: Seq<Move>, l: Layout, accept: F, sites: Seq<Site>, repaired: bool,
+)
+    requires describes(ops, l), walk::ordered(sites), walk::projected(&l, accept, sites, repaired),
+    ensures generated(ops, accept, sites, repaired),
+{
+    let h = choose|h: Seq<Revision>| #[trigger] prefix(ops, h, ops.len() as int) && h.last().0 == l;
+    assert(walk::projected(&h.last().0, accept, sites, repaired));
 }
 }

@@ -111,16 +111,28 @@ pub(crate) proof fn connect<F: Fn(Site) -> Option<bool>, G: Fn(OperationId) -> O
             && cursor(before, keys(sites), sites.len() as int) <= u64::MAX),
     ensures reached(before, after, old_ids, ids, sites, kinds, flag, read, result),
 {
+    if result.is_err() { from_walk(before, ops, accept, sites, flag, kinds); }
+    if flag { accepted_sites::covered(ops, accept, sites, flag); }
+    finish(before, after, old_ids, ids, sites, flag, kinds, read, result);
+}
+
+pub(crate) proof fn finish<G: Fn(OperationId) -> Option<String>>(
+    before: Projection, after: Projection, old_ids: crate::NodeMap, ids: crate::NodeMap,
+    sites: Sites, flag: bool, kinds: Source, read: G,
+    result: Result<Option<crate::dispatch::ChangeSet>, EditError>,
+)
+    requires
+        crate::reconstruct::updated(before, after, old_ids, ids, sites, source(kinds, flag), read, result),
+        result.is_ok() || ready(before, sites, source(kinds, flag)),
+        flag ==> sites.len() > 0 && sites.last() == (CARET_PARAGRAPH, None),
+    ensures reached(before, after, old_ids, ids, sites, kinds, flag, read, result),
+{
     let src = source(kinds, flag);
     if let Err(e) = result {
-        from_walk(before, ops, accept, sites, flag, kinds);
         if stopped(before, sites, src, e) { incomplete(before, sites, src, e); }
     }
     let vs = choose|vs: Seq<NodeKind>| #[trigger] materialized(read, sites, src, vs)
         && crate::reconstruct::rebuilt(before, after, old_ids, ids, sites, vs, result);
-    if flag {
-        accepted_sites::covered(ops, accept, sites, flag);
-        repaired(read, sites, kinds, vs);
-    }
+    if flag { repaired(read, sites, kinds, vs); }
 }
 }

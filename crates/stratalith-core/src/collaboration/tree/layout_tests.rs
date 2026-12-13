@@ -148,7 +148,7 @@ fn replay_keeps_a_removed_sibling_as_an_insertion_anchor() {
         );
         replica.apply_to_replica_state(&op).unwrap();
     }
-    let (sites, _, repaired) = replica.visible_nodes_from_history();
+    let (sites, _, repaired) = replica.visible_nodes_from_history().unwrap();
     assert!(!repaired);
     assert_eq!(sites, [(ROOT_PARAGRAPH, None), (inserted, None), (right, None)]);
 }
