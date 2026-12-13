@@ -28,6 +28,10 @@ impl super::wrap::EditHandler for DocumentEdits {
         }
     }
 
+    fn document_error(error: super::DocumentError) -> EditError {
+        error.into()
+    }
+
     fn position_error(error: PositionError) -> EditError {
         error.into()
     }

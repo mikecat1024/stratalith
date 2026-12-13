@@ -4,6 +4,8 @@ pub use crate::command::{Edit, ListTarget, SplitPlacement};
 
 mod dispatch;
 mod mapping;
+mod projection;
+pub use projection::ProjectedDocument;
 pub use mapping::{AfterEditPosition, BeforeEditPosition};
 pub use dispatch::{ChangeSet, Transaction};
 
@@ -16,6 +18,12 @@ impl Transaction {
 
     /// Apply all edits atomically. A supplied selection is validated against the
     /// original document and updated only after all edits succeed.
+    ///
+    /// An insertion that reuses an ID missing from the starting document and
+    /// below its allocation counter returns [`crate::DocumentError::NodeUnavailable`]
+    /// before selection or placement checks. Removing and reinserting a node in
+    /// this transaction is allowed. Replicas use [`ProjectedDocument::apply`]
+    /// to restore hidden nodes with their original shared keys.
     ///
     /// ```
     /// use stratalith_document::builder::{document, paragraph};
@@ -53,6 +61,7 @@ impl Transaction {
 
     /// Preview a command on an independent tree. Inspect the proposed document
     /// and its position changes before deciding whether to adopt it.
+    /// The same ID checks as [`Self::apply`] run before staging.
     ///
     /// ```
     /// use stratalith_document::{builder, Affinity, TextBlockPosition, Edit, Transaction};

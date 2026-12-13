@@ -73,8 +73,13 @@ identify unrelated content. The current [store](../crates/stratalith-document/sr
 uses a monotonically increasing u64 and a map without a free list. Commit
 `fa60ef2` retired the old core's generational slots when local edits, remote
 operations and selective undo moved to the shared document transaction path.
-Supplied IDs below the counter require a separate caller proof. For a reusable-slot
-arena, also prove that free entries are unique, exactly cover reusable vacant
+A normal transaction can move a live node within its own batch. It must
+refuse any previously issued ID already absent when the batch starts.
+A replica may restore a hidden node only through its original shared key.
+Prove that the [projection](README.md#node-identity-across-revisions) retains each
+binding for the life of the session and updates the allocator and live maps
+consistently with the tree. For a reusable-slot arena, also prove that free
+entries are unique, exactly cover reusable vacant
 slots, never overlap live slots and never wrap an old generation into use.
 
 ### Positions, commands and transactions
@@ -100,6 +105,7 @@ The current editor constructor requires a selectable block.
 | --- | --- |
 | `EditorEngine::new`, `EditorView::track_selection`, `resolve_selection`, `set_selection` | Establish the invariant from a valid document and endpoints. Resolve owned anchors, preserve direction and reject invalid inputs without changing state. |
 | `Transaction::stage`, `apply` | Apply edits in sequence to private state. Publish a complete transition once, or preserve document, ID state, selection and history exactly on failure. A preview leaves the source unchanged. |
+| `ProjectedDocument::new`, `assigned`, `apply` | Bind exactly the live IDs at initialization. Retain historical assignments during hiding and undo. Reject collisions and unsupported edits. Publish new bindings only when the tree transition succeeds. |
 | `ChangeSet::map_selection`, `get_position_after_edits` | The emitted records describe exactly the document's coordinate changes. For any initial position, composing the maps gives the specified destination or the precise loss of a destination. Derive every length bound from actual edits. |
 | `EditorEngine::execute` | Return the ordered committed operations for the dispatch selection and time. Preserve the frame outside each edit, place the caret correctly and update history and the replica consistently. Include every command, combination, repetition, failure and no-op. |
 
@@ -282,7 +288,7 @@ production dispatch proof. The final column identifies remaining work.
 | --- | --- | --- |
 | Constructors → invariant | [Empty forest](../crates/stratalith-document/src/document/tree.rs), [placement](placement.rs), [selection bounds](../crates/stratalith-document/src/document/validation.rs), [empty history and seed clock](history_trace.rs), [empty log and first group](document_seed.rs), [initial text patch](first_insert.rs) | General replica seeding, session allocation, empty-editor policy, owned anchor resolution and all imported states |
 | Block position → node → owned anchor | [Position APIs](resolve_pair.rs), [site selection](resolve_choice.rs), [visible character](anchor_visible.rs), [local composition](anchor_pair.rs), [session handles](../crates/stratalith-core/src/engine/selection.rs), [selection requests](selection_history.rs) | Unique sessions, callback preconditions, shared ID correspondence, visible text agreement, predecessor search, relocation and fallback after changes |
-| Allocation and traversal → valid mutation | [Forest](forest.rs), [order](order.rs), [walk](traversal.rs), [preorder](preorder.rs) | ID exhaustion, provenance of supplied IDs, all move conditions and preservation of untouched content |
+| Allocation and traversal → valid mutation | [Forest](forest.rs), [order](order.rs), [walk](traversal.rs), [preorder](preorder.rs), [retirement](retirement.rs), [initial assignments](../crates/stratalith-document/src/document/seed_ids.rs), [reservation](reserved_ids.rs), [reopening](projection.rs) | ID exhaustion, provenance of shared keys, agreement of the allocator and the live maps after projection, all move conditions and preservation of untouched content |
 | Mutation → transaction → public command | [Mapping](trace.rs), [mixed stages](mixed.rs), [initial bounds](initial.rs), [plain text](plain.rs), [selection at each supported prefix](transactions.rs) | All handlers, size and placement premises, changes derived for every variant, editor publication and atomic rejection including failures in platform output |
 | Committed command → history → prefixes | [Local prefixes](history_trace.rs), [record and replay](history_cycle.rs), [selective replay](undo_replay.rs), [local issuance](document_local.rs), [group and replica replay](document_cycle.rs), [first nonempty cycle](first_replay.rs) | Connect dispatch, timing, patch provenance, tree reconstruction and selection resolution across every mixed trace from `EditorEngine::execute` |
 | Ordered tree → bytes → fresh session | [Storage domain](restore_model.rs), [preorder existence](restore_route.rs), [record](snapshot_record.rs), [tree round trip](restore.rs), [directional selection and validation](restore_selection.rs), [ordered ranges](restore_span_order.rs) | Session handle resolution, resource exhaustion, public error paths, fresh replica initialization and atomic host replacement |
@@ -303,7 +309,8 @@ any unresolved API precondition alongside the affected result.
 
 [CI](../.github/workflows/verify.yml) runs
 `verus --no-cheating --crate-type lib verification/check.rs`, native tests,
-the WASM build and CommonMark checks. Require passing CI for integration,
+the default and sync WASM builds, CommonMark checks and a paired native
+and WASM collaboration trace. Require passing CI for integration,
 including the [feature and browser checks](../.github/workflows/checks.yml).
 A repository ruleset must also require the verification check to block a
 merge. Completion requires all theorems above connected to public execution

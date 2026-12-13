@@ -12,10 +12,11 @@ const fn id(writer: u8, sequence: u64) -> OperationId {
 const PATCH: OperationId = id(1, 1);
 const SPLICE: OperationId = id(1, 2);
 
-fn edited() -> (Replica, Document) {
+fn edited() -> (Replica, ProjectedDocument<OperationId>) {
     let mut replica = Replica::try_new().unwrap();
-    let mut doc = document([paragraph([])]).unwrap();
+    let doc = document([paragraph([])]).unwrap();
     replica.ids.insert(doc.blocks()[0], ROOT_PARAGRAPH);
+    let mut doc = replica.ids.project(doc);
     let after = document([paragraph([text("猫")]), paragraph([text("🌱")])]).unwrap();
     let (patch, _) = replica
         .prepare_local_patch(
@@ -57,7 +58,11 @@ fn blocks(doc: &Document) -> Vec<String> {
         .collect()
 }
 
-fn state(r: &Replica, d: &Document) -> impl std::fmt::Debug + PartialEq + use<> {
+fn state(r: &Replica, d: &ProjectedDocument<OperationId>) -> impl std::fmt::Debug + PartialEq + use<> {
+    let assigned: BTreeMap<_, _> = r.known_nodes.iter().copied()
+        .chain([ROOT_PARAGRAPH, FIRST_TEXT, CARET_PARAGRAPH])
+        .map(|key| (key, d.assigned(&key)))
+        .collect();
     let texts: Vec<_> = r
         .effects.texts
         .iter()
@@ -74,7 +79,7 @@ fn state(r: &Replica, d: &Document) -> impl std::fmt::Debug + PartialEq + use<> 
         r.structural_ops.clone(),
         r.ids.shared.clone(),
         r.ids.local.clone(),
-        r.removed_ids.clone(),
+        (assigned, d.unissued_node_ids().next()),
         texts,
         r.effects.undone.is_undone(&PATCH),
         r.effects.undone.is_undone(&SPLICE),
@@ -125,6 +130,8 @@ fn a_rejected_patch_preserves_all_texts_and_allows_a_corrected_retry() {
     ] {
         assert_eq!(replica.apply(&mut doc, &patch(last)), Err(expected));
         assert_eq!(state(&replica, &doc), before);
+        assert_eq!(doc.assigned(&new), None);
+        assert_eq!(doc.assigned(&unknown), None);
     }
 
     let retry = patch(insert(new, None));
@@ -132,6 +139,7 @@ fn a_rejected_patch_preserves_all_texts_and_allows_a_corrected_retry() {
     assert_eq!(blocks(&doc), ["狐🦋", "🌳"]);
     assert_eq!(replica.operations().last(), Some(&retry));
     assert!(replica.known_nodes.contains(&new));
+    assert_eq!(doc.assigned(&new), replica.ids.local_id(new));
     assert_eq!(replica.document_updates, [PATCH, SPLICE, candidate]);
     assert_eq!(replica.effects.texts.len(), 3);
     for text in replica.effects.texts.values() {
@@ -146,6 +154,7 @@ fn a_rejected_patch_preserves_all_texts_and_allows_a_corrected_retry() {
 fn grouped_undo_and_concurrent_redo_order_structure_and_text_together() {
     let (mut replica, mut doc) = edited();
     let original = doc.blocks().to_vec();
+    let original_ids = replica.ids.local.clone();
     assert_eq!(blocks(&doc), ["犬", "🌱"]);
     let targets = [PATCH, SPLICE, PATCH];
     let undo = set(id(2, 4), &targets, true);
@@ -154,6 +163,10 @@ fn grouped_undo_and_concurrent_redo_order_structure_and_text_together() {
     let stale = set(id(9, 3), &targets, true);
     assert_eq!(replica.apply(&mut doc, &undo), Ok(ApplyOutcome::Applied));
     assert_eq!(blocks(&doc), [""]);
+    for (&key, &id) in &original_ids {
+        assert_eq!(doc.assigned(&key), Some(id));
+        assert_eq!(doc.node(id).is_some(), key == ROOT_PARAGRAPH);
+    }
     assert_eq!(replica.apply(&mut doc, &undo), Ok(ApplyOutcome::Duplicate));
     assert_eq!(replica.document_updates, [PATCH, SPLICE, undo.id]);
     assert_eq!(replica.effects.texts.len(), 2);
@@ -174,6 +187,7 @@ fn grouped_undo_and_concurrent_redo_order_structure_and_text_together() {
     for op in [&redo, &tied, &stale] {
         assert_eq!(replica.apply(&mut doc, op), Ok(ApplyOutcome::Applied));
         assert_eq!(doc.blocks(), original);
+        assert_eq!(replica.ids.local, original_ids);
         assert_eq!(blocks(&doc), ["犬", "🌱"]);
         assert!(!replica.effects.undone.is_undone(&PATCH));
         assert!(!replica.effects.undone.is_undone(&SPLICE));

@@ -447,3 +447,16 @@ mod document_delivery;
 mod first_delivery;
 mod document_causal;
 mod document_network;
+#[path = "../crates/stratalith-document/src/document/identity.rs"]
+mod identity;
+#[path = "../crates/stratalith-document/src/document/registry.rs"]
+mod registry;
+mod retirement;
+#[path = "../crates/stratalith-document/src/document/reservations.rs"]
+mod reservations;
+mod reserved_ids;
+#[path = "../crates/stratalith-document/src/document/seed_ids.rs"]
+mod seed_ids;
+#[path = "../crates/stratalith-document/src/document/project.rs"]
+mod project;
+mod projection;

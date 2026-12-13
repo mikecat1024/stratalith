@@ -34,3 +34,5 @@ jobs:
       - run: cargo build --locked --profile wasm-release --target wasm32-unknown-unknown -p stratalith-wasm
       - run: cargo test --locked -p stratalith-markdown --test common_mark wasm_commonmark -- --ignored --exact
       - run: node --wasm-max-mem-pages=256 verification/wasm.mjs --limited-memory
+      - run: cargo build --locked --profile wasm-release --target wasm32-unknown-unknown -p stratalith-wasm --features sync
+      - run: cargo test --locked -p stratalith-core --features sync --test wasm_projection -- --ignored --exact hidden_leaf_delivery

@@ -1,4 +1,11 @@
 mod id;
+mod identity;
+mod registry;
+mod reservations;
+mod project;
+pub(crate) use project::assigned_id;
+pub(crate) use reservations::BindingError;
+mod seed_ids;
 mod arena;
 mod node;
 mod prune;

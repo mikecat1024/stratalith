@@ -327,6 +327,7 @@ use crate::{mixed::{accepts, maps, pending_empty}, wrapping::{cost, only_wrap, i
 pub(crate) trait EditHandler {
     type Error: std::fmt::Debug;
     fn replace_error(error: super::text::ReplaceError) -> Self::Error;
+    fn document_error(error: DocumentError) -> Self::Error;
     fn position_error(error: super::validation::PositionError) -> Self::Error;
     fn wrap_error(error: MoveError) -> Self::Error;
     fn other(doc: &mut Document, edit: crate::Edit, changes: &mut Vec<crate::remap::Change>)

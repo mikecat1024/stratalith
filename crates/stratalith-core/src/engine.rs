@@ -17,7 +17,7 @@ use edit_group::EditGroup;
 pub use error::EditorError;
 use stratalith_crdt::lamport_clock::LamportClock;
 use stratalith_document::binary::{block_at_ordinal, block_ordinal};
-use stratalith_document::kind;
+use stratalith_document::{ProjectedDocument, kind};
 use stratalith_history::HistoryCommand;
 use stratalith_replica::text::TextSplice;
 pub use selection::Selection;
@@ -56,7 +56,7 @@ use std::time::Duration;
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 pub struct EditorEngine {
-    document: Document,
+    document: ProjectedDocument<OperationId>,
     selection: Selection,
     history: UndoHistory<EditGroup>,
     replica: Replica,
@@ -125,7 +125,8 @@ impl EditorEngine {
                 clock.observe(id.sequence);
             }
         }
-        replica.replace_live_node_ids(initial_node_ids);
+        replica.ids = initial_node_ids;
+        let document = replica.ids.project(document);
         let selection = Selection::from_positions(
             &replica,
             MappedDocument::new(&document, &replica.ids),
@@ -1291,6 +1292,78 @@ mod tests {
         receive(&mut peer, &author);
 
         assert_eq!(peer.document.blocks()[1], right);
+    }
+
+    #[test]
+    fn remote_redo_restores_the_first_leaf_without_replacing_intervening_input() {
+        let (mut author, mut peer) = shared_pair(document([paragraph([])]).unwrap());
+        type_text(&mut author, "猫", None);
+        receive(&mut peer, &author);
+        let root = peer.document().blocks()[0];
+        let first = peer.document().node(root).unwrap().children()[0];
+        author.execute(Command::Undo, author.selection(), None).unwrap();
+        receive(&mut peer, &author);
+        assert!(peer.document().node(first).is_none());
+
+        type_text(&mut peer, "犬", None);
+        let local = peer.document().node(root).unwrap().children()[0];
+        assert_ne!(local, first);
+        assert!(peer.document().node(first).is_none());
+
+        author.execute(Command::Redo, author.selection(), None).unwrap();
+        receive(&mut peer, &author);
+        assert_text(&peer, first, "猫");
+        assert_text(&peer, local, "犬");
+        assert_eq!(peer.document().node(root).unwrap().children().len(), 2);
+    }
+
+    #[test]
+    fn receiving_the_first_leaf_while_its_parent_is_hidden_reserves_its_identity() {
+        let (mut author, mut peer) = shared_pair(document([paragraph([])]).unwrap());
+        type_text(&mut author, "猫", None);
+        let root = author.document().blocks()[0];
+        let original = author.document().node(root).unwrap().children()[0];
+        author.execute(Command::Undo, author.selection(), None).unwrap();
+
+        // The peer never sees the first leaf. Both updates arrive while
+        // the original paragraph is hidden by the pasted heading.
+        let target = peer.selection();
+        let paragraph = peer.document().blocks()[0];
+        let heading = kind::Heading { level: HeadingLevel::H1 };
+        let fragment = document([text_block(heading, [text("Title")])]).unwrap();
+        peer.execute(Command::Paste { target, fragment }, target, None).unwrap();
+        receive(&mut peer, &author);
+        assert!(peer.document().node(paragraph).is_none());
+        peer.execute(Command::Undo, peer.selection(), None).unwrap();
+        assert!(peer.document().node(paragraph).unwrap().children().is_empty());
+
+        type_text(&mut peer, "犬", None);
+        receive(&mut author, &peer);
+        assert!(author.document().node(original).is_none());
+        let other = author.document().node(root).unwrap().children()[0];
+        assert_text(&author, other, "犬");
+
+        author.execute(Command::Redo, author.selection(), None).unwrap();
+        receive(&mut peer, &author);
+        assert_text(&author, original, "猫");
+        assert_text(&author, other, "犬");
+        assert_eq!(tree(author.document()), tree(peer.document()));
+    }
+
+    #[test]
+    fn concurrent_first_insertions_share_one_leaf() {
+        let (mut alice, mut bob) = shared_pair(document([paragraph([])]).unwrap());
+        type_text(&mut alice, "猫", None);
+        type_text(&mut bob, "犬", None);
+        receive(&mut alice, &bob);
+        receive(&mut bob, &alice);
+
+        assert_eq!(tree(alice.document()), tree(bob.document()));
+        let doc = alice.document();
+        let [leaf] = doc.node(doc.blocks()[0]).unwrap().children() else {
+            panic!("concurrent initial text belongs to a single leaf");
+        };
+        assert!(matches!(doc.text_content(*leaf).as_deref(), Some("犬猫" | "猫犬")));
     }
 
     #[test]

@@ -21,8 +21,9 @@ use crate::{BlockSpan, Document, NodeId, TextBlockPosition};
 /// ```
 #[cfg_attr(verus_keep_ghost, vstd::prelude::verus_verify)]
 pub enum Edit {
-    /// Insert a childless node at a sibling index using a fresh or retired ID.
-    /// Subsequent edits can address it as a parent.
+    /// Insert a childless node using the next fresh ID or move a node removed
+    /// in this transaction. IDs retired by earlier transactions are unavailable.
+    /// A [`crate::ProjectedDocument`] can restore a node with its original shared key.
     InsertNode {
         id: NodeId,
         parent: Option<NodeId>,

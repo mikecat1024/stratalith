@@ -3,7 +3,7 @@ use crate::{BlockSpan, Document, Edit, remap::Change};
 use crate::document::EditHandler;
 #[cfg(verus_keep_ghost)]
 use crate::{
-    plain,
+    identity::{permitted, retired}, plain,
     mixed::{batch_targets, code_batch, code_fits, code_result, exact_result},
     trace::single_replace,
     validation::{checkable, valid_span},
@@ -64,15 +64,31 @@ impl ChangeSet {
     }
 }
 
+#[cfg(verus_keep_ghost)]
+verus! {
+proof fn no_supplied_ids(doc: Document, es: Seq<Edit>)
+    requires code_batch(doc, es) || plain::batch(doc, es),
+    ensures permitted(doc, es),
+{
+    assert forall|i: int| 0 <= i < es.len() implies retired(doc, #[trigger] es[i]).is_none() by {
+        assert(!(es[i] is InsertNode));
+    }
+}
+}
+
 impl Transaction {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires sound(*old(document)), code_batch(*old(document), self.edits@) || plain::batch(*old(document), self.edits@),
-            old(document).arena.next_id + budget(self.edits@, self.edits.len() as int) <= u64::MAX,
-            match selection {
-                Some(span) => checkable(*old(document), *span),
-                None => true,
+        requires sound(*old(document)),
+            permitted(*old(document), self.edits@) ==> {
+                &&& code_batch(*old(document), self.edits@) || plain::batch(*old(document), self.edits@)
+                &&& old(document).arena.next_id + budget(self.edits@, self.edits.len() as int) <= u64::MAX
+                &&& match selection {
+                    Some(span) => checkable(*old(document), *span),
+                    None => true,
+                }
             },
         ensures
+            !permitted(*old(document), self.edits@) ==> r.is_err(),
             code_batch(*old(document), self.edits@) ==> r.is_ok() == (code_fits(*old(document), self.edits@)
                 && batch_targets(*old(document), self.edits@)
                 && match selection {
@@ -111,6 +127,15 @@ impl Transaction {
         document: &mut Document,
         selection: Option<&mut BlockSpan>,
     ) -> Result<ChangeSet, H::Error> {
+        if let Err(error) = document.check_insertion_ids(&self.edits) {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                if code_batch(*document, self.edits@) || plain::batch(*document, self.edits@) {
+                    no_supplied_ids(*document, self.edits@);
+                }
+            }
+            return Err(H::document_error(error));
+        }
         #[cfg(verus_keep_ghost)]
         proof! {
             if plain::batch(*document, self.edits@) {
@@ -147,9 +172,13 @@ impl Transaction {
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires sound(*document), code_batch(*document, self.edits@) || plain::batch(*document, self.edits@),
-            document.arena.next_id + budget(self.edits@, self.edits.len() as int) <= u64::MAX,
+        requires sound(*document),
+            permitted(*document, self.edits@) ==> {
+                &&& code_batch(*document, self.edits@) || plain::batch(*document, self.edits@)
+                &&& document.arena.next_id + budget(self.edits@, self.edits.len() as int) <= u64::MAX
+            },
         ensures
+            !permitted(*document, self.edits@) ==> r.is_err(),
             code_batch(*document, self.edits@) ==> r.is_ok() == (code_fits(*document, self.edits@) && batch_targets(*document, self.edits@)),
             plain::batch(*document, self.edits@) ==> r.is_ok() == (plain::valid(*document, self.edits@)),
             r.is_ok() && plain::batch(*document, self.edits@) ==>
@@ -168,6 +197,15 @@ impl Transaction {
         self,
         document: &Document,
     ) -> Result<(Document, ChangeSet), H::Error> {
+        if let Err(error) = document.check_insertion_ids(&self.edits) {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                if code_batch(*document, self.edits@) || plain::batch(*document, self.edits@) {
+                    no_supplied_ids(*document, self.edits@);
+                }
+            }
+            return Err(H::document_error(error));
+        }
         #[cfg(verus_keep_ghost)]
         proof! {
             if plain::batch(*document, self.edits@) {
