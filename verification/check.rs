@@ -545,10 +545,15 @@ mod head_log;
 mod head_delivery;
 #[path = "../crates/stratalith-core/src/engine/command/empty_text.rs"]
 mod empty_text;
+mod leaf_effect;
+mod leaf_positions;
+mod leaf_preview;
 mod first_preview;
 #[path = "../crates/stratalith-core/src/collaboration/tree/initial_patch.rs"]
 mod initial_patch;
-mod first_caret;
+mod leaf_run;
+#[path = "../crates/stratalith-core/src/engine/command/text_step.rs"]
+mod text_step;
 mod first_group;
 mod first_handles;
 mod first_local;

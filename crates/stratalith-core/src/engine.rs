@@ -13,6 +13,7 @@ use crate::collaboration::tree::{MappedDocument, ROOT_PARAGRAPH, Replica};
 use crate::collaboration::ApplyOutcome;
 use crate::collaboration::{DocumentEdit, DocumentOperation, NodeEdit, OperationId};
 pub use command::Command;
+use command::text_step::EditStep;
 use edit_group::EditGroup;
 pub use error::EditorError;
 use stratalith_crdt::lamport_clock::LamportClock;
@@ -27,8 +28,6 @@ use crate::{
     Affinity, BlockSpan, Document, EditError, PositionError, TextBlockPosition, Transaction,
 };
 use stratalith_history::UndoHistory;
-
-use std::time::Duration;
 
 /// Owns the document, selection, and local undo history for one editing session.
 ///
@@ -314,7 +313,7 @@ impl EditorEngine {
         node: crate::NodeId,
         splice: TextSplice,
         after: TextBlockPosition,
-        typing_at: Option<Duration>,
+        typing_at: Option<u128>,
     ) -> Result<(), EditorError> {
         let id = issue::next(self.writer, &self.clock).ok_or(EditorError::ClockExhausted)?;
         let op = self.replica.prepare_local_splice(id, node, splice)?;
@@ -333,7 +332,7 @@ impl EditorEngine {
         id: OperationId,
         before_anchors: Selection,
         after: Selection,
-        typing_at: Option<Duration>,
+        typing_at: Option<u128>,
     ) {
         edit_group::record(
             &mut self.history,
@@ -342,21 +341,12 @@ impl EditorEngine {
             id,
             before_anchors,
             after,
-            typing_at.map(|at| at.as_nanos()),
+            typing_at,
         );
     }
 }
 
 const PRIVATE_WRITER: [u8; 16] = [0; 16];
-
-struct EditStep {
-    document: Document,
-    splice: Option<(crate::NodeId, TextSplice)>,
-    // Start of the preserved suffix before and after the edit.
-    suffix: Option<(TextBlockPosition, TextBlockPosition)>,
-    after: BlockSpan,
-    typing_at: Option<Duration>,
-}
 
 impl EditStep {
     fn stage_transaction(
@@ -364,7 +354,7 @@ impl EditStep {
         transaction: Transaction,
         cursor: TextBlockPosition,
         resulting_caret_affinity: Affinity,
-        typing_at: Option<Duration>,
+        typing_at: Option<u128>,
     ) -> Result<EditStep, EditError> {
         let (document, changes) = transaction.stage(document)?;
         let after = caret::from_changes(&changes, cursor, resulting_caret_affinity)?;
@@ -390,6 +380,7 @@ mod tests {
     use super::*;
     use crate::builder::{block, document, paragraph, strong, text, text_block};
     use crate::{Edit, HeadingLevel, NodeId, NodeKind};
+    use std::time::Duration;
     use stratalith_document::kind;
 
     mod scenarios;
@@ -603,6 +594,51 @@ mod tests {
             tree(&document([paragraph([])]).unwrap())
         );
         assert_eq!(remaining_operations, 0);
+    }
+
+    #[test]
+    fn only_an_applied_history_request_closes_typing_at_the_half_second_boundary() {
+        let history = |editor: &mut EditorEngine, command| {
+            editor.execute(command, editor.selection(), None).unwrap().len()
+        };
+        let first_time = Duration::new(20_000_000_000, 17);
+        for (round_trip, gap_nanos, grouped) in [
+            (false, 500_000_000, true),
+            (true, 500_000_000, false),
+            (false, 500_000_001, false),
+        ] {
+            let doc = document([paragraph([])]).unwrap();
+            let start = block_position(doc.blocks()[0], 0);
+            let after = |offset| BlockSpan::caret(TextBlockPosition {
+                offset, affinity: Affinity::Upstream, ..start
+            });
+            let mut editor = editor_at(doc, start);
+            type_text(&mut editor, "猫", Some(first_time));
+            let leaf = editor.document().node(start.block).unwrap().children()[0];
+            if round_trip {
+                assert_eq!(history(&mut editor, Command::Undo), 1);
+                assert_eq!(editor.view().selection_positions(), BlockSpan::caret(start));
+                assert!(editor.document().node(leaf).is_none());
+                assert_eq!(history(&mut editor, Command::Redo), 1);
+            } else {
+                assert_eq!(history(&mut editor, Command::Redo), 0);
+            }
+            assert_text(&editor, leaf, "猫");
+            assert_eq!(editor.view().selection_positions(), after(1));
+
+            type_text(&mut editor, "🌱", Some(first_time + Duration::from_nanos(gap_nanos)));
+            assert_text(&editor, leaf, "猫🌱");
+            assert_eq!(editor.view().selection_positions(), after(2));
+            assert_eq!(history(&mut editor, Command::Undo), 1);
+            if !grouped {
+                assert_text(&editor, leaf, "猫");
+                assert_eq!(editor.view().selection_positions(), after(1));
+                assert_eq!(history(&mut editor, Command::Undo), 1);
+            }
+            assert!(editor.document().node(start.block).unwrap().children().is_empty());
+            assert_eq!(editor.view().selection_positions(), BlockSpan::caret(start));
+            assert_eq!(history(&mut editor, Command::Undo), 0);
+        }
     }
 
     #[test]

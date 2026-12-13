@@ -3,8 +3,8 @@ use crate::{OperationId, Selection, TextEdit, TextOperation, TextReplica, FIRST_
 use crate::{document_log::Log, document_patch, document_trace::{valid, State}, first_replay::{displayed, replay}};
 use crate::{
     Affinity, TextBlockPosition, construction::paragraph, dispatch::ChangeSet,
-    first_caret, first_preview, first_steps::{bindings, change}, first_tracked::within,
-    heads::{self, Heads}, initial_patch, rebuild_initial, replay::issued, wrap::{EditHandler, sound},
+    first_preview, leaf_run, first_steps::{bindings, change}, first_tracked::within,
+    heads::{self, Heads}, initial_patch, rebuild_initial, replay::issued, wrap::sound,
 };
 use vstd::{prelude::*, std_specs::btree::lemma_btree_map_get_ensures_if_obeys_cmp_concrete_eq};
 
@@ -35,10 +35,12 @@ pub(crate) open spec fn written(s: State, id: OperationId, body: Seq<char>) -> b
 pub(crate) struct Preview {
     pub(crate) link: bool,
     pub(crate) shortcut: bool,
+    pub(crate) typing_at: Option<u128>,
     pub(crate) document: Document,
     pub(crate) ids: NodeMap,
     pub(crate) changes: ChangeSet,
     pub(crate) after: BlockSpan,
+    pub(crate) transported: BlockSpan,
     pub(crate) op: DocumentOperation,
 }
 
@@ -50,14 +52,14 @@ pub(crate) open spec fn prepared(p: Preview, id: OperationId, text: Seq<char>) -
     &&& forall|local: NodeId| #[trigger] p.ids.key(local).is_some()
         ==> p.document.arena.nodes@.contains_key(local.0)
     &&& change(Ok(Some(p.changes)), text, false, true)
-    &&& p.after == first_caret::end(text) && within(p.after, text, true)
+    &&& p.after == crate::leaf_preview::caret(NodeId(0), text) && within(p.after, text, true)
 }
 
 // Reserve the one command step, then build its patch from the staged tree.
 // The leaf ID and payload come from the actual preview of the transaction.
-pub(crate) fn stage<H: EditHandler>(
+pub(crate) fn stage(
     doc: &Document, ids: &NodeMap, heads: &Heads, empty: &State, clock: &LamportClock,
-    writer: [u8; 16], before: BlockSpan, body: String, url: bool,
+    writer: [u8; 16], before: BlockSpan, body: String, url: bool, now: Option<u128>,
 ) -> (p: Preview)
     requires
         first_preview::empty(*doc), sound(*doc), ids.valid(), ids.key(NodeId(0)) == Some(ROOT_PARAGRAPH),
@@ -67,26 +69,31 @@ pub(crate) fn stage<H: EditHandler>(
         within(before, body@, false), 0 < body@.len() <= u32::MAX as int + 1,
     ensures
         prepared(p, issued(writer, 1), body@), body@.len() <= usize::MAX,
-        !p.link, p.shortcut == crate::shortcut_trigger::triggers(body@),
+        p.transported == crate::leaf_positions::mapped(before, NodeId(0), body@),
+        crate::validation::valid_span(p.document, p.transported),
+        p.typing_at == now, !p.link, p.shortcut == crate::shortcut_trigger::triggers(body@),
 {
     let bytes = body.as_str().as_bytes().len();
     proof {
         crate::typing::scalar_bound(body@);
         assert(bytes == vstd::utf8::encode_utf8(body@).len());
     }
-    let input = first_preview::route(doc, before, body, url, crate::command_input::Intent::Insert);
-    let (start, end, link, shortcut) = (input.start, input.end, input.link, input.shortcut);
-    let (document, changes) = first_preview::stage::<H>(doc, input);
-    let (after, suffix) = first_caret::after(&document, start, end, &changes, Ghost(body@));
-    let reserved = crate::issue::reserve(writer, clock, 1).unwrap();
-    let id = reserved[0];
+    proof {
+        first_preview::space(*doc, body@);
+        crate::leaf_preview::empty_bounds(*doc, before);
+    }
+    let leaf_run::Draft { link, shortcut, step, changes, reserved, transported } = leaf_run::stage(
+        doc, before, before, before, body, url, crate::command_input::Intent::Insert,
+        now, writer, clock);
+    let id = reserved.unwrap()[0];
+    let (document, after, suffix) = (step.document, step.after, step.suffix);
     assert(id == issued(writer, 1));
-    assert(paragraph(document, body@, changes.records()));
+    proof { first_preview::initial(*doc, body, document, changes.records()); }
     let known = std::collections::HashSet::new();
     let source = initial_patch::Source { log: &empty.0, known: &known, effects: &empty.1, heads };
-    let (op, ids) = initial_patch::prepare(doc, ids, &document, source, Some(suffix), id).unwrap().unwrap();
+    let (op, ids) = initial_patch::prepare(doc, ids, &document, source, suffix, id).unwrap().unwrap();
     assert(document_patch::initial(op, body@));
-    Preview { link, shortcut, document, ids, changes, after, op }
+    Preview { link, shortcut, typing_at: step.typing_at, document, ids, changes, after, transported, op }
 }
 
 // Admission never invokes callbacks for existing runs on this patch.
@@ -131,8 +138,8 @@ pub(crate) fn write<
     let start = TextBlockPosition { block: NodeId(0), offset: 0, affinity: Affinity::Downstream };
     let before = BlockSpan::caret(start);
     proof { crate::commit::unpack(before, start, start); }
-    let preview = stage::<crate::handler::ProjectionEdits>(
-        &view.document, &ids, &heads, &empty, &clock, writer, before, body, false);
+    let preview = stage(
+        &view.document, &ids, &heads, &empty, &clock, writer, before, body, false, None);
     admit(empty, &preview.op, Ghost(body@),
         reference, validate_existing, relocate, apply_existing)
 }

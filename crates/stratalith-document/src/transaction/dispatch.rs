@@ -1,10 +1,10 @@
 use crate::{BlockSpan, Document, Edit, remap::Change};
 #[cfg(not(verus_keep_ghost))]
-use crate::document::{DocumentEdits, EditHandler};
+use crate::document::{DocumentEdits, EditHandler, ProjectionEdits};
 use std::marker::PhantomData;
 #[cfg(verus_keep_ghost)]
 use crate::{
-    handler::DocumentEdits, identity::{permitted, retired}, plain,
+    handler::{DocumentEdits, ProjectionEdits}, identity::{permitted, retired}, plain,
     mixed::{batch_targets, code_batch, code_fits, code_result, exact_result},
     structural_batch as structural, structural_positions as positions,
     trace::single_replace,
@@ -73,6 +73,27 @@ impl<H> Transaction<H> {
             && it.obeys_prophetic_iter_laws() && self.edits@ == it.remaining()
     }
 }
+
+impl Transaction {
+    pub open(crate) spec fn can_stage_nodes(&self, before: Document) -> bool {
+        &&& sound(before)
+        &&& structural::shape(self.input()) && permitted(before, self.input())
+            ==> structural::batch(before, self.input())
+    }
+
+    pub open(crate) spec fn staged_nodes(
+        &self, before: Document, r: Result<(Document, ChangeSet), crate::EditError>,
+    ) -> bool {
+        &&& !structural::shape(self.input()) ==> r == Err(crate::EditError::IncompatibleBlockContents)
+        &&& !permitted(before, self.input()) ==> r.is_err()
+        &&& r.is_ok() ==> sound(r.unwrap().0)
+        &&& structural::shape(self.input()) && permitted(before, self.input()) ==>
+            structural::outcome(before, self.input(), match r {
+                Ok((staged, changes)) => Some((staged, changes.records())),
+                Err(_) => None,
+            })
+    }
+}
 }
 
 #[cfg_attr(verus_keep_ghost, vstd::prelude::verus_verify)]
@@ -98,6 +119,46 @@ impl Transaction {
     pub fn new(edits: impl IntoIterator<Item = Edit>) -> Self {
         Self::collect(edits)
     }
+
+    /// Preview a batch of [`Edit::InsertNode`], [`Edit::RemoveNode`] and
+    /// [`Edit::ReplaceNodeText`] operations on an independent tree.
+    ///
+    /// Any other edit returns [`crate::EditError::IncompatibleBlockContents`]
+    /// before staging begins. Accepted batches use the same insertion ID
+    /// checks as [`Self::stage`].
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires self.can_stage_nodes(*document),
+        ensures self.staged_nodes(*document, r),
+    ))]
+    pub fn stage_nodes(
+        self,
+        document: &Document,
+    ) -> Result<(Document, ChangeSet), crate::EditError> {
+        if !only_nodes(&self.edits) {
+            return Err(crate::EditError::IncompatibleBlockContents);
+        }
+        let nodes = Transaction::<ProjectionEdits> { edits: self.edits, handler: PhantomData };
+        nodes.stage(document)
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r == structural::shape(edits@)))]
+fn only_nodes(edits: &[Edit]) -> bool {
+    let mut i = 0;
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant
+            i <= edits.len(),
+            forall|j: int| 0 <= j < i ==> crate::mutation::member(#[trigger] edits@[j]),
+        decreases edits.len() - i,
+    ))]
+    while i < edits.len() {
+        match &edits[i] {
+            Edit::InsertNode { .. } | Edit::RemoveNode(_) | Edit::ReplaceNodeText { .. } => {}
+            _ => return false,
+        }
+        i += 1;
+    }
+    true
 }
 
 /// Carry selections or saved caret positions forward after a transaction.

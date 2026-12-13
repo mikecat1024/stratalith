@@ -74,6 +74,38 @@ pub(super) fn reserve(
     Some(ids)
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures
+        r.is_none() == (steps.len() > u64::MAX - clock.time()),
+        steps.len() == 0 ==> r.is_some() && r.unwrap()@ == seq![],
+        r.is_some() ==> r.unwrap()@.len() == steps.len() && r.unwrap()@.no_duplicates(),
+        r.is_some() ==> forall|id: OperationId| #[trigger] r.unwrap()@.contains(id)
+            ==> id.sequence > clock.time(),
+        r.is_some() ==> forall|i: int| 0 <= i < steps.len() ==>
+            #[trigger] r.unwrap()@[i] == crate::replay::issued(writer, clock.time() + 1 + i),
+))]
+pub(super) fn for_steps<T>(
+    writer: [u8; 16],
+    clock: &LamportClock,
+    steps: &[T],
+) -> Option<Vec<OperationId>> {
+    let reserved = reserve(writer, clock, steps.len());
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        if reserved.is_some() {
+            let ids = reserved.unwrap()@;
+            if steps.len() == 0 {
+                assert(ids =~= seq![]);
+            }
+            assert forall|i: int| 0 <= i < steps.len() implies
+                #[trigger] ids[i] == crate::replay::issued(writer, clock.time() + 1 + i) by {
+                assert(ids[i].sequence == clock.time() + 1 + i);
+            }
+        }
+    }
+    reserved
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -96,5 +128,19 @@ mod tests {
         assert_eq!(next(writer, &clock), None);
         assert_eq!(reserve(writer, &clock, 1), None);
         assert_eq!(reserve(writer, &clock, 0), Some(Vec::new()));
+    }
+
+    #[test]
+    fn a_compound_command_reserves_all_its_steps_or_none() {
+        let writer = [37; 16];
+        let mut clock = LamportClock::default();
+        clock.observe(u64::MAX - 1);
+        let last = OperationId { writer, sequence: u64::MAX, operation: 0 };
+
+        assert_eq!(for_steps(writer, &clock, &[(), ()]), None);
+        assert_eq!(for_steps(writer, &clock, &[()]), Some(vec![last]));
+        assert_eq!(clock.tick(), Some(u64::MAX));
+        assert_eq!(for_steps(writer, &clock, &[()]), None);
+        assert_eq!(for_steps::<()>(writer, &clock, &[]), Some(Vec::new()));
     }
 }

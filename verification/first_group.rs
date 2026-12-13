@@ -49,7 +49,7 @@ pub(crate) open spec fn synced(
 ) -> bool {
     &&& id.operation == 0 && id.sequence == 1
     &&& h.valid() && h.entries().len() == 1
-    &&& h.entries()[0].operations@ == seq![id] && h.entries()[0].last_typing_at == None
+    &&& h.entries()[0].operations@ == seq![id]
     &&& h.entries()[0].before == before && h.entries()[0].after == after
     &&& h.boundary() == if show { 1usize } else { 0usize }
     &&& sel == if show { after } else { before }
@@ -60,18 +60,19 @@ pub(crate) open spec fn synced(
 }
 
 pub(crate) fn begin(
-    s: &State, id: OperationId, before: Selection, after: Selection, mut clock: LamportClock,
+    s: &State, id: OperationId, before: Selection, after: Selection, mut clock: LamportClock, typing_at: Option<u128>,
 ) -> (out: (Groups, Selection, LamportClock))
     requires
         clock.time() == 0, id.operation == 0, id.sequence == 1, linked(*s, seq![id], id.sequence),
         s.0.entries().len() == 1, !s.1.undone.inactive(id),
     ensures
         synced(out.0, out.1, out.2, *s, id, before, after, true),
-        out.1 == after, out.2.time() == 1,
+        out.1 == after, out.2.time() == 1, out.0.is_open(),
+        out.0.entries()[0].last_typing_at == typing_at,
 {
     let mut h = UndoHistory::default();
     let mut sel = before;
-    edit_group::record(&mut h, &mut sel, &mut clock, id, before, after, None);
+    edit_group::record(&mut h, &mut sel, &mut clock, id, before, after, typing_at);
     assert(h.entries()[0] == h.entries().last());
     assert(seq![id][0] == id);
     assert(issued(id.writer, clock.time() as int) == id);
@@ -90,7 +91,7 @@ pub(crate) fn toggle(
     ensures
         synced(*final(h), *final(sel), *final(clock), *final(s), id, before, after, command is Redo),
         current(final(heads), *final(s), id, final(clock).time()),
-        final(h).entries() == old(h).entries(),
+        final(h).entries() == old(h).entries(), !final(h).is_open(),
         *final(sel) == if command is Undo { before } else { after },
         final(clock).time() == old(clock).time()+1,
         delivered(*old(s), *final(s), seq![id], issued(id.writer, old(clock).time()+1),
@@ -148,7 +149,7 @@ pub(crate) fn request(
         synced(*final(h), *final(sel), *final(clock), *final(s), id, before, after, command is Redo),
         current(final(heads), *final(s), id, final(clock).time()),
         final(h).entries() == old(h).entries(),
-        changed ==> final(clock).time() == old(clock).time()+1,
+        changed ==> final(clock).time() == old(clock).time()+1 && !final(h).is_open(),
         changed ==> delivered(*old(s), *final(s), seq![id], issued(id.writer, old(clock).time()+1),
             command is Undo, seq![issued(id.writer, old(clock).time() as int)]),
         !changed ==> *final(h) == *old(h) && *final(sel) == *old(sel)

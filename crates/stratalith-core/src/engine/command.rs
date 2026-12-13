@@ -4,6 +4,7 @@ mod endpoints;
 mod input;
 mod replacement;
 mod shortcuts;
+pub(super) mod text_step;
 
 use endpoints::selected_endpoints;
 use input::{Intent, Plan, StagedInput};
@@ -132,6 +133,7 @@ impl EditorEngine {
         intent: Intent,
         now: Option<Duration>,
     ) -> Result<(), super::EditorError> {
+        let now = now.map(|at| at.as_nanos());
         let url = is_web_url(&text);
         match input::plan(&self.document, before, target, text, url, intent)? {
             Plan::NoOp => Ok(()),
@@ -159,7 +161,7 @@ impl EditorEngine {
         steps: Vec<EditStep>,
         mut fresh: impl Iterator<Item = crate::NodeId>,
     ) -> Result<(), super::EditorError> {
-        let ids = super::issue::reserve(self.writer, &self.clock, steps.len())
+        let ids = super::issue::for_steps(self.writer, &self.clock, &steps)
             .ok_or(super::EditorError::ClockExhausted)?;
         if steps.is_empty() {
             return Ok(());
@@ -228,44 +230,27 @@ enum LineBreak {
     Hard,
 }
 
-struct TextReplacement {
+fn stage_inline(
+    document: &Document,
     start: TextBlockPosition,
     end: TextBlockPosition,
-    text: String,
-}
-
-impl TextReplacement {
-    fn stage(
-        self,
-        document: &Document,
-        cursor: TextBlockPosition,
-        affinity: Affinity,
-        typing_at: Option<Duration>,
-    ) -> Result<EditStep, EditError> {
-        let end = self.end;
-        let edits = empty_text::edits(document, self.start, end, self.text);
-        let splice = empty_text::splice_text(&edits)
-            .and_then(|text| splice_for_single_node(document, self.start, end, text));
-        let mut step = EditStep::stage_transaction(
-            document,
-            Transaction::new(edits),
-            cursor,
-            affinity,
-            typing_at,
-        )?;
-        step.splice = splice;
-        step.track_suffix(cursor, end);
-        Ok(step)
-    }
-
-    fn from_selection(
-        document: &Document,
-        target: BlockSpan,
-        text: String,
-    ) -> Result<Self, PositionError> {
-        let [start, end] = selected_endpoints(document, target)?;
-        Ok(Self { start, end, text })
-    }
+    edits: Vec<Edit>,
+    cursor: TextBlockPosition,
+    affinity: Affinity,
+    typing_at: Option<u128>,
+) -> Result<EditStep, EditError> {
+    let splice = empty_text::splice_text(&edits)
+        .and_then(|text| splice_for_single_node(document, start, end, text));
+    let mut step = EditStep::stage_transaction(
+        document,
+        Transaction::new(edits),
+        cursor,
+        affinity,
+        typing_at,
+    )?;
+    step.splice = splice;
+    step.track_suffix(cursor, end);
+    Ok(step)
 }
 
 fn splice_for_single_node(
@@ -432,11 +417,11 @@ fn replace_text(
     document: &Document,
     target: BlockSpan,
     input: StagedInput,
-    now: Option<Duration>,
+    now: Option<u128>,
 ) -> Result<Vec<EditStep>, EditError> {
-    let StagedInput { start, end, text, link, shortcut, typing } = input;
-    if link {
-        let link = Transaction::new([Edit::Link { target, url: text.clone() }]);
+    let StagedInput { start, end, shortcut, .. } = input;
+    if input.link {
+        let link = Transaction::new([Edit::Link { target, url: input.text.clone() }]);
         if let Some((document, _)) = optional_edit(link.stage(document))? {
             let after = BlockSpan::caret(TextBlockPosition {
                 affinity: Affinity::Downstream,
@@ -445,19 +430,19 @@ fn replace_text(
             return Ok(vec![EditStep::standalone(document, after)]);
         }
     }
-    let (cursor, affinity) = replacement::cursor(start, !text.is_empty());
-    let replacement = TextReplacement { start, end, text };
-    let input = replacement.stage(document, cursor, affinity, input::timing(typing, now))?;
+    let mut steps = match text_step::prepare(document, input, now)? {
+        text_step::Prepared::Leaf(steps, _changes) => steps,
+        text_step::Prepared::Inline { edits, cursor, affinity, typing_at } => {
+            vec![stage_inline(document, start, end, edits, cursor, affinity, typing_at)?]
+        }
+    };
     if shortcut
-        && let Some((document, caret)) =
-            shortcuts::stage(&input.document, start.offset, input.after.focus())?
+        && let Some(step) = steps.first()
+        && let Some((doc, caret)) = shortcuts::stage(&step.document, start.offset, step.after.focus())?
     {
-        return Ok(vec![
-            input,
-            EditStep::standalone(document, BlockSpan::caret(caret)),
-        ]);
+        steps.push(EditStep::standalone(doc, BlockSpan::caret(caret)));
     }
-    Ok(vec![input])
+    Ok(steps)
 }
 
 fn replace_with_break(
@@ -554,8 +539,9 @@ fn delete(
     } else {
         at.affinity
     };
-    let replacement = TextReplacement::from_selection(document, target, String::new())?;
-    let step = replacement.stage(document, at, affinity, None)?;
+    let [start, end] = selected_endpoints(document, target)?;
+    let edits = replacement::edits(start, end, String::new());
+    let step = stage_inline(document, start, end, edits, at, affinity, None)?;
     Ok(vec![step])
 }
 
@@ -691,6 +677,105 @@ mod tests {
                 assert_eq!(doc.unissued_node_ids().next(), Some(fresh));
             }
         }
+    }
+
+    #[test]
+    fn first_leaf_steps_keep_the_focus_suffix_and_typing_time_inside_a_quote() {
+        use super::{Intent, Plan, input, replace_text};
+        use std::time::Duration;
+
+        let doc = document([block(kind::BlockQuote, [
+            paragraph([strong([text("left")])]),
+            text_block(kind::Heading { level: HeadingLevel::H3 }, []),
+            paragraph([]),
+            paragraph([text("right")]),
+        ])]).unwrap();
+        let quote = doc.blocks()[0];
+        let children = doc.node(quote).unwrap().children();
+        let mut ids = doc.unissued_node_ids();
+        let fresh = ids.next().unwrap();
+        let next = ids.next();
+        let body = "猫e\u{301}🌱";
+        let now = Some(Duration::new(u64::MAX, 123_456_789).as_nanos());
+        let elsewhere = BlockSpan::caret(TextBlockPosition {
+            block: children[0], offset: 2, affinity: Affinity::Upstream,
+        });
+        for &block in &children[1..3] {
+            let up = TextBlockPosition { block, offset: 0, affinity: Affinity::Upstream };
+            let down = TextBlockPosition { affinity: Affinity::Downstream, ..up };
+            let after = TextBlockPosition { offset: 4, ..up };
+            for target in [BlockSpan::new(up, down), BlockSpan::new(down, up)] {
+                for (before, intent, expected_time) in [
+                    (target, Intent::Insert, now),
+                    (elsewhere, Intent::Replace, None),
+                ] {
+                    let plan = input::plan(&doc, before, target, body.into(), false, intent).unwrap();
+                    let Plan::Stage(input) = plan else { panic!("first text must be staged") };
+                    let steps = replace_text(&doc, target, input, now).unwrap();
+                    assert_eq!(steps.len(), 1);
+                    let step = &steps[0];
+                    assert_eq!(step.after, BlockSpan::caret(after));
+                    assert_eq!(step.typing_at, expected_time);
+                    assert_eq!(step.suffix, Some((target.focus(), after)));
+                    assert!(step.splice.is_none());
+                    let tree = &step.document;
+                    assert_eq!(tree.node(quote).unwrap().children(), children);
+                    assert_eq!(tree.node(block).unwrap().kind(), doc.node(block).unwrap().kind());
+                    assert_eq!(tree.node(block).unwrap().children(), &[fresh]);
+                    assert_eq!(tree.node(fresh).unwrap().parent(), Some(block));
+                    assert_eq!(tree.text_content(block).as_deref(), Some(body));
+                    assert_eq!(tree.unissued_node_ids().next(), next);
+                    for node in doc.walk().filter(|n| n.id() != block) {
+                        let other = tree.node(node.id()).unwrap();
+                        assert_eq!(other.parent(), node.parent());
+                        assert_eq!(other.kind(), node.kind());
+                        assert_eq!(other.children(), node.children());
+                    }
+                }
+            }
+            assert!(doc.node(block).unwrap().children().is_empty());
+        }
+        assert_eq!(doc.unissued_node_ids().next(), Some(fresh));
+    }
+
+    #[test]
+    fn list_shortcut_allocates_after_the_first_leaf_and_keeps_two_distinct_steps() {
+        use super::{Intent, Plan, input, replace_text};
+
+        let doc = document([paragraph([])]).unwrap();
+        let mut ids = doc.unissued_node_ids();
+        let leaf = ids.next().unwrap();
+        let list = ids.next().unwrap();
+        let item = ids.next().unwrap();
+        let start = TextBlockPosition {
+            block: doc.blocks()[0], offset: 0, affinity: Affinity::Downstream,
+        };
+        let target = BlockSpan::caret(start);
+        let plan = input::plan(&doc, target, target, "- ".into(), false, Intent::Insert).unwrap();
+        let Plan::Stage(input) = plan else { panic!("list marker must be staged") };
+        let now = Some(500_000_001);
+        let steps = replace_text(&doc, target, input, now).unwrap();
+        let [typed, converted] = steps.as_slice() else { panic!("expected typing then conversion") };
+        let end = TextBlockPosition { offset: 2, affinity: Affinity::Upstream, ..start };
+        assert_eq!(typed.typing_at, now);
+        assert_eq!(typed.after, BlockSpan::caret(end));
+        assert_eq!(typed.suffix, Some((start, end)));
+        assert!(typed.splice.is_none());
+        assert_eq!(typed.document.node(start.block).unwrap().children(), &[leaf]);
+        assert_eq!(typed.document.text_content(start.block).as_deref(), Some("- "));
+        assert_eq!(typed.document.unissued_node_ids().next(), Some(list));
+
+        assert_eq!(converted.typing_at, None);
+        assert_eq!(converted.after, target);
+        assert!(converted.splice.is_none() && converted.suffix.is_none());
+        let tree = &converted.document;
+        assert!(tree.node(leaf).is_none());
+        assert_eq!(tree.blocks(), &[list]);
+        assert_eq!(tree.node(list).unwrap().children(), &[item]);
+        assert_eq!(tree.node(item).unwrap().children(), &[start.block]);
+        assert!(tree.node(start.block).unwrap().children().is_empty());
+        assert_eq!(tree.unissued_node_ids().next(), ids.next());
+        assert_eq!(doc.unissued_node_ids().next(), Some(leaf));
     }
 
     #[test]

@@ -57,6 +57,7 @@ pub(crate) fn attempt(
                 &&& r != Ok(false)
                 &&& r == Ok(true) ==> {
                     &&& moved(*old(h), *final(h), j) && final(h).boundary() == j
+                    &&& !final(h).is_open()
                     &&& final(clock).time() == old(clock).time()+1
                     &&& *final(selection) == if command is Undo { g.before } else { g.after }
                 }
@@ -107,7 +108,7 @@ pub(crate) fn replay_group(
         known(*old(state), deps@),
     ensures
         final(h).valid(), final(h).entries() == old(h).entries(),
-        moved(*old(h), *final(h), at@.1), final(h).boundary() == at@.1,
+        moved(*old(h), *final(h), at@.1), final(h).boundary() == at@.1, !final(h).is_open(),
         final(clock).time() == old(clock).time()+1,
         ({
             let g = old(h).entries()[at@.0 as int];
