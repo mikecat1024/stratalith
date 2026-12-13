@@ -72,6 +72,11 @@ mod trace;
 mod transactions;
 #[path = "../crates/stratalith-document/src/transaction/dispatch.rs"]
 mod dispatch;
+#[path = "../crates/stratalith-document/src/transaction/error.rs"]
+mod edit_error;
+use edit_error::EditError;
+#[path = "../crates/stratalith-document/src/document/handler.rs"]
+mod handler;
 use validation::PositionError;
 use placement::DocumentError;
 use tree::empty;
@@ -465,6 +470,8 @@ mod assigned_prefix;
 #[path = "../crates/stratalith-document/src/document/mutation.rs"]
 mod mutation;
 mod structural_batch;
+#[path = "../crates/stratalith-document/src/transaction/projection.rs"]
+mod projected;
 mod projection_trace;
 mod structural_example;
 mod node_delta;

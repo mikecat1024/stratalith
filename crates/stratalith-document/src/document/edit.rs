@@ -1,4 +1,4 @@
-use super::{Document, NodeId, TextBlock};
+use super::{Document, NodeId, TextBlock, handler::{Fallback, Handler}, wrap::EditHandler};
 use crate::coordinates::{byte_offset, cut};
 use crate::kind;
 use crate::{
@@ -7,39 +7,10 @@ use crate::{
 };
 use std::collections::{HashMap, HashSet};
 
-fn move_error(error: super::relocate::MoveError) -> EditError {
-    use super::relocate::MoveError;
-    match error {
-        MoveError::Missing(id) => PositionError::NodeNotFound(id).into(),
-        MoveError::Incompatible => EditError::IncompatibleBlockContents,
-    }
-}
+pub(crate) struct Commands;
+pub(crate) type DocumentEdits = Handler<Commands>;
 
-pub(crate) struct DocumentEdits;
-
-impl super::wrap::EditHandler for DocumentEdits {
-    type Error = EditError;
-
-    fn replace_error(error: super::text::ReplaceError) -> EditError {
-        use super::text::ReplaceError;
-        match error {
-            ReplaceError::Missing(id) => PositionError::NodeNotFound(id).into(),
-            ReplaceError::Incompatible => EditError::IncompatibleBlockContents,
-        }
-    }
-
-    fn document_error(error: super::DocumentError) -> EditError {
-        error.into()
-    }
-
-    fn position_error(error: PositionError) -> EditError {
-        error.into()
-    }
-
-    fn wrap_error(error: super::relocate::MoveError) -> EditError {
-        move_error(error)
-    }
-
+impl Fallback for Commands {
     fn other(doc: &mut Document, edit: Edit, changes: &mut Vec<Change>) -> Result<(), EditError> {
         doc.apply(edit, changes)
     }
@@ -144,9 +115,9 @@ impl Document {
                 self.set_block_kind(block, kind::Paragraph.into())?;
             }
             Edit::ConvertToCodeBlock(block) => self.convert_to_code_block(block)?,
-            Edit::WrapInQuote(block) => self.wrap_block(block, None).map_err(move_error)?,
+            Edit::WrapInQuote(block) => self.wrap_block(block, None).map_err(DocumentEdits::wrap_error)?,
             Edit::WrapInList { block, list } => {
-                self.wrap_block(block, Some(list)).map_err(move_error)?;
+                self.wrap_block(block, Some(list)).map_err(DocumentEdits::wrap_error)?;
             }
             Edit::InsertParagraphBefore {
                 block,
@@ -232,7 +203,6 @@ impl Document {
         text: String,
         cursor_position_changes: &mut Vec<Change>,
     ) -> Result<(), EditError> {
-        use super::wrap::EditHandler;
         super::text::replace(&mut self.arena, node, text, cursor_position_changes)
             .map_err(DocumentEdits::replace_error)
     }

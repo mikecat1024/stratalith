@@ -30,7 +30,7 @@ the annotations or any Verus dependency. Keep executable logic unconditional.
 | [Node IDs](../crates/stratalith-document/src/document/id.rs) | A successful allocation returns the previous counter and advances it by one. Exhaustion leaves the counter unchanged. The arena caller still panics on exhaustion. |
 | [Arena storage](../crates/stratalith-document/src/document/store.rs) | The empty map satisfies the invariant that all live keys are below the next ID. Fresh insertion, supplied-ID insertion, lookup, mutable borrowing and removal preserve it. This internal primitive can restore a missing older ID or consume the next ID. Its callers enforce [identity across revisions](#node-identity-across-revisions). Duplicate and future keys are rejected. Fresh allocation requires counter space. Supplied insertion requires an ID below u64::MAX. The restoration proof covers removal, an intervening fresh allocation and restoration without overwriting that allocation. |
 | [Ordinary transactions](retirement.rs) | On a sound document, any batch containing an insertion of a previously issued ID already absent from the starting revision fails in preview and application. This includes all descendants of a removed subtree under the measurement preconditions. The document, allocator and optional selection remain unchanged. |
-| [Projection keys](projection.rs) | [Seeding](../crates/stratalith-document/src/document/seed_ids.rs) establishes a one-to-one correspondence with the live IDs. [Reservations](reserved_ids.rs) preserve all previous assignments and bind every insertion to its key. Reopening a tree cannot grant a new projection permission to restore a missing older ID. See the [write conditions](#node-identity-across-revisions). |
+| [Public projection API](../crates/stratalith-document/src/transaction/projection.rs) | [Seeding](../crates/stratalith-document/src/document/seed_ids.rs) establishes a one-to-one correspondence with the live IDs. [Reservations](reserved_ids.rs) preserve all previous assignments and bind every insertion to its key. Reopening a tree cannot grant a new projection permission to restore a missing older ID. See the [write conditions](#node-identity-across-revisions). |
 | [Structural batches](structural_batch.rs) | Given a sound forest with [width headroom](structural_width.rs), the production staging loop handles any finite sequence of node insertions, subtree removals and whole-field text replacements. Each successful step preserves the forest and records the specified tree transition. Inside staging, the first failing edit discards the batch. [Allocator progress](assigned_prefix.rs) agrees with successful reservations even when some IDs are restored. The proof covers preview and both tracked and untracked application. |
 | [Selections across structural transactions](structural_run.rs) | Given the same width bound over all proposed edits and an initially valid selection, every prefix preserves tree soundness and resolves both endpoints. Between any two prefixes the concatenated successful records carry every valid position to a valid position with the same affinity. An issued ID absent at one ordinary transaction boundary stays absent at later boundaries. See the [scope and failure cases](#positions-across-structural-transactions). |
 | [Node registration](../crates/stratalith-document/src/document/node.rs) | Fresh allocation and supplied-ID registration preserve equality of every map key with its node ID. Fresh nodes have the requested parent and kind and no children. |
@@ -62,7 +62,7 @@ the annotations or any Verus dependency. Keep executable logic unconditional.
 | [Bulk transfer](../crates/stratalith-document/src/document/suffix.rs) and [paragraph join](../crates/stratalith-document/src/document/join.rs) | For a valid forest, distinct live containers, an in-range cut and a destination outside the transferred subtrees, the source retains its prefix and the destination gains the suffix in order. Only the transferred children change parent. The forest, IDs, node kinds and allocation counter are preserved. Distinct siblings satisfy the cycle condition. Transferring all children between siblings and removing the empty source deletes exactly its ID and concatenates both child lists. For any fixed width per child ID, the resulting width is the sum of both widths. After the adjacency check, the production join emits a single Join record on success. The [production length loop](../crates/stratalith-document/src/document/cursor.rs) computes the offset from the left subtree. Its specified width must agree with the initial block size map. Given a representable combined length, [cursor remapping](trace.rs) shifts right positions into the left block by that offset, preserves all other positions and keeps affinity. |
 | [Subtree removal](../crates/stratalith-document/src/document/prune.rs) and [exact membership](forest.rs) | Given an indexed forest and matching root list, the production removal function preserves these invariants and the allocation counter. It unlinks one sibling in order and iteratively removes exactly the target and the nodes whose original parent chain reaches it. The target's parent survives. Other surviving entries are unchanged. A missing target leaves the map, root list and counter unchanged. |
 | [Ancestor lookup](../crates/stratalith-document/src/document/ancestor.rs) | From a live node in an indexed forest the production loop reads parent links and checks the actual kind to find the nearest paragraph, heading or code block, including the start itself. It returns None if none exists. Strictly decreasing ranks exclude repeats, so the live node count guard cannot cut off the search. |
-| [Editable fields](../crates/stratalith-document/src/document/text.rs) and [replacement](trace.rs) | The production mutable lookup selects only text, inline code and code-block contents. The production replacement function distinguishes missing IDs from incompatible fields. Both errors preserve the entire arena and change buffer. A live editable target without an enclosing text block receives the new value without cursor records. The visible and hidden replacement proofs connect this reference to the write and cursor records. Both preserve the forest, roots, IDs, non-text metadata and all other nodes. For visible targets the new subtree width equals the old width minus the old field length plus the new field length, in Unicode scalars. For hidden targets the block width, all offset lookups within that block and the entire prior change buffer stay unchanged. |
+| [Editable fields](../crates/stratalith-document/src/document/text.rs) and [replacement](trace.rs) | The production mutable lookup selects only text, inline code and code-block contents. The production replacement function distinguishes missing IDs from incompatible fields. Both errors preserve the arena’s node map, allocation counter and the sequence of changes. A live editable target without an enclosing text block receives the new value without cursor records. The visible and hidden replacement proofs connect this reference to the write and cursor records. Both preserve the forest, roots, IDs, non-text metadata and all other nodes. For visible targets the new subtree width equals the old width minus the old field length plus the new field length, in Unicode scalars. For hidden targets the block width, all offset lookups within that block and the entire prior change buffer stay unchanged. |
 | [Document-wide placement](placement.rs) and [empty document](../crates/stratalith-document/src/document/tree.rs) | The constructor used by Document::new establishes an empty indexed forest with matching roots and valid placements. Given the operation preconditions and valid initial placements, supplied-ID insertion and subtree removal preserve root eligibility, parent-child compatibility and the link nesting rule for every live node. Surviving nodes retain their parent and kind, so their ancestor link context is unchanged. |
 | [Placement validation](../crates/stratalith-document/src/document/placement.rs) and [node kinds](../crates/stratalith-document/src/kind.rs) | In an indexed forest the validator checks top-level eligibility, parent existence, child compatibility, link nesting and the insertion index. Links inside formatting inherit the nearest link context. Images and blocks end that context. The result specifies the exact error, including precedence when several checks would fail. |
 | [Supplied-ID insertion and recording](../crates/stratalith-document/src/document/offset.rs) and [inverse cut](cut_width.rs) | For an indexed forest with matching roots, representable new node width and room for that width in the parent’s nearest text block, successful insertion preserves the forest. Each existing subtree gains the new node’s width exactly when its cursor walk visits that node. Any appended insertion record starts within the old block and its positive length equals the actual increase. Rejection preserves the tree, allocation counter and log. Inside this helper placement errors precede availability checks. The outer transaction first screens for retired IDs. A supplied ID of u64::MAX returns NodeUnavailable after valid placement. |
@@ -156,11 +156,30 @@ bindings and avoids copying prior assignments.
    `ReplaceNodeText` under `trace::replacement_fits` on a sound document.
    The single replacement preserves the tree and allocator,
    establishes the exact text and change records on success, and preserves
-   the node map and roots on failure. [The shared-key proof](projection.rs)
-   derives comparison laws for `OperationId`, proves rejection of an older ID
-   paired with a missing or different key anywhere in a batch, and connects
-   initialization to rejection when a new projection opens a tree that
-   already lacks the ID.
+   the node map and roots on failure.
+5. The [public methods](../crates/stratalith-document/src/transaction/projection.rs)
+   call the preceding functions. `ProjectedDocument::new` establishes
+   coverage, injectivity and the ordered map's well-formedness.
+   `assigned` returns the original local ID for a known key, including
+   while its node is hidden. `apply` checks reservations in input order
+   before writing. An unavailable ID gives `EditError::Document` with
+   `NodeUnavailable(id)`. An unsupported command gives
+   `IncompatibleBlockContents`. The first reservation error wins and
+   leaves the entire projection unchanged. Neither error needs the
+   writer's width bounds when the reservation already fails.
+6. [The shared-key proof](projection.rs) establishes comparison laws for
+   `OperationId` and rejection of an older ID paired with a missing or
+   different key anywhere in a batch. It invokes `new`, `assigned`,
+   `apply` and `assigned` again to show that opening a fresh projection
+   over a tree lacking that ID cannot grant permission to restore it.
+
+The [production handler](../crates/stratalith-document/src/document/handler.rs)
+shares the conversions for document, position, replacement and move errors
+between ordinary transactions and projections. Only ordinary transactions
+can dispatch other commands to the [general editor](../crates/stratalith-document/src/document/edit.rs).
+The projection rejects such commands during reservation. Its fallback
+also returns an error without writing. Both paths use the same tree,
+staging loop and text writer.
 
 ### Structural changes and publication
 
@@ -218,9 +237,12 @@ transaction. The final forest is empty and the next ID is one.
 
 [Multiple batches](projection_trace.rs) start from any sound forest and
 a stable, distinct shared key for each live ID. The proof invokes the
-production initializer and `project_edits` with `OperationId` keys. Each
+public `ProjectedDocument::new` and `apply` with `OperationId` keys. Each
 request supplies a stable lookup for that batch, which can differ between
-batches. The error conversion must be callable for each binding error.
+batches. The input may contain any edits. A successful reservation implies
+that every edit is a node insertion, removal or whole-field replacement.
+This implication supplies the writer's input condition. The trace retains
+each public reply, including the exact error on reservation failure.
 The width bound counts all proposed insertions and replacements across
 the sequence. A single replacement uses the direct write contract and
 leaves every binding intact, including on rejection.
@@ -299,9 +321,13 @@ cover an unrelated write while a block is absent, a provisional value
 overwritten after restoration, and a subsequent invalid write that rolls
 back the entire move.
 
-**Remaining obligations.** The thin public transaction and projection
-wrappers and concrete error conversions are outside the driver. The
-caller must still establish the width bounds and agreement of the
+**Remaining obligations.** The ordinary `Transaction::new`, `stage` and
+`apply` wrappers, general command fallback and the projection’s read-only
+`Deref` are outside the driver. The projection proofs start with a transaction
+containing the supplied vector of edits. They specify the error variant for
+reservation failures. For later failures, the caller still needs the precise
+error from each staged or direct write. The shared conversions are verified
+separately. The caller must also establish the width bounds and agreement of the
 replica's live maps with the resulting document. Combining cuts or
 insertions with commands outside these three variants in the same batch
 remains open. The [replica](../crates/stratalith-core/src/collaboration/tree.rs)
@@ -310,7 +336,8 @@ lookup it supplies, and the provenance of every restored key. The calls that
 expect infallible seeding or reconstruction, ID exhaustion, allocation
 failures and atomicity from log admission through tree publication remain
 open. The [public transaction tests](../crates/stratalith-document/tests/retired.rs)
-exercise these checks. [Editor tests](../crates/stratalith-core/src/engine.rs)
+exercise these checks, including reservation error priority and a subtree
+move followed by replacement through the projection. [Editor tests](../crates/stratalith-core/src/engine.rs)
 cover Undo, intervening input and remote Redo, including a first leaf
 received while its parent is hidden. The replica reserves that shared
 identity upon admission even before it receives a local number. This

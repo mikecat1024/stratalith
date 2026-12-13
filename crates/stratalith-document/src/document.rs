@@ -20,6 +20,8 @@ use crate::binary::emit;
 use stratalith_codec::Writer;
 mod store;
 mod edit;
+mod handler;
+pub(crate) use handler::ProjectionEdits;
 pub(crate) use edit::DocumentEdits;
 mod placement;
 mod wrap;

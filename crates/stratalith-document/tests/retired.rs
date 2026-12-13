@@ -469,6 +469,65 @@ fn projection_restores_nested_ids_interleaved_with_new_nodes_atomically() {
 }
 
 #[test]
+fn projection_rejects_general_edits_in_reservation_order_without_claiming_ids() {
+    let doc = document([paragraph([])]).unwrap();
+    let root = doc.blocks()[0];
+    let before = contents(&doc);
+    let mut ids = doc.unissued_node_ids();
+    let first = ids.next().unwrap();
+    let second = ids.next().unwrap();
+    let mut view = ProjectedDocument::new(doc, |_| Some('a')).unwrap();
+
+    for key in ['a', 'b'] {
+        let tx = Transaction::new([
+            insert(first, None, 1, kind::Paragraph),
+            Edit::WrapInQuote(root),
+            insert(second, None, 2, kind::Paragraph),
+        ]);
+        let result = view.apply(tx, |_| Some(key));
+        if key == 'a' {
+            unavailable(result, first);
+        } else {
+            assert!(matches!(result, Err(EditError::IncompatibleBlockContents)));
+        }
+        assert_eq!(contents(&view), before);
+        assert_eq!(view.unissued_node_ids().next(), Some(first));
+        assert_eq!(view.assigned(&'a'), Some(root));
+        assert_eq!(view.assigned(&'b'), None);
+    }
+}
+
+#[test]
+fn projection_moves_a_subtree_and_reports_only_the_final_text_change() {
+    let (doc, [root, mark, leaf, other]) = tree();
+    let ids: Vec<_> = doc.walk().map(|node| node.id()).collect();
+    let key = |id| ids.iter().position(|&node| node == id);
+    let fresh = doc.unissued_node_ids().next();
+    let mut view = ProjectedDocument::new(doc, key).unwrap();
+    let tx = Transaction::new([
+        Edit::RemoveNode(root),
+        insert(root, None, 1, kind::Paragraph),
+        insert(mark, Some(root), 0, kind::Strong),
+        insert(leaf, Some(mark), 0, kind::Text("仮".into())),
+        Edit::ReplaceNodeText {
+            node: leaf,
+            text: "猫雪🌱".into(),
+        },
+    ]);
+    let changes = view.apply(tx, key).unwrap();
+    assert!(matches!(
+        changes.changes(),
+        [Change::Insert { block, offset: 1, len: 1 }] if *block == root
+    ));
+    assert_eq!(view.blocks(), &[other, root]);
+    assert_eq!(view.text_content(root).as_deref(), Some("猫雪🌱"));
+    assert_eq!(view.unissued_node_ids().next(), fresh);
+    for (k, &id) in ids.iter().enumerate() {
+        assert_eq!(view.assigned(&k), Some(id));
+    }
+}
+
+#[test]
 fn projection_reserves_keys_and_ids_only_after_all_insertions_succeed() {
     let mut view = ProjectedDocument::new(Document::new(), |_| None).unwrap();
     let mut ids = view.unissued_node_ids();

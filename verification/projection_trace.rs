@@ -1,18 +1,18 @@
 use crate::{
-    Document, Edit, NodeId, OperationId,
-    assigned_prefix::{bound, seeded},
-    operation_order, remap::Change,
-    reservations::{BindingError, mapping, plan, stable}, reserved_ids::{covers, valid},
+    Document, Edit, EditError, NodeId, OperationId,
+    assigned_prefix::bound,
+    dispatch::Transaction, operation_order, projected::{ProjectedDocument, binding_error}, remap::Change,
+    reservations::{mapping, plan, stable}, reserved_ids::{covers, valid},
     seed_ids::{bindings, distinct}, structural_batch::{outcome, remaining, shape},
     structural_width::{budget, cost, fits, narrow, usable, written},
-    trace::{single_replace, write_result}, wrap::{EditHandler, sound},
+    trace::{single_replace, write_result}, wrap::sound,
 };
 use vstd::{prelude::*, std_specs::{btree::btree_map_wf, iter::IteratorSpec}};
 
 verus! {
 type Assignments = Map<OperationId, NodeId>;
 type State = (Document, Assignments);
-type Reply = Option<Seq<Change>>;
+type Reply = Result<Seq<Change>, EditError>;
 type Trace = (Seq<State>, Seq<Reply>);
 type Batch<F> = (Vec<Edit>, F);
 
@@ -30,10 +30,23 @@ pub(crate) open spec fn reserve<F>(requests: Seq<Batch<F>>, i: int) -> nat
 
 #[verifier::prophetic]
 pub(crate) open spec fn inputs<F: Fn(NodeId) -> Option<OperationId>>(requests: Seq<Batch<F>>) -> bool {
-    forall|i: int| 0 <= i < requests.len() ==> {
-        let (edits, key) = #[trigger] requests[i];
-        &&& stable(key)
-        &&& shape(edits@)
+    forall|i: int| 0 <= i < requests.len() ==> stable((#[trigger] requests[i]).1)
+}
+
+// Reservation checks every edit before handing a batch to the writer.
+// Thus the public entry point can also receive unsupported commands.
+proof fn admitted(
+    next: u64, known: Assignments, keys: spec_fn(NodeId) -> Option<OperationId>,
+    xs: Seq<Edit>, n: int,
+)
+    requires 0 <= n <= xs.len(), plan(next, known, keys, xs, n).is_ok(),
+    ensures forall|i: int| 0 <= i < n ==> crate::mutation::member(#[trigger] xs[i]),
+    decreases n,
+{
+    if n > 0 {
+        assert(plan(next, known, keys, xs, n-1).is_ok());
+        admitted(next, known, keys, xs, n-1);
+        assert(crate::mutation::member(xs[n-1]));
     }
 }
 
@@ -44,10 +57,12 @@ pub(crate) open spec fn step<F: Fn(NodeId) -> Option<OperationId>>(
     let xs = request.0@;
     let keys = mapping(request.1);
     let next = a.0.arena.next_id;
+    let log = match answer { Ok(cs) => Some(cs), Err(_) => None };
     &&& a.1.submap_of(b.1)
+    &&& !shape(xs) ==> answer.is_err() && b == a
     // The fast path borrows the live arena. A failed write preserves its
     // map, roots and allocator. A failed staged batch also keeps the owner.
-    &&& answer.is_none() ==> {
+    &&& answer.is_err() ==> {
         &&& b.1 == a.1
         &&& b.0.arena.nodes@ == a.0.arena.nodes@
         &&& b.0.blocks@ == a.0.blocks@
@@ -57,11 +72,11 @@ pub(crate) open spec fn step<F: Fn(NodeId) -> Option<OperationId>>(
     &&& single_replace(xs) ==> {
         &&& b.1 == a.1
         &&& plan(next, a.1, keys, xs, xs.len() as int) == Ok(Map::empty())
-        &&& write_result(a.0, b.0, xs[0], answer)
+        &&& write_result(a.0, b.0, xs[0], log)
     }
     &&& match plan(next, a.1, keys, xs, xs.len() as int) {
-        Err(_) => answer.is_none(),
-        Ok(fresh) => match answer {
+        Err(e) => answer == Err(binding_error(e)),
+        Ok(fresh) => match log {
             None => !single_replace(xs) ==> outcome(a.0, xs, None),
             Some(cs) => {
                 &&& !single_replace(xs) ==> outcome(a.0, xs, Some((b.0, cs)))
@@ -101,25 +116,25 @@ proof fn extend<F: Fn(NodeId) -> Option<OperationId>>(
     }
 }
 
-// Run the production seeding and projection methods. Rejected batches
-// produce a reply and the next request uses the same state.
-pub(crate) fn run<H: EditHandler, F: Fn(NodeId) -> Option<OperationId>>(
-    doc: &mut Document, seed: impl Fn(NodeId) -> Option<OperationId>,
-    requests: Vec<Batch<F>>, reject: impl Fn(BindingError) -> H::Error + Copy,
-) -> (r: Ghost<Trace>)
+// Construct the projection through the public API and use it for every
+// batch. Rejection preserves the revision used for the next request.
+pub(crate) fn run<F: Fn(NodeId) -> Option<OperationId>>(
+    doc: Document, seed: impl Fn(NodeId) -> Option<OperationId>, requests: Vec<Batch<F>>,
+) -> (r: (ProjectedDocument<OperationId>, Ghost<Trace>))
     requires
-        sound(*old(doc)), stable(seed), distinct(*old(doc), mapping(seed)),
-        inputs(requests@), fits(*old(doc), reserve(requests@, 0)),
-        forall|e: BindingError| #[trigger] reject.requires((e,)),
-    ensures
-        trace(r@.0[0], requests@, r@), r@.1.len() == requests@.len(),
-        r@.0[0].0 == *old(doc), bindings(*old(doc), mapping(seed), r@.0[0].1),
-        r@.0.last().0 == *final(doc), sound(*final(doc)),
+        sound(doc), stable(seed), distinct(doc, mapping(seed)),
+        inputs(requests@), fits(doc, reserve(requests@, 0)),
+    ensures ({
+        let t = r.1@;
+        &&& trace(t.0[0], requests@, t) && t.1.len() == requests@.len()
+        &&& t.0[0].0 == doc && bindings(doc, mapping(seed), t.0[0].1)
+        &&& t.0.last() == (r.0.document, r.0.known@)
+        &&& consistent((r.0.document, r.0.known@)) && btree_map_wf(&r.0.known)
+    }),
 {
     proof { operation_order::order_laws(); }
-    let mut known = doc.seed_ids(seed).unwrap();
-    proof { seeded(*doc, mapping(seed), known@); }
-    let ghost start = (*doc, known@);
+    let mut view = ProjectedDocument::<OperationId>::new(doc, seed).unwrap();
+    let ghost start = (doc, view.known@);
     let ghost mut states = seq![start];
     let ghost mut answers: Seq<Reply> = seq![];
     let mut iter = requests.into_iter();
@@ -127,52 +142,57 @@ pub(crate) fn run<H: EditHandler, F: Fn(NodeId) -> Option<OperationId>>(
         invariant
             iter.obeys_prophetic_iter_laws(), iter.remaining() == requests@.skip(answers.len() as int),
             iter.remaining().len() + answers.len() == requests@.len(),
-            inputs(requests@), forall|e: BindingError| #[trigger] reject.requires((e,)),
-            start.0 == *old(doc), bindings(*old(doc), mapping(seed), start.1),
-            trace(start, requests@, (states, answers)), states.last() == (*doc, known@),
-            consistent((*doc, known@)), btree_map_wf(&known),
-            fits(*doc, reserve(requests@, answers.len() as int)),
+            inputs(requests@),
+            start.0 == doc, bindings(doc, mapping(seed), start.1),
+            trace(start, requests@, (states, answers)), states.last() == (view.document, view.known@),
+            consistent((view.document, view.known@)), btree_map_wf(&view.known),
+            fits(view.document, reserve(requests@, answers.len() as int)),
         decreases requests@.len()-answers.len(),
     {
         let ghost count = iter.remaining().len();
         let Some((edits, key)) = iter.next() else {
             assert(count == 0);
             assert(answers.len() == requests@.len());
-            return Ghost((states, answers));
+            return (view, Ghost((states, answers)));
         };
         let ghost i = answers.len() as int;
-        let ghost a = (*doc, known@);
+        let ghost a = (view.document, view.known@);
         let ghost rest = reserve(requests@, i+1);
         proof {
             operation_order::order_laws();
             assert((edits, key) == requests@[i]);
             assert(reserve(requests@, i) == budget(edits@, 0) + rest);
-            narrow(*doc, reserve(requests@, i), budget(edits@, 0));
+            narrow(view.document, reserve(requests@, i), budget(edits@, 0));
             if single_replace(edits@) {
                 assert(budget(edits@, 1) == 0);
                 assert(budget(edits@, 0) == cost(edits@[0]));
-                usable(*doc, edits@[0], budget(edits@, 0));
+                usable(view.document, edits@[0], budget(edits@, 0));
                 reveal_with_fuel(plan, 2);
                 assert(plan(a.0.arena.next_id, a.1, mapping(key), edits@, 1) == Ok(Map::empty()));
-            } else {
-                assert(crate::structural_batch::batch(*doc, edits@));
             }
-            assert(crate::project::supported(*doc, edits@));
+            if plan(a.0.arena.next_id, a.1, mapping(key), edits@, edits@.len() as int).is_ok() {
+                admitted(a.0.arena.next_id, a.1, mapping(key), edits@, edits@.len() as int);
+                assert(shape(edits@));
+                assert(crate::project::supported(view.document, edits@));
+            }
         }
-        let answer = doc.project_edits::<H, OperationId>(&mut known, edits, key, reject);
+        let answer = view.apply(Transaction { edits }, key);
         proof {
-            let b = (*doc, known@);
-            let reply = if answer.is_ok() { Some(answer.unwrap()@) } else { None };
+            let b = (view.document, view.known@);
+            let reply = match &answer {
+                Ok(cs) => Ok(cs.0@),
+                Err(e) => Err(*e),
+            };
             assert(step(a, b, requests@[i], reply));
             assert(consistent(b));
-            if reply.is_some() && single_replace(edits@) {
+            if reply.is_ok() && single_replace(edits@) {
                 written(a.0, b.0, edits@[0], reply.unwrap(), rest);
-            } else if reply.is_some() {
+            } else if reply.is_ok() {
                 remaining(a.0, b.0, edits@, reply.unwrap(), rest);
             } else {
                 assert(a.0.arena.nodes@ == b.0.arena.nodes@);
                 narrow(a.0, reserve(requests@, i), rest);
-                assert(fits(*doc, rest));
+                assert(fits(view.document, rest));
             }
             extend(start, requests@, (states, answers), b, reply);
             states = states.push(b);

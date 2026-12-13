@@ -1,8 +1,10 @@
-use crate::{BlockSpan, Document, NodeId, PositionError};
+use crate::{BlockSpan, Document};
 
 pub use crate::command::{Edit, ListTarget, SplitPlacement};
 
 mod dispatch;
+mod error;
+pub use error::EditError;
 mod mapping;
 mod projection;
 pub use projection::ProjectedDocument;
@@ -81,28 +83,6 @@ impl Transaction {
     /// ```
     pub fn stage(self, document: &Document) -> Result<(Document, ChangeSet), EditError> {
         self.stage_with::<crate::document::DocumentEdits>(document)
-    }
-}
-
-#[derive(Debug)]
-pub enum EditError {
-    Document(crate::DocumentError),
-    Position(PositionError),
-    ExpectedParagraph(NodeId),
-    NotAdjacentParagraphs,
-    CannotMoveListItem(NodeId),
-    IncompatibleBlockContents,
-}
-
-impl From<crate::DocumentError> for EditError {
-    fn from(error: crate::DocumentError) -> Self {
-        Self::Document(error)
-    }
-}
-
-impl From<PositionError> for EditError {
-    fn from(error: PositionError) -> Self {
-        Self::Position(error)
     }
 }
 
