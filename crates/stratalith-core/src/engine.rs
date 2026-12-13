@@ -3,9 +3,12 @@ mod command;
 mod edit_group;
 mod error;
 mod issue;
+mod publication;
 mod replay;
 mod snapshot;
 mod snapshot_header;
+mod step_batch;
+mod submission;
 mod selection;
 mod view;
 use crate::collaboration::tree::{MappedDocument, ROOT_PARAGRAPH, Replica};
@@ -553,6 +556,52 @@ mod tests {
         assert_eq!(editor.clock.next_timestamp(), None);
         assert!(editor.history.target_group(HistoryCommand::Undo).is_some());
         assert!(editor.history.target_group(HistoryCommand::Redo).is_none());
+    }
+
+    #[test]
+    fn shortcut_replaces_redo_and_restores_the_literal_caret_then_the_host_range() {
+        let doc = document([paragraph([]), paragraph([text("猫🌱")])]).unwrap();
+        let (left, right) = (doc.blocks()[0], doc.blocks()[1]);
+        let mut editor = editor_at(doc, block_position(left, 0));
+        type_text(&mut editor, "枝", None);
+        editor.execute(Command::Undo, editor.selection(), None).unwrap();
+        assert!(editor.history.target_group(HistoryCommand::Redo).is_some());
+
+        let start = block_position(right, 0);
+        let upstream = |offset| TextBlockPosition { offset, affinity: Affinity::Upstream, ..start };
+        let range = BlockSpan::new(upstream(2), start);
+        let dispatch = editor.view().track_selection(range).unwrap();
+        assert_ne!(dispatch, editor.selection());
+        let next = editor.clock.next_timestamp().unwrap();
+        let ops = editor.execute(Command::InsertText("## ".into()), dispatch, None).unwrap();
+        assert_eq!(ops.len(), 2);
+        let (typed, converted) = (ops[0].id, ops[1].id);
+        assert_eq!((typed.sequence, converted.sequence), (next, next + 1));
+        assert_eq!(ops[1].dependencies, [typed]);
+        assert_eq!(editor.clock.next_timestamp(), Some(next + 2));
+        assert_eq!(editor.document().node(right).unwrap().kind(),
+            &NodeKind::Heading(kind::Heading { level: HeadingLevel::H2 }));
+        assert_eq!(editor.view().selection_positions(), BlockSpan::caret(start));
+        let heading = editor.snapshot().unwrap();
+        execute_unchanged(&mut editor, Command::Redo).unwrap();
+
+        let undo = editor.execute(Command::Undo, editor.selection(), None).unwrap();
+        assert_eq!(undo[0].edit, DocumentEdit::SetUndone { targets: vec![converted], undone: true });
+        assert_eq!(editor.document().text_content(right).as_deref(), Some("## "));
+        assert_eq!(editor.view().selection_positions(), BlockSpan::caret(upstream(3)));
+        let literal = editor.snapshot().unwrap();
+        let undo = editor.execute(Command::Undo, editor.selection(), None).unwrap();
+        assert_eq!(undo[0].edit, DocumentEdit::SetUndone { targets: vec![typed], undone: true });
+        assert_eq!(editor.document().text_content(right).as_deref(), Some("猫🌱"));
+        assert_eq!(editor.selection(), dispatch);
+        assert_eq!(editor.view().selection_positions(), range);
+        execute_unchanged(&mut editor, Command::Undo).unwrap();
+
+        for expected in [literal, heading] {
+            editor.execute(Command::Redo, editor.selection(), None).unwrap();
+            assert_eq!(editor.snapshot().unwrap(), expected);
+        }
+        execute_unchanged(&mut editor, Command::Redo).unwrap();
     }
 
     #[test]

@@ -2,7 +2,7 @@ pub(crate) use crate::document_cycle::Groups;
 use crate::{
     ApplyOutcome, DocumentOperation, HistoryCommand, LamportClock, OperationId, Selection, UndoHistory,
     document_cycle::{applied, attempt, delivered, replay_group}, document_local::{known, linked},
-    document_effects::result, document_trace::State, edit_group, head_log, heads::{self, Heads},
+    document_effects::result, document_trace::State, head_log, heads::{self, Heads}, publication,
     replay::issued, writer::Writer,
 };
 use vstd::prelude::*;
@@ -72,7 +72,17 @@ pub(crate) fn begin(
 {
     let mut h = UndoHistory::default();
     let mut sel = before;
-    edit_group::record(&mut h, &mut sel, &mut clock, id, before, after, typing_at);
+    let ghost start = (h, sel, clock);
+    let records = [(id, after, typing_at)];
+    let result = publication::finish::<()>(&mut h, &mut sel, &mut clock, before, &records, Ok(()));
+    assert(result.is_ok());
+    proof {
+        let rs = choose|rs: Seq<publication::State>|
+            #[trigger] publication::trace(start, before, records@, rs)
+            && rs.last() == (h, sel, clock);
+        assert(publication::edge(rs, before, records@, 0));
+        assert(rs[1] == rs.last());
+    }
     assert(h.entries()[0] == h.entries().last());
     assert(seq![id][0] == id);
     assert(issued(id.writer, clock.time() as int) == id);

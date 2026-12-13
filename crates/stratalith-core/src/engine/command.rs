@@ -8,8 +8,11 @@ pub(super) mod text_step;
 
 use endpoints::selected_endpoints;
 use input::{Intent, Plan, StagedInput};
-use super::{EditStep, EditorEngine, HistoryCommand, MappedDocument, Selection};
-use crate::collaboration::DocumentOperation;
+use super::{
+    EditStep, EditorEngine, EditorError, HistoryCommand, MappedDocument, OperationId, Replica,
+    Selection, publication::Record,
+};
+use crate::collaboration::{DocumentOperation, tree::Destination};
 use crate::{
     Affinity, BlockSpan, Document, Edit, EditError, NodeKind, PositionError, TextBlockPosition,
     Transaction,
@@ -78,7 +81,7 @@ impl EditorEngine {
         command: Command,
         dispatch: Selection,
         now: Option<Duration>,
-    ) -> Result<&[DocumentOperation], super::EditorError> {
+    ) -> Result<&[DocumentOperation], EditorError> {
         let start = self.replica.operations().len();
         self.apply_command(command, dispatch, now)?;
         Ok(&self.replica.operations()[start..])
@@ -89,7 +92,7 @@ impl EditorEngine {
         command: Command,
         dispatch: Selection,
         now: Option<Duration>,
-    ) -> Result<(), super::EditorError> {
+    ) -> Result<(), EditorError> {
         let selection = self.view().resolve_selection(dispatch)?;
         let steps = match command {
             Command::InsertText(text) => {
@@ -132,7 +135,7 @@ impl EditorEngine {
         text: String,
         intent: Intent,
         now: Option<Duration>,
-    ) -> Result<(), super::EditorError> {
+    ) -> Result<(), EditorError> {
         let now = now.map(|at| at.as_nanos());
         let url = is_web_url(&text);
         match input::plan(&self.document, before, target, text, url, intent)? {
@@ -151,7 +154,7 @@ impl EditorEngine {
         &mut self,
         dispatch: Selection,
         steps: Vec<EditStep>,
-    ) -> Result<(), super::EditorError> {
+    ) -> Result<(), EditorError> {
         self.commit_steps_with_ids(dispatch, steps, self.document.unissued_node_ids())
     }
 
@@ -159,49 +162,61 @@ impl EditorEngine {
         &mut self,
         dispatch: Selection,
         steps: Vec<EditStep>,
-        mut fresh: impl Iterator<Item = crate::NodeId>,
-    ) -> Result<(), super::EditorError> {
-        let ids = super::issue::for_steps(self.writer, &self.clock, &steps)
-            .ok_or(super::EditorError::ClockExhausted)?;
-        if steps.is_empty() {
-            return Ok(());
-        }
-
-        // The next patch addresses nodes from the preceding preview. Publish
-        // history, selection and clock only once the whole command is accepted.
-        let mut records = Vec::with_capacity(steps.len());
-        self.replica.transact(&mut self.document, steps.len() > 1, |replica, target| {
-            let mut previous = None;
-            for (step, id) in steps.into_iter().zip(ids) {
-                let before = match &previous {
-                    None => MappedDocument::new(target.view(), &replica.ids),
-                    Some((doc, ids)) => MappedDocument::new(doc, ids),
-                };
-                let (op, preview_ids) = replica.prepare_local_patch(
-                    id,
-                    before,
-                    &step.document,
-                    step.splice.as_ref(),
-                    step.suffix,
-                )?;
-                replica.apply_to(target, &op, &mut fresh)?;
-                let after = Selection::from_positions(
-                    replica,
-                    MappedDocument::new(&step.document, &preview_ids),
-                    step.after,
-                );
-                records.push((id, after, step.typing_at));
-                previous = Some((step.document, preview_ids));
-            }
-            Ok(())
-        })?;
-        let mut before = dispatch;
-        for (id, after, typing_at) in records {
-            self.record_edit(id, before, after, typing_at);
-            before = after;
-        }
-        Ok(())
+        fresh: impl Iterator<Item = crate::NodeId>,
+    ) -> Result<(), EditorError> {
+        super::submission::submit(
+            &mut self.history,
+            &mut self.selection,
+            &mut self.clock,
+            self.writer,
+            dispatch,
+            &steps,
+            EditorError::ClockExhausted,
+            |steps, ids, compound, records| {
+                self.replica.transact(&mut self.document, compound, |replica, target| {
+                    write_steps(replica, target, fresh, steps, ids, records)
+                })
+            },
+        )
     }
+}
+
+fn write_steps(
+    replica: &mut Replica,
+    target: &mut Destination<'_>,
+    fresh: impl Iterator<Item = crate::NodeId>,
+    steps: &[EditStep],
+    ids: &[OperationId],
+    records: &mut Vec<Record>,
+) -> Result<(), EditorError> {
+    let mut context = (replica, target, fresh);
+    super::step_batch::apply(
+        &mut context,
+        steps,
+        ids,
+        records,
+        |(replica, target, fresh), previous, id, step| {
+            // Each patch addresses the preceding preview's nodes.
+            let before = match &previous {
+                None => MappedDocument::new(target.view(), &replica.ids),
+                Some((doc, ids)) => MappedDocument::new(doc, ids),
+            };
+            let (op, preview_ids) = replica.prepare_local_patch(
+                id,
+                before,
+                &step.document,
+                step.splice.as_ref(),
+                step.suffix,
+            )?;
+            replica.apply_to(target, &op, fresh)?;
+            let after = Selection::from_positions(
+                replica,
+                MappedDocument::new(&step.document, &preview_ids),
+                step.after,
+            );
+            Ok((after, preview_ids))
+        },
+    )
 }
 
 impl EditStep {
@@ -850,6 +865,62 @@ mod tests {
         let ops = editor.execute(Command::InsertText("- ".into()), editor.selection(), None).unwrap();
         assert_eq!(ops.len(), 2);
         assert!(matches!(editor.document.node(editor.document.blocks()[0]).unwrap().kind(), NodeKind::List(_)));
+    }
+
+    #[test]
+    fn failed_list_conversion_keeps_typing_open_for_the_trigger_space_on_retry() {
+        use super::{Command, Intent, Plan, input, replace_text};
+        use crate::{EditorError, engine::tests::empty_editor};
+        use std::time::Duration;
+        use stratalith_history::HistoryCommand;
+
+        let mut editor = empty_editor();
+        let initial = editor.selection();
+        let first = Duration::from_nanos(7);
+        let next = first + Duration::from_millis(500);
+        let marker = editor.execute(Command::InsertText("-".into()), initial, Some(first)).unwrap()[0].id;
+        let dispatch = editor.selection();
+        let span = editor.view().selection_positions();
+        let plan = input::plan(editor.document(), span, span, " ".into(), false, Intent::Insert).unwrap();
+        let Plan::Stage(input) = plan else { panic!("a list shortcut must be staged") };
+        let steps = replace_text(editor.document(), span, input, Some(next.as_nanos())).unwrap();
+        assert_eq!(steps.len(), 2);
+        let literal = steps[0].after;
+        let before = editor.snapshot().unwrap();
+        let next_node = editor.document().unissued_node_ids().next();
+        // The space reuses the marker's text node. Only the list conversion needs IDs.
+        assert_eq!(steps[0].document.unissued_node_ids().next(), next_node);
+        assert!(matches!(
+            editor.commit_steps_with_ids(dispatch, steps, std::iter::empty()),
+            Err(EditorError::Edit(EditError::Document(DocumentError::NodeIdExhausted)))
+        ));
+        assert_eq!(editor.snapshot().unwrap(), before);
+        assert_eq!(editor.selection(), dispatch);
+        assert_eq!(editor.document().unissued_node_ids().next(), next_node);
+        assert_eq!(editor.operations().len(), 1);
+        assert_eq!(editor.clock.next_timestamp(), Some(marker.sequence + 1));
+        let group = editor.history.open_group_mut().unwrap();
+        assert_eq!(group.operations, [marker]);
+        assert_eq!((group.before, group.after), (initial, dispatch));
+        assert_eq!(group.last_typing_at, Some(first.as_nanos()));
+
+        let ops = editor.execute(Command::InsertText(" ".into()), dispatch, Some(next)).unwrap();
+        assert_eq!(ops.len(), 2);
+        let (space, conversion) = (ops[0].id, ops[1].id);
+        assert_eq!(space.sequence, marker.sequence + 1);
+        let group = editor.history.target_group(HistoryCommand::Undo).unwrap();
+        assert_eq!(group.operations, [conversion]);
+        assert_eq!(group.last_typing_at, None);
+        editor.execute(Command::Undo, editor.selection(), None).unwrap();
+        assert_eq!(editor.view().selection_positions(), literal);
+        assert_eq!(editor.document().text_content(span.focus().block).as_deref(), Some("- "));
+        let group = editor.history.target_group(HistoryCommand::Undo).unwrap();
+        assert_eq!(group.operations, [marker, space]);
+        assert_eq!(group.last_typing_at, Some(next.as_nanos()));
+        assert_eq!((group.before, group.after), (initial, editor.selection()));
+        editor.execute(Command::Undo, editor.selection(), None).unwrap();
+        assert_eq!(editor.selection(), initial);
+        assert!(editor.document().node(span.focus().block).unwrap().children().is_empty());
     }
 
     #[test]

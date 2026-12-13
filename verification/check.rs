@@ -429,6 +429,15 @@ mod issue;
 mod history_cycle;
 mod history_ids;
 mod history_trace;
+#[path = "../crates/stratalith-core/src/engine/publication.rs"]
+mod publication;
+mod publication_order;
+#[path = "../crates/stratalith-core/src/engine/submission.rs"]
+mod submission;
+#[path = "../crates/stratalith-core/src/engine/step_batch.rs"]
+mod step_batch;
+mod conversion_batch;
+mod conversion_cycle;
 #[path = "../crates/stratalith-wasm/src/input.rs"]
 mod input;
 

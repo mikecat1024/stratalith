@@ -175,6 +175,26 @@ adds document-level flag updates and [per-node text restoration](document_render
 for a linked group with known dependencies and insertion and deletion
 provenance.
 
+For [staged commands](README.md#history-publication-for-staged-commands)
+submission reserves one ID per final step. The step loop passes the
+previous preview and its returned keys to the next write. Publication
+uses the host dispatch and successive result handles in order, including
+each step's typing time. With the session, capacity and callback
+conditions, [each prefix](publication_order.rs) preserves local history
+order and ownership. An empty batch or any submission error preserves
+history, selection and clock, including after a successful private
+prefix. The concrete transaction still has to establish the callback
+conditions and recovery of the document and replica.
+
+The [conversion harness](conversion_batch.rs) supplies an intermediate
+selection and the second write's outcome for two steps. It covers a
+rejected second write and an accepted untimed conversion after an
+optionally timed first step. The [successful cycle](conversion_cycle.rs)
+checks that only the conversion group is undone and redone, restoring
+the intermediate and converted handles in turn. Acknowledgements check
+the replay requests. Proving shortcut construction, replica acceptance,
+handle resolution and tree restoration for this cycle remains open.
+
 For a [first text insertion](first_insert.rs) into the initial empty
 paragraph, the [local trace](first_local.rs) captures and resolves
 the initial selection. It uses the resolved span as dispatch, target
@@ -183,8 +203,9 @@ The [patch builder](../crates/stratalith-core/src/collaboration/tree/initial_pat
 checks both suffix blocks against the empty paragraph and its staged
 successor, binds the leaf to the built-in text key and produces
 three edits with the first issued ID and no dependencies. The
-trace compares the resulting publication with that preview and
-records both [selection handles](first_handles.rs).
+trace compares the resulting publication with that preview.
+[`first_group::begin`](first_group.rs) uses the production history
+publication helper to record both [selection handles](first_handles.rs).
 The saved result can be the computed upstream caret or an explicit
 valid span. At every bounded Undo and Redo prefix the tree, bindings,
 change records, resolved selection, writer head and clock agree with
@@ -198,8 +219,8 @@ cover scalar IDs, clock capacity and optional draft storage.
 
 General `≡edit` still requires a proof from the public command through
 dispatch, suffix relocation, arbitrary patch preparation, publication
-and recovery. Include grouping across further inputs, multiple groups, interleaved
-selection changes and concurrent edits.
+and recovery. Include grouping across further inputs, restoring trees
+across multiple groups, interleaved selection changes and concurrent edits.
 
 ### Snapshot
 
@@ -356,10 +377,11 @@ production dispatch proof. The final column identifies remaining work.
 | Scalar ID → visible range | [Run scan](../crates/stratalith-replica/src/text/range_lookup.rs), [index conditions and round trip](anchor_visible.rs), [traversal offsets](replica_queries.rs), [public lookup](../crates/stratalith-replica/src/text/replica.rs), [visible and hidden IDs](first_view.rs) | Preserve the ready replica invariant across all writes and recovery. |
 | Block position → node → owned anchor | [Position APIs](resolve_pair.rs), [site selection](resolve_choice.rs), [text blocks](../crates/stratalith-document/src/document/text_block.rs), [projection and reverse lookup of both anchor IDs](anchor_pair.rs), [capture](../crates/stratalith-core/src/collaboration/tree/anchors/capture.rs), [direct resolution](../crates/stratalith-core/src/collaboration/tree/anchors/direct.rs), [session handles](../crates/stratalith-core/src/engine/selection.rs), [selection requests](selection_history.rs) | Establish session uniqueness, callback preconditions, same-revision map coverage and visible text agreement. Derive `located` for directly resolvable targets. Cover inline boundaries, relocation and fallback after changes. |
 | Allocation and traversal → valid mutation | [Forest](forest.rs), [order](order.rs), [walk](traversal.rs), [preorder](preorder.rs), [retirement](retirement.rs), [initial assignments](../crates/stratalith-document/src/document/seed_ids.rs), [reservation](reserved_ids.rs), [public projection API](../crates/stratalith-document/src/transaction/projection.rs), [reopening](projection.rs), [allocator and live coverage](assigned_prefix.rs), [assignment history and atomic staging](projection_trace.rs), [fresh ID exhaustion](README.md#node-id-exhaustion), [shared number bounds](../crates/stratalith-core/src/collaboration/tree/builtin.rs) | Resource errors in general commands and replica recovery, provenance of shared keys, all move conditions and preservation of untouched content |
-| Replica write → publication | [Actual destination and callback](../crates/stratalith-core/src/collaboration/tree/replica_write.rs), [independent batches](write_trace.rs), [dependent batches](compound_write.rs) | Discharge callback obligations for the whole editor, including log admission, failed-step recovery, timing, selection and history. Keep the direct write last among fallible steps. |
+| Replica write → publication | [Actual destination and callback](../crates/stratalith-core/src/collaboration/tree/replica_write.rs), [independent batches](write_trace.rs), [dependent batches](compound_write.rs) | Verify [`write_steps`](../crates/stratalith-core/src/engine/command.rs) and [`Replica::transact`](../crates/stratalith-core/src/collaboration/tree.rs), including log admission, keys, selection capture and failed-step recovery. Keep the direct write last among fallible steps. |
 | Mutation → transaction → public command | [Construction and first paragraph](construction.rs), [public dispatch](README.md#public-transaction-api), [mixed sequences from initial targets](README.md#combining-transactions-from-the-initial-tree), [mapping](trace.rs), [mixed stages](mixed.rs), [node insertions, removals and whole-field replacements](structural_batch.rs), [selection mapping](structural_positions.rs), [tracked structural prefixes](structural_run.rs), [initial bounds](initial.rs), [plain text](plain.rs), [selection at each supported prefix](transactions.rs), [mixed typing and replacement prefixes](input_sequence.rs), [quote and list sequences through exhaustion](exhaustion_run.rs) | URL and shortcut effects, iterator laws for other inputs, ordinary command fallback, size and placement premises, changes derived for every variant, editor publication and atomic rejection including failures in platform output |
 | Resolved input → local leaf → shared patch | [Direct plan and key lookup](input_patch.rs), [code-block staging and visible IDs](input_route.rs), [registration through proposed code-block edit](binding_input.rs) | Establish the replica index and rendering from the same tree revision, extend the staging comparison to inline blocks, derive operation IDs and dependencies, connect admission to publication and rejection. Prove the [predecessor contract](mark_bounds.rs) for membership, anchored insertion and deletion. |
-| Childless block → plain insertion step | [Input plan](first_preview.rs), [public node preview](README.md#previewing-node-edits), [production step](../crates/stratalith-core/src/engine/command/text_step.rs), [tree effect](leaf_effect.rs), [caret and changes](leaf_preview.rs), [observer span](leaf_positions.rs), [step reservation](../crates/stratalith-core/src/engine/issue.rs), [combined preview](leaf_run.rs) | Connect public dispatch, resource checks, shortcut conversion and final reservation, general inline staging and publication. |
+| Childless block → plain insertion step | [Input plan](first_preview.rs), [public node preview](README.md#previewing-node-edits), [production step](../crates/stratalith-core/src/engine/command/text_step.rs), [tree effect](leaf_effect.rs), [caret and changes](leaf_preview.rs), [observer span](leaf_positions.rs), [step reservation](../crates/stratalith-core/src/engine/issue.rs), [combined preview](leaf_run.rs) | Connect public dispatch, resource checks, shortcut conversion, general inline staging and the final step vector to submission. |
+| Staged commands → local history | [Submission](../crates/stratalith-core/src/engine/submission.rs), [step loop](../crates/stratalith-core/src/engine/step_batch.rs), [publication](../crates/stratalith-core/src/engine/publication.rs), [prefix order](publication_order.rs), [second-step rejection](conversion_batch.rs), [conversion Undo and Redo](conversion_cycle.rs) | Derive callback preconditions, capacity and session ownership from the editor. Connect the conversion responses to actual replica and document changes. |
 | Initial paragraph → first group | [Patch preparation and admission](first_insert.rs), [saved handles](first_handles.rs), [group replay](first_group.rs), [preview agreement and timing at every local prefix](first_local.rs) | Connect time conversion, [general suffix relocation](../crates/stratalith-core/src/collaboration/tree/anchors.rs), general patch fallback, selection changes, further edits and failure atomicity. |
 | Committed command → history → prefixes | [One text write](input_history.rs), [local prefixes](history_trace.rs), [record and replay](history_cycle.rs), [selective replay](undo_replay.rs), [local issuance](document_local.rs), [group and replica replay](document_cycle.rs), [first nonempty cycle](first_replay.rs) | Connect dispatch, timing, patch provenance, tree reconstruction and selection resolution across every mixed trace from `EditorEngine::execute` |
 | Ordered tree → bytes → fresh session | [Storage domain](restore_model.rs), [preorder existence](restore_route.rs), [record](snapshot_record.rs), [tree round trip](restore.rs), [directional selection and validation](restore_selection.rs), [ordered ranges](restore_span_order.rs), [snapshot at any tracked structural prefix](structural_checkpoint.rs) | Session handle resolution, resource exhaustion, public error paths, fresh replica initialization and atomic host replacement |

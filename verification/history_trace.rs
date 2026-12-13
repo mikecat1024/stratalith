@@ -43,20 +43,20 @@ spec fn valid(s: State, session: SessionId) -> bool {
 
 // Bound both levels of the history vectors independently. Each request
 // grows at most one level by one, even if a redo suffix is discarded.
-spec fn budget(h: Groups, left: int) -> bool {
+pub(crate) open spec fn budget(h: Groups, left: int) -> bool {
     &&& h.entries().len() + left <= usize::MAX
     &&& forall|i: int| 0 <= i < h.entries().len() ==>
         (#[trigger] h.entries()[i]).operations@.len() + left <= usize::MAX
 }
 
-proof fn capacity(h: Groups, left: int, before: Selection, at: Option<u128>)
+pub(crate) proof fn capacity(h: Groups, left: int, before: Selection, at: Option<u128>)
     requires h.valid(), left > 0, budget(h, left),
     ensures room(h, before, at),
 {
     if extends(h, before, at) { assert(h.entries()[h.entries().len()-1] == h.entries().last()); }
 }
 
-proof fn appended(h: Groups, n: Groups, id: OperationId, before: Selection, after: Selection,
+pub(crate) proof fn appended(h: Groups, n: Groups, id: OperationId, before: Selection, after: Selection,
     at: Option<u128>, left: int)
     requires h.valid(), left > 0, budget(h, left), recorded(h, n, id, before, after, at),
     ensures budget(n, left-1),

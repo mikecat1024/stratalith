@@ -86,6 +86,7 @@ the annotations or any Verus dependency. Keep executable logic unconditional.
 | [Change sets](../crates/stratalith-document/src/remap.rs) and [induction](trace.rs) | For any finite sequence of the six change variants satisfying the length transitions, an in-bounds cursor stays in bounds. Fragment insertion can adopt the caret's affinity. The success-only induction requires a valid removal destination. Text replacement finds the longest equal scalar prefix and longest non-overlapping equal suffix. The changed middle reconstructs the new string. The production helper assigns the requested string to the borrowed node field. Without a cursor location it preserves the change buffer. With a location it appends the corresponding deletion and insertion in order, omitting empty changes. For a replacement following any valid change trace, `map_replacement` preserves the prior records, extends the sequence of block sizes and proves the production remapping loop keeps the original cursor in bounds when the old span fits the block and the new block length is representable. |
 | [History](../crates/stratalith-history/src/undo.rs) | For a valid history, successful Undo then Redo targets the same group and restores the boundary with grouping closed. A missing target or failed callback preserves the entire history. [Recording and replay](history_cycle.rs) include both saved selections and the logical clock. |
 | [Local history prefixes](history_trace.rs) | Under the conditions [below](#session-selection-and-local-history), any finite sequence of local history events preserves group order, session ownership and the clock bound, with exact transitions at every prefix. This trace treats replica acceptance as a callback result. |
+| [Staged command history](#history-publication-for-staged-commands) | Under the callback and capacity conditions, submission reserves IDs for the final steps and publishes their local history in order. An empty batch or an error preserves history, selection and clock, even after a successful private prefix. Replica rollback remains a separate obligation. |
 | [Selective undo and redo](document_cycle.rs) | For a committed group satisfying the [replica conditions](#selective-undo-across-the-document-log-and-text-nodes), a local Undo followed immediately by Redo restores the saved selection, history boundary, active flags and visible Unicode text of each replica node. The log gains two records. General tree reconstruction and resolution of selection handles remain open. |
 | [First local group](first_local.rs) | For a [first insertion into the initial paragraph](#first-insertion-undo-and-redo), the staged and published trees agree on content, IDs, shared keys and change records. Each bounded Undo or Redo prefix determines the saved span, tree, dependencies and eligibility to continue typing. An unavailable request preserves the state. |
 | [Writer heads](head_delivery.rs) | Given the [log invariant](head_log.rs), each writer contributes exactly its greatest recorded ID to the production dependency vector, in writer byte order. [Successive selective deliveries](first_chain.rs) maintain that invariant from the first patch through every prefix. |
@@ -862,8 +863,8 @@ callbacks do not include replica log admission or log recovery.
 
 The [editor](../crates/stratalith-core/src/engine/command.rs) uses a stage
 for commands with multiple dependent patches, such as typing a list
-marker. It defers recording history, selection and the clock until all
-steps succeed. Single updates avoid copying the assignment table. In
+marker. It defers [local history publication](#history-publication-for-staged-commands)
+until all steps succeed. Single updates avoid copying the assignment table. In
 this path a successful document write must be the last fallible action.
 If a projection fails after log admission, the [replica](../crates/stratalith-core/src/collaboration/tree.rs)
 rebuilds its indexes by replaying the previously admitted records in
@@ -882,9 +883,11 @@ outside the staged trace proof. In particular, the prefix replay must be
 shown to succeed and recover all effects, heads, relocations and visible
 identities. The [replica tests](../crates/stratalith-core/src/collaboration/tree/undo_tests.rs)
 limit the supply of fresh IDs, compare the rejected state and retry the
-same operation. A [command test](../crates/stratalith-core/src/engine/command.rs)
-checks rollback of the first step of a list conversion and continued
-availability of Redo.
+same operation. [Command tests](../crates/stratalith-core/src/engine/command.rs)
+exhaust node IDs during list conversion after a successful input step.
+One checks continued availability of Redo. Another checks that the
+typing group stays open, then retries at exactly 500 ms. The trigger
+space joins the marker's group and the conversion has its own group.
 
 ### Positions across structural transactions
 
@@ -1227,6 +1230,96 @@ any changes it makes. A missing target or exhausted clock skips it entirely.
 The mixed trace requires session-owned dispatch and result selections for
 edits and an owned selection for remote publication.
 
+### History publication for staged commands
+
+The [editor command path](../crates/stratalith-core/src/engine/command.rs)
+passes the final slice of `EditStep` previews to
+[`submission::submit`](../crates/stratalith-core/src/engine/submission.rs)
+after any shortcut expansion. A preview holds the proposed tree and
+block coordinates. A successful write supplies a selection handle for
+history. The local state in this proof consists of the whole undo
+history, current selection handle and logical clock.
+
+1. An empty slice succeeds without a write. If the [reservation](../crates/stratalith-core/src/engine/issue.rs)
+   cannot fit all steps, submission returns the supplied exhaustion
+   error (`ClockExhausted` in the editor) before writing. Both paths
+   preserve the local state. Otherwise submission calls the transaction
+   once with the steps, consecutive IDs, a flag equal to
+   `steps.len() > 1` and an empty private record vector. The callback
+   contract requires exactly one record per step on success, with the
+   corresponding ID and optional typing time in nanoseconds.
+2. [`step_batch::apply`](../crates/stratalith-core/src/engine/step_batch.rs)
+   establishes this correspondence for equal-length step and ID slices,
+   initially empty records and a writer callable after every possible
+   successful prefix. The first call has no preceding preview. Each
+   subsequent call receives the preceding step's document and the keys
+   returned for it. Each successful call contributes its selection to
+   the record. The loop stops at the first failure, retaining just the
+   successful prefix privately. Its contract tracks the writer state
+   through the failing call, which may itself change that state. It
+   propagates the exact error.
+3. [`publication::finish`](../crates/stratalith-core/src/engine/publication.rs)
+   returns the exact transaction result. On error it ignores every
+   private record and preserves all three local fields, including any
+   open typing group and redo branch. On success it calls
+   [`edit_group::record`](../crates/stratalith-core/src/engine/edit_group.rs)
+   in order. The first record uses the host dispatch as its starting
+   selection, which may differ from the stored selection. Each later
+   record starts at the preceding result. Every prefix follows the
+   grouping rule, installs the result handle and observes the record's
+   sequence number.
+
+For a nonempty reservation that fits, submission requires a valid
+history, a callable transaction satisfying the success contract, and
+the [length budget](history_trace.rs). Adding the step count to the
+number of groups and separately to each existing group's operation
+count must fit `usize`. The proof derives room for each call to
+`record` from this bound. Allocation success is still required.
+Given the initial [session and ID invariant](publication_order.rs)
+and session ownership of the dispatch and all returned selections,
+every successful publication prefix preserves that invariant. After
+`i` records the clock reads its original value plus `i`. Ownership
+alone does not establish where a handle resolves on the edited tree.
+
+The editor callback runs `Replica::transact` and `write_steps`.
+The proof of the generic loops leaves their concrete composition open.
+The caller must establish the transaction and per-step callback
+contracts, patch preparation against each preceding preview, key
+agreement, application and capture of the actual selection. Proving
+recovery of the log, tree, indexes and assignments on failure requires
+connecting the [replica write path](#replica-write-path) to this
+callback. Direct text splices use a [separate path](#direct-patch-preparation-and-history).
+
+#### Undo and Redo of a conversion
+
+The [two-step harness](conversion_batch.rs) calls the production
+submission, step loop and history publication helpers. It starts with
+a valid history, room for two records and two logical timestamps, and
+two supplied steps with an untimed second step. The first response is
+a supplied intermediate selection. The second is either a supplied
+converted selection or an error. The writer uses the presence of a
+preceding preview to choose the response. An error leaves exactly one
+private record and preserves the entire local state.
+
+With four available timestamps the [successful cycle](conversion_cycle.rs)
+checks publication and two [replay](../crates/stratalith-core/src/engine/replay.rs)
+requests. The first record may extend an open typing group, retaining
+its original before handle. Otherwise it starts a group at the dispatch
+and drops any redo branch. The conversion always gets a separate group
+containing only the second ID. Undo and Redo target just that ID with
+opposite flags and the next two timestamps. Undo restores the intermediate
+handle and the boundary after the first record. Redo restores the
+converted handle and the post-conversion boundary with grouping closed.
+The clock advances by four. Ordered starting histories remain ordered.
+
+These acknowledgements check the exact requests. The conversion
+proof does not derive the steps from a shortcut, produce the handles
+from the trees, or prove replica acceptance or document restoration.
+An [engine regression](../crates/stratalith-core/src/engine.rs) exercises
+a heading shortcut with a backward host range different from the current
+selection. It checks redo invalidation, both undo targets, the literal
+caret, the restored host range and the two replayed drafts.
+
 ## Selective undo across the document log and text nodes
 
 The [production transition](../crates/stratalith-core/src/collaboration/tree/selective.rs)
@@ -1399,10 +1492,10 @@ zero at both endpoints. Their affinities may differ.
 The observer mapping and single-step reservation describe the plain
 insertion prefix even when a shortcut is triggered. The
 [command](../crates/stratalith-core/src/engine/command.rs) can append
-a second step for a shortcut. It reserves against the final vector,
-which can exhaust the clock even when the first ID fits. General
-publication from arbitrary trees and the effects of shortcut conversion
-remain open.
+a second step for a shortcut. [Submission](#history-publication-for-staged-commands)
+reserves against the final vector, which can exhaust the clock even
+when the first ID fits. Publication of arbitrary trees and the effects
+of shortcut conversion remain open.
 
 ### First insertion, Undo and Redo
 
@@ -1570,13 +1663,15 @@ above.
   endpoint describes its original position independently of the
   current live map. The proof derives the capture width and the
   direct lookup witness from each pertinent revision.
-* [Group replay](first_group.rs) records both handles in one open
-  group with the supplied optional typing time in nanoseconds.
-  The first ID is recorded in the
-  empty writer table. Each available command restores the corresponding
-  handle, [closes the group](document_cycle.rs) and advances the clock
-  once. The dependency vector read from
-  the table contains just the previous local operation. The newly
+* [`first_group::begin`](first_group.rs) uses the admitted ID and
+  saved handles to call [`publication::finish`](../crates/stratalith-core/src/engine/publication.rs)
+  with one record and a successful result. The single transition from
+  empty history opens one group with the supplied optional typing time
+  in nanoseconds and advances the clock from zero to one. The first
+  ID is recorded in the empty writer table. Each available command
+  restores the corresponding handle, [closes the group](document_cycle.rs)
+  and advances the clock once. The dependency vector read from the
+  table contains just the previous local operation. The newly
   committed log entry supplies the next head. An unavailable command
   preserves the history, selection, clock, heads, log, effects, tree
   and bindings. Repeating a request is allowed.
@@ -1611,16 +1706,15 @@ and the checkpoint receives the restored command caret.
 These harnesses compose production functions from input planning through
 one plain insertion step. The caller supplies a session ID, initial
 block positions, a URL classification and an optional time in nanoseconds.
-When the shortcut flag is set,
-the result concerns the plain step alone. A shortcut can add a second
-step. The [editor dispatch](../crates/stratalith-core/src/engine/command.rs)
+When the shortcut flag is set, the result concerns the plain step
+alone. The [editor dispatch](../crates/stratalith-core/src/engine/command.rs)
 still has to establish the route for a general owned selection, convert
-`Duration` to nanoseconds and reserve IDs for the complete vector
+`Duration` to nanoseconds and discharge the [submission conditions](#history-publication-for-staged-commands)
 after any shortcut. Open obligations include URL parsing, shortcut
 execution, general splices, [suffix relocation](../crates/stratalith-core/src/collaboration/tree/anchors.rs)
 outside this first insertion, the general diff fallback, session allocation,
-atomic publication, intervening user selection changes, grouping an
-actual second input and multiple local groups.
+atomic document and log publication, intervening user selection changes,
+grouping an actual second input and restoring trees across multiple groups.
 
 [Command tests](../crates/stratalith-core/src/engine/command.rs) check
 nanosecond timing, sibling preservation and both affinities in nested
@@ -2584,8 +2678,9 @@ exhaustion and a rejected write leave the supplied history, selection
 and clock unchanged. Assumptions include session ownership, history
 order and capacity for recording, the time in nanoseconds, and an
 external indication of patch acceptance with the resulting anchors.
-This comparison covers a single text write. It excludes link conversion,
-multiple-step shortcuts and the full `EditorEngine::execute` commit path.
+This comparison covers a single text write. The [conversion cycle](#undo-and-redo-of-a-conversion)
+covers local history for two supplied steps. Link conversion and the
+full `EditorEngine::execute` commit path remain open.
 
 The replica uses [visible run lookup](../crates/stratalith-replica/src/text/visible.rs)
 in both `TextReplica::element_at` and `head_spans`. Given nondecreasing
