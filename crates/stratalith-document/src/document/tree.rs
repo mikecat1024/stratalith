@@ -94,6 +94,8 @@ use crate::{forest::{children, edge, forest, roots_match}, wrap::sound, wrapping
 #[cfg(verus_keep_ghost)]
 verus! {
 impl Document {
+    pub open(crate) spec fn spec_blocks(&self) -> Seq<NodeId> { self.blocks@ }
+
     pub open(crate) spec fn can_lookup(&self) -> bool {
         self.arena.indexed()
     }
@@ -146,6 +148,12 @@ pub(crate) proof fn copy_structure(a: Document, b: Document)
 }
 
 impl Document {
+    /// IDs of top-level blocks in document order.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r@ == self.spec_blocks()))]
+    pub fn blocks(&self) -> &[NodeId] {
+        self.blocks.as_slice()
+    }
+
     /// Looks up a live node in this document. Deleted IDs return None.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires self.can_lookup(),

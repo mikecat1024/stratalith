@@ -537,6 +537,18 @@ mod first_cut;
 mod first_steps;
 mod first_chain;
 mod first_local_log;
+#[path = "../crates/stratalith-core/src/collaboration/tree/writer.rs"]
+mod writer;
+#[path = "../crates/stratalith-core/src/collaboration/tree/heads.rs"]
+mod heads;
+mod head_log;
+mod head_delivery;
+#[path = "../crates/stratalith-core/src/engine/command/empty_text.rs"]
+mod empty_text;
+mod first_preview;
+#[path = "../crates/stratalith-core/src/collaboration/tree/initial_patch.rs"]
+mod initial_patch;
+mod first_caret;
 mod first_group;
 mod first_handles;
 mod first_local;

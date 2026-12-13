@@ -367,8 +367,7 @@ impl EditStep {
         typing_at: Option<Duration>,
     ) -> Result<EditStep, EditError> {
         let (document, changes) = transaction.stage(document)?;
-        let mapped: TextBlockPosition = changes.get_position_after_edits(cursor.into())?.into();
-        let after = caret::after_mapping(mapped, resulting_caret_affinity);
+        let after = caret::from_changes(&changes, cursor, resulting_caret_affinity)?;
         Ok(EditStep {
             document,
             splice: None,

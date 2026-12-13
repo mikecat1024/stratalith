@@ -1,7 +1,11 @@
-use crate::{ApplyError, ApplyOutcome, DocumentEdit, DocumentOperation, LamportClock, NodeEdit};
-use crate::{NodeKind, OperationId, Selection, TextEdit, TextOperation, TextReplica, FIRST_TEXT, ROOT_PARAGRAPH};
+use crate::{ApplyError, ApplyOutcome, BlockSpan, Document, DocumentOperation, LamportClock, NodeEdit, NodeId, NodeMap};
+use crate::{OperationId, Selection, TextEdit, TextOperation, TextReplica, FIRST_TEXT, ROOT_PARAGRAPH};
 use crate::{document_log::Log, document_patch, document_trace::{valid, State}, first_replay::{displayed, replay}};
-use crate::replay::issued;
+use crate::{
+    Affinity, TextBlockPosition, construction::paragraph, dispatch::ChangeSet,
+    first_caret, first_preview, first_steps::{bindings, change}, first_tracked::within,
+    heads::{self, Heads}, initial_patch, rebuild_initial, replay::issued, wrap::{EditHandler, sound},
+};
 use vstd::{prelude::*, std_specs::btree::lemma_btree_map_get_ensures_if_obeys_cmp_concrete_eq};
 
 verus! {
@@ -28,9 +32,86 @@ pub(crate) open spec fn written(s: State, id: OperationId, body: Seq<char>) -> b
     &&& crate::first_cycle::seeded(s, id, FIRST_TEXT, body)
 }
 
-// Construct the input to document admission. The editor's tree diff and
-// selection resolution are separate obligations. No callback contract is
-// needed for a patch using just the built-in paragraph and its first text.
+pub(crate) struct Preview {
+    pub(crate) link: bool,
+    pub(crate) shortcut: bool,
+    pub(crate) document: Document,
+    pub(crate) ids: NodeMap,
+    pub(crate) changes: ChangeSet,
+    pub(crate) after: BlockSpan,
+    pub(crate) op: DocumentOperation,
+}
+
+pub(crate) open spec fn prepared(p: Preview, id: OperationId, text: Seq<char>) -> bool {
+    &&& p.op.id == id && p.op.dependencies@ == seq![]
+    &&& document_patch::initial(p.op, text)
+    &&& paragraph(p.document, text, p.changes.records())
+    &&& p.ids.valid() && p.ids.covers(p.document) && bindings(p.ids, true)
+    &&& forall|local: NodeId| #[trigger] p.ids.key(local).is_some()
+        ==> p.document.arena.nodes@.contains_key(local.0)
+    &&& change(Ok(Some(p.changes)), text, false, true)
+    &&& p.after == first_caret::end(text) && within(p.after, text, true)
+}
+
+// Reserve the one command step, then build its patch from the staged tree.
+// The leaf ID and payload come from the actual preview of the transaction.
+pub(crate) fn stage<H: EditHandler>(
+    doc: &Document, ids: &NodeMap, heads: &Heads, empty: &State, clock: &LamportClock,
+    writer: [u8; 16], before: BlockSpan, body: String, url: bool,
+) -> (p: Preview)
+    requires
+        first_preview::empty(*doc), sound(*doc), ids.valid(), ids.key(NodeId(0)) == Some(ROOT_PARAGRAPH),
+        heads::valid(heads), heads@ == Map::empty(), clock.time() == 0,
+        crate::first_publish::empty(&empty.0, &empty.1),
+        forall|local: NodeId| #[trigger] ids.key(local).is_some() ==> doc.arena.nodes@.contains_key(local.0),
+        within(before, body@, false), 0 < body@.len() <= u32::MAX as int + 1,
+    ensures
+        prepared(p, issued(writer, 1), body@), body@.len() <= usize::MAX,
+        !p.link, p.shortcut == crate::shortcut_trigger::triggers(body@),
+{
+    let bytes = body.as_str().as_bytes().len();
+    proof {
+        crate::typing::scalar_bound(body@);
+        assert(bytes == vstd::utf8::encode_utf8(body@).len());
+    }
+    let input = first_preview::route(doc, before, body, url, crate::command_input::Intent::Insert);
+    let (start, end, link, shortcut) = (input.start, input.end, input.link, input.shortcut);
+    let (document, changes) = first_preview::stage::<H>(doc, input);
+    let (after, suffix) = first_caret::after(&document, start, end, &changes, Ghost(body@));
+    let reserved = crate::issue::reserve(writer, clock, 1).unwrap();
+    let id = reserved[0];
+    assert(id == issued(writer, 1));
+    assert(paragraph(document, body@, changes.records()));
+    let known = std::collections::HashSet::new();
+    let source = initial_patch::Source { log: &empty.0, known: &known, effects: &empty.1, heads };
+    let (op, ids) = initial_patch::prepare(doc, ids, &document, source, Some(suffix), id).unwrap().unwrap();
+    assert(document_patch::initial(op, body@));
+    Preview { link, shortcut, document, ids, changes, after, op }
+}
+
+// Admission never invokes callbacks for existing runs on this patch.
+pub(crate) fn admit<
+    R: Fn(&Log, OperationId) -> Result<(), ApplyError> + Copy,
+    V: Fn(&TextReplica, OperationId, &TextEdit) -> Result<(), ApplyError>,
+    M: Fn(&NodeEdit) -> Result<(), ApplyError>,
+    A: Fn(&mut TextReplica, &TextOperation) -> Result<ApplyOutcome, ApplyError>,
+>(
+    mut s: State, op: &DocumentOperation, Ghost(text): Ghost<Seq<char>>,
+    reference: R, validate_existing: V, relocate: M, apply_existing: A,
+) -> (out: State)
+    requires
+        crate::first_publish::empty(&s.0, &s.1), document_patch::initial(*op, text),
+        op.id.operation == 0, op.id.sequence == 1, op.dependencies@ == seq![],
+    ensures written(out, op.id, text), document_patch::initial(out.0.entries()[0], text),
+{
+    let reply = document_patch::apply(&mut s.0, &mut s.1, op, reference,
+        validate_existing, relocate, apply_existing);
+    assert(reply == Ok(ApplyOutcome::Applied));
+    assert(seq![op.id][0] == op.id);
+    assert(s.0.index()[op.id] == 0);
+    s
+}
+
 pub(crate) fn write<
     R: Fn(&Log, OperationId) -> Result<(), ApplyError> + Copy,
     V: Fn(&TextReplica, OperationId, &TextEdit) -> Result<(), ApplyError>,
@@ -43,28 +124,17 @@ pub(crate) fn write<
     requires 0 < body@.len() <= u32::MAX as int + 1,
     ensures written(s, issued(writer, 1), body@), document_patch::initial(s.0.entries()[0], body@),
 {
+    let (view, ids, _, _) = rebuild_initial::initial();
     let clock = LamportClock::default();
-    let id = crate::issue::next(writer, &clock).unwrap();
-    let (mut log, mut effects) = crate::selective::empty();
-    let edit = TextReplica::default().prepare_replace(0..0, body).unwrap();
-    let op = DocumentOperation {
-        id, dependencies: Vec::new(),
-        edit: DocumentEdit::Patch(vec![
-            NodeEdit::Place { node: FIRST_TEXT, parent: Some(ROOT_PARAGRAPH), after: None },
-            NodeEdit::Kind { node: FIRST_TEXT, kind: NodeKind::Text(crate::kind::Text(String::new())) },
-            NodeEdit::Text { node: FIRST_TEXT, edit },
-        ]),
-    };
-    proof {
-        assert(id == issued(writer, 1));
-        assert(document_patch::initial(op, body@));
-    }
-    let reply = document_patch::apply(&mut log, &mut effects, &op, reference,
-        validate_existing, relocate, apply_existing);
-    assert(reply == Ok(ApplyOutcome::Applied));
-    assert(seq![id][0] == id);
-    assert(log.index()[id] == 0);
-    (log, effects)
+    let heads = heads::empty();
+    let empty = crate::selective::empty();
+    let start = TextBlockPosition { block: NodeId(0), offset: 0, affinity: Affinity::Downstream };
+    let before = BlockSpan::caret(start);
+    proof { crate::commit::unpack(before, start, start); }
+    let preview = stage::<crate::handler::ProjectionEdits>(
+        &view.document, &ids, &heads, &empty, &clock, writer, before, body, false);
+    admit(empty, &preview.op, Ghost(body@),
+        reference, validate_existing, relocate, apply_existing)
 }
 
 fn insert<

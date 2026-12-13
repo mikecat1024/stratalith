@@ -25,7 +25,7 @@ pub(crate) open spec fn mapped(
     }
 }
 
-proof fn follow(
+pub(crate) proof fn follow(
     cs: &ChangeSet, p: TextBlockPosition, text: Seq<char>, prior: bool, show: bool,
 )
     requires

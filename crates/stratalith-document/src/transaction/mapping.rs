@@ -3,7 +3,7 @@ use crate::{BlockSpan, PositionError, TextBlockPosition};
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 #[cfg(verus_keep_ghost)]
-use vstd::std_specs::convert::FromSpecImpl;
+use vstd::std_specs::convert::FromSpec;
 #[cfg(verus_keep_ghost)]
 use crate::{
     Affinity, Document, Edit, destination::available, dispatch::Transaction,
@@ -41,6 +41,17 @@ impl ChangeSet {
             _ => false,
         }
     }
+
+    pub(crate) proof fn position_mapping(&self, p: TextBlockPosition)
+        ensures
+            self.can_map_before(BeforeEditPosition::from_spec(p)) == crate::remap::mappable(self.records(), p),
+            forall|r: Result<AfterEditPosition, PositionError>|
+                #[trigger] self.position_result(BeforeEditPosition::from_spec(p), r) ==> match r {
+                    Ok(q) => crate::remap::outcome(self.records(), p, Ok(TextBlockPosition::from_spec(q))),
+                    Err(PositionError::NoCursorPosition(id)) => crate::remap::outcome(self.records(), p, Err(id)),
+                    _ => false,
+                },
+    {}
 }
 }
 
@@ -54,7 +65,7 @@ impl BeforeEditPosition {
     pub closed spec fn position(self) -> TextBlockPosition { self.0 }
 }
 
-impl FromSpecImpl<TextBlockPosition> for BeforeEditPosition {
+impl vstd::std_specs::convert::FromSpecImpl<TextBlockPosition> for BeforeEditPosition {
     open spec fn obeys_from_spec() -> bool { true }
     closed spec fn from_spec(p: TextBlockPosition) -> Self { Self(p) }
 }
@@ -80,7 +91,7 @@ impl AfterEditPosition {
     pub closed spec fn position(self) -> TextBlockPosition { self.0 }
 }
 
-impl FromSpecImpl<AfterEditPosition> for TextBlockPosition {
+impl vstd::std_specs::convert::FromSpecImpl<AfterEditPosition> for TextBlockPosition {
     open spec fn obeys_from_spec() -> bool { true }
     closed spec fn from_spec(p: AfterEditPosition) -> Self { p.0 }
 }

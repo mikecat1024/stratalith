@@ -1,4 +1,5 @@
 use super::*;
+use std::collections::BTreeMap;
 use crate::{EditError, EditorError};
 use stratalith_document::DocumentError;
 use stratalith_document::builder::{document, paragraph, text};

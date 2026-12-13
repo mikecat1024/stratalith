@@ -116,3 +116,27 @@ pub(super) fn direct_splice(
     let splice = TextSplice { range: start.offset..end.offset, insert: text };
     Ok((splice, after))
 }
+
+// A surviving end block retains its suffix at the beginning of the block.
+// Otherwise the remaining text follows the new caret.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires doc.can_lookup(),
+    ensures
+        r.0 == end,
+        r.1 == if start.block != end.block && doc.arena.nodes@.contains_key(end.block.0) {
+            TextBlockPosition { offset: 0, ..end }
+        } else { focus },
+))]
+pub(super) fn suffix(
+    doc: &Document,
+    start: TextBlockPosition,
+    end: TextBlockPosition,
+    focus: TextBlockPosition,
+) -> (TextBlockPosition, TextBlockPosition) {
+    let after = if start.block != end.block && doc.node(end.block).is_some() {
+        TextBlockPosition { offset: 0, ..end }
+    } else {
+        focus
+    };
+    (end, after)
+}

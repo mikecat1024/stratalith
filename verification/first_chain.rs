@@ -4,7 +4,8 @@ use crate::{
     ApplyError, ApplyOutcome, DocumentOperation, NodeEdit, OperationId, TextEdit, TextOperation,
     TextReplica, document_log::Log, document_patch::initial, document_trace::{self, Reply, State, Trace, trace, valid},
     first_delivery::{at, hidden, project, projected, view}, first_insert::{write, written},
-    first_projection::first, first_steps::{self, Output, change, refresh},
+    first_group, first_projection::first, first_steps::{self, Output, change, refresh},
+    head_delivery, head_log, heads::{self, Heads},
     rebuild::History, rebuild_initial, replay::issued, selective,
     undo_update::Stamp,
 };
@@ -141,14 +142,62 @@ proof fn advance(
     }
 }
 
-type Record = (Trace, Seq<Output>, Seq<BlockSpan>);
-type Answer = (Ghost<Record>, BlockSpan, Option<Saved>);
+#[verifier::opaque]
+spec fn frontiers(states: Seq<State>, replies: Seq<Reply>, hs: Seq<Heads>) -> bool {
+    &&& hs.len() == states.len() == replies.len()+1
+    &&& forall|i: int| 0 <= i < states.len() ==>
+        #[trigger] head_log::indexed(&hs[i], states[i].0.entries())
+    &&& forall|i: int| 0 <= i < replies.len() ==> {
+        let r = #[trigger] replies[i];
+        &&& r.is_err() ==> hs[i+1] == hs[i]
+        &&& r != Ok(ApplyOutcome::Applied) ==> hs[i+1]@ == hs[i]@
+    }
+}
+
+proof fn extend_heads(
+    states: Seq<State>, replies: Seq<Reply>, hs: Seq<Heads>, s: State, reply: Reply, h: Heads,
+)
+    requires
+        frontiers(states, replies, hs), head_log::indexed(&h, s.0.entries()),
+        reply.is_err() ==> h == hs.last(),
+        reply != Ok(ApplyOutcome::Applied) ==> h@ == hs.last()@,
+    ensures frontiers(states.push(s), replies.push(reply), hs.push(h)),
+{
+    hide(head_log::indexed);
+    reveal(frontiers);
+    let ss = states.push(s);
+    let rs = replies.push(reply);
+    let next = hs.push(h);
+    assert forall|i: int| 0 <= i < ss.len() implies
+        #[trigger] head_log::indexed(&next[i], ss[i].0.entries()) by {
+        if i < states.len() {
+            assert(next[i] == hs[i] && ss[i] == states[i]);
+        }
+    }
+    assert forall|i: int| 0 <= i < rs.len() implies {
+        let r = #[trigger] rs[i];
+        &&& r.is_err() ==> next[i+1] == next[i]
+        &&& r != Ok(ApplyOutcome::Applied) ==> next[i+1]@ == next[i]@
+    } by {
+        if i < replies.len() {
+            assert(rs[i] == replies[i] && next[i] == hs[i] && next[i+1] == hs[i+1]);
+        } else {
+            assert(rs[i] == reply && next[i] == hs.last() && next[i+1] == h);
+        }
+    }
+}
+
+type Record = (Trace, Seq<Output>, Seq<BlockSpan>, Seq<Heads>);
+type Answer = (Ghost<Record>, BlockSpan, Option<Saved>, Vec<OperationId>);
 
 spec fn complete(
     xs: Seq<DocumentOperation>, id: OperationId, text: Seq<char>, span: BlockSpan, save: bool, out: Answer,
 ) -> bool {
-    let (run, trees, spans) = out.0@;
+    let (run, trees, spans, hs) = out.0@;
     &&& correct(xs, run, trees, id, text)
+    &&& frontiers(run.0, run.1, hs)
+    &&& heads::dependency_list(&hs.last(), out.3@)
+    &&& head_delivery::exact(run.0.last().0.entries(), out.3@)
     &&& spans.len() == xs.len()+1 && spans[0] == span && out.1 == spans.last()
     &&& within(spans[0], text, true)
     &&& forall|i: int| 0 < i <= xs.len() ==>
@@ -181,6 +230,46 @@ proof fn tracked(xs: Seq<DocumentOperation>, id: OperationId, text: Seq<char>, r
     }
 }
 
+// Establish the empty delivery prefix directly from the admitted patch.
+#[verifier::spinoff_prover]
+fn start_log(
+    s: &State, id: OperationId, Ghost(xs): Ghost<Seq<DocumentOperation>>, Ghost(text): Ghost<Seq<char>>,
+) -> (h: Heads)
+    requires written(*s, id, text), id.sequence == 1, id.operation == 0,
+    ensures
+        valid(*s), live(*s, id), head_log::indexed(&h, s.0.entries()),
+        trace(*s, xs, (seq![*s], seq![])),
+{
+    hide(head_log::indexed);
+    hide(valid);
+    hide(document_trace::step);
+    hide(crate::first_cycle::seeded);
+    hide(crate::document_render::origins);
+    assert(valid(*s));
+    let h = first_group::initial(s, id, heads::empty());
+    assert(seq![*s][0] == *s);
+    h
+}
+
+// Keep the writer table tied to the exact state transition that accepted
+// or rejected this delivery, before refreshing the visible projection.
+fn deliver(s: &mut State, heads: &mut Heads, op: &DocumentOperation) -> (reply: Reply)
+    requires
+        valid(*old(s)), head_log::indexed(old(heads), old(s).0.entries()), op.edit is SetUndone,
+    ensures
+        valid(*final(s)), document_trace::step(*old(s), *final(s), *op, reply),
+        head_log::indexed(final(heads), final(s).0.entries()),
+        reply.is_err() ==> *final(heads) == *old(heads),
+        reply != Ok(ApplyOutcome::Applied) ==> final(heads)@ == old(heads)@,
+{
+    hide(head_log::indexed);
+    hide(heads::updated);
+    let reply = selective::apply(&mut s.0, &mut s.1, op);
+    assert(document_trace::step(*old(s), *s, *op, reply));
+    head_delivery::observe(heads, op, &reply, Ghost(*old(s)), Ghost(*s));
+    reply
+}
+
 // Run the production visibility change and structural write successively.
 // Each iteration consumes the projection and live bindings left by the last.
 #[verifier::spinoff_prover]
@@ -189,16 +278,39 @@ fn run(
     id: OperationId, Ghost(text): Ghost<Seq<char>>, initial_span: BlockSpan, save: bool,
 ) -> (out: Answer)
     requires
-        written(s, id, text), initial(s.0.entries()[0], text),
+        written(s, id, text), initial(s.0.entries()[0], text), id.sequence == 1, id.operation == 0,
         btree_set_wf(index), index@ == set![(id.sequence, id)],
         0 < text.len() && 2 * text.len() <= usize::MAX,
         forall|i: int| 0 <= i < requests.len() ==> (#[trigger] requests@[i]).edit is SetUndone,
         within(initial_span, text, true), save ==> fits_text(text),
     ensures complete(requests@, id, text, initial_span, save, out), out.0@.0.0[0] == s,
 {
+    hide(head_log::indexed);
+    hide(head_delivery::exact);
+    hide(heads::dependency_list);
+    hide(written);
+    hide(valid);
+    hide(document_trace::step);
+    hide(trace);
+    hide(live);
+    hide(initial);
+    hide(first);
+    hide(change);
+    hide(crate::first_applied::installed);
+    hide(crate::projection_trace::consistent);
+    hide(crate::visible_install::aligned);
+    hide(correct);
+    hide(stored);
     let ghost start = s;
     let ghost mut states = seq![start];
     let ghost mut replies = Seq::<Reply>::empty();
+    let mut heads = start_log(&s, id, Ghost(requests@), Ghost(text));
+    let ghost mut hs = seq![heads];
+    proof {
+        reveal(frontiers);
+        assert(hs[0] == heads && states[0] == s);
+        assert(frontiers(states, replies, hs));
+    }
     let (mut doc, mut ids, _, _) = rebuild_initial::initial();
     let h = History { log: &s.0, effects: &s.1, index };
     proof {
@@ -227,8 +339,11 @@ fn run(
     while i < requests.len()
         invariant
             i <= requests.len(), replies.len() == i, states.last() == s,
+            states.len() == i + 1, states[0] == start,
             valid(s), written(start, id, text), initial(start.0.entries()[0], text),
             trace(start, requests@, (states, replies)),
+            frontiers(states, replies, hs), hs.last() == heads,
+            head_log::indexed(&heads, s.0.entries()),
             recorded(states, trees, text, id),
             trees.len() == states.len(), trees.last().0 == doc && trees.last().1 == ids,
             positions(states, spans, text, id), spans.len() == states.len(), spans[0] == initial_span,
@@ -241,7 +356,7 @@ fn run(
         decreases requests.len() - i,
     {
         let ghost prior = live(s, id);
-        let reply = selective::apply(&mut s.0, &mut s.1, &requests[i]);
+        let reply = deliver(&mut s, &mut heads, &requests[i]);
         let h = History { log: &s.0, effects: &s.1, index };
         proof {
             assert(document_trace::step(states.last(), s, requests@[i as int], reply));
@@ -249,6 +364,8 @@ fn run(
             let next = (states.push(s), replies.push(reply));
             ready(requests@, next, index, id, text);
             assert(h == view(&s, index));
+            extend_heads(states, replies, hs, s, reply, heads);
+            hs = hs.push(heads);
         }
         let changes = refresh(&h, id, &mut doc, &mut ids, Ghost(text), Ghost(true), Ghost(prior), Ghost(live(s, id)));
         span = transport(&changes, Ghost(text), Ghost(prior), Ghost(live(s, id)), span);
@@ -263,11 +380,12 @@ fn run(
         i += 1;
     }
     let saved = observe(&doc, &ids, Ghost(text), Ghost(live(s, id)), span, save);
+    let deps = head_delivery::dependencies(&heads, Ghost(s.0.entries()));
     proof {
         conclude(requests@, (states, replies), trees, id, text);
         tracked(requests@, id, text, (states, replies), spans);
     }
-    (Ghost(((states, replies), trees, spans)), span, saved)
+    (Ghost(((states, replies), trees, spans, hs)), span, saved, deps)
 }
 
 fn execute<

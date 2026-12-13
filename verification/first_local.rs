@@ -1,14 +1,16 @@
 //! A single local insertion followed by any mix of undo and redo requests.
-//! The inputs are the two selections recorded by the command, including
-//! their directions. The record is built from the two actual projections.
+//! The transaction determines the preview, patch and caret. Capture the
+//! saved selection against the preview and resolve it on the published tree.
 use crate::{
     ApplyError, ApplyOutcome, BlockSpan, HistoryCommand, LamportClock, NodeEdit, NodeMap,
     OperationId, Selection, TextEdit, TextOperation, TextReplica, document_cycle::delivered,
     document_log::Log, document_trace::State, endpoint::SessionId,
-    first_group::{self, Groups}, first_handles::{self, saved}, first_insert::{write, written},
+    first_group::{self, Groups}, first_handles::{self, saved}, first_insert::{self, Preview, prepared, written},
     first_local_log as log, first_saved::fits_text, first_steps::{self, Answer, change, refresh},
     first_tracked::{Saved, observe, stored, within}, rebuild::History, rebuild_initial,
-    replay::issued, replica_write::Projection, selective, text_reads, undo_update::Stamp,
+    heads::{self, Heads}, projection_trace::{consistent, state}, replay::issued,
+    replica_write::Projection, selective, text_reads, undo_update::Stamp,
+    visible_install::aligned, wrap::EditHandler,
 };
 use std::collections::BTreeSet;
 use vstd::{prelude::*, std_specs::btree::btree_set_wf};
@@ -23,6 +25,7 @@ struct Input {
 
 struct Revision {
     state: State,
+    heads: Heads,
     groups: Groups,
     current: Selection,
     clock: LamportClock,
@@ -43,6 +46,7 @@ spec fn visible(commands: Seq<HistoryCommand>, i: int) -> bool {
 
 spec fn coherent(r: Revision, p: Input, text: Seq<char>, show: bool) -> bool {
     let g = r.groups.entries()[0];
+    &&& first_group::current(&r.heads, r.state, p.id, r.clock.time())
     &&& first_group::synced(r.groups, r.current, r.clock, r.state, p.id, g.before, g.after, show)
     &&& saved(g.before, p.session, p.before, p.id, text, false)
     &&& saved(g.after, p.session, p.after, p.id, text, true)
@@ -54,7 +58,7 @@ spec fn coherent(r: Revision, p: Input, text: Seq<char>, show: bool) -> bool {
 spec fn transition(a: Revision, b: Revision, id: OperationId, prior: bool, show: bool) -> bool {
     &&& b.groups.entries() == a.groups.entries()
     &&& if prior == show {
-        &&& b.state == a.state && b.clock == a.clock && b.groups == a.groups
+        &&& b.heads == a.heads && b.state == a.state && b.clock == a.clock && b.groups == a.groups
         &&& b.view == a.view && b.ids == a.ids && b.current == a.current && b.span == a.span
     } else {
         &&& b.clock.time() == a.clock.time() + 1
@@ -121,24 +125,36 @@ proof fn extend(
     }
 }
 
+// Compare the two observations by content. Internal vector capacities and
+// representation of the node maps need not be identical across projections.
+spec fn agrees(preview: Preview, r: Revision, text: Seq<char>) -> bool {
+    let doc = r.view.document;
+    let changes = preview.changes.records();
+    &&& crate::construction::paragraph(preview.document, text, changes)
+    &&& crate::construction::paragraph(doc, text, changes)
+    &&& r.answer matches Ok(Some(cs)) && cs.records() == changes
+    &&& forall|k: u64| #[trigger] doc.arena.nodes@.contains_key(k) ==>
+        r.ids.key(crate::NodeId(k)) == preview.ids.key(crate::NodeId(k))
+}
+
 fn begin(
-    s: State, id: OperationId, session: SessionId, before: BlockSpan, after: BlockSpan,
+    s: State, id: OperationId, session: SessionId, a: Selection, after: BlockSpan,
+    mut view: Projection, mut ids: NodeMap, preview: &Preview, heads: Heads, clock: LamportClock,
     index: &BTreeSet<Stamp>, Ghost(text): Ghost<Seq<char>>, Ghost(p): Ghost<Input>,
 ) -> (r: Revision)
     requires
-        p == (Input { session, id, before, after }), valid_input(p, text),
+        p.session == session, p.id == id, p.after == after, valid_input(p, text),
+        saved(a, session, p.before, id, text, false), prepared(*preview, id, text),
+        consistent(state(view)), view.can_stage(), aligned(state(view), ids),
+        crate::diff_witness::published(view, crate::ROOT_PARAGRAPH),
+        heads::valid(&heads), heads@ == Map::empty(), clock.time() == 0,
         id.operation == 0, id.sequence == 1, written(s, id, text),
         crate::document_patch::initial(s.0.entries()[0], text),
         btree_set_wf(index), index@ == set![(id.sequence, id)],
     ensures
         coherent(r, p, text, true), r.state == s, r.clock.time() == 1,
-        change(r.answer, text, false, true),
+        change(r.answer, text, false, true), agrees(*preview, r, text),
 {
-    let (mut view, mut ids, _, _) = rebuild_initial::initial();
-    let empty = selective::empty();
-    proof { text_reads::from_effects(&empty.0, &empty.1); }
-    let a = first_handles::capture(&view, &ids, &empty.1.texts, session, before,
-        Ghost(id), Ghost(text), Ghost(false));
     proof {
         log::begin(s, id, text);
         log::project(s, index, id, text, true);
@@ -146,12 +162,22 @@ fn begin(
     let history = History { log: &s.0, effects: &s.1, index };
     let answer = refresh(&history, id, &mut view, &mut ids,
         Ghost(text), Ghost(false), Ghost(false), Ghost(true));
-    let b = first_handles::capture(&view, &ids, &s.1.texts, session, after,
-        Ghost(id), Ghost(text), Ghost(true));
-    let (groups, current, clock) = first_group::begin(&s, id, a, b);
+    assert(crate::construction::paragraph(preview.document, text, preview.changes.records()));
+    let b = first_handles::capture_preview(&preview.document, &preview.ids, &s.1.texts,
+        session, after, Ghost(id), Ghost(text));
+    let (groups, current, clock) = first_group::begin(&s, id, a, b, clock);
     let span = first_handles::resolve(&view, &ids, &s.1.texts, session, current,
         Ghost(after), Ghost(id), Ghost(text), Ghost(true));
-    Revision { state: s, groups, current, clock, view, ids, answer, span }
+    let heads = first_group::initial(&s, id, heads);
+    proof {
+        let m = view.document.arena.nodes@;
+        assert(crate::first_applied::changes(m[1].kind) == preview.changes.records());
+        assert forall|k: u64| #[trigger] m.contains_key(k) implies
+            ids.key(crate::NodeId(k)) == preview.ids.key(crate::NodeId(k)) by {
+            assert(k == 0 || k == 1);
+        }
+    }
+    Revision { state: s, heads, groups, current, clock, view, ids, answer, span }
 }
 
 fn step(
@@ -172,7 +198,7 @@ fn step(
     let ghost time = r.clock.time();
     let ghost show = command is Redo;
     let changed = first_group::request(&mut r.groups, &mut r.current, &mut r.clock, &mut r.state,
-        id, command, Ghost(g.before), Ghost(g.after), Ghost(prior));
+        &mut r.heads, id, command, Ghost(g.before), Ghost(g.after), Ghost(prior));
     if !changed {
         r.answer = Ok(None);
         return;
@@ -203,6 +229,7 @@ spec fn complete(
     &&& stored(rs.last().view.document, out.1, save, out.2)
 }
 
+#[verifier::spinoff_prover]
 fn run(
     mut r: Revision, commands: &[HistoryCommand], session: SessionId, id: OperationId,
     index: &BTreeSet<Stamp>, save: bool, Ghost(text): Ghost<Seq<char>>, Ghost(p): Ghost<Input>,
@@ -212,8 +239,19 @@ fn run(
         btree_set_wf(index), index@ == set![(id.sequence, id)], save ==> fits_text(text),
         coherent(r, p, text, true), written(r.state, id, text),
         r.clock.time() == 1, change(r.answer, text, false, true),
-    ensures complete(commands@, p, text, save, out),
+    ensures complete(commands@, p, text, save, out), out.0@[0] == r,
 {
+    hide(prefix);
+    hide(transition);
+    hide(change);
+    hide(written);
+    hide(stored);
+    hide(first_group::current);
+    hide(first_group::synced);
+    hide(log::ready);
+    hide(saved);
+    hide(first_steps::valid);
+    let ghost first = r;
     let ghost mut rs = seq![r];
     proof {
         start(commands@, p, text, r);
@@ -226,7 +264,7 @@ fn run(
             valid_input(p, text), p.id == id, p.session == session,
             btree_set_wf(index), index@ == set![(id.sequence, id)], save ==> fits_text(text),
             coherent(r, p, text, visible(commands@, i as int)),
-            rs.len() == i + 1, rs.last() == r, recorded(commands@, p, text, rs),
+            rs.len() == i + 1, rs.last() == r, rs[0] == first, recorded(commands@, p, text, rs),
         decreases commands.len() - i,
     {
         step(&mut r, id, session, index, commands[i], Ghost(text), Ghost(p),
@@ -244,28 +282,111 @@ fn run(
     (Ghost(rs), r.span, saved)
 }
 
-// Initial patch admission needs no contracts on the callbacks for existing
-// runs. There is no restriction on the order or repetition of requests.
+// None records the caret computed by the staged insertion. An explicit
+// span exercises the more general history contract for either direction.
+spec fn selection(text: Seq<char>, override_span: Option<BlockSpan>) -> BlockSpan {
+    match override_span {
+        None => crate::first_caret::end(text),
+        Some(span) => span,
+    }
+}
+
 fn execute<
+    H: EditHandler,
     R: Fn(&Log, OperationId) -> Result<(), ApplyError> + Copy,
     V: Fn(&TextReplica, OperationId, &TextEdit) -> Result<(), ApplyError>,
     M: Fn(&NodeEdit) -> Result<(), ApplyError>,
     A: Fn(&mut TextReplica, &TextOperation) -> Result<ApplyOutcome, ApplyError>,
 >(
     writer: [u8; 16], body: String, commands: &[HistoryCommand], session: SessionId,
-    before: BlockSpan, after: BlockSpan, save: bool,
+    before: BlockSpan, override_span: Option<BlockSpan>, url: bool, save: bool,
     reference: R, validate_existing: V, relocate: M, apply_existing: A,
-) -> (out: ResultTrace)
+) -> (out: (ResultTrace, Ghost<Preview>))
     requires
         0 < body@.len() <= u32::MAX as int + 1, body@.len() <= usize::MAX,
-        within(before, body@, false), within(after, body@, true),
+        within(before, body@, false),
+        override_span matches Some(span) ==> within(span, body@, true),
         commands.len() < u64::MAX, save ==> fits_text(body@),
-    ensures complete(commands@, Input { id: issued(writer, 1), session, before, after }, body@, save, out),
+    ensures
+        prepared(out.1@, issued(writer, 1), body@),
+        !out.1@.link, out.1@.shortcut == crate::shortcut_trigger::triggers(body@),
+        agrees(out.1@, out.0.0@[0], body@),
+        complete(commands@, Input { id: issued(writer, 1), session, before,
+            after: selection(body@, override_span) }, body@, save, out.0),
 {
-    let s = write(writer, body, reference, validate_existing, relocate, apply_existing);
+    let (view, ids, _, _) = rebuild_initial::initial();
+    let empty = selective::empty();
+    let heads = heads::empty();
+    let clock = LamportClock::default();
+    proof { text_reads::from_effects(&empty.0, &empty.1); }
+    let a = first_handles::capture(&view, &ids, &empty.1.texts, session, before,
+        Ghost(issued(writer, 1)), Ghost(body@), Ghost(false));
+    let preview = first_insert::stage::<H>(&view.document, &ids, &heads, &empty, &clock, writer, before, body, url);
+    let after = match override_span { Some(span) => span, None => preview.after };
+    let s = first_insert::admit(empty, &preview.op, Ghost(body@),
+        reference, validate_existing, relocate, apply_existing);
     let (id, index) = crate::first_delivery::recorded(&s, Ghost(body@));
     let ghost p = Input { id, session, before, after };
-    let r = begin(s, id, session, before, after, &index, Ghost(body@), Ghost(p));
-    run(r, commands, session, id, &index, save, Ghost(body@), Ghost(p))
+    let r = begin(s, id, session, a, after, view, ids, &preview, heads, clock,
+        &index, Ghost(body@), Ghost(p));
+    let trace = run(r, commands, session, id, &index, save, Ghost(body@), Ghost(p));
+    (trace, Ghost(preview))
+}
+
+#[verifier::spinoff_prover]
+fn witness<
+    R: Fn(&Log, OperationId) -> Result<(), ApplyError> + Copy,
+    V: Fn(&TextReplica, OperationId, &TextEdit) -> Result<(), ApplyError>,
+    M: Fn(&NodeEdit) -> Result<(), ApplyError>,
+    A: Fn(&mut TextReplica, &TextOperation) -> Result<ApplyOutcome, ApplyError>,
+>(
+    session: SessionId, reference: R, validate_existing: V, relocate: M, apply_existing: A,
+) {
+    use crate::{Affinity, NodeId, TextBlockPosition, handler::ProjectionEdits};
+    use vstd::utf8::encode_utf8_push;
+
+    let a = TextBlockPosition { block: NodeId(0), offset: 0, affinity: Affinity::Downstream };
+    let b = TextBlockPosition { block: NodeId(0), offset: 0, affinity: Affinity::Upstream };
+    let before = BlockSpan::new(a, b);
+    let mut body = String::new();
+    body.push('猫');
+    body.push('🌱');
+    proof {
+        crate::commit::unpack(before, a, b);
+        assert(body@ =~= seq!['猫', '🌱']);
+        encode_utf8_push(seq![], '猫');
+        encode_utf8_push(seq!['猫'], '🌱');
+        assert(seq!['猫'].push('🌱') =~= body@);
+        assert(fits_text(body@));
+    }
+    let commands = [
+        HistoryCommand::Undo, HistoryCommand::Undo, HistoryCommand::Redo, HistoryCommand::Redo,
+    ];
+    let writer = [1u8; 16];
+    let ((trace, span, saved), preview) = execute::<ProjectionEdits, R, V, M, A>(
+        writer, body, &commands, session, before, None, false, true,
+        reference, validate_existing, relocate, apply_existing,
+    );
+    proof {
+        let p = Input { id: issued(writer, 1), session, before, after: crate::first_caret::end(body@) };
+        assert forall|i: int| 0 <= i < body@.len() implies
+            !crate::shortcut_trigger::is_marker(#[trigger] body@[i]) by {
+            assert(i == 0 || i == 1);
+        }
+        assert(!preview@.link && !preview@.shortcut);
+        let rs = trace@;
+        assert(prefix(commands@, p, body@, rs, 0));
+        assert(prefix(commands@, p, body@, rs, 1));
+        assert(prefix(commands@, p, body@, rs, 2));
+        assert(prefix(commands@, p, body@, rs, 3));
+        assert(prefix(commands@, p, body@, rs, 4));
+        assert(rs[1].span == before);
+        assert(rs[2].state == rs[1].state && rs[2].answer == Ok(None));
+        assert(rs[3].span == rs[0].span);
+        assert(rs[4].state == rs[3].state && rs[4].answer == Ok(None));
+        assert(rs[4].clock.time() == 3);
+        assert(span.focus.offset == 2 && span.focus.affinity == Affinity::Upstream);
+        assert(saved.is_some());
+    }
 }
 }

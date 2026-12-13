@@ -161,13 +161,28 @@ the retained operation times increase strictly, including on the redo side.
 the clock on each successful replay. The [replica cycle](document_cycle.rs)
 adds document-level flag updates and [per-node text restoration](document_render.rs)
 for a linked group with known dependencies and insertion and deletion
-provenance. A [first text insertion](first_insert.rs) now establishes
-these premises for the initial three-edit patch on the built-in paragraph.
-[Replay](first_replay.rs) hides and restores every inserted scalar and
-its ID, including across run boundaries. It uses supplied selection
-handles and starts at patch admission. Establishing `≡edit` still requires
-the tree diff from command execution, structural projection,
-identity safety and resolution of the saved handles in the resulting tree.
+provenance.
+
+For a [first text insertion](first_insert.rs) into the initial empty
+paragraph, [input planning and staging](first_preview.rs) determine
+the link and shortcut flags, the new leaf of the plain insertion step
+and its [caret](first_caret.rs). The [patch builder](../crates/stratalith-core/src/collaboration/tree/initial_patch.rs)
+checks both suffix blocks against the empty paragraph and its staged
+successor, binds the leaf to the built-in text key and produces
+three edits with the first issued ID and no dependencies. The
+[local trace](first_local.rs) compares the resulting publication with
+that preview and captures the two [selection handles](first_handles.rs).
+The saved result can be the computed upstream caret or an explicit
+valid span. At every bounded Undo and Redo prefix the tree, bindings,
+change records, resolved selection, writer head and clock agree with
+the single group's state. Repeated unavailable commands preserve it.
+The [input bounds](README.md#saved-selections-for-the-first-local-group)
+cover scalar IDs, clock capacity and optional draft storage.
+
+General `≡edit` still requires a proof from the public command through
+dispatch, suffix relocation, arbitrary patch preparation, publication
+and recovery. Include timed grouping, multiple groups, interleaved
+selection changes and concurrent edits.
 
 ### Snapshot
 
@@ -208,10 +223,14 @@ winning flags, visible IDs and strings for each text node. For the
 [initial insertion](first_delivery.rs) each prefix also has a display
 prediction from the successful writes, even with rejected requests.
 [Successive refreshes](first_chain.rs) connect that prediction to the
-authoritative tree for this initial patch. [Local history](first_local.rs)
-connects a single recorded group and its saved selections to every
-prefix of bounded Undo and Redo requests. General projection, dispatch,
-multiple groups and relocation remain open.
+authoritative tree, a mapped span and the [writer heads](head_log.rs)
+at every prefix when twice the input scalar count fits `usize`.
+[Delivery](head_delivery.rs) uses the document index to justify
+duplicate handling. The outgoing dependencies contain each observed
+writer's maximum recorded ID exactly once, in writer byte order.
+This trace admits selective history updates from several writers.
+Connecting the receiver's local clock and subsequent commands to the
+same trace, including mixed patch delivery, remains open.
 
 Prove no effect on reapplication, causal admission, deterministic conflict
 resolution and equivalence of the resulting shared trees for every allowed
@@ -312,6 +331,7 @@ production dispatch proof. The final column identifies remaining work.
 | Constructors → invariant | [Empty forest](../crates/stratalith-document/src/document/tree.rs), [placement](placement.rs), [selection bounds](../crates/stratalith-document/src/document/validation.rs), [empty history and seed clock](history_trace.rs), [empty log and first group](document_seed.rs), [initial text patch](first_insert.rs) | General replica seeding, session allocation, empty-editor policy, owned anchor resolution and all imported states |
 | Local IDs → shared keys → initial projection | [Typed ID map](../crates/stratalith-document/src/document/node_map.rs), [inverse lookups](../crates/stratalith-core/src/collaboration/tree/bindings.rs), [arbitrary registration prefixes](binding_trace.rs), [coverage and seeding](../crates/stratalith-core/src/collaboration/tree/binding_projection.rs), [consistent request lists](binding_input.rs) | Derive consistent requests and complete coverage from replica initialization and imported states. Establish provenance of the key for each live node. |
 | Log → structural history | [Index maintenance](structural_log.rs), [unique order](scan_order.rs), [production replay](../crates/stratalith-core/src/collaboration/tree/scan.rs), [direct selection of kind and removal mark](kind_choice.rs), [activity from the committed log](log_activity.rs), [initial publication](rebuild_initial.rs) | Establish log append and index invariants across all delivery and recovery paths. Derive matching effects and payload agreement for mixed deliveries. |
+| Log → dependencies | [Writer order](../crates/stratalith-core/src/collaboration/tree/writer.rs), [production table](../crates/stratalith-core/src/collaboration/tree/heads.rs), [maximum per writer](head_log.rs), [delivery and exact dependency list](head_delivery.rs), [first local group](first_group.rs) | Maintain the index and table together through general patch delivery, failed publication and recovery. Connect remote clock updates to subsequent local issuance. |
 | Structural history → visible keys | [Placement prefixes](replay_layout.rs), [acyclicity](../crates/stratalith-core/src/collaboration/tree/ancestry.rs), [ancestor walk](../crates/stratalith-core/src/collaboration/tree/placement_check.rs), [admission](admitted.rs), [removed text](removed_text.rs), [unique parent-first traversal and caret fallback](README.md#from-placements-to-a-visible-traversal), [determinism](walk_unique.rs) | Establish agreement of the layout and live text across mixed deliveries. Verify the separate public iterator adapter. |
 | Visible keys → stable local IDs | [Production allocator](../crates/stratalith-document/src/document/unissued.rs), [binding decision](../crates/stratalith-core/src/collaboration/tree/rebind.rs), [mixed keys and exhaustion](numbering.rs), [historical keys after public batches](rebind_trace.rs), [coverage](visible_after.rs), [agreement with the live tree](visible_install.rs) | Derive allocator position across dependent writes. Carry agreement through replica recovery. |
 | Visible sites → structural batch | [Accepted sites](accepted_sites.rs), [recorded kinds and live text](current_text.rs), [first rejection](stream.rs), [success conditions](availability.rs), [production loop](../crates/stratalith-core/src/collaboration/tree/plan.rs), [history through installation](../crates/stratalith-core/src/collaboration/tree/rebuild.rs) | Establish the width bound and supply of fresh IDs across dependent writes at the replica entry point. |
@@ -322,6 +342,7 @@ production dispatch proof. The final column identifies remaining work.
 | Replica write → publication | [Actual destination and callback](../crates/stratalith-core/src/collaboration/tree/replica_write.rs), [independent batches](write_trace.rs), [dependent batches](compound_write.rs) | Discharge callback obligations for the whole editor, including log admission, failed-step recovery, timing, selection and history. Keep the direct write last among fallible steps. |
 | Mutation → transaction → public command | [Construction and first paragraph](construction.rs), [public dispatch](README.md#public-transaction-api), [mixed sequences from initial targets](README.md#combining-transactions-from-the-initial-tree), [mapping](trace.rs), [mixed stages](mixed.rs), [node insertions, removals and whole-field replacements](structural_batch.rs), [selection mapping](structural_positions.rs), [tracked structural prefixes](structural_run.rs), [initial bounds](initial.rs), [plain text](plain.rs), [selection at each supported prefix](transactions.rs), [mixed typing and replacement prefixes](input_sequence.rs), [quote and list sequences through exhaustion](exhaustion_run.rs) | URL and shortcut effects, iterator laws for other inputs, ordinary command fallback, size and placement premises, changes derived for every variant, editor publication and atomic rejection including failures in platform output |
 | Resolved input → local leaf → shared patch | [Direct plan and key lookup](input_patch.rs), [code-block staging and visible IDs](input_route.rs), [registration through proposed code-block edit](binding_input.rs) | Establish the replica index and rendering from the same tree revision, extend the staging comparison to inline blocks, derive operation IDs and dependencies, connect admission to publication and rejection. Prove the [predecessor contract](mark_bounds.rs) for membership, anchored insertion and deletion. |
+| Initial paragraph → first group | [Empty-block edits](../crates/stratalith-core/src/engine/command/empty_text.rs), [preview](first_preview.rs), [caret](first_caret.rs), [reservation and admission](first_insert.rs), [saved handles](first_handles.rs), [preview agreement and local prefixes](first_local.rs) | Connect the public dispatch and `EditStep` construction, [general suffix relocation](../crates/stratalith-core/src/collaboration/tree/anchors.rs), general patch fallback, selection changes and failure atomicity. |
 | Committed command → history → prefixes | [One text write](input_history.rs), [local prefixes](history_trace.rs), [record and replay](history_cycle.rs), [selective replay](undo_replay.rs), [local issuance](document_local.rs), [group and replica replay](document_cycle.rs), [first nonempty cycle](first_replay.rs) | Connect dispatch, timing, patch provenance, tree reconstruction and selection resolution across every mixed trace from `EditorEngine::execute` |
 | Ordered tree → bytes → fresh session | [Storage domain](restore_model.rs), [preorder existence](restore_route.rs), [record](snapshot_record.rs), [tree round trip](restore.rs), [directional selection and validation](restore_selection.rs), [ordered ranges](restore_span_order.rs), [snapshot at any tracked structural prefix](structural_checkpoint.rs) | Session handle resolution, resource exhaustion, public error paths, fresh replica initialization and atomic host replacement |
 | Delivery and checkpoints → shared tree | [Admission](admission_replay.rs), [undo](undo_saved.rs), [selective delivery prefixes](document_trace.rs), [initial insertion and reversals](first_delivery.rs), [fresh projection](first_refresh.rs), [successive publications and binding restoration](first_chain.rs), [mapped spans](first_map.rs), [local group and saved selections](first_local.rs), [endpoint lookup](first_handles.rs), [position resolution](first_position.rs), [checkpoint on the same tree](first_tracked.rs), [ordered delivery agreement](document_network.rs), [tail extension](chain_display.rs), [capacity](chain_capacity.rs) | Full operation validation, order independence for mixed updates, checkpoint replay, projection and concurrent undo for arbitrary updates |

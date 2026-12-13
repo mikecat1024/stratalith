@@ -85,7 +85,9 @@ the annotations or any Verus dependency. Keep executable logic unconditional.
 | [Change sets](../crates/stratalith-document/src/remap.rs) and [induction](trace.rs) | For any finite sequence of the six change variants satisfying the length transitions, an in-bounds cursor stays in bounds. Fragment insertion can adopt the caret's affinity. The success-only induction requires a valid removal destination. Text replacement finds the longest equal scalar prefix and longest non-overlapping equal suffix. The changed middle reconstructs the new string. The production helper assigns the requested string to the borrowed node field. Without a cursor location it preserves the change buffer. With a location it appends the corresponding deletion and insertion in order, omitting empty changes. For a replacement following any valid change trace, `map_replacement` preserves the prior records, extends the sequence of block sizes and proves the production remapping loop keeps the original cursor in bounds when the old span fits the block and the new block length is representable. |
 | [History](../crates/stratalith-history/src/undo.rs) | For a valid history, successful Undo then Redo targets the same group and restores the boundary with grouping closed. A missing target or failed callback preserves the entire history. [Recording and replay](history_cycle.rs) include both saved selections and the logical clock. |
 | [Local history prefixes](history_trace.rs) | Under the conditions [below](#session-selection-and-local-history), any finite sequence of local history events preserves group order, session ownership and the clock bound, with exact transitions at every prefix. This trace treats replica acceptance as a callback result. |
-| [Selective undo and redo](document_cycle.rs) | For a committed group satisfying the [replica conditions](#selective-undo-across-the-document-log-and-text-nodes), a local Undo followed immediately by Redo restores the saved selection, history boundary, active flags and visible Unicode text of each replica node. The log gains two records. Tree reconstruction and resolution of selection handles remain open. |
+| [Selective undo and redo](document_cycle.rs) | For a committed group satisfying the [replica conditions](#selective-undo-across-the-document-log-and-text-nodes), a local Undo followed immediately by Redo restores the saved selection, history boundary, active flags and visible Unicode text of each replica node. The log gains two records. General tree reconstruction and resolution of selection handles remain open. |
+| [First local group](first_local.rs) | For a [first insertion into the initial paragraph](#first-insertion-undo-and-redo), the staged and published trees agree on content, IDs, shared keys and change records. Each bounded Undo or Redo prefix restores the corresponding saved span and tree, with exact dependencies and no change on an unavailable request. |
+| [Writer heads](head_delivery.rs) | Given the [log invariant](head_log.rs), each writer contributes exactly its greatest recorded ID to the production dependency vector, in writer byte order. [Successive selective deliveries](first_chain.rs) maintain that invariant from the first patch through every prefix. |
 | [Delivery prefixes](document_trace.rs) | Each prefix of any finite sequence of document-level `SetUndone` deliveries preserves the relation between document and per-node logs. Duplicate and rejected requests preserve both logs and all effects. Equal sets of committed writes yield equal winning flags for shared patch targets. |
 | [Binary input](../crates/stratalith-codec/src/reader.rs) | Byte slices and little-endian u32 reads consume the specified bytes on success and preserve input on failure. |
 | [Draft selection header](snapshot_header_roundtrip.rs) | The [production codec](../crates/stratalith-core/src/engine/snapshot_header.rs) writes the five little-endian words exactly when both ordinals and scalar offsets fit u32. Decoding recovers ordered endpoints, both affinities and any trailing bytes. Every accepted header re-encodes identically. Short headers and reserved flag bits are rejected. |
@@ -1274,9 +1276,10 @@ as follows.
   occurrence of each ID returns `Applied` and every repeat returns
   `Duplicate`. Equal input sets suffice for equal final observations.
 
-These statements concern selective updates to existing patches. New
-insertions, structural changes and reconstruction of the shared tree
-during delivery are still open.
+These statements concern selective updates to existing patches. The
+[first insertion](#first-insertion-undo-and-redo) below also has a
+tree observation at every prefix. General delivery interleaved with
+new insertions and structural changes remains open.
 
 The [replay attempt](document_cycle.rs) instantiates the mutable history
 callback with the document log and per-node effects. It uses the production
@@ -1305,19 +1308,61 @@ the cycle. A [witness](document_seed.rs) starts with empty logs and history,
 records a placement, and exercises the two commands with distinct saved
 affinities. It verifies admission of the header and log record directly.
 
+### Writer heads and outgoing dependencies
+
+The [production table](../crates/stratalith-core/src/collaboration/tree/heads.rs)
+stores one operation ID per [writer](../crates/stratalith-core/src/collaboration/tree/writer.rs).
+The [log invariant](head_log.rs) requires every table entry to occur
+in the document log. Every log entry must have a head for its writer
+at least as large in sequence number, breaking ties by operation number.
+The empty table satisfies this for the empty log. Recording an appended
+operation preserves the invariant, including when an older ID arrives.
+
+[Delivery](head_delivery.rs) combines this with the two-way document
+index and a selective update step. Both `Applied` and `Duplicate` call
+`heads::record`. The duplicate case uses the index to find the original
+entry, so the table's key-value mapping stays unchanged. An error leaves
+the entire table untouched. Given the invariant, `heads::dependencies`
+returns exactly the maximum ID of every writer in the log, once each,
+in lexicographic order of the 16 writer bytes. This describes the
+dependencies a replica can issue. Incoming operations can supply other
+dependency lists subject to the header checks.
+
 ### First insertion, Undo and Redo
 
-A [second witness](first_insert.rs) starts with the production empty
-document log, empty text replicas, no undo writes and a fresh clock.
-It uses the first issued ID of any writer and a Rust string of 1 to 2^32
-Unicode scalars. The existing string bounds its scalar count by the
-target's `usize`. The witness calls `TextReplica::prepare_replace(0..0, body)`
-and supplies the corresponding three-edit patch as input to the
-[production transition](../crates/stratalith-core/src/collaboration/tree/patch.rs).
-The concrete instance `猫🌱` discharges the length condition without an
-input premise. The patch places the first text node in the built-in
-paragraph, assigns the empty text kind and supplies the replacement.
+The [first insertion](first_insert.rs) starts with the [initial
+projection](rebuild_initial.rs) of a single empty paragraph, empty
+operation log, text map, undo registers, known-node set and writer
+table, and a fresh clock. The input is a Rust string of 1 to 2^32
+Unicode scalars. Its byte length bounds the scalar count by the target's
+`usize`. The concrete instance `猫🌱` discharges the length condition.
 
+* [Preview](first_preview.rs) calls the [input planner](../crates/stratalith-core/src/engine/command/input.rs)
+  with the current span as its target. For both intents, nonempty text
+  yields a staged input at the focus with typing enabled. There is no
+  label to wrap, so either URL classification disables link conversion
+  for this collapsed span. The shortcut flag is set exactly when
+  the input contains a trigger character. The plain insertion uses the
+  returned endpoints and text to call the [empty-block builder](../crates/stratalith-core/src/engine/command/empty_text.rs)
+  and `Transaction::stage`. The structural insertion has no splice
+  payload for an existing leaf. The new text child has `NodeId(1)` under
+  `NodeId(0)`. The sole change inserts the input's full scalar length
+  at offset zero. The [caret proof](first_caret.rs) uses that change
+  to derive an upstream caret at the end, for either initial affinity.
+  Both [suffix endpoints](../crates/stratalith-core/src/engine/command/replacement.rs)
+  refer to the same paragraph. The old one is at zero and the new one
+  is at the scalar end of the insertion.
+* [Reservation](../crates/stratalith-core/src/engine/issue.rs) supplies
+  sequence 1 and operation number 0 for the chosen writer. The
+  [production patch builder](../crates/stratalith-core/src/collaboration/tree/initial_patch.rs)
+  reads the old tree, preview, bindings and suffix. Both suffix blocks
+  match the sole root, and the old paragraph contains no text to move.
+  The fast path needs no copied runs. It binds the paragraph
+  and its new child to `ROOT_PARAGRAPH` and `FIRST_TEXT`, calls
+  `TextReplica::prepare_replace(0..0, body)` and constructs a patch
+  with no dependencies. The three edits place the child, assign the
+  empty text kind and insert its scalars. The resulting operation goes
+  directly to [admission](../crates/stratalith-core/src/collaboration/tree/patch.rs).
 * [Patch validation](../crates/stratalith-core/src/collaboration/tree/patch_check.rs)
   follows header validation and checks built-in references, placement,
   kind and text payload. A `BTreeSet` tracks duplicate text
@@ -1391,11 +1436,19 @@ following cases cover every pair of consecutive visibility states.
 * If visibility stays the same, the plan is empty and the result is
   `Ok(None)`. The tree and permanent assignments stay unchanged.
 
+Starting from the initial patch's [writer head](first_group.rs), the
+same trace records a [head table](head_delivery.rs) for every prefix.
+The table agrees with the log at that prefix, including after retries
+and failures. The final dependency vector is computed from the last
+table and characterized against the final log. This trace permits
+several writers issuing `SetUndone` records. It leaves the receiving
+editor's local clock, history and next command outside the result.
+
 The successive proof requires twice the scalar length to fit in
 `usize` because the general width bound includes retained sites. This
 additional bound is unnecessary when rebuilding from the initial
-paragraph. Both results start with one specific text patch, generated
-by the harness using the public replacement builder.
+paragraph. Both results start with the first text patch generated
+from the staged insertion at a downstream caret.
 
 For an arbitrary valid block span after the insertion, the successive
 proof also tracks the result of the public `ChangeSet::map_selection`
@@ -1423,10 +1476,13 @@ or the capacity error. The checkpoint does not save the operation log.
 
 #### Saved selections for the first local group
 
-[Local history](first_local.rs) uses a different input sequence. It
-starts with a nonempty insertion into the initial empty paragraph,
-one history group, and any two valid spans on the before and after
-trees. For a sequence of Undo and Redo commands, the text is visible
+[Local history](first_local.rs) starts with any valid span on the
+initial empty paragraph. The usual saved result is the caret derived
+from the staged insertion. An optional explicit span exercises history
+with any other valid selection on the preview, including reversed
+ranges. The first published revision agrees with the preview on the
+paragraph, text, local IDs, live shared keys and change records.
+For a sequence of Undo and Redo commands, the text is visible
 at prefix zero and exactly when the most recent command is Redo at
 a later prefix. This prediction uses only the commands. Each prefix
 has the corresponding tree, live and permanent IDs, exact insertion,
@@ -1437,16 +1493,22 @@ above.
 
 * [Capture and resolution](first_handles.rs) use the session's
   `Selection::capture` and `Selection::resolve` with the production
-  anchor functions. The empty paragraph keeps its boundary key.
+  anchor functions. Capture uses the original tree for the before
+  handle and the preview with its own bindings and the admitted text
+  replica for the after handle. Resolution uses the published tree.
+  The empty paragraph keeps its boundary key.
   The visible text uses the insertion ID and scalar indices. A saved
   endpoint describes its original position independently of the
   current live map. The proof derives the capture width and the
   direct lookup witness from each pertinent revision.
-* [Group replay](first_group.rs) records both handles. If a command
-  can move the history boundary, it reinstates the corresponding
-  handle and issues one later operation depending on the previous
-  local operation. Otherwise the history, selection, clock, replica,
-  tree and bindings stay unchanged. Repeating a request is allowed.
+* [Group replay](first_group.rs) records both handles in a single
+  group without a typing timestamp. The first ID is recorded in the
+  empty writer table. Each available command restores the corresponding
+  handle and advances the clock once. The dependency vector read from
+  the table contains just the previous local operation. The newly
+  committed log entry supplies the next head. An unavailable command
+  preserves the history, selection, clock, heads, log, effects, tree
+  and bindings. Repeating a request is allowed.
 * [Log preservation](first_local_log.rs) uses the applied reversal,
   the insertion's origins and the unchanged structural index to
   establish the exact visible IDs and the inputs to the next
@@ -1456,12 +1518,24 @@ above.
   scalars for the character IDs. The number of requests must be
   below `u64::MAX` to leave room for the first timestamp.
 
-These harnesses compose production functions. They supply the initial
-patch shape, session, recorded positions and single-writer heads.
-The surrounding command dispatch, the choice of the two recorded
-spans, relocation lookup, arbitrary changes to the selection between
-requests, multiple groups, and whole-command atomicity across mixed
-edits remain separate obligations.
+The [local witness](first_local.rs) starts with opposite affinities
+at offset zero, inserts `猫🌱`, then requests Undo twice and Redo twice.
+Only the first request of each pair issues a record. The final clock
+reads three and the checkpoint receives the upstream caret at scalar
+offset two. The witness supplies a session and uses `ProjectionEdits`
+for the structural transaction. With a negative URL classification, both
+optional flags are false. The insertion reaches no fallback.
+
+These harnesses compose production functions from input planning through
+one plain insertion step. The caller supplies a session ID, initial
+block positions and a URL classification. When the shortcut flag is set,
+the result concerns the plain step alone. A shortcut can add a second
+step. The [editor dispatch](../crates/stratalith-core/src/engine/command.rs)
+still has to establish the route from an owned selection and build the
+complete step vector. Open obligations include URL parsing, shortcut
+execution, general splices, [suffix relocation](../crates/stratalith-core/src/collaboration/tree/anchors.rs)
+outside this first insertion, the general diff fallback, session allocation,
+intervening user selection changes, timed grouping and multiple local groups.
 
 The [editor regression](../crates/stratalith-core/src/collaboration/tree/first_tests.rs)
 checks that the public command on an empty paragraph actually generates
@@ -1473,7 +1547,10 @@ missing dependency followed by a retry. Both editors restore the same
 draft, a backward selection and the original character targets.
 A further regression moves the selection between requests and checks
 restoration on both sides of a run boundary splitting a combining
-sequence. [Replica tests](../crates/stratalith-replica/tests/first.rs)
+sequence. Other cases check consecutive local IDs and history after
+empty input, unavailable requests and a foreign selection, and the
+next outgoing dependencies after reordered and repeated deliveries
+from writers with different byte prefixes. [Replica tests](../crates/stratalith-replica/tests/first.rs)
 compare visible, hidden and unknown IDs under concurrent insertions,
 overlapping deletions and repeated history changes.
 The [WASM test](wasm.mjs) checks the full draft bytes and selection after
@@ -1488,9 +1565,10 @@ The native test also checks restoration of the original block IDs.
 These checks provide examples for the still-open projection obligations.
 
 Open obligations include deriving the starting relation and mark origins
-from all patch paths, computing the tree diff and writer heads, converting
-typing times, projecting structural edits, restoring local IDs safely and resolving
-the saved handles in the changed tree. The proof composes the log and
+from all patch paths, maintaining writer heads through general edits
+and recovery, converting typing times, projecting structural edits,
+restoring local IDs safely and resolving saved handles after arbitrary
+tree changes. The proof composes the log and
 history functions directly. It does not cover the surrounding
 `EditorEngine::execute` closure, interleaved new patches, whole-command
 atomicity or allocator exhaustion. In particular, general multi-node
@@ -2230,10 +2308,15 @@ Removing the width premises for selected replacements remains open.
 
 ### Editor text replacement
 
-The production [edit builder](../crates/stratalith-core/src/engine/command/replacement.rs)
-used by `TextReplacement::into_transaction` emits a deletion exactly when
-the supplied positions differ, followed by insertion at the start exactly
-when the input is nonempty. Position equality includes affinity.
+The [edit builder](../crates/stratalith-core/src/engine/command/empty_text.rs)
+used by `TextReplacement::into_transaction` uses a single `InsertNode`
+for nonempty input at identical positions at offset zero in a childless
+paragraph or heading with a fresh ID available. The [first insertion
+proof](#first-insertion-undo-and-redo) follows the paragraph case
+through publication. All other cases use the [replacement builder](../crates/stratalith-core/src/engine/command/replacement.rs).
+It emits a deletion exactly when the supplied positions differ, followed by
+insertion at the start exactly when the input is nonempty. Position
+equality includes affinity.
 The shared `BlockSpan::new` constructor preserves both endpoints.
 
 For ordered, in-bounds endpoints in one live code block of a sound
@@ -2268,8 +2351,10 @@ the step entirely for empty input at a caret. The production
 [caret helper](../crates/stratalith-core/src/engine/caret.rs) used by
 `EditStep::stage_transaction` sets the resulting affinity and calls
 `BlockSpan::caret`. Both endpoints equal the resulting valid position.
-The standard `From` conversions and construction of the full `EditStep`
-remain outside the proof.
+[`from_changes`](../crates/stratalith-core/src/engine/caret.rs) connects
+the [position conversions](../crates/stratalith-document/src/transaction/mapping.rs)
+and public mapping call to that helper. Construction of the full
+`EditStep` remains outside the proof.
 
 #### From a resolved selection to an input plan
 
@@ -2291,7 +2376,9 @@ requires a non-URL input with none of the five
 The character scan is verified. The URL parser, link conversion and
 effects of shortcuts are open. Code is literal for either URL flag.
 Direct cursor addition rejects overflow. The other nonempty requests
-are staged with the ordered endpoints and original input.
+are staged with the ordered endpoints and original input. A collapsed
+span in one block disables the link attempt without changing the choice
+between direct and staged replacement.
 
 For a single code block, [`preview`](input_route.rs) compares the plan with
 `replacement_selection` for either intent, any valid target and dispatch

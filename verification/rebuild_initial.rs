@@ -38,6 +38,8 @@ proof fn installed(
         result matches Ok(Some(cs)) && cs.0@.len() == 0,
         after.can_stage(), consistent(state(after)), aligned(state(after), ids), published(after, ROOT_PARAGRAPH),
         ids.key(NodeId(0)) == Some(ROOT_PARAGRAPH), ids.back(ROOT_PARAGRAPH) == Some(NodeId(0)),
+        forall|local: NodeId| #[trigger] ids.key(local).is_some()
+            ==> after.document.arena.nodes@.contains_key(local.0),
 {
     let texts = &h.effects.texts;
     let (sites, kinds, flag) = choose|sites: Sites, kinds: Source, flag: bool| {
@@ -62,6 +64,8 @@ pub(crate) fn initial() -> (out: (Projection, NodeMap, Answer, Option<NodeId>))
         out.0.can_stage(), consistent(state(out.0)), aligned(state(out.0), out.1), published(out.0, ROOT_PARAGRAPH),
         out.1.key(NodeId(0)) == Some(ROOT_PARAGRAPH), out.1.back(ROOT_PARAGRAPH) == Some(NodeId(0)),
         out.3 == Some(NodeId(0)),
+        forall|local: NodeId| #[trigger] out.1.key(local).is_some()
+            ==> out.0.document.arena.nodes@.contains_key(local.0),
 {
     let (log, effects) = selective::empty();
     let index = BTreeSet::new();

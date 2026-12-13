@@ -1,5 +1,5 @@
 use crate::{
-    Affinity, NodeId, NodeMap, NodePosition, PositionError, TextBlockPosition,
+    Affinity, Document, NodeId, NodeKind, NodeMap, NodePosition, PositionError, TextBlockPosition,
     ancestor::is_block, cursor::{node_width, pending_width, subtree_width}, first_steps::valid,
     replica_write::Projection, resolve::point, resolve_choice::{self, Point, Site, accepts, first},
     resolve_pair::roundtrip, resolve_scan::{correct, projection, sites}, traversal::advance,
@@ -39,21 +39,29 @@ pub(crate) open spec fn available(view: Projection, ids: NodeMap, text: Seq<char
     }
 }
 
-pub(crate) proof fn bounds(
-    view: Projection, ids: NodeMap, text: Seq<char>, show: bool, p: TextBlockPosition,
-)
-    requires available(view, ids, text, show), 0 < text.len() <= usize::MAX,
+// A staged paragraph has the same coordinates before it has a projection.
+pub(crate) open spec fn layout(doc: Document, text: Seq<char>, show: bool) -> bool {
+    let m = doc.arena.nodes@;
+    if show {
+        crate::construction::paragraph(doc, text, crate::first_applied::changes(m[1].kind))
+    } else {
+        &&& sound(doc) && m.dom() == set![0u64]
+        &&& m[0].kind == NodeKind::Paragraph(crate::kind::Paragraph) && m[0].children@.len() == 0
+    }
+}
+
+pub(crate) proof fn document_bounds(doc: Document, text: Seq<char>, show: bool, p: TextBlockPosition)
+    requires layout(doc, text, show), 0 < text.len() <= usize::MAX,
     ensures
-        sound(view.document), measurable(view.document, p),
-        in_bounds(view.document, p) == inside(p, text, show),
-        endpoint_result(view.document, p) == checked(p, text, show),
+        sound(doc), measurable(doc, p),
+        in_bounds(doc, p) == inside(p, text, show),
+        endpoint_result(doc, p) == checked(p, text, show),
         checked(p, text, show).is_ok() == inside(p, text, show),
-        subtree_width(view.document.arena.nodes@, NodeId(0)) == if show { text.len() } else { 0nat },
-        projection(view.document, NodeId(0)) == if show {
+        subtree_width(doc.arena.nodes@, NodeId(0)) == if show { text.len() } else { 0nat },
+        projection(doc, NodeId(0)) == if show {
             seq![(NodeId(1), 0nat, text.len())]
         } else { seq![] },
 {
-    let doc = view.document;
     let m = doc.arena.nodes@;
     let root = NodeId(0);
     reveal_with_fuel(pending_width, 3);
@@ -76,6 +84,23 @@ pub(crate) proof fn bounds(
     } else {
         assert(!m.contains_key(p.block.0));
     }
+}
+
+pub(crate) proof fn bounds(
+    view: Projection, ids: NodeMap, text: Seq<char>, show: bool, p: TextBlockPosition,
+)
+    requires available(view, ids, text, show), 0 < text.len() <= usize::MAX,
+    ensures
+        sound(view.document), measurable(view.document, p),
+        in_bounds(view.document, p) == inside(p, text, show),
+        endpoint_result(view.document, p) == checked(p, text, show),
+        checked(p, text, show).is_ok() == inside(p, text, show),
+        subtree_width(view.document.arena.nodes@, NodeId(0)) == if show { text.len() } else { 0nat },
+        projection(view.document, NodeId(0)) == if show {
+            seq![(NodeId(1), 0nat, text.len())]
+        } else { seq![] },
+{
+    document_bounds(view.document, text, show, p);
 }
 
 pub(crate) proof fn target(

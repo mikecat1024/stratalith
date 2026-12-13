@@ -22,6 +22,8 @@ mod diff;
 #[cfg(test)]
 mod diff_tests;
 mod frontier;
+mod heads;
+mod initial_patch;
 mod layout;
 #[cfg(test)]
 mod layout_tests;
@@ -53,6 +55,7 @@ mod targets;
 mod text_reads;
 mod tombstones;
 mod walk;
+mod writer;
 #[cfg(test)]
 mod undo_tests;
 #[cfg(test)]
@@ -62,7 +65,7 @@ pub(crate) use operation::{DocumentEdit, NodeEdit};
 use crate::{Document, Edit, NodeId, NodeKind, PositionError, TextBlockPosition};
 pub(crate) use anchors::{Anchor, Endpoint, SessionId};
 use anchors::{CopiedSuffix, Relocations};
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use stratalith_history::{OperationLog, RecordError};
 
 use bindings::NodeMap;
@@ -141,7 +144,7 @@ type UndoState = stratalith_replica::undo::UndoneGroups<OperationId, (u64, Opera
 pub(crate) struct Replica {
     pub(crate) session: SessionId,
     log: OperationLog<OperationId, DocumentOperation>,
-    heads: BTreeMap<[u8; 16], OperationId>,
+    heads: heads::Heads,
     // Structural replay reads only these patches, in Lamport order.
     structural_ops: BTreeSet<(u64, OperationId)>,
     effects: selective::Effects,
@@ -238,7 +241,7 @@ impl Replica {
         Self {
             session,
             log,
-            heads: BTreeMap::new(),
+            heads: heads::empty(),
             structural_ops: BTreeSet::new(),
             effects,
             known_nodes: HashSet::new(),
@@ -254,7 +257,7 @@ impl Replica {
     }
 
     pub(crate) fn current_dependencies(&self) -> Vec<OperationId> {
-        self.heads.values().copied().collect()
+        heads::dependencies(&self.heads)
     }
 
     pub(crate) fn operation_with_current_dependencies(
@@ -262,11 +265,7 @@ impl Replica {
         id: OperationId,
         edit: DocumentEdit,
     ) -> DocumentOperation {
-        DocumentOperation {
-            id,
-            dependencies: self.current_dependencies(),
-            edit,
-        }
+        heads::operation(&self.heads, id, edit)
     }
 
     pub(crate) fn prepare_local_splice(
@@ -297,6 +296,15 @@ impl Replica {
             document: old,
             ids: old_ids,
         } = before;
+        let source = initial_patch::Source {
+            log: &self.log,
+            known: &self.known_nodes,
+            effects: &self.effects,
+            heads: &self.heads,
+        };
+        if let Some(first) = initial_patch::prepare(old, old_ids, new, source, suffix, id)? {
+            return Ok(first);
+        }
         let mut edits = Vec::new();
         let moved = suffix
             .map(|(start, end)| CopiedSuffix::between(old, start, new, end))
@@ -464,10 +472,7 @@ impl Replica {
         if outcome == ApplyOutcome::Applied {
             structural_index::record(&mut self.structural_ops, op);
         }
-        self.heads
-            .entry(op.id.writer)
-            .and_modify(|head| *head = (*head).max(op.id))
-            .or_insert(op.id);
+        heads::record(&mut self.heads, op.id);
         Ok(outcome)
     }
 

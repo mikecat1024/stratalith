@@ -72,11 +72,6 @@ impl Document {
         tree::empty()
     }
 
-    /// IDs of top-level blocks in document order.
-    pub fn blocks(&self) -> &[NodeId] {
-        &self.blocks
-    }
-
     /// Inserts a new top-level block with a fresh ID.
     pub(crate) fn insert_top_level_block(
         &mut self,

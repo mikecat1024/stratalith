@@ -4,14 +4,163 @@ use crate::collaboration::{ElementId, ElementSpan};
 use crate::{Affinity, BlockSpan, Command, EditorEngine, EditorError, Selection};
 
 fn empty_editor() -> (EditorEngine, TextBlockPosition) {
+    empty_at(Affinity::Downstream)
+}
+
+fn empty_at(affinity: Affinity) -> (EditorEngine, TextBlockPosition) {
     let doc = document([paragraph([])]).unwrap();
     let start = TextBlockPosition {
         block: doc.blocks()[0],
         offset: 0,
-        affinity: Affinity::Downstream,
+        affinity,
     };
     let editor = EditorEngine::new(doc, BlockSpan::caret(start)).unwrap();
     (editor, start)
+}
+
+fn issue_one(
+    editor: &mut EditorEngine,
+    command: Command,
+    writer: [u8; 16],
+    sequence: u64,
+    dependencies: &[OperationId],
+) -> DocumentOperation {
+    let [op] = editor.execute(command, editor.selection(), None).unwrap() else {
+        panic!("expected a single local operation");
+    };
+    assert_eq!(op.id, OperationId { writer, sequence, operation: 0 });
+    assert_eq!(op.dependencies, dependencies);
+    let op = op.clone();
+    assert_eq!(editor.operations().last(), Some(&op));
+    op
+}
+
+#[test]
+fn no_ops_and_errors_preserve_local_ids_and_both_directions_of_history() {
+    let foreign = empty_editor().0.selection();
+    let writer = [0x81; 16];
+    let unchanged = |editor: &mut EditorEngine, unavailable| {
+        let saved = editor.snapshot().unwrap();
+        let log = editor.operations().to_vec();
+        let caret = editor.selection();
+        for command in [unavailable, Command::InsertText(String::new())] {
+            assert!(editor.execute(command, caret, None).unwrap().is_empty());
+        }
+        assert!(matches!(
+            editor.execute(Command::InsertText("無効".into()), foreign, None),
+            Err(EditorError::Edit(EditError::Position(PositionError::ForeignEndpoint)))
+        ));
+        assert_eq!(editor.selection(), caret);
+        assert_eq!(editor.operations(), log);
+        assert_eq!(editor.snapshot().unwrap(), saved);
+    };
+    for affinity in [Affinity::Upstream, Affinity::Downstream] {
+        let (mut editor, start) = empty_at(affinity);
+        editor.start_sharing(writer).unwrap();
+        let initial = BlockSpan::caret(start);
+        assert_eq!(editor.view().selection_positions(), initial);
+        assert!(editor.operations().is_empty());
+        unchanged(&mut editor, Command::Undo);
+
+        let input = Command::InsertText("猫🌱e\u{301}".into());
+        let patch = issue_one(&mut editor, input, writer, 1, &[]);
+        let filled = editor.snapshot().unwrap();
+        let end = BlockSpan::caret(TextBlockPosition {
+            offset: 4,
+            affinity: Affinity::Upstream,
+            ..start
+        });
+        assert_eq!(editor.view().selection_positions(), end);
+        unchanged(&mut editor, Command::Redo);
+        let undo = issue_one(&mut editor, Command::Undo, writer, 2, &[patch.id]);
+        assert_eq!(editor.view().selection_positions(), initial);
+        unchanged(&mut editor, Command::Undo);
+        let redo = issue_one(&mut editor, Command::Redo, writer, 3, &[undo.id]);
+        assert_eq!(editor.view().selection_positions(), end);
+        assert_eq!(editor.snapshot().unwrap(), filled);
+        assert_eq!(editor.operations(), &[patch, undo, redo]);
+    }
+}
+
+#[test]
+fn next_local_operation_depends_on_each_writers_maximum_in_byte_order() {
+    use ApplyOutcome::{Applied, Duplicate};
+
+    let local = [0x80; 16];
+    let mut low = local;
+    low[7] = 0x7f;
+    low[15] = 0xff;
+    let mut high = local;
+    high[15] = 0x81;
+    let start = |writer, text: &str| {
+        let (mut editor, _) = empty_editor();
+        editor.start_sharing(writer).unwrap();
+        let op = issue_one(&mut editor, Command::InsertText(text.into()), writer, 1, &[]);
+        (editor, op)
+    };
+    let (mut editor, own) = start(local, "猫");
+    let (_, earlier) = start(low, "α");
+    let (mut peer, first) = start(high, "🌱");
+    let second = issue_one(&mut peer, Command::Undo, high, 2, &[first.id]);
+    let third = issue_one(&mut peer, Command::Redo, high, 3, &[second.id]);
+
+    assert_eq!(editor.apply_remote(&first).unwrap(), Applied);
+    let saved = editor.snapshot().unwrap();
+    assert!(matches!(
+        editor.apply_remote(&third),
+        Err(EditorError::SharedOperation(ApplyError::MissingDependency(id))) if id == second.id
+    ));
+    assert_eq!(editor.snapshot().unwrap(), saved);
+    let undo = issue_one(&mut editor, Command::Undo, local, 2, &[own.id, first.id]);
+    assert_eq!(undo.edit, DocumentEdit::SetUndone { targets: vec![own.id], undone: true });
+
+    for (op, expected) in [
+        (&second, Applied),
+        (&third, Applied),
+        (&first, Duplicate),
+        (&earlier, Applied),
+    ] {
+        assert_eq!(editor.apply_remote(op).unwrap(), expected);
+    }
+    let heads = [earlier.id, undo.id, third.id];
+    let redo = issue_one(&mut editor, Command::Redo, local, 4, &heads);
+    assert_eq!(redo.edit, DocumentEdit::SetUndone { targets: vec![own.id], undone: false });
+    assert_eq!(editor.operations(), &[own, first, undo, second, third, earlier, redo]);
+}
+
+#[test]
+fn first_patch_preserves_suffix_lookup_errors() {
+    let old = document([paragraph([])]).unwrap();
+    let root = old.blocks()[0];
+    let start = TextBlockPosition { block: root, offset: 0, affinity: Affinity::Downstream };
+    let end = TextBlockPosition { block: root, offset: 2, affinity: Affinity::Upstream };
+    let splice = (root, TextSplice { range: 0..0, insert: "猫🌱".into() });
+    let (new, _) = crate::Transaction::new([Edit::InsertText {
+        at: start,
+        text: splice.1.insert.clone(),
+    }])
+    .stage(&old)
+    .unwrap();
+    let leaf = new.node(root).unwrap().children()[0];
+    let invalid = TextBlockPosition { block: leaf, ..start };
+    let mut replica = Replica::try_new().unwrap();
+    assert!(replica.ids.bind(root, ROOT_PARAGRAPH));
+    let before = MappedDocument::new(&old, &replica.ids);
+    let id = OperationId { sequence: 1, ..ROOT_PARAGRAPH };
+    let prepare = |suffix| replica.prepare_local_patch(id, before, &new, Some(&splice), suffix);
+
+    assert!(matches!(
+        prepare(Some((invalid, end))),
+        Err(PositionError::NodeNotFound(node)) if node == leaf
+    ));
+    assert!(matches!(
+        prepare(Some((start, invalid))),
+        Err(PositionError::NotTextBlock(node)) if node == leaf
+    ));
+    let patch = prepare(Some((start, end))).unwrap();
+    assert_eq!(patch, prepare(None).unwrap());
+    assert_eq!(patch.1.shared_id(leaf), Some(FIRST_TEXT));
+    assert_eq!(patch.1.shared_id(root), Some(ROOT_PARAGRAPH));
 }
 
 #[test]

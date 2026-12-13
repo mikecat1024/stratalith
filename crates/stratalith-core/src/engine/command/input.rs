@@ -150,7 +150,7 @@ pub(crate) open spec fn decision(
     } else {
         r == Ok(Plan::Stage(StagedInput {
             start: a, end: b, text, typing,
-            link: !code && url, shortcut: !code && triggers(text@),
+            link: !code && url && !collapsed, shortcut: !code && triggers(text@),
         }))
     }
 }
@@ -181,15 +181,17 @@ pub(super) fn plan(
     let typing = collapsed && before == target;
     let leaf = if local { direct_leaf(document, start) } else { None };
     let code = matches!(leaf, Some((_, _, true)));
-    let link = !code && url;
+    let web_url = !code && url;
     let shortcut = !code && may_trigger(&text);
     if let Some((node, body, _)) = leaf {
         #[cfg(verus_keep_ghost)]
         proof! { fit(*document, start, end, text); }
-        if !link && !shortcut && replacement::partial(body, start.offset, end.offset) {
+        if !web_url && !shortcut && replacement::partial(body, start.offset, end.offset) {
             let (splice, after) = replacement::direct_splice(start, end, text)?;
             return Ok(Plan::Direct { node, splice, after, typing });
         }
     }
+    // Keep URL insertion on the staged path, but a caret has no label to wrap.
+    let link = web_url && !collapsed;
     Ok(Plan::Stage(StagedInput { start, end, text, link, shortcut, typing }))
 }

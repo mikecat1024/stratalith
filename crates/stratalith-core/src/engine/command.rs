@@ -1,4 +1,5 @@
 mod blocks;
+mod empty_text;
 mod endpoints;
 mod input;
 mod replacement;
@@ -203,12 +204,7 @@ impl EditorEngine {
 
 impl EditStep {
     fn track_suffix(&mut self, start: TextBlockPosition, end: TextBlockPosition) {
-        let after = if start.block != end.block && self.document.node(end.block).is_some() {
-            TextBlockPosition { offset: 0, ..end }
-        } else {
-            self.after.focus()
-        };
-        self.suffix = Some((end, after));
+        self.suffix = Some(replacement::suffix(&self.document, start, end, self.after.focus()));
     }
 
     fn standalone(document: Document, after: BlockSpan) -> Self {
@@ -247,10 +243,12 @@ impl TextReplacement {
         typing_at: Option<Duration>,
     ) -> Result<EditStep, EditError> {
         let end = self.end;
-        let splice = splice_for_single_node(document, self.start, end, &self.text);
+        let edits = empty_text::edits(document, self.start, end, self.text);
+        let splice = empty_text::splice_text(&edits)
+            .and_then(|text| splice_for_single_node(document, self.start, end, text));
         let mut step = EditStep::stage_transaction(
             document,
-            self.into_transaction(),
+            Transaction::new(edits),
             cursor,
             affinity,
             typing_at,
@@ -267,10 +265,6 @@ impl TextReplacement {
     ) -> Result<Self, PositionError> {
         let [start, end] = selected_endpoints(document, target)?;
         Ok(Self { start, end, text })
-    }
-
-    fn into_transaction(self) -> Transaction {
-        Transaction::new(replacement::edits(self.start, self.end, self.text))
     }
 }
 
@@ -603,9 +597,127 @@ fn in_mark_before(document: &Document, at: TextBlockPosition) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        DocumentError, EditError, PositionError, optional_edit, plain_text_for_paste_splice,
+        DocumentError, EditError, PositionError, empty_text, optional_edit,
+        plain_text_for_paste_splice, replacement,
     };
-    use stratalith_document::builder::{document, paragraph, strong, text};
+    use crate::{Affinity, BlockSpan, Edit, HeadingLevel, NodeKind, TextBlockPosition, Transaction, kind};
+    use stratalith_document::builder::{block, document, paragraph, strong, text, text_block};
+
+    #[test]
+    fn url_staging_skips_link_wrapping_only_for_a_collapsed_target() {
+        use super::{Intent, Plan, input, is_web_url, replace_text};
+
+        let doc = document([paragraph([]), paragraph([text("ab")])]).unwrap();
+        let at = |i, offset| TextBlockPosition {
+            block: doc.blocks()[i], offset, affinity: Affinity::Downstream,
+        };
+        let url = "https://example.org/猫";
+        let staged = |before, target, intent| {
+            let plan = input::plan(&doc, before, target, url.into(), is_web_url(url), intent).unwrap();
+            let Plan::Stage(input) = plan else { panic!("URL must use the staged path") };
+            input
+        };
+        for (p, expected) in [(at(0, 0), url.to_owned()), (at(1, 1), format!("a{url}b"))] {
+            let target = BlockSpan::new(TextBlockPosition { affinity: Affinity::Upstream, ..p }, p);
+            let link = Transaction::new([Edit::Link { target, url: url.into() }]);
+            assert!(matches!(link.stage(&doc), Err(EditError::IncompatibleBlockContents)));
+            let input = staged(target, target, Intent::Insert);
+            assert!(!input.link && input.typing);
+            let steps = replace_text(&doc, target, input, None).unwrap();
+            assert_eq!(steps.len(), 1);
+            assert_eq!(steps[0].document.text_content(p.block), Some(expected));
+            assert_eq!(steps[0].after.focus().offset, p.offset + url.chars().count());
+        }
+
+        let before = BlockSpan::caret(at(0, 0));
+        let selected = BlockSpan::new(at(1, 2), at(1, 0));
+        let input = staged(before, selected, Intent::Replace);
+        assert!(input.link);
+        let steps = replace_text(&doc, selected, input, None).unwrap();
+        let linked = &steps[0].document;
+        let label = linked.node(at(1, 0).block).unwrap().children()[0];
+        assert!(matches!(linked.node(label).unwrap().kind(), NodeKind::Link(link) if link.url == url));
+        assert_eq!(linked.text_content(label).as_deref(), Some("ab"));
+        let across = BlockSpan::new(at(0, 0), at(1, 0));
+        assert!(staged(before, across, Intent::Replace).link);
+    }
+
+    #[test]
+    fn first_text_child_matches_ordinary_insertion_in_a_paragraph_and_nested_heading() {
+        use crate::engine::caret;
+        use stratalith_document::Change;
+
+        let mut heading = None;
+        let doc = document([
+            paragraph([]),
+            block(kind::BlockQuote, [
+                text_block(kind::Heading { level: HeadingLevel::H2 }, []).capture(&mut heading),
+                paragraph([text("unchanged")]),
+            ]),
+        ]).unwrap();
+        let nodes = |doc: &crate::Document| doc.walk()
+            .map(|n| (n.id(), n.parent(), n.kind().clone(), n.children().to_vec()))
+            .collect::<Vec<_>>();
+        let before = nodes(&doc);
+        let mut ids = doc.unissued_node_ids();
+        let fresh = ids.next().unwrap();
+        let next = ids.next();
+        let body = " \t# **猫** e\u{301} 🧭\n";
+        let width = body.chars().count();
+        for block in [doc.blocks()[0], heading.unwrap()] {
+            for affinity in [Affinity::Upstream, Affinity::Downstream] {
+                let at = TextBlockPosition { block, offset: 0, affinity };
+                let edits = empty_text::edits(&doc, at, at, body.into());
+                assert!(matches!(edits.as_slice(), [Edit::InsertNode { id, .. }] if *id == fresh));
+                let (actual, changes) = Transaction::new(edits).stage(&doc).unwrap();
+                let (expected, ordinary) = Transaction::new(replacement::edits(at, at, body.into()))
+                    .stage(&doc).unwrap();
+
+                assert_eq!(actual.blocks(), expected.blocks());
+                assert_eq!(nodes(&actual), nodes(&expected));
+                assert_eq!(actual.node(block).unwrap().children(), &[fresh]);
+                assert_eq!(actual.node(fresh).unwrap().kind(), &NodeKind::Text(kind::Text(body.into())));
+                let (cursor, side) = replacement::cursor(at, true);
+                for log in [&changes, &ordinary] {
+                    assert!(matches!(log.changes(), [Change::Insert { block: b, offset: 0, len }]
+                        if *b == block && *len == width));
+                    assert_eq!(caret::from_changes(log, cursor, side).unwrap(), BlockSpan::caret(
+                        TextBlockPosition { block, offset: width, affinity: Affinity::Upstream }
+                    ));
+                }
+                assert_eq!(actual.unissued_node_ids().next(), next);
+                assert_eq!(expected.unissued_node_ids().next(), next);
+                assert_eq!(nodes(&doc), before);
+                assert_eq!(doc.unissued_node_ids().next(), Some(fresh));
+            }
+        }
+    }
+
+    #[test]
+    fn first_child_optimization_leaves_other_insertions_to_the_text_handler() {
+        let doc = document([
+            block(kind::CodeBlock { language: None, code: String::new() }, []),
+            paragraph([strong([text("bold")])]),
+            paragraph([]),
+        ]).unwrap();
+        let at = |i, offset| TextBlockPosition {
+            block: doc.blocks()[i], offset, affinity: Affinity::Downstream,
+        };
+        for p in [at(0, 0), at(1, 0), at(1, 2), at(2, 1)] {
+            let edits = empty_text::edits(&doc, p, p, "猫".into());
+            assert!(matches!(edits.as_slice(), [Edit::InsertText { at, text }] if *at == p && text == "猫"));
+            let result = Transaction::new(edits).stage(&doc);
+            if p.block == doc.blocks()[2] {
+                assert!(matches!(result, Err(EditError::Position(
+                    PositionError::OffsetOutOfBounds { offset: 1, len: 0 }
+                ))));
+            } else {
+                result.unwrap();
+            }
+        }
+        let p = at(2, 0);
+        assert!(empty_text::edits(&doc, p, p, String::new()).is_empty());
+    }
 
     #[test]
     fn a_failed_list_conversion_rolls_back_the_input_and_preserves_redo() {
