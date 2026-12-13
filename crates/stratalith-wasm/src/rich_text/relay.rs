@@ -1,4 +1,4 @@
-use super::{EDITOR, convert, selection};
+use super::{EDITOR, convert, tracked};
 use std::{cell::RefCell, collections::VecDeque};
 use stratalith_core::{
     EditorError, Selection,
@@ -87,13 +87,10 @@ extern "C" fn relay_receive(
     with_peer(|peer, bytes| {
         let message = Message::from_bytes(bytes)?;
         if matches!(message, Message::Delta(_)) {
-            peer.session.replica = Some(EDITOR.with_borrow(|editor| {
-                let cursor = selection(editor.document(), [anchor, start, focus, end, affinity])?;
-                editor
-                    .view()
-                    .track_selection(cursor)
-                    .map_err(|e| e.to_string())
-            })?);
+            peer.session.replica =
+                Some(EDITOR.with_borrow(|editor| {
+                    tracked(editor, [anchor, start, focus, end, affinity])
+                })?);
         }
         let event = peer
             .session

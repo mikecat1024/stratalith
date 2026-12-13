@@ -3,6 +3,61 @@ use crate::{NodeId, NodeKind};
 use stratalith_document::SplitPlacement;
 use stratalith_document::kind;
 
+pub(super) fn replace_blocks(
+    doc: &Document,
+    anchor: NodeId,
+    focus: NodeId,
+    fragment: Option<Document>,
+) -> Result<Vec<EditStep>, EditError> {
+    let roots = doc.blocks();
+    let a = siblings_and_index(doc, anchor).1;
+    let b = siblings_and_index(doc, focus).1;
+    let (start, end) = (a.min(b), a.max(b));
+    let mut edits: Vec<_> = roots[start..=end]
+        .iter()
+        .copied()
+        .map(Edit::RemoveNode)
+        .collect();
+    if fragment.is_none() {
+        let next = roots
+            .get(end + 1)
+            .and_then(|&id| super::super::view::caret_in(doc, id));
+        let previous = roots[..start]
+            .last()
+            .and_then(|&id| super::super::view::caret_in(doc, id))
+            .map(|mut at| {
+                at.offset = TextBlock::new(doc, at.block).unwrap().cursor_len();
+                at.affinity = Affinity::Upstream;
+                at
+            });
+        if let Some(at) = next.or(previous) {
+            let (document, _) = Transaction::new(edits).stage(doc)?;
+            return Ok(vec![EditStep::standalone(document, BlockSpan::caret(at))]);
+        }
+    }
+    let id = roots[start];
+    edits.push(Edit::InsertNode {
+        id,
+        parent: None,
+        index: start,
+        kind: kind::Paragraph.into(),
+    });
+    let target = BlockSpan::caret(TextBlockPosition {
+        block: id,
+        offset: 0,
+        affinity: Affinity::Downstream,
+    });
+    if let Some(fragment) = fragment {
+        edits.push(Edit::InsertFragment { target, fragment });
+    }
+    let (document, changes) = Transaction::new(edits).stage(doc)?;
+    let after = match changes.changes().last() {
+        Some(stratalith_document::Change::InsertFragment { caret, .. }) => BlockSpan::caret(*caret),
+        _ => target,
+    };
+    Ok(vec![EditStep::standalone(document, after)])
+}
+
 pub(super) fn clear_document(document: &Document) -> Result<Vec<EditStep>, EditError> {
     let Some(&first) = document.blocks().first() else {
         return Ok(Vec::new());

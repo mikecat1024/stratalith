@@ -152,6 +152,8 @@ impl TextBlockPosition {
 #[cfg_attr(test, derive(PartialEq))]
 pub enum PositionError {
     ForeignEndpoint,
+    InvalidBlockSelection,
+    ExpectedTextSelection,
     NodeNotFound(NodeId),
     NotTextBlock(NodeId),
     NoCursorPosition(NodeId),
@@ -161,6 +163,8 @@ pub enum PositionError {
 impl std::fmt::Display for PositionError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::InvalidBlockSelection => f.write_str("selection requires live top-level blocks"),
+            Self::ExpectedTextSelection => f.write_str("expected a text selection"),
             Self::ForeignEndpoint => f.write_str("endpoint belongs to another editor"),
             Self::NodeNotFound(id) => write!(f, "node {id:?} was not found"),
             Self::NotTextBlock(id) => write!(f, "node {id:?} is not a text-bearing block"),

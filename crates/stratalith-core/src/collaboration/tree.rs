@@ -9,7 +9,7 @@ use crate::{
     Document, Edit, EditError, EditorError, NodeId, NodeKind, PositionError, TextBlockPosition,
     Transaction,
 };
-pub(crate) use anchors::Endpoint;
+pub(crate) use anchors::{BlockAnchor, Endpoint};
 use anchors::{CopiedSuffix, Relocations};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use stratalith_history::{OperationLog, RecordError};

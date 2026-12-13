@@ -1,4 +1,8 @@
-import type { DocumentSelection, MarkdownNode } from "./markdown.js";
+import {
+  type DocumentSelection,
+  type MarkdownNode,
+  blockSelectionTag,
+} from "./markdown.js";
 
 export type RenderExtensionInline = (
   node: Extract<MarkdownNode, { kind: "extensionInline" }>,
@@ -378,6 +382,44 @@ interface RenderedRoot {
 
 const renderedRoots = new WeakMap<HTMLElement, RenderedRoot[]>();
 
+// Split the gap between adjacent roots at its midpoint.
+export function blockAtHeight(editor: HTMLElement, clientY: number) {
+  const roots = renderedRoots.get(editor) ?? [];
+  let previous: { index: number; bottom: number } | undefined;
+  for (const root of roots) {
+    if (!(root.element instanceof Element)) {
+      continue;
+    }
+    const { top, bottom } = root.element.getBoundingClientRect();
+    if (previous && clientY < (previous.bottom + top) / 2) {
+      return previous.index;
+    }
+    if (clientY <= bottom) {
+      return root.firstIndex;
+    }
+    previous = { index: root.firstIndex, bottom };
+  }
+  return previous?.index;
+}
+
+function highlightBlocks(
+  roots: RenderedRoot[],
+  selected: boolean,
+  anchor: number,
+  focus: number,
+) {
+  const first = Math.min(anchor, focus);
+  const last = Math.max(anchor, focus);
+  for (const root of roots) {
+    if (root.element instanceof HTMLElement) {
+      root.element.toggleAttribute(
+        "data-block-selected",
+        selected && first <= root.firstIndex && root.firstIndex <= last,
+      );
+    }
+  }
+}
+
 /** Coordinates refer to this render only. A browser mutation never becomes an editor document. */
 export function renderEditableDocument(
   editor: HTMLElement,
@@ -485,8 +527,30 @@ export function renderEditableDocument(
     return block;
   };
   const [anchor, start, focus, end, affinity] = coordinates;
-  const anchorPoint = caretPoint(blockAt(anchor), start, Boolean(affinity & 1));
-  const focusPoint = caretPoint(blockAt(focus), end, Boolean(affinity & 2));
+  const selected = affinity === blockSelectionTag;
+  highlightBlocks(roots, selected, anchor, focus);
+  const selectionPoint = (
+    index: number,
+    offset: number,
+    upstream: boolean,
+    after: boolean,
+  ): Point => {
+    if (!selected) {
+      return caretPoint(blockAt(index), offset, upstream);
+    }
+    const root = roots.findIndex((item) => item.firstIndex === index);
+    if (root < 0) {
+      throw new Error("Invalid block selection");
+    }
+    return [editor, root + Number(after)];
+  };
+  const anchorPoint = selectionPoint(
+    anchor,
+    start,
+    Boolean(affinity & 1),
+    anchor > focus,
+  );
+  const focusPoint = selectionPoint(focus, end, Boolean(affinity & 2), anchor <= focus);
   document.getSelection()?.setBaseAndExtent(...anchorPoint, ...focusPoint);
 
   const endpoint = (

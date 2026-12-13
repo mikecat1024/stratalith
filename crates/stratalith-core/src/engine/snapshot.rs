@@ -1,4 +1,4 @@
-use super::EditorEngine;
+use super::{EditorEngine, Selection, view::first_caret};
 use crate::{Affinity, BlockSpan, Document, NodeId, TextBlockPosition};
 use stratalith_document::binary;
 
@@ -26,26 +26,36 @@ impl EditorEngine {
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     pub fn snapshot(&self) -> Vec<u8> {
-        let selection = self.view().selection_positions();
-        let mut bytes = Vec::new();
-        for endpoint in [selection.anchor(), selection.focus()] {
-            let index = blocks(self.document())
-                .position(|id| id == endpoint.block)
-                .unwrap();
-            bytes.extend(
-                u32::try_from(index)
-                    .expect("block index must fit in u32")
-                    .to_le_bytes(),
-            );
-            bytes.extend(
-                u32::try_from(endpoint.offset)
-                    .expect("offset must fit in u32")
-                    .to_le_bytes(),
-            );
-        }
-        let affinity = u32::from(selection.anchor().affinity == Affinity::Upstream)
-            | (u32::from(selection.focus().affinity == Affinity::Upstream) << 1);
-        bytes.extend(affinity.to_le_bytes());
+        let index = |id| {
+            let i = blocks(self.document())
+                .position(|b| b == id)
+                .expect("live selection");
+            u32::try_from(i).expect("block index must fit in u32")
+        };
+        let header = match self.selection() {
+            Selection::Block(range) => {
+                let [a, b] = self
+                    .view()
+                    .resolve_blocks(range)
+                    .expect("live block selection");
+                [index(a), 0, index(b), 0, 4]
+            }
+            Selection::Text(_) => {
+                let span = self.view().selection_positions();
+                let (a, b) = (span.anchor(), span.focus());
+                let affinity = u32::from(a.affinity == Affinity::Upstream)
+                    | (u32::from(b.affinity == Affinity::Upstream) << 1);
+                let offset = |n| u32::try_from(n).expect("offset must fit in u32");
+                [
+                    index(a.block),
+                    offset(a.offset),
+                    index(b.block),
+                    offset(b.offset),
+                    affinity,
+                ]
+            }
+        };
+        let mut bytes: Vec<_> = header.into_iter().flat_map(u32::to_le_bytes).collect();
         bytes.extend(binary::encode(self.document()));
         bytes
     }
@@ -68,6 +78,23 @@ impl EditorEngine {
         let [anchor, start, focus, end, affinity] = *header;
         let document = binary::decode(&bytes[size_of_val(header)..])?;
         let affinity = u32::from_le_bytes(affinity);
+        // Tag 4 uses the existing preorder indices; whole blocks have no scalar offsets.
+        if affinity == 4 && start == [0; 4] && end == [0; 4] {
+            let block = |index| {
+                blocks(&document)
+                    .nth(u32::from_le_bytes(index) as usize)
+                    .ok_or("Invalid snapshot block")
+            };
+            let (a, b) = (block(anchor)?, block(focus)?);
+            let at = first_caret(&document).ok_or("Missing caret destination")?;
+            let mut editor =
+                Self::new(document, BlockSpan::caret(at)).map_err(|e| e.to_string())?;
+            editor.selection = editor
+                .view()
+                .track_blocks(a, b)
+                .map_err(|e| e.to_string())?;
+            return Ok(editor);
+        }
         if affinity > 3 {
             return Err("Invalid snapshot affinity".into());
         }

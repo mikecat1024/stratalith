@@ -12,7 +12,7 @@ use stratalith_crdt::lamport_clock::LamportClock;
 use stratalith_document::kind;
 use stratalith_history::HistoryCommand;
 use stratalith_replica::text::TextSplice;
-pub use view::{EditorView, Selection};
+pub use view::{BlockSelection, EditorView, Selection, TextSelection};
 
 use crate::{
     Affinity, BlockSpan, Document, EditError, PositionError, TextBlockPosition, Transaction,
@@ -153,7 +153,7 @@ impl EditorEngine {
     /// Selection changes themselves create no undo entry.
     pub fn set_selection(&mut self, selection: Selection) -> Result<(), PositionError> {
         if selection != self.selection {
-            self.view().resolve_selection(selection)?;
+            self.view().validate(selection)?;
             self.selection = selection;
             self.history.close_group();
         }
@@ -308,7 +308,7 @@ impl EditorEngine {
         check: Option<StructureCheck<'_>>,
     ) -> Result<ApplyOutcome, EditorError> {
         if selection != self.selection {
-            self.view().resolve_selection(selection)?;
+            self.view().validate(selection)?;
         }
         if self.writer == PRIVATE_WRITER
             || op.id.writer == self.writer
@@ -327,7 +327,7 @@ impl EditorEngine {
         };
         if outcome == ApplyOutcome::Applied {
             self.clock.observe(op.id.sequence);
-            self.selection = selection;
+            self.selection = selection.after_projection(&self.replica, &self.document);
             self.history.close_group();
         }
         Ok(outcome)
@@ -346,7 +346,8 @@ impl EditorEngine {
                     },
                 );
                 self.replica.apply(&mut self.document, &op)?;
-                self.selection = if undone { group.before } else { group.after };
+                self.selection = (if undone { group.before } else { group.after })
+                    .after_projection(&self.replica, &self.document);
                 Ok(())
             })
             .map(|_| ())
