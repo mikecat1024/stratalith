@@ -31,6 +31,7 @@ pub(super) struct Notebook {
     catalog: Option<PathBuf>,
     relay: Option<String>,
     error: Option<String>,
+    open_error: Option<String>,
 }
 
 impl Notebook {
@@ -60,6 +61,7 @@ impl Notebook {
             catalog,
             relay,
             error,
+            open_error: None,
         };
         let original = notebook
             .notes
@@ -70,30 +72,54 @@ impl Notebook {
         notebook
     }
 
+    fn load(&self, id: [u8; 16], window: &mut Window, cx: &mut App) -> Result<Entity<Editor>, String> {
+        #[cfg(feature = "sync")]
+        if let Some(address) = &self.relay {
+            return Editor::shared(address.clone(), id, window, cx);
+        }
+        let draft = self
+            .directory
+            .as_ref()
+            .map_err(|error| io::Error::new(error.kind(), error.to_string()))
+            .and_then(|root| {
+                if id == ORIGINAL {
+                    save::Draft::open(root)
+                } else {
+                    save::Draft::open(&root.join("notes").join(hex(&id)))
+                }
+            });
+        Editor::new(draft, window, cx)
+    }
+
     fn open(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let note = &self.notes[index];
+        let editor = match &note.editor {
+            Some((editor, _)) => Ok(editor.clone()),
+            None => self.load(note.id, window, cx),
+        };
+        self.activate(index, editor, window, cx);
+    }
+
+    fn activate(
+        &mut self,
+        index: usize,
+        editor: Result<Entity<Editor>, String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let editor = match editor {
+            Ok(editor) => editor,
+            Err(error) => {
+                self.open_error = Some(format!("Could not open note: {error}"));
+                cx.notify();
+                return;
+            }
+        };
+        self.open_error = None;
         if let Some((editor, _)) = &self.notes[self.active].editor {
             editor.update(cx, |editor, _| editor.finish_composition());
         }
-        let id = self.notes[index].id;
         if self.notes[index].editor.is_none() {
-            let editor = cx.new(|cx| {
-                #[cfg(feature = "sync")]
-                if let Some(address) = &self.relay {
-                    return Editor::shared(address.clone(), id, window, cx);
-                }
-                let draft = self
-                    .directory
-                    .as_ref()
-                    .map_err(|error| io::Error::new(error.kind(), error.to_string()))
-                    .and_then(|root| {
-                        if id == ORIGINAL {
-                            save::Draft::open(root)
-                        } else {
-                            save::Draft::open(&root.join("notes").join(hex(&id)))
-                        }
-                    });
-                Editor::new(draft, window, cx)
-            });
             if self.relay.is_none() {
                 self.update_title(index, editor.read(cx));
             }
@@ -106,10 +132,9 @@ impl Notebook {
                     }
                 }
             });
-            self.notes[index].editor = Some((editor, observer));
+            self.notes[index].editor = Some((editor.clone(), observer));
         }
         self.active = index;
-        let (editor, _) = self.notes[index].editor.as_ref().unwrap();
         window.focus(&editor.read(cx).focus);
         cx.notify();
     }
@@ -120,9 +145,12 @@ impl Notebook {
         id[..8].copy_from_slice(&random.hash_one(0u8).to_le_bytes());
         id[8..].copy_from_slice(&random.hash_one(1u8).to_le_bytes());
         let index = self.notes.len();
-        self.notes.push(Note::new(id, String::new()));
-        self.persist();
-        self.open(index, window, cx);
+        let editor = self.load(id, window, cx);
+        if editor.is_ok() {
+            self.notes.push(Note::new(id, String::new()));
+            self.persist();
+        }
+        self.activate(index, editor, window, cx);
     }
 
     fn update_title(&mut self, index: usize, editor: &Editor) -> bool {
@@ -201,6 +229,7 @@ impl Render for Notebook {
                     .child("+ New note"),
             )
             .children(self.error.clone())
+            .children(self.open_error.clone())
             .children(self.notes.iter().enumerate().map(|(index, note)| {
                 let title = if note.title.is_empty() {
                     "Untitled"
@@ -212,7 +241,7 @@ impl Render for Notebook {
                     .cursor_pointer()
                     .px_2()
                     .py_1()
-                    .when(index == self.active, |row| row.bg(selected))
+                    .when(index == self.active && note.editor.is_some(), |row| row.bg(selected))
                     .hover(|style| style.bg(selected))
                     .on_click(cx.listener(move |view, _, window, cx| view.open(index, window, cx)))
                     .child(title.to_owned())
@@ -222,7 +251,7 @@ impl Render for Notebook {
                 .flex_1()
                 .min_w_0()
                 .h_full()
-                .child(self.notes[self.active].editor.as_ref().unwrap().0.clone()),
+                .children(self.notes[self.active].editor.as_ref().map(|(editor, _)| editor.clone())),
         )
     }
 }

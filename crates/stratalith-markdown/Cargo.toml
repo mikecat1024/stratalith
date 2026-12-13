@@ -14,3 +14,6 @@ stratalith-macros.workspace = true
 [[bench]]
 name = "markdown"
 harness = false
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(verus_keep_ghost)'] }

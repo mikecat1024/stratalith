@@ -3,100 +3,38 @@
 //! Replicas order concurrent siblings by logical timestamp and element identity.
 //! The local run storage and visible-offset index can be rebuilt without changing those IDs.
 
+mod admission;
+mod attach;
+mod cut;
+mod deletion;
+mod element;
+mod first;
+mod historical;
+mod membership;
+mod past_text;
+mod reindex;
+mod replica;
 mod revision;
+mod run;
+mod sibling;
+mod splice;
+mod state;
+mod tail;
 mod union;
-pub use revision::{TextRevision, TextSplice};
+mod validation;
+mod visible;
+mod range_lookup;
+mod visibility;
+pub use admission::ApplyError;
+pub use element::{ElementId, ElementSpan, OperationId, TextEdit, TextOperation};
+pub use replica::TextReplica;
+pub use revision::TextRevision;
+pub use splice::TextSplice;
 
 use std::fmt;
-use std::ops::Range;
 
-use crate::undo::UndoneGroups;
+use state::TextState;
 use stratalith_history::{ApplyOutcome, OperationLog, RecordError, RevisionId};
-use union::UnionString;
-
-/// An operation within one writer's numbered update. The writer UUID is
-/// unique to a tab or process that issues updates.
-#[derive(Clone, Copy, Debug, Hash, Eq, Ord, PartialEq, PartialOrd)]
-pub struct OperationId {
-    pub writer: [u8; 16],
-    pub sequence: u64,
-    pub operation: u32,
-}
-
-/// Identifies a Unicode scalar, ordered by insertion ID and then zero-based scalar index.
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
-pub struct ElementId {
-    pub insertion: OperationId,
-    pub character: u32,
-}
-
-impl ElementId {
-    // At equal Lamport timestamps, siblings are ordered by
-    // writer and scalar index. The remaining fields break ties within a writer.
-    fn sibling_order(&self, timestamp: u64) -> (u64, [u8; 16], u32, u32, u64) {
-        (
-            timestamp,
-            self.insertion.writer,
-            self.character,
-            self.insertion.operation,
-            self.insertion.sequence,
-        )
-    }
-}
-
-/// Inclusive scalar interval in one insertion. Concurrent inserts inside
-/// this interval keep their own identity and are not part of a deletion.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ElementSpan {
-    pub first: ElementId,
-    pub last: u32,
-}
-
-impl ElementSpan {
-    fn push(spans: &mut Vec<Self>, first: ElementId, last: u32) {
-        if let Some(prev) = spans.last_mut()
-            && prev.first.insertion == first.insertion
-            && prev.last.checked_add(1) == Some(first.character)
-        {
-            prev.last = last;
-        } else {
-            spans.push(Self { first, last });
-        }
-    }
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum TextEdit {
-    /// Deletes the observed elements and inserts text at the original anchor.
-    Replace {
-        /// The preceding element, or `None` at the start of the text.
-        insert_after: Option<ElementId>,
-        deletes: Vec<ElementSpan>,
-        text: String,
-    },
-    /// One revision changes the visibility of every edit in a local undo group.
-    SetUndone {
-        targets: Vec<OperationId>,
-        undone: bool,
-    },
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct TextOperation {
-    pub id: OperationId,
-    pub timestamp: u64,
-    pub edit: TextEdit,
-}
-
-#[derive(Debug, Eq, PartialEq)]
-pub enum ApplyError {
-    /// Retry after the referenced operation has arrived.
-    MissingDependency(OperationId),
-    /// The referenced operation cannot supply this element.
-    InvalidElement(ElementId),
-    ConflictingOperation(OperationId),
-    TooManyCharacters,
-}
 
 impl fmt::Display for ApplyError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -111,92 +49,7 @@ impl fmt::Display for ApplyError {
 
 impl std::error::Error for ApplyError {}
 
-/// Retains the original insertions and individual deletion marks for selective
-/// undo. A hidden element continues to anchor other writers' insertions.
-#[derive(Default)]
-pub struct TextReplica {
-    state: TextState,
-    history: OperationLog<OperationId, TextOperation>,
-}
-
-#[derive(Default)]
-struct TextState {
-    union: UnionString,
-    // Each replacement is one undo group, including both sides of a selection replacement.
-    undone_groups: UndoneGroups<OperationId, (u64, OperationId)>,
-}
-
 impl TextReplica {
-    /// Counts visible Unicode scalars in the current revision.
-    ///
-    /// ```
-    /// use stratalith_replica::text::TextReplica;
-    /// let replica = TextReplica::default();
-    ///
-    /// let result = replica.visible_len();
-    ///
-    /// assert_eq!(result, 0);
-    /// ```
-    pub fn visible_len(&self) -> usize {
-        self.state.union.visible_len()
-    }
-
-    /// Looks up the scalar at a zero-based visible offset. The end has no scalar.
-    ///
-    /// ```
-    /// use stratalith_replica::text::TextReplica;
-    /// let replica = TextReplica::default();
-    ///
-    /// let result = replica.element_at(0);
-    ///
-    /// assert_eq!(result, None);
-    /// ```
-    pub fn element_at(&self, offset: usize) -> Option<ElementId> {
-        self.state.union.visible_at(offset)
-    }
-
-    /// A visible scalar occupies one offset. A hidden scalar occupies an
-    /// empty range at its current position. An unknown ID returns `None`.
-    ///
-    /// ```
-    /// use stratalith_replica::text::{ElementId, OperationId, TextOperation, TextReplica};
-    /// let mut text = TextReplica::default();
-    /// let id = OperationId { writer: [1; 16], sequence: 1, operation: 0 };
-    ///
-    /// let unknown = text.visible_range_of(ElementId { insertion: id, character: 0 });
-    /// text.apply(&TextOperation { id, timestamp: 1,
-    ///     edit: text.prepare_replace(0..0, "猫🌱".into()).unwrap() }).unwrap();
-    /// let plant = text.element_at(1).unwrap();
-    /// let visible = text.visible_range_of(plant);
-    /// text.apply(&TextOperation { id: OperationId { sequence: 2, ..id }, timestamp: 2,
-    ///     edit: text.prepare_replace(1..2, String::new()).unwrap() }).unwrap();
-    /// let deleted = text.visible_range_of(plant);
-    ///
-    /// assert_eq!(unknown, None);
-    /// assert_eq!(visible, Some(1..2));
-    /// assert_eq!(deleted, Some(1..1));
-    /// ```
-    pub fn visible_range_of(&self, id: ElementId) -> Option<Range<usize>> {
-        self.state.union.visible_range_of(id)
-    }
-
-    /// Groups the visible scalars in a half-open range into insertion spans
-    /// in document order. Reversed or out-of-bounds ranges return `None`.
-    ///
-    /// ```
-    /// use stratalith_replica::text::TextReplica;
-    /// let text = TextReplica::default();
-    /// for (range, expected) in [(0..0, Some(vec![])), (0..1, None)] {
-    ///
-    ///     let spans = text.element_spans(range);
-    ///
-    ///     assert_eq!(spans, expected);
-    /// }
-    /// ```
-    pub fn element_spans(&self, range: Range<usize>) -> Option<Vec<ElementSpan>> {
-        self.state.union.head_spans(range)
-    }
-
     /// Checks a replacement's references without applying or recording it.
     /// Undo updates are rejected here.
     ///
@@ -222,20 +75,7 @@ impl TextReplica {
         };
         self.state
             .validate_replace(id, *insert_after, deletes, text, &self.history)
-    }
-    /// Resolves a half-open range of currently visible Unicode scalars.
-    /// Returns `None` for a reversed or out-of-bounds range.
-    ///
-    /// ```
-    /// use stratalith_replica::text::{TextReplica, TextEdit};
-    /// let replica = TextReplica::default();
-    ///
-    /// let edit = replica.prepare_replace(0..0, "hello".into()).unwrap();
-    ///
-    /// assert!(matches!(edit, TextEdit::Replace { deletes, .. } if deletes.is_empty()));
-    /// ```
-    pub fn prepare_replace(&self, range: Range<usize>, text: String) -> Option<TextEdit> {
-        TextRevision::head(&self.state).prepare_replace(range, text)
+            .map(|_| ())
     }
 
     /// Saves the local version observed by a reader.
@@ -270,19 +110,6 @@ impl TextReplica {
             return Some(TextRevision::head(&self.state));
         }
         Some(TextRevision::at(&self.state, records))
-    }
-
-    /// ```
-    /// use stratalith_replica::text::TextReplica;
-    ///
-    /// let replica = TextReplica::default();
-    ///
-    /// let visible = replica.text();
-    ///
-    /// assert_eq!(visible, "");
-    /// ```
-    pub fn text(&self) -> String {
-        TextRevision::head(&self.state).text()
     }
 
     /// All accepted operations, including undo and redo, in local application
@@ -328,9 +155,15 @@ impl TextReplica {
     /// assert_eq!(bob.text(), "猫🌱");
     /// ```
     pub fn apply(&mut self, operation: &TextOperation) -> Result<ApplyOutcome, ApplyError> {
+        if self.history.records().is_empty() {
+            return first::record(self, operation);
+        }
+        let TextEdit::Replace { insert_after, deletes, text } = &operation.edit else {
+            return state::apply_undo(&mut self.history, &mut self.state, operation);
+        };
         self.history
             .try_record(operation.id, operation, |prior| {
-                self.state.apply(operation, prior)
+                self.state.replace(operation, *insert_after, deletes, text, prior)
             })
             .map_err(|error| match error {
                 RecordError::ConflictingId => ApplyError::ConflictingOperation(operation.id),
@@ -340,25 +173,6 @@ impl TextReplica {
 }
 
 impl TextState {
-    fn apply(
-        &mut self,
-        operation: &TextOperation,
-        prior: &OperationLog<OperationId, TextOperation>,
-    ) -> Result<(), ApplyError> {
-        match &operation.edit {
-            TextEdit::Replace {
-                insert_after,
-                deletes,
-                text,
-            } => self.replace(operation, *insert_after, deletes, text, prior)?,
-            TextEdit::SetUndone { .. } => {
-                operation.update_undo_groups(&mut self.undone_groups)?;
-                self.union.index(&self.undone_groups);
-            }
-        }
-        Ok(())
-    }
-
     fn validate_replace(
         &self,
         operation: OperationId,
@@ -366,34 +180,9 @@ impl TextState {
         deletes: &[ElementSpan],
         text: &str,
         prior: &OperationLog<OperationId, TextOperation>,
-    ) -> Result<(), ApplyError> {
-        if text.chars().count().saturating_sub(1) > u32::MAX as usize {
-            return Err(ApplyError::TooManyCharacters);
-        }
-        let validate = |id: ElementId| {
-            if self.union.contains(id) {
-                return Ok(());
-            }
-            if id.insertion == operation || prior.get(&id.insertion).is_some() {
-                return Err(ApplyError::InvalidElement(id));
-            }
-            Err(ApplyError::MissingDependency(id.insertion))
-        };
-        let after = after.filter(|_| !text.is_empty());
-        if let Some(id) = after {
-            validate(id)?;
-        }
-        for span in deletes {
-            if span.last < span.first.character {
-                return Err(ApplyError::InvalidElement(span.first));
-            }
-            validate(span.first)?;
-            validate(ElementId {
-                character: span.last,
-                ..span.first
-            })?;
-        }
-        Ok(())
+    ) -> Result<Option<ElementId>, ApplyError> {
+        admission::replace(operation, after, deletes, text,
+            |id| self.union.contains(id), |id| prior.get(&id).is_some())
     }
 
     fn replace(
@@ -404,27 +193,9 @@ impl TextState {
         text: &str,
         prior: &OperationLog<OperationId, TextOperation>,
     ) -> Result<(), ApplyError> {
-        self.validate_replace(operation.id, after, deletes, text, prior)?;
-        let after = after.filter(|_| !text.is_empty());
+        let after = self.validate_replace(operation.id, after, deletes, text, prior)?;
         self.union
             .replace(operation, after, deletes, text, &self.undone_groups);
-        Ok(())
-    }
-}
-
-impl TextOperation {
-    fn update_undo_groups(
-        &self,
-        groups: &mut UndoneGroups<OperationId, (u64, OperationId)>,
-    ) -> Result<(), ApplyError> {
-        let TextEdit::SetUndone { targets, undone } = &self.edit else {
-            return Ok(());
-        };
-        for &target in targets {
-            groups
-                .set_undone(target, (self.timestamp, self.id), *undone)
-                .map_err(|_| ApplyError::ConflictingOperation(self.id))?;
-        }
         Ok(())
     }
 }
@@ -432,6 +203,7 @@ impl TextOperation {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::ops::Range;
 
     fn op(writer: u8, sequence: u64, timestamp: u64, edit: TextEdit) -> TextOperation {
         TextOperation {
@@ -767,6 +539,60 @@ mod tests {
     }
 
     #[test]
+    fn repeated_undo_targets_resolve_independently_of_delivery_order() {
+        let (base, seed) = seeded("abc");
+        let first = op(1, 1, 2, replace(&base, 0..1, "猫"));
+        let second = op(2, 1, 2, replace(&base, 1..2, "🌱"));
+        let third = op(3, 1, 2, replace(&base, 2..3, "文"));
+        let undo = op(5, 99, 8, TextEdit::SetUndone {
+            targets: vec![first.id, second.id, first.id, third.id],
+            undone: true,
+        });
+        let tied = op(6, 1, 8, set_undone(first.id, false));
+        let newer = op(4, 1, 9, set_undone(second.id, false));
+        for delivery in [
+            [&tied, &newer, &undo, &seed, &first, &second, &third],
+            [&seed, &first, &second, &third, &undo, &newer, &tied],
+        ] {
+            let mut replica = TextReplica::default();
+            for operation in delivery {
+                assert_eq!(replica.apply(operation), Ok(ApplyOutcome::Applied));
+            }
+            assert_eq!(replica.apply(&undo), Ok(ApplyOutcome::Duplicate));
+            assert_eq!(replica.text(), "猫🌱c");
+            for (i, (insertion, character)) in [(first.id, 0), (second.id, 0), (seed.id, 2)].into_iter().enumerate() {
+                assert_eq!(replica.element_at(i), Some(ElementId { insertion, character }));
+            }
+        }
+    }
+
+    #[test]
+    fn redoing_a_deletion_while_its_anchor_is_hidden_preserves_visible_descendants() {
+        let (base, seed) = seeded("猫犬");
+        let cut = op(1, 1, 2, replace(&base, 0..1, ""));
+        let child = op(2, 1, 2, replace(&base, 1..1, "🌱"));
+        let hide = op(3, 1, 3, TextEdit::SetUndone {
+            targets: vec![seed.id, cut.id, seed.id],
+            undone: true,
+        });
+        let mut replica = TextReplica::default();
+        for operation in [&hide, &seed, &cut, &child] {
+            replica.apply(operation).unwrap();
+        }
+        let hidden = replica.head_revision();
+        assert_eq!(replica.text(), "🌱");
+        let mut redo_cut = op(3, 1, 3, set_undone(cut.id, false));
+        redo_cut.id.operation = 1;
+        replica.apply(&redo_cut).unwrap();
+        assert_eq!(replica.text(), "🌱");
+        replica.apply(&op(3, 2, 4, set_undone(seed.id, false))).unwrap();
+        assert_eq!(replica.text(), "🌱犬");
+        assert_eq!(replica.visible_range_of(base.element_at(0).unwrap()), Some(0..0));
+        assert_eq!(replica.element_at(1), base.element_at(1));
+        assert_eq!(replica.at_revision(&hidden).unwrap().text(), "🌱");
+    }
+
+    #[test]
     fn ranges_count_visible_scalars_through_hidden_predecessors() {
         let (mut replica, seed) = seeded("a🌱");
         let cat = op(1, 1, 2, replace(&replica, 1..1, "猫"));
@@ -801,6 +627,69 @@ mod tests {
 
             assert!(edit.is_none());
         }
+    }
+
+    #[test]
+    fn validation_and_apply_report_the_first_bad_reference_without_reserving_the_id() {
+        use ApplyError::{InvalidElement, MissingDependency};
+
+        let text = "文🌱".repeat(513);
+        let (mut replica, seed) = seeded(&text);
+        let hide = op(1, 1, 2, set_undone(seed.id, true));
+        replica.apply(&hide).unwrap();
+        let revision = replica.head_revision();
+        let history = replica.operations().to_vec();
+        let id = |character| ElementId { insertion: seed.id, character };
+        let span = |first, last| ElementSpan { first, last };
+        let attempt = |anchor, deletes| op(2, 1, 3, TextEdit::Replace {
+            insert_after: Some(anchor), deletes, text: "猫".into(),
+        });
+        let anchor = id(1024);
+        let retry = attempt(anchor, vec![]);
+        let own = ElementId { insertion: retry.id, character: 0 };
+        let absent = ElementId { insertion: OperationId { writer: [3; 16], ..seed.id }, character: 7 };
+        let non_insert = ElementId { insertion: hide.id, character: 0 };
+        for (after, deletes, error) in [
+            (absent, vec![span(id(3), 2)], MissingDependency(absent.insertion)),
+            (own, vec![span(absent, 7)], InvalidElement(own)),
+            (anchor, vec![span(absent, 6)], InvalidElement(absent)),
+            (anchor, vec![span(absent, 7), span(id(3), 2)], MissingDependency(absent.insertion)),
+            (anchor, vec![span(own, 0)], InvalidElement(own)),
+            (anchor, vec![span(non_insert, 0)], InvalidElement(non_insert)),
+            (anchor, vec![span(id(1023), 1026), span(absent, 7)], InvalidElement(id(1026))),
+        ] {
+            let request = attempt(after, deletes);
+            assert_eq!(replica.validate_replace(request.id, &request.edit).unwrap_err(), error);
+            assert_eq!(replica.apply(&request).unwrap_err(), error);
+            assert_eq!(replica.head_revision(), revision);
+            assert_eq!(replica.operations(), history);
+            assert_eq!(replica.text(), "");
+            assert_eq!(replica.visible_range_of(own), None);
+            assert_eq!(replica.visible_range_of(anchor), Some(0..0));
+        }
+        assert_eq!(replica.validate_replace(retry.id, &retry.edit), Ok(()));
+        assert_eq!(replica.apply(&retry), Ok(ApplyOutcome::Applied));
+        assert_eq!(replica.text(), "猫");
+        replica.apply(&op(1, 2, 4, set_undone(seed.id, false))).unwrap();
+        assert_eq!(replica.text(), format!("{}文猫🌱", "文🌱".repeat(512)));
+    }
+
+    #[test]
+    fn empty_input_ignores_an_invalid_anchor_but_still_checks_the_span() {
+        let (mut replica, seed) = seeded("猫🌱");
+        let id = |character| ElementId { insertion: seed.id, character };
+        let cut = |last| op(1, 1, 2, TextEdit::Replace {
+            insert_after: Some(id(u32::MAX)),
+            deletes: vec![ElementSpan { first: id(0), last }],
+            text: String::new(),
+        });
+        let bad = cut(2);
+        assert_eq!(replica.validate_replace(bad.id, &bad.edit), Err(ApplyError::InvalidElement(id(2))));
+        assert_eq!(replica.apply(&bad), Err(ApplyError::InvalidElement(id(2))));
+        let valid = cut(0);
+        assert_eq!(replica.validate_replace(valid.id, &valid.edit), Ok(()));
+        assert_eq!(replica.apply(&valid), Ok(ApplyOutcome::Applied));
+        assert_eq!(replica.text(), "🌱");
     }
 
     #[test]
@@ -863,6 +752,73 @@ mod tests {
 
         assert_eq!(result, Err(ApplyError::InvalidElement(missing)));
         assert_eq!(replica.text(), "a");
+    }
+
+    #[test]
+    fn accepted_operations_without_text_reserve_ids_after_a_failed_attempt() {
+        let (author, seed) = seeded("a");
+        let pending = op(1, 1, 2, replace(&author, 1..1, "猫"));
+        for (edit, expected) in [(replace(&author, 0..0, ""), "a"), (set_undone(seed.id, true), "")] {
+            let mut peer = TextReplica::default();
+            assert_eq!(peer.apply(&pending), Err(ApplyError::MissingDependency(seed.id)));
+            let first = TextOperation { edit, ..pending.clone() };
+            assert_eq!(peer.apply(&first), Ok(ApplyOutcome::Applied));
+            peer.apply(&seed).unwrap();
+            assert_eq!(peer.text(), expected);
+            let revision = peer.head_revision();
+            assert_eq!(peer.apply(&first), Ok(ApplyOutcome::Duplicate));
+            assert_eq!(peer.apply(&pending), Err(ApplyError::ConflictingOperation(first.id)));
+            assert_eq!(peer.head_revision(), revision);
+            assert_eq!(peer.operations(), &[first, seed.clone()]);
+            assert_eq!(peer.text(), expected);
+            assert!(!peer.state.union.contains(ElementId { insertion: pending.id, character: 0 }));
+        }
+    }
+
+    #[test]
+    fn replay_and_conflict_cannot_reuse_hidden_chunk_ids() {
+        let text = "猫🌱".repeat(1025);
+        let (mut replica, seed) = seeded(&text);
+        let hide = op(1, 1, 2, set_undone(seed.id, true));
+        replica.apply(&hide).unwrap();
+        let revision = replica.head_revision();
+        assert_eq!(replica.apply(&seed), Ok(ApplyOutcome::Duplicate));
+        let conflict = TextOperation {
+            edit: replace(&replica, 0..0, "other"),
+            ..seed.clone()
+        };
+        assert_eq!(replica.apply(&conflict), Err(ApplyError::ConflictingOperation(seed.id)));
+        assert_eq!(replica.head_revision(), revision);
+        assert_eq!(replica.visible_len(), 0);
+        replica.apply(&op(1, 2, 3, set_undone(seed.id, false))).unwrap();
+        assert_eq!(replica.text(), text);
+        for character in 0..2050 {
+            assert_eq!(replica.element_at(character as usize),
+                Some(ElementId { insertion: seed.id, character }));
+        }
+    }
+
+    #[test]
+    fn undo_replay_requires_matching_timestamp_flag_and_ordered_targets() {
+        let (mut replica, seed) = seeded("a");
+        let second = op(1, 1, 2, replace(&replica, 1..1, "b"));
+        replica.apply(&second).unwrap();
+        let undo = |timestamp, targets, undone| op(2, 1, timestamp, TextEdit::SetUndone { targets, undone });
+        let targets = vec![seed.id, second.id];
+        let original = undo(3, targets.clone(), true);
+        replica.apply(&original).unwrap();
+        let revision = replica.head_revision();
+        assert_eq!(replica.apply(&original), Ok(ApplyOutcome::Duplicate));
+        for altered in [
+            undo(4, targets.clone(), true),
+            undo(3, targets, false),
+            undo(3, vec![second.id, seed.id], true),
+            undo(3, vec![seed.id], true),
+        ] {
+            assert_eq!(replica.apply(&altered), Err(ApplyError::ConflictingOperation(original.id)));
+        }
+        assert_eq!(replica.head_revision(), revision);
+        assert_eq!(replica.text(), "");
     }
 
     #[test]

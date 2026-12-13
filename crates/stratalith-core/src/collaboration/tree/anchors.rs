@@ -1,50 +1,46 @@
 //! Node-scoped character identities and boundaries for live and saved selections.
+mod capture;
+mod direct;
+mod endpoint;
+mod side;
+
+use endpoint::Target;
+pub(crate) use endpoint::{Anchor, Endpoint, SessionId};
+
 use super::{MappedDocument, NodeEdit, NodeMap, Replica};
 use crate::collaboration::{ElementId, OperationId};
-use crate::{Affinity, Document, NodeId, NodeKind, TextBlockPosition};
+use crate::{Affinity, Document, NodeId, TextBlockPosition};
+use side::{Side, supports_replicated_text};
 use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use stratalith_document::{CursorKind, PositionError, TextBlock};
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Side {
-    Before,
-    After,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Target {
-    Character {
-        node: OperationId,
-        id: ElementId,
-        side: Side,
-        at_edge: bool,
-    },
-    Boundary {
-        node: OperationId,
-        side: Side,
-    },
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct Endpoint {
-    session: SessionId,
-    block: OperationId,
-    target: Target,
-    affinity: Affinity,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct SessionId(usize);
-
-impl Default for SessionId {
-    fn default() -> Self {
-        use std::sync::atomic::{AtomicUsize, Ordering};
+impl SessionId {
+    pub(super) fn try_new() -> Result<Self, PositionError> {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
-        Self(
-            NEXT.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
-                .expect("editor session IDs exhausted"),
-        )
+        Self::issue(&NEXT)
+    }
+
+    // Retained handles outlive editors. Reserve usize::MAX as a permanent
+    // exhaustion marker so a new editor can never reuse a previous session.
+    fn issue(next: &AtomicUsize) -> Result<Self, PositionError> {
+        next.try_update(Ordering::Relaxed, Ordering::Relaxed, Self::successor)
+            .map(Self)
+            .map_err(|_| PositionError::SessionExhausted)
+    }
+}
+
+#[test]
+fn exhausted_sessions_never_wrap_or_reuse_an_id() {
+    let next = AtomicUsize::new(usize::MAX - 1);
+    assert_eq!(SessionId::issue(&next).unwrap(), SessionId(usize::MAX - 1));
+    for _ in 0..2 {
+        assert!(matches!(
+            SessionId::issue(&next),
+            Err(PositionError::SessionExhausted)
+        ));
+        assert_eq!(next.load(Ordering::Relaxed), usize::MAX);
     }
 }
 
@@ -149,139 +145,50 @@ impl Relocations {
     }
 }
 
-fn supports_replicated_text(kind: &NodeKind) -> bool {
-    matches!(
-        kind,
-        NodeKind::Text(_) | NodeKind::Code(_) | NodeKind::CodeBlock(_)
-    )
-}
-
 impl Replica {
-    pub(crate) fn owns_endpoint(&self, endpoint: Endpoint) -> bool {
-        self.session == endpoint.session
-    }
-
     pub(crate) fn anchor_for_position(
         &self,
         mapped: MappedDocument<'_>,
         pos: TextBlockPosition,
-    ) -> Endpoint {
-        let MappedDocument { document: doc, ids } = mapped;
-        let point = pos.to_node_position(doc).expect("valid selection");
-        let local = point.node();
-        let node = ids.shared[&local];
-        let offset = point.node_offset();
-        let upstream = pos.affinity == Affinity::Upstream;
-        let text = self
-            .texts
-            .get(&node)
-            .filter(|_| supports_replicated_text(doc.node(local).unwrap().kind()));
-        let target = if let Some(text) = text
-            && text.visible_len() > 0
-        {
-            let len = text.visible_len();
-            let at_edge = if upstream { offset == 0 } else { offset == len };
-            let after = upstream != at_edge;
-            let index = if after { offset - 1 } else { offset };
-            let id = text.element_at(index).expect("live scalar");
-
-            Target::Character {
-                node,
-                id,
-                side: if after { Side::After } else { Side::Before },
-                at_edge,
-            }
-        } else {
-            let empty =
-                local == pos.block || supports_replicated_text(doc.node(local).unwrap().kind());
-            let after = if empty { !upstream } else { offset != 0 };
-            Target::Boundary {
-                node,
-                side: if after { Side::After } else { Side::Before },
-            }
-        };
-        Endpoint {
-            session: self.session,
-            block: ids.shared[&pos.block],
-            target,
-            affinity: pos.affinity,
-        }
+    ) -> Anchor {
+        capture::capture(mapped.document, mapped.ids, &self.effects.texts, pos)
     }
 
-    pub(crate) fn resolve_endpoint(&self, doc: &Document, endpoint: Endpoint) -> TextBlockPosition {
-        let at = |block, offset| TextBlockPosition {
-            block,
-            offset,
-            affinity: endpoint.affinity,
+    pub(crate) fn resolve_endpoint(&self, doc: &Document, endpoint: Endpoint) -> (NodeId, usize) {
+        let target = match endpoint.anchor.target {
+            Target::Character { node, id, side, at_edge } => {
+                let (key, id) = self.relocations.resolve_character((node, id), &self.effects.undone);
+                Target::Character { node: key, id, side, at_edge: at_edge && key == node }
+            }
+            boundary => boundary,
         };
-        match endpoint.target {
-            Target::Character {
-                node,
-                id,
-                side,
-                at_edge,
-            } => {
-                let (key, id) = self.relocations.resolve_character((node, id), &self.undone);
-                if let Some(leaf) = self.ids.local_id(key)
-                    && supports_replicated_text(doc.node(leaf).unwrap().kind())
-                    && let Ok(location) = doc.offset_in_text_block(leaf)
-                {
-                    let text = &self.texts[&key];
-                    let offset = match (at_edge && key == node, side) {
-                        (true, Side::Before) => 0,
-                        (true, Side::After) => text.visible_len(),
-                        (false, side) => {
-                            let range = text
-                                .visible_range_of(id)
-                                .expect("anchor refers to an observed scalar");
-                            match side {
-                                Side::Before => range.start,
-                                Side::After => range.end,
-                            }
-                        }
-                    };
-                    return at(location.block, location.offset + offset);
-                }
-            }
-            Target::Boundary { node, side } => {
-                if let Some(id) = self.ids.local_id(node) {
-                    if let Ok(block) = TextBlock::new(doc, id) {
-                        return at(
-                            id,
-                            if side == Side::After {
-                                block.cursor_len()
-                            } else {
-                                0
-                            },
-                        );
-                    }
-                    if let Some(node) = doc.node(id)
-                        && let Ok(kind) = CursorKind::try_from(node.kind())
-                        && let Ok(location) = doc.offset_in_text_block(id)
-                    {
-                        return at(
-                            location.block,
-                            match side {
-                                Side::Before => location.offset,
-                                Side::After => location.offset + usize::from(kind.cursor_len()),
-                            },
-                        );
-                    }
-                }
-            }
+        if let Some(location) = direct::read(doc, &self.ids, &self.effects.texts, target) {
+            return location;
+        }
+        if let Target::Boundary { node, side } = target
+            && let Some(id) = self.ids.local_id(node)
+            && let Some(node) = doc.node(id)
+            && let Ok(kind) = CursorKind::try_from(node.kind())
+            && let Ok(location) = doc.offset_in_text_block(id)
+        {
+            let offset = match side {
+                Side::Before => 0,
+                Side::After => usize::from(kind.cursor_len()),
+            };
+            return side::compose(location, offset);
         }
         // A deleted target collapses to the corresponding edge of its old
         // block. If the entire block disappeared, use the first editable one.
         let block = self
             .ids
-            .local_id(endpoint.block)
+            .local_id(endpoint.anchor.block)
             .and_then(|id| TextBlock::new(doc, id).ok())
             .or_else(|| {
                 doc.walk()
                     .find_map(|node| TextBlock::new(doc, node.id()).ok())
             })
             .expect("replica has a caret destination");
-        at(
+        (
             block.node().id(),
             if endpoint.affinity == Affinity::Upstream {
                 0
@@ -382,27 +289,32 @@ impl CopiedSuffix {
         ids: &NodeMap,
         insertion_starts: &HashMap<NodeId, usize>,
         edits: &mut Vec<NodeEdit>,
-    ) {
+    ) -> Result<(), PositionError> {
         for run in &self.runs {
-            let from = before.shared[&run.from];
-            let to = ids.shared[&run.to];
+            let from = before.required(run.from)?;
+            let to = ids.required(run.to)?;
             if from == to {
                 continue;
             }
-            let spans = replica.texts[&from]
+            let spans = replica.effects.texts.get(&from)
+                .ok_or(PositionError::UnrepresentableDocument)?
                 .element_spans(run.source.clone())
-                .expect("staged suffix is visible");
-            let mut offset = run.destination.start - insertion_starts[&run.to];
+                .ok_or(PositionError::UnrepresentableDocument)?;
+            let mut offset = run.destination.start
+                .checked_sub(*insertion_starts.get(&run.to).ok_or(PositionError::UnrepresentableDocument)?)
+                .ok_or(PositionError::UnrepresentableDocument)?;
             for span in spans {
-                let len = (span.last - span.first.character) as usize + 1;
+                let len = u64::from(span.last) + 1 - u64::from(span.first.character);
                 edits.push(NodeEdit::Relocate {
                     from,
                     to,
                     source: span,
-                    offset: offset as u32,
+                    offset: u32::try_from(offset).map_err(|_| PositionError::UnrepresentableDocument)?,
                 });
-                offset += len;
+                let len = usize::try_from(len).map_err(|_| PositionError::UnrepresentableDocument)?;
+                offset = offset.checked_add(len).ok_or(PositionError::UnrepresentableDocument)?;
             }
         }
+        Ok(())
     }
 }

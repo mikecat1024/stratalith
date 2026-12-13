@@ -1,167 +1,12 @@
-use crate::{Document, NodeId, TextBlock};
-
-/// Chooses which side of an inline boundary a position belongs to.
-///
-/// # Examples
-///
-/// At the boundary in `Hello **world**`, offset 6 can resolve to the end of
-/// `"Hello "` or the start of the bold `"world"`.
-///
-/// ```
-/// use stratalith_document::builder::{document, paragraph, strong, text};
-/// use stratalith_document::{Affinity, TextBlockPosition};
-///
-/// let (mut plain, mut world) = (None, None);
-/// let doc = document([paragraph([
-///     text("Hello ").capture(&mut plain),
-///     strong([text("world").capture(&mut world)]),
-/// ])]).unwrap();
-///
-/// let boundary = TextBlockPosition { block: doc.blocks()[0], offset: 6, affinity: Affinity::Upstream };
-/// let upstream = boundary.to_node_position(&doc).unwrap();
-/// let downstream = TextBlockPosition {
-///     affinity: Affinity::Downstream,
-///     ..boundary
-/// }.to_node_position(&doc).unwrap();
-///
-/// assert_eq!((upstream.node(), upstream.node_offset()), (plain.unwrap(), 6));
-/// assert_eq!((downstream.node(), downstream.node_offset()), (world.unwrap(), 0));
-/// ```
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Affinity {
-    Upstream,
-    Downstream,
-}
-
-/// Address an edit by its offset from the start of a text-bearing block.
-/// For example, a selection can cross a bold span while both endpoints are
-/// measured from the start of the same paragraph.
-///
-/// Cursor-position-based lengths count one unit per Unicode scalar value in text.
-/// Breaks and images occupy one unit each. Image descriptions do not add units.
-/// Inline HTML is an opaque one-unit object. Combining sequences and emoji
-/// sequences may occupy multiple units. The host handles grapheme navigation.
-///
-/// # Examples
-///
-/// The position after `😀` in `A😀B` is two Unicode scalar values from the
-/// start of the block. The corresponding node offset is also two.
-///
-/// ```
-/// use stratalith_document::builder::{document, paragraph, text};
-/// use stratalith_document::{Affinity, TextBlockPosition};
-///
-/// let mut content = None;
-/// let doc = document([paragraph([text("A😀B").capture(&mut content)])]).unwrap();
-///
-/// let position = TextBlockPosition { block: doc.blocks()[0], offset: 2, affinity: Affinity::Downstream };
-/// let node_position = position.to_node_position(&doc).unwrap();
-///
-/// assert_eq!(node_position.node(), content.unwrap());
-/// assert_eq!(node_position.node_offset(), 2);
-/// ```
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct TextBlockPosition {
-    pub block: NodeId,
-    pub offset: usize,
-    pub affinity: Affinity,
-}
-
-/// Locate a caret within a particular text run or atomic inline, for example
-/// when translating a paragraph offset into a cursor in a rendered text run.
-pub struct NodePosition {
-    node: NodeId,
-    node_offset: usize,
-}
-
-impl NodePosition {
-    pub fn node(&self) -> NodeId {
-        self.node
-    }
-
-    /// The offset from the start of the node, in the same units as [`TextBlockPosition`].
-    pub fn node_offset(&self) -> usize {
-        self.node_offset
-    }
-}
-
-impl TextBlockPosition {
-    /// Resolves this position to a node and node-relative offset in `document`.
-    ///
-    /// # Examples
-    ///
-    /// A hard break contributes one unit, as does each Unicode scalar value
-    /// in a text node.
-    ///
-    /// ```
-    /// use stratalith_document::kind;
-    /// use stratalith_document::builder::{document, inline, paragraph, text};
-    /// use stratalith_document::{Affinity, TextBlockPosition};
-    ///
-    /// let mut hard_break = None;
-    /// let doc = document([paragraph([
-    ///     text("€😀"),
-    ///     inline(kind::HardBreak, []).capture(&mut hard_break),
-    /// ])]).unwrap();
-    ///
-    /// let end = TextBlockPosition {
-    ///     block: doc.blocks()[0],
-    ///     offset: 3,
-    ///     affinity: Affinity::Upstream,
-    /// }.to_node_position(&doc).unwrap();
-    ///
-    /// assert_eq!((end.node(), end.node_offset()), (hard_break.unwrap(), 1));
-    /// ```
-    pub fn to_node_position(self, document: &Document) -> Result<NodePosition, PositionError> {
-        let Self {
-            block,
-            offset,
-            affinity,
-        } = self;
-        let text_block = TextBlock::new(document, block)?;
-        let mut start = 0;
-        let mut last = NodePosition {
-            node: block,
-            node_offset: 0,
-        };
-        for node in text_block.cursor_walk() {
-            let len = usize::from(node.cursor_len());
-            let end = start + len;
-            if offset < end || (offset == end && matches!(affinity, Affinity::Upstream)) {
-                return Ok(NodePosition {
-                    node: node.id(),
-                    node_offset: offset - start,
-                });
-            }
-            last = NodePosition {
-                node: node.id(),
-                node_offset: len,
-            };
-            start = end;
-        }
-
-        if offset == start {
-            Ok(last)
-        } else {
-            Err(PositionError::OffsetOutOfBounds { offset, len: start })
-        }
-    }
-}
-
-#[derive(Debug)]
-#[cfg_attr(test, derive(PartialEq))]
-pub enum PositionError {
-    ForeignEndpoint,
-    NodeNotFound(NodeId),
-    NotTextBlock(NodeId),
-    NoCursorPosition(NodeId),
-    OffsetOutOfBounds { offset: usize, len: usize },
-}
+use crate::PositionError;
 
 impl std::fmt::Display for PositionError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::ForeignEndpoint => f.write_str("endpoint belongs to another editor"),
+            Self::SessionExhausted => f.write_str("editor session IDs exhausted"),
+            Self::NodeIdExhausted => f.write_str("node IDs exhausted"),
+            Self::UnrepresentableDocument => f.write_str("document exceeds replica representation limits"),
             Self::NodeNotFound(id) => write!(f, "node {id:?} was not found"),
             Self::NotTextBlock(id) => write!(f, "node {id:?} is not a text-bearing block"),
             Self::NoCursorPosition(id) => write!(f, "node {id:?} has no cursor position"),
@@ -176,7 +21,7 @@ impl std::error::Error for PositionError {}
 
 #[cfg(test)]
 mod tests {
-    use super::{Affinity, PositionError, TextBlockPosition};
+    use crate::{Affinity, PositionError, TextBlockPosition};
     use crate::builder::{block, document, emphasis, inline, paragraph, strong, text};
     use crate::kind;
     use crate::{Document, NodeId};

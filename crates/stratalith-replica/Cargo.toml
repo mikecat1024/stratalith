@@ -8,3 +8,6 @@ publish = false
 [dependencies]
 stratalith-crdt.workspace = true
 stratalith-history.workspace = true
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(verus_keep_ghost)'] }

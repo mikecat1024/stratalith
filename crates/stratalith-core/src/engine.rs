@@ -1,25 +1,36 @@
+mod caret;
 mod command;
+mod edit_group;
 mod error;
+mod issue;
+mod publication;
+mod replay;
 mod snapshot;
+mod snapshot_header;
+mod step_batch;
+mod submission;
+mod selection;
 mod view;
-use crate::collaboration::tree::{MappedDocument, NodeMap, ROOT_PARAGRAPH, Replica};
+use crate::collaboration::tree::{MappedDocument, ROOT_PARAGRAPH, Replica};
 #[cfg(any(feature = "sync", test))]
-use crate::collaboration::{ApplyOutcome, DocumentOperation};
-use crate::collaboration::{DocumentEdit, NodeEdit, OperationId};
+use crate::collaboration::ApplyOutcome;
+use crate::collaboration::{DocumentEdit, DocumentOperation, NodeEdit, OperationId};
 pub use command::Command;
+use command::text_step::EditStep;
+use edit_group::EditGroup;
 pub use error::EditorError;
 use stratalith_crdt::lamport_clock::LamportClock;
-use stratalith_document::kind;
+use stratalith_document::binary::{block_at_ordinal, block_ordinal};
+use stratalith_document::{ProjectedDocument, kind};
 use stratalith_history::HistoryCommand;
 use stratalith_replica::text::TextSplice;
-pub use view::{EditorView, Selection};
+pub use selection::Selection;
+pub use view::EditorView;
 
 use crate::{
     Affinity, BlockSpan, Document, EditError, PositionError, TextBlockPosition, Transaction,
 };
 use stratalith_history::UndoHistory;
-
-use std::time::Duration;
 
 /// Owns the document, selection, and local undo history for one editing session.
 ///
@@ -47,7 +58,7 @@ use std::time::Duration;
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 pub struct EditorEngine {
-    document: Document,
+    document: ProjectedDocument<OperationId>,
     selection: Selection,
     history: UndoHistory<EditGroup>,
     replica: Replica,
@@ -58,6 +69,8 @@ pub struct EditorEngine {
 impl EditorEngine {
     /// Initializes the operation log from the complete AST. An empty paragraph
     /// is the common starting point for peers importing this log.
+    /// Rejects an invalid selection, an exhausted session or node ID space,
+    /// or content that cannot be represented by the initial replica operation.
     ///
     /// ```
     /// use stratalith_core::{builder, Affinity, TextBlockPosition, EditorEngine, BlockSpan};
@@ -73,12 +86,12 @@ impl EditorEngine {
         selection.validate(&document)?;
 
         let mut clock = LamportClock::default();
-        let mut replica = Replica::default();
+        let mut replica = Replica::try_new()?;
         let first = document.blocks()[0];
         let starts_with_paragraph =
             document.node(first).unwrap().kind() == &crate::NodeKind::Paragraph(kind::Paragraph);
-        if starts_with_paragraph {
-            replica.ids.insert(first, ROOT_PARAGRAPH);
+        if starts_with_paragraph && !replica.ids.bind(first, ROOT_PARAGRAPH) {
+            return Err(PositionError::UnrepresentableDocument);
         }
         let id = OperationId {
             sequence: 1,
@@ -111,11 +124,12 @@ impl EditorEngine {
             if !edits.is_empty() {
                 replica
                     .apply_to_replica_state(&seed)
-                    .expect("valid initial AST");
+                    .map_err(|_| PositionError::UnrepresentableDocument)?;
                 clock.observe(id.sequence);
             }
         }
-        replica.replace_live_node_ids(initial_node_ids);
+        replica.ids = initial_node_ids;
+        let document = replica.ids.project(document)?;
         let selection = Selection::from_positions(
             &replica,
             MappedDocument::new(&document, &replica.ids),
@@ -148,12 +162,7 @@ impl EditorEngine {
     /// sees the original caret. Reporting the same selection leaves the group intact.
     /// Selection changes themselves create no undo entry.
     pub fn set_selection(&mut self, selection: Selection) -> Result<(), PositionError> {
-        if selection != self.selection {
-            self.view().resolve_selection(selection)?;
-            self.selection = selection;
-            self.history.close_group();
-        }
-        Ok(())
+        self.selection.install(self.replica.session, selection, &mut self.history)
     }
 
     /// Operations in delivery order, including the initial tree and selective undo.
@@ -272,61 +281,33 @@ impl EditorEngine {
         }
         let outcome = self.replica.apply(&mut self.document, op)?;
         if outcome == ApplyOutcome::Applied {
-            self.clock.observe(op.id.sequence);
-            self.selection = selection;
-            self.history.close_group();
+            edit_group::remote_applied(
+                &mut self.history,
+                &mut self.selection,
+                &mut self.clock,
+                selection,
+                op.id.sequence,
+            );
         }
         Ok(outcome)
     }
 
     fn apply_history(&mut self, command: HistoryCommand) -> Result<(), EditorError> {
-        self.history
-            .try_apply(command, |group| {
-                let undone = matches!(command, HistoryCommand::Undo);
-                let id = issue_operation_id(self.writer, &mut self.clock)?;
-                let op = self.replica.operation_with_current_dependencies(
-                    id,
-                    DocumentEdit::SetUndone {
-                        targets: group.operations.clone(),
-                        undone,
-                    },
-                );
-                self.replica.apply(&mut self.document, &op)?;
-                self.selection = if undone { group.before } else { group.after };
+        replay::apply(
+            &mut self.history,
+            &mut self.selection,
+            &mut self.clock,
+            self.writer,
+            command,
+            EditorError::ClockExhausted,
+            &mut self.replica,
+            |operations, id, undone, replica| {
+                let op = DocumentOperation::reversal(id, replica.current_dependencies(), operations, undone);
+                replica.apply(&mut self.document, &op)?;
                 Ok(())
-            })
-            .map(|_| ())
-    }
-
-    fn commit_edit_step(
-        &mut self,
-        id: OperationId,
-        before_anchors: Selection,
-        step: EditStep,
-        previous: Option<&CommandPreview>,
-    ) -> Result<CommandPreview, EditorError> {
-        let before = previous.map_or_else(
-            || MappedDocument::new(&self.document, &self.replica.ids),
-            |preview| MappedDocument::new(&preview.document, &preview.ids),
-        );
-        let (op, preview_node_ids) = self.replica.prepare_local_patch(
-            id,
-            before,
-            &step.document,
-            step.splice.as_ref(),
-            step.suffix,
-        )?;
-        self.replica.apply(&mut self.document, &op)?;
-        let after = Selection::from_positions(
-            &self.replica,
-            MappedDocument::new(&step.document, &preview_node_ids),
-            step.after,
-        );
-        self.record_edit(id, before_anchors, after, step.typing_at);
-        Ok(CommandPreview {
-            document: step.document,
-            ids: preview_node_ids,
-        })
+            },
+        )
+        .map(|_| ())
     }
 
     fn commit_text_splice(
@@ -335,10 +316,10 @@ impl EditorEngine {
         node: crate::NodeId,
         splice: TextSplice,
         after: TextBlockPosition,
-        typing_at: Option<Duration>,
+        typing_at: Option<u128>,
     ) -> Result<(), EditorError> {
-        let id = issue_operation_id(self.writer, &mut self.clock)?;
-        let op = self.replica.prepare_local_splice(id, node, splice);
+        let id = issue::next(self.writer, &self.clock).ok_or(EditorError::ClockExhausted)?;
+        let op = self.replica.prepare_local_splice(id, node, splice)?;
         self.replica.apply(&mut self.document, &op)?;
         let after = Selection::from_positions(
             &self.replica,
@@ -354,72 +335,21 @@ impl EditorEngine {
         id: OperationId,
         before_anchors: Selection,
         after: Selection,
-        typing_at: Option<Duration>,
+        typing_at: Option<u128>,
     ) {
-        if let Some(group) = self
-            .history
-            .open_group_mut()
-            .filter(|g| g.continues_typing(before_anchors, typing_at))
-        {
-            group.operations.push(id);
-            group.after = after;
-            group.last_typing_at = typing_at;
-        } else {
-            self.history.record(EditGroup {
-                operations: vec![id],
-                before: before_anchors,
-                after,
-                last_typing_at: typing_at,
-            });
-        }
-        self.selection = after;
+        edit_group::record(
+            &mut self.history,
+            &mut self.selection,
+            &mut self.clock,
+            id,
+            before_anchors,
+            after,
+            typing_at,
+        );
     }
-}
-
-// The next step of a compound command was staged against this exact preview.
-struct CommandPreview {
-    document: Document,
-    ids: NodeMap,
-}
-
-struct EditGroup {
-    operations: Vec<OperationId>,
-    before: Selection,
-    after: Selection,
-    last_typing_at: Option<Duration>,
 }
 
 const PRIVATE_WRITER: [u8; 16] = [0; 16];
-
-fn issue_operation_id(
-    writer: [u8; 16],
-    clock: &mut LamportClock,
-) -> Result<OperationId, EditorError> {
-    Ok(OperationId {
-        writer,
-        sequence: clock.tick().ok_or(EditorError::ClockExhausted)?,
-        operation: 0,
-    })
-}
-
-impl EditGroup {
-    fn continues_typing(&self, before: Selection, now: Option<Duration>) -> bool {
-        self.after == before
-            && now
-                .zip(self.last_typing_at)
-                .and_then(|(now, last)| now.checked_sub(last))
-                .is_some_and(|gap| gap <= Duration::from_millis(500))
-    }
-}
-
-struct EditStep {
-    document: Document,
-    splice: Option<(crate::NodeId, TextSplice)>,
-    // Start of the preserved suffix before and after the edit.
-    suffix: Option<(TextBlockPosition, TextBlockPosition)>,
-    after: BlockSpan,
-    typing_at: Option<Duration>,
-}
 
 impl EditStep {
     fn stage_transaction(
@@ -427,14 +357,10 @@ impl EditStep {
         transaction: Transaction,
         cursor: TextBlockPosition,
         resulting_caret_affinity: Affinity,
-        typing_at: Option<Duration>,
+        typing_at: Option<u128>,
     ) -> Result<EditStep, EditError> {
         let (document, changes) = transaction.stage(document)?;
-        let mapped: TextBlockPosition = changes.get_position_after_edits(cursor.into())?.into();
-        let after = BlockSpan::caret(TextBlockPosition {
-            affinity: resulting_caret_affinity,
-            ..mapped
-        });
+        let after = caret::from_changes(&changes, cursor, resulting_caret_affinity)?;
         Ok(EditStep {
             document,
             splice: None,
@@ -457,6 +383,7 @@ mod tests {
     use super::*;
     use crate::builder::{block, document, paragraph, strong, text, text_block};
     use crate::{Edit, HeadingLevel, NodeId, NodeKind};
+    use std::time::Duration;
     use stratalith_document::kind;
 
     mod scenarios;
@@ -523,6 +450,160 @@ mod tests {
         }
     }
 
+    fn execute_unchanged(editor: &mut EditorEngine, command: Command) -> Result<(), EditorError> {
+        let state = |editor: &mut EditorEngine| {
+            let targets = [HistoryCommand::Undo, HistoryCommand::Redo].map(|direction| {
+                editor.history.target_group(direction).map(|group| {
+                    (
+                        group.operations.clone(),
+                        group.before,
+                        group.after,
+                        group.last_typing_at,
+                    )
+                })
+            });
+            (
+                editor.snapshot().unwrap(),
+                editor.selection(),
+                editor.operations().to_vec(),
+                targets,
+                editor.history.open_group_mut().is_some(),
+                editor.clock.next_timestamp(),
+            )
+        };
+        let before = state(editor);
+        let result = editor
+            .execute(command, editor.selection(), None)
+            .map(|operations| assert!(operations.is_empty()));
+        assert_eq!(state(editor), before);
+        result
+    }
+
+    #[test]
+    fn exhausted_clock_rejects_only_history_commands_with_a_target() {
+        for undone in [false, true] {
+            let mut editor = empty_editor();
+            type_text(&mut editor, "猫", Some(Duration::ZERO));
+            editor.clock.observe(u64::MAX - 1);
+            let (pending, missing) = if undone {
+                editor
+                    .execute(Command::Undo, editor.selection(), None)
+                    .unwrap();
+                (Command::Redo, Command::Undo)
+            } else {
+                type_text(&mut editor, "🌱", Some(Duration::from_millis(100)));
+                (Command::Undo, Command::Redo)
+            };
+            assert_eq!(editor.operations().last().unwrap().id.sequence, u64::MAX);
+            assert_eq!(editor.clock.next_timestamp(), None);
+            execute_unchanged(&mut editor, missing).unwrap();
+            assert!(matches!(
+                execute_unchanged(&mut editor, pending),
+                Err(EditorError::ClockExhausted)
+            ));
+        }
+    }
+
+    #[test]
+    fn rejected_history_target_can_be_retried_at_the_same_timestamp() {
+        let mut editor = empty_editor();
+        type_text(&mut editor, "猫", Some(Duration::ZERO));
+        let next = editor.clock.next_timestamp().unwrap();
+        let original = editor.operations()[0].id;
+        let missing = OperationId {
+            writer: [42; 16],
+            ..original
+        };
+        editor.history.open_group_mut().unwrap().operations[0] = missing;
+        assert!(matches!(
+            execute_unchanged(&mut editor, Command::Undo),
+            Err(EditorError::SharedOperation(
+                crate::collaboration::ApplyError::MissingDependency(id)
+            )) if id == missing
+        ));
+        editor.history.open_group_mut().unwrap().operations[0] = original;
+        let undo = editor
+            .execute(Command::Undo, editor.selection(), None)
+            .unwrap();
+        assert_eq!(undo.len(), 1);
+        assert_eq!(undo[0].id.sequence, next);
+        assert_eq!(editor.view().selection_positions().focus().offset, 0);
+        assert!(editor.history.target_group(HistoryCommand::Redo).is_some());
+    }
+
+    #[test]
+    fn exhausted_shortcut_reservation_leaves_the_last_timestamp_usable() {
+        let mut control = empty_editor();
+        type_text(&mut control, "# ", None);
+        assert_eq!(control.operations().len(), 2);
+
+        let mut editor = empty_editor();
+        type_text(&mut editor, "a", None);
+        editor
+            .execute(Command::Undo, editor.selection(), None)
+            .unwrap();
+        editor.clock.observe(u64::MAX - 1);
+        assert!(matches!(
+            execute_unchanged(&mut editor, Command::InsertText("# ".into())),
+            Err(EditorError::ClockExhausted)
+        ));
+        let write = editor
+            .execute(Command::InsertText("猫".into()), editor.selection(), None)
+            .unwrap();
+        assert_eq!(write.len(), 1);
+        assert_eq!(write[0].id.sequence, u64::MAX);
+        assert_eq!(editor.view().selection_positions().focus().offset, 1);
+        assert_eq!(editor.clock.next_timestamp(), None);
+        assert!(editor.history.target_group(HistoryCommand::Undo).is_some());
+        assert!(editor.history.target_group(HistoryCommand::Redo).is_none());
+    }
+
+    #[test]
+    fn shortcut_replaces_redo_and_restores_the_literal_caret_then_the_host_range() {
+        let doc = document([paragraph([]), paragraph([text("猫🌱")])]).unwrap();
+        let (left, right) = (doc.blocks()[0], doc.blocks()[1]);
+        let mut editor = editor_at(doc, block_position(left, 0));
+        type_text(&mut editor, "枝", None);
+        editor.execute(Command::Undo, editor.selection(), None).unwrap();
+        assert!(editor.history.target_group(HistoryCommand::Redo).is_some());
+
+        let start = block_position(right, 0);
+        let upstream = |offset| TextBlockPosition { offset, affinity: Affinity::Upstream, ..start };
+        let range = BlockSpan::new(upstream(2), start);
+        let dispatch = editor.view().track_selection(range).unwrap();
+        assert_ne!(dispatch, editor.selection());
+        let next = editor.clock.next_timestamp().unwrap();
+        let ops = editor.execute(Command::InsertText("## ".into()), dispatch, None).unwrap();
+        assert_eq!(ops.len(), 2);
+        let (typed, converted) = (ops[0].id, ops[1].id);
+        assert_eq!((typed.sequence, converted.sequence), (next, next + 1));
+        assert_eq!(ops[1].dependencies, [typed]);
+        assert_eq!(editor.clock.next_timestamp(), Some(next + 2));
+        assert_eq!(editor.document().node(right).unwrap().kind(),
+            &NodeKind::Heading(kind::Heading { level: HeadingLevel::H2 }));
+        assert_eq!(editor.view().selection_positions(), BlockSpan::caret(start));
+        let heading = editor.snapshot().unwrap();
+        execute_unchanged(&mut editor, Command::Redo).unwrap();
+
+        let undo = editor.execute(Command::Undo, editor.selection(), None).unwrap();
+        assert_eq!(undo[0].edit, DocumentEdit::SetUndone { targets: vec![converted], undone: true });
+        assert_eq!(editor.document().text_content(right).as_deref(), Some("## "));
+        assert_eq!(editor.view().selection_positions(), BlockSpan::caret(upstream(3)));
+        let literal = editor.snapshot().unwrap();
+        let undo = editor.execute(Command::Undo, editor.selection(), None).unwrap();
+        assert_eq!(undo[0].edit, DocumentEdit::SetUndone { targets: vec![typed], undone: true });
+        assert_eq!(editor.document().text_content(right).as_deref(), Some("猫🌱"));
+        assert_eq!(editor.selection(), dispatch);
+        assert_eq!(editor.view().selection_positions(), range);
+        execute_unchanged(&mut editor, Command::Undo).unwrap();
+
+        for expected in [literal, heading] {
+            editor.execute(Command::Redo, editor.selection(), None).unwrap();
+            assert_eq!(editor.snapshot().unwrap(), expected);
+        }
+        execute_unchanged(&mut editor, Command::Redo).unwrap();
+    }
+
     #[test]
     fn typing_groups_use_the_gap_since_the_last_insertion() {
         let doc = document([paragraph([])]).unwrap();
@@ -562,6 +643,51 @@ mod tests {
             tree(&document([paragraph([])]).unwrap())
         );
         assert_eq!(remaining_operations, 0);
+    }
+
+    #[test]
+    fn only_an_applied_history_request_closes_typing_at_the_half_second_boundary() {
+        let history = |editor: &mut EditorEngine, command| {
+            editor.execute(command, editor.selection(), None).unwrap().len()
+        };
+        let first_time = Duration::new(20_000_000_000, 17);
+        for (round_trip, gap_nanos, grouped) in [
+            (false, 500_000_000, true),
+            (true, 500_000_000, false),
+            (false, 500_000_001, false),
+        ] {
+            let doc = document([paragraph([])]).unwrap();
+            let start = block_position(doc.blocks()[0], 0);
+            let after = |offset| BlockSpan::caret(TextBlockPosition {
+                offset, affinity: Affinity::Upstream, ..start
+            });
+            let mut editor = editor_at(doc, start);
+            type_text(&mut editor, "猫", Some(first_time));
+            let leaf = editor.document().node(start.block).unwrap().children()[0];
+            if round_trip {
+                assert_eq!(history(&mut editor, Command::Undo), 1);
+                assert_eq!(editor.view().selection_positions(), BlockSpan::caret(start));
+                assert!(editor.document().node(leaf).is_none());
+                assert_eq!(history(&mut editor, Command::Redo), 1);
+            } else {
+                assert_eq!(history(&mut editor, Command::Redo), 0);
+            }
+            assert_text(&editor, leaf, "猫");
+            assert_eq!(editor.view().selection_positions(), after(1));
+
+            type_text(&mut editor, "🌱", Some(first_time + Duration::from_nanos(gap_nanos)));
+            assert_text(&editor, leaf, "猫🌱");
+            assert_eq!(editor.view().selection_positions(), after(2));
+            assert_eq!(history(&mut editor, Command::Undo), 1);
+            if !grouped {
+                assert_text(&editor, leaf, "猫");
+                assert_eq!(editor.view().selection_positions(), after(1));
+                assert_eq!(history(&mut editor, Command::Undo), 1);
+            }
+            assert!(editor.document().node(start.block).unwrap().children().is_empty());
+            assert_eq!(editor.view().selection_positions(), BlockSpan::caret(start));
+            assert_eq!(history(&mut editor, Command::Undo), 0);
+        }
     }
 
     #[test]
@@ -972,6 +1098,131 @@ mod tests {
     }
 
     #[test]
+    fn empty_typing_preserves_a_range_but_empty_replacement_deletes_it() {
+        let code = kind::CodeBlock { language: None, code: "a猫😀b".into() };
+        let doc = document([block(code, [])]).unwrap();
+        let id = doc.blocks()[0];
+        let range = BlockSpan::new(block_position(id, 3), block_position(id, 1));
+        let mut editor = EditorEngine::new(doc, range).unwrap();
+        let dispatch = editor.selection();
+        let changes = editor.execute(Command::InsertText(String::new()), dispatch, None).unwrap();
+        assert!(changes.is_empty());
+        assert_eq!(editor.view().selection_positions(), range);
+        assert_eq!(editor.document().text_content(id).as_deref(), Some("a猫😀b"));
+
+        let delete = Command::ReplaceRange { target: dispatch, text: String::new() };
+        editor.execute(delete, dispatch, None).unwrap();
+        assert_eq!(editor.document().text_content(id).as_deref(), Some("ab"));
+        assert_eq!(editor.view().selection_positions(), BlockSpan::caret(range.focus()));
+        editor.execute(Command::Undo, editor.selection(), None).unwrap();
+        assert_eq!(editor.document().text_content(id).as_deref(), Some("a猫😀b"));
+        assert_eq!(editor.view().selection_positions(), range);
+    }
+
+    #[test]
+    fn partial_code_deletion_across_chunks_keeps_the_start_affinity() {
+        let prefix = "文".repeat(1023);
+        let original = format!("{prefix}猫🌱終");
+        let expected = format!("{prefix}終");
+        for affinity in [Affinity::Upstream, Affinity::Downstream] {
+            for backward in [false, true] {
+                let code = kind::CodeBlock { language: Some("rs".into()), code: original.clone() };
+                let doc = document([block(code, [])]).unwrap();
+                let id = doc.blocks()[0];
+                let start = TextBlockPosition { affinity, ..block_position(id, 1023) };
+                let end = TextBlockPosition {
+                    affinity: match affinity {
+                        Affinity::Upstream => Affinity::Downstream,
+                        Affinity::Downstream => Affinity::Upstream,
+                    },
+                    ..block_position(id, 1025)
+                };
+                let span = if backward { BlockSpan::new(end, start) } else { BlockSpan::new(start, end) };
+                let mut editor = EditorEngine::new(doc, span).unwrap();
+                let target = editor.selection();
+                let delete = Command::ReplaceRange { target, text: String::new() };
+                editor.execute(delete, target, None).unwrap();
+                assert_eq!(editor.document().text_content(id).as_deref(), Some(expected.as_str()));
+                assert_eq!(editor.view().selection_positions(), BlockSpan::caret(start));
+                editor.execute(Command::Undo, editor.selection(), None).unwrap();
+                assert_eq!(editor.document().text_content(id).as_deref(), Some(original.as_str()));
+                assert_eq!(editor.view().selection_positions(), span);
+                editor.execute(Command::Redo, editor.selection(), None).unwrap();
+                assert_eq!(editor.document().text_content(id).as_deref(), Some(expected.as_str()));
+                assert_eq!(editor.view().selection_positions(), BlockSpan::caret(start));
+            }
+        }
+    }
+
+    #[test]
+    fn code_tail_append_and_replacement_after_undo_keep_the_caret() {
+        let input = format!("{}終", "🌱文".repeat(1024));
+        let appended = format!("猫{input}");
+        for affinity in [Affinity::Upstream, Affinity::Downstream] {
+            let code = kind::CodeBlock { language: Some("rs".into()), code: "猫".into() };
+            let doc = document([block(code, [])]).unwrap();
+            let id = doc.blocks()[0];
+            let start = TextBlockPosition { affinity, ..block_position(id, 1) };
+            let mut editor = EditorEngine::new(doc, BlockSpan::caret(start)).unwrap();
+            let check = |editor: &EditorEngine, expected: &str, affinity| {
+                let end = TextBlockPosition { affinity, ..block_position(id, expected.chars().count()) };
+                assert_eq!(editor.document().text_content(id).as_deref(), Some(expected));
+                assert_eq!(editor.view().selection_positions(), BlockSpan::caret(end));
+            };
+            let target = editor.selection();
+            editor.execute(Command::ReplaceRange { target, text: input.clone() }, target, None).unwrap();
+            check(&editor, &appended, Affinity::Upstream);
+            editor.execute(Command::Undo, editor.selection(), None).unwrap();
+            check(&editor, "猫", affinity);
+            editor.execute(Command::Redo, editor.selection(), None).unwrap();
+            check(&editor, &appended, Affinity::Upstream);
+            editor.execute(Command::Undo, editor.selection(), None).unwrap();
+
+            // The hidden insertion follows the visible end in tree order.
+            editor.execute(Command::InsertText("別".into()), editor.selection(), None).unwrap();
+            check(&editor, "猫別", Affinity::Upstream);
+            editor.execute(Command::Undo, editor.selection(), None).unwrap();
+            check(&editor, "猫", affinity);
+        }
+    }
+
+    #[test]
+    fn code_replacement_tracks_direction_and_affinity_through_undo() {
+        for (a, b, expected) in [(3, 1, "a界b"), (1, 3, "a界b"), (1, 1, "a界猫😀b")] {
+            for affinity in [Affinity::Upstream, Affinity::Downstream] {
+                let code = kind::CodeBlock {
+                    language: Some("rs".into()),
+                    code: "a猫😀b".into(),
+                };
+                let doc = document([block(code, [])]).unwrap();
+                let id = doc.blocks()[0];
+                let anchor = TextBlockPosition {
+                    affinity: match affinity {
+                        Affinity::Upstream => Affinity::Downstream,
+                        Affinity::Downstream => Affinity::Upstream,
+                    },
+                    ..block_position(id, a)
+                };
+                let focus = TextBlockPosition { affinity, ..block_position(id, b) };
+                let range = BlockSpan::new(anchor, focus);
+                let mut editor = EditorEngine::new(doc, range).unwrap();
+                editor.execute(Command::InsertText("界".into()), editor.selection(), None).unwrap();
+                assert_eq!(editor.document().text_content(id).as_deref(), Some(expected));
+                let after = editor.view().selection_positions();
+                assert_eq!(after.focus().offset, 2);
+                assert_eq!(after.focus().affinity, Affinity::Upstream);
+                assert_eq!(after.anchor(), after.focus());
+                editor.execute(Command::Undo, editor.selection(), None).unwrap();
+                assert_eq!(editor.document().text_content(id).as_deref(), Some("a猫😀b"));
+                assert_eq!(editor.view().selection_positions(), range);
+                editor.execute(Command::Redo, editor.selection(), None).unwrap();
+                assert_eq!(editor.document().text_content(id).as_deref(), Some(expected));
+                assert_eq!(editor.view().selection_positions(), after);
+            }
+        }
+    }
+
+    #[test]
     fn enter_inside_code_inserts_a_newline_in_the_same_block() {
         let code = kind::CodeBlock {
             language: Some("rs".into()),
@@ -1089,6 +1340,78 @@ mod tests {
         receive(&mut peer, &author);
 
         assert_eq!(peer.document.blocks()[1], right);
+    }
+
+    #[test]
+    fn remote_redo_restores_the_first_leaf_without_replacing_intervening_input() {
+        let (mut author, mut peer) = shared_pair(document([paragraph([])]).unwrap());
+        type_text(&mut author, "猫", None);
+        receive(&mut peer, &author);
+        let root = peer.document().blocks()[0];
+        let first = peer.document().node(root).unwrap().children()[0];
+        author.execute(Command::Undo, author.selection(), None).unwrap();
+        receive(&mut peer, &author);
+        assert!(peer.document().node(first).is_none());
+
+        type_text(&mut peer, "犬", None);
+        let local = peer.document().node(root).unwrap().children()[0];
+        assert_ne!(local, first);
+        assert!(peer.document().node(first).is_none());
+
+        author.execute(Command::Redo, author.selection(), None).unwrap();
+        receive(&mut peer, &author);
+        assert_text(&peer, first, "猫");
+        assert_text(&peer, local, "犬");
+        assert_eq!(peer.document().node(root).unwrap().children().len(), 2);
+    }
+
+    #[test]
+    fn receiving_the_first_leaf_while_its_parent_is_hidden_reserves_its_identity() {
+        let (mut author, mut peer) = shared_pair(document([paragraph([])]).unwrap());
+        type_text(&mut author, "猫", None);
+        let root = author.document().blocks()[0];
+        let original = author.document().node(root).unwrap().children()[0];
+        author.execute(Command::Undo, author.selection(), None).unwrap();
+
+        // The peer never sees the first leaf. Both updates arrive while
+        // the original paragraph is hidden by the pasted heading.
+        let target = peer.selection();
+        let paragraph = peer.document().blocks()[0];
+        let heading = kind::Heading { level: HeadingLevel::H1 };
+        let fragment = document([text_block(heading, [text("Title")])]).unwrap();
+        peer.execute(Command::Paste { target, fragment }, target, None).unwrap();
+        receive(&mut peer, &author);
+        assert!(peer.document().node(paragraph).is_none());
+        peer.execute(Command::Undo, peer.selection(), None).unwrap();
+        assert!(peer.document().node(paragraph).unwrap().children().is_empty());
+
+        type_text(&mut peer, "犬", None);
+        receive(&mut author, &peer);
+        assert!(author.document().node(original).is_none());
+        let other = author.document().node(root).unwrap().children()[0];
+        assert_text(&author, other, "犬");
+
+        author.execute(Command::Redo, author.selection(), None).unwrap();
+        receive(&mut peer, &author);
+        assert_text(&author, original, "猫");
+        assert_text(&author, other, "犬");
+        assert_eq!(tree(author.document()), tree(peer.document()));
+    }
+
+    #[test]
+    fn concurrent_first_insertions_share_one_leaf() {
+        let (mut alice, mut bob) = shared_pair(document([paragraph([])]).unwrap());
+        type_text(&mut alice, "猫", None);
+        type_text(&mut bob, "犬", None);
+        receive(&mut alice, &bob);
+        receive(&mut bob, &alice);
+
+        assert_eq!(tree(alice.document()), tree(bob.document()));
+        let doc = alice.document();
+        let [leaf] = doc.node(doc.blocks()[0]).unwrap().children() else {
+            panic!("concurrent initial text belongs to a single leaf");
+        };
+        assert!(matches!(doc.text_content(*leaf).as_deref(), Some("犬猫" | "猫犬")));
     }
 
     #[test]

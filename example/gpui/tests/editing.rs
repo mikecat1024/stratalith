@@ -28,7 +28,7 @@ mod editor {
                 };
                 let handle = cx
                     .open_window(options, |window, cx| {
-                        cx.new(|cx| Editor::new(save::Draft::open(&draft), window, cx))
+                        Editor::new(save::Draft::open(&draft), window, cx).unwrap()
                     })
                     .unwrap();
                 handle
@@ -134,7 +134,7 @@ mod editor {
             };
             let window = cx
                 .open_window(options, |window, cx| {
-                    cx.new(|cx| Editor::shared(address, *b"stratalith-demo1", window, cx))
+                    Editor::shared(address, *b"stratalith-demo1", window, cx).unwrap()
                 })
                 .unwrap();
             cx.spawn(async move |cx| {

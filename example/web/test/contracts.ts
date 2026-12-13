@@ -590,9 +590,36 @@ async function sharedShortcutPublishesEveryLocalOperation() {
   editor.destroy();
 }
 
+// The browser can reopen a tree deeper than the Markdown adapter accepts.
+function deepDraft(markdown: Markdown) {
+  const depth = 8192;
+  const selection: DocumentSelection = [depth, 0, depth, 0, 3];
+  const bytes = new Uint8Array(20 + 5 * depth + 9);
+  const view = new DataView(bytes.buffer);
+  selection.forEach((value, i) => view.setUint32(i * 4, value, true));
+  for (let i = 0; i < depth; i++) {
+    // A sibling count of one followed by a quote tag.
+    bytes.set([1, 0, 0, 0, 1], 20 + i * 5);
+  }
+  // One empty paragraph with no children.
+  bytes[20 + depth * 5] = 1;
+  markdown.restoreDraft(bytes);
+  const state = markdown.current();
+  equal(state.selection, selection);
+  let nodes = state.nodes;
+  for (let i = 0; i < depth; i++) {
+    if (nodes.length !== 1 || nodes[0].kind !== "quote") {
+      throw new Error(`Missing quote at depth ${i}`);
+    }
+    nodes = nodes[0].children;
+  }
+  equal(nodes, [{ kind: "paragraph", children: [] }]);
+}
+
 async function run() {
   const local = await loadMarkdown("./stratalith.wasm");
   equal(local.sharing, undefined);
+  deepDraft(local);
   await sharedShortcutPublishesEveryLocalOperation();
   await remoteSplitPreservesCaret();
 

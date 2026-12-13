@@ -38,17 +38,21 @@ pub mod binary;
 pub mod builder;
 mod document;
 pub mod kind;
+mod coordinates;
+mod remap;
 mod position;
-mod selection;
+mod commit;
+mod stage;
+mod command;
 mod transaction;
 
-pub use document::{CursorNode, Document, DocumentError, Node, NodeId, TextBlock};
+pub use document::{CursorNode, Document, DocumentError, Node, NodeId, NodeIdMap, NodePosition, PositionError, TextBlock};
 pub use kind::{
     BlockKind, CursorKind, CursorLen, HeadingLevel, InlineFormat, InlineKind, ListKind, NodeKind,
 };
-pub use position::{Affinity, NodePosition, PositionError, TextBlockPosition};
-pub use selection::BlockSpan;
+pub use remap::{Affinity, Change, TextBlockPosition};
+pub use commit::BlockSpan;
 pub use transaction::{
-    AfterEditPosition, BeforeEditPosition, Change, ChangeSet, Edit, EditError, ListTarget,
-    SplitPlacement, Transaction,
+    AfterEditPosition, BeforeEditPosition, ChangeSet, Edit, EditError, ListTarget,
+    ProjectedDocument, ProjectionStage, SplitPlacement, Transaction,
 };

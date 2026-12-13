@@ -1,17 +1,29 @@
 use super::blocks::{parent_list_item, siblings_and_index};
-use crate::{Affinity, Document, HeadingLevel, ListKind, NodeId, NodeKind, TextBlockPosition};
+use crate::{
+    Affinity, Document, EditError, HeadingLevel, ListKind, NodeId, NodeKind, TextBlockPosition,
+};
 use stratalith_document::{BlockSpan, Edit, InlineFormat, ListTarget, TextBlock, Transaction};
 use stratalith_document::{CursorKind, kind};
 
-pub(super) fn may_trigger(text: &str) -> bool {
-    text.contains([' ', '-', '*', '_', '`'])
-}
+mod trigger;
+pub(super) use trigger::may_trigger;
 
 pub(super) fn stage(
     doc: &Document,
     start: usize,
     at: TextBlockPosition,
-) -> Option<(Document, TextBlockPosition)> {
+) -> Result<Option<(Document, TextBlockPosition)>, EditError> {
+    let Some((transaction, caret)) = shortcut(doc, start, at) else {
+        return Ok(None);
+    };
+    super::optional_edit(transaction.stage(doc).map(|(doc, _)| (doc, caret)))
+}
+
+fn shortcut(
+    doc: &Document,
+    start: usize,
+    at: TextBlockPosition,
+) -> Option<(Transaction, TextBlockPosition)> {
     let text_block = TextBlock::new(doc, at.block).ok()?;
     let block = text_block.node();
     if !matches!(block.kind(), NodeKind::Paragraph(_) | NodeKind::Heading(_)) {
@@ -76,7 +88,7 @@ pub(super) fn stage(
         Affinity::Upstream
     };
     Some((
-        Transaction::new(edits).stage(doc).ok()?.0,
+        Transaction::new(edits),
         TextBlockPosition {
             offset: end,
             affinity,
@@ -89,7 +101,7 @@ fn convert_marker(
     doc: &Document,
     marker: Marker,
     at: TextBlockPosition,
-) -> Option<(Document, TextBlockPosition)> {
+) -> Option<(Transaction, TextBlockPosition)> {
     let block = at.block;
     let mut edits = vec![delete_range(block, 0, at.offset)];
     let convert = match marker {
@@ -108,9 +120,8 @@ fn convert_marker(
         }
     };
     edits.push(convert);
-    let (doc, _) = Transaction::new(edits).stage(doc).ok()?;
     Some((
-        doc,
+        Transaction::new(edits),
         TextBlockPosition {
             offset: 0,
             affinity: Affinity::Downstream,

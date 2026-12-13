@@ -17,3 +17,6 @@ stratalith-replica.workspace = true
 [dev-dependencies]
 stratalith-codec.workspace = true
 stratalith-macros.workspace = true
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(verus_keep_ghost)'] }

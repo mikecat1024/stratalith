@@ -1,56 +1,63 @@
+mod id;
+mod node_map;
+mod identity;
+mod mutation;
+mod registry;
+mod reservations;
+mod project;
+pub(crate) use project::assigned_id;
+pub(crate) use reservations::{BindingError, publish_bindings};
+mod seed_ids;
+mod sibling_positions;
+mod cuts;
 mod arena;
+mod unissued;
+#[cfg(test)]
+mod exhaustion;
+mod node;
+mod prune;
+mod relocate;
+mod suffix;
+mod join;
+mod walk;
+pub(crate) mod persist;
+pub(crate) mod ordinal;
+use crate::binary::emit;
+use stratalith_codec::Writer;
+mod store;
 mod edit;
+mod handler;
+pub(crate) use handler::{DocumentEdits, ProjectionEdits};
+mod placement;
+mod wrap;
+pub(crate) use wrap::EditHandler;
+pub use placement::DocumentError;
+use placement::validate_insertion_index;
 mod extract;
 mod navigation;
-pub use navigation::{CursorNode, TextBlock};
+mod text_block;
+mod selection;
+mod resolve;
+pub use resolve::NodePosition;
+mod cursor;
+mod offset;
+mod ancestor;
+pub(crate) mod removals;
+mod text;
+mod typing;
+pub use cursor::CursorNode;
+pub use navigation::TextBlock;
 
 use crate::kind::TopLevelBlockKind;
 use crate::{BlockKind, NodeKind};
 use arena::NodeArena;
 pub use arena::NodeId;
+pub use node_map::NodeIdMap;
 
-/// The block and inline tree shared by editor commands, renderers, and serializers.
-///
-/// For nested output such as HTML, follow [`Self::blocks`] and [`Node::children`]
-/// to preserve containment. For a search such as collecting every heading,
-/// [`Self::walk`] visits the entire tree in reading order, parent before child.
-///
-/// ```
-/// use stratalith_document::builder::{document, paragraph, strong, text};
-///
-/// let (mut bold, mut content) = (None, None);
-///
-/// let doc = document([paragraph([
-///     strong([text("Hello").capture(&mut content)]).capture(&mut bold),
-/// ])]).unwrap();
-///
-/// assert_eq!(doc.node(bold.unwrap()).unwrap().children(), &[content.unwrap()]);
-/// assert_eq!(doc.walk().count(), 3);
-/// ```
-///
-/// Parent-child relationships cannot be changed through a borrowed node:
-///
-/// ```compile_fail
-/// use stratalith_document::builder::{document, paragraph};
-/// let doc = document([paragraph([])]).unwrap();
-/// let id = doc.blocks()[0];
-/// doc.node(id).unwrap().children.push(id);
-/// ```
-#[derive(Clone)]
-pub struct Document {
-    blocks: Vec<NodeId>,
-    arena: NodeArena,
-}
-
-/// Inspect a node's [kind](Self::kind) to decide how to render its children.
-/// For example, a strong inline wraps its children in bold formatting.
-#[derive(Debug, Clone)]
-pub struct Node {
-    id: NodeId,
-    parent: Option<NodeId>,
-    kind: NodeKind,
-    children: Vec<NodeId>,
-}
+pub(crate) mod tree;
+mod validation;
+pub use validation::PositionError;
+pub use tree::{Document, Node};
 
 impl Default for Document {
     fn default() -> Self {
@@ -58,46 +65,11 @@ impl Default for Document {
     }
 }
 
-enum WalkStep<T> {
-    Descend(T),
-    SkipChildren(T),
-}
+use walk::WalkStep;
 
 impl Document {
     pub fn new() -> Self {
-        Self {
-            blocks: Vec::new(),
-            arena: NodeArena::default(),
-        }
-    }
-
-    /// IDs of top-level blocks in document order.
-    pub fn blocks(&self) -> &[NodeId] {
-        &self.blocks
-    }
-
-    /// Looks up a live node in this document. Deleted IDs return None.
-    pub fn node(&self, id: NodeId) -> Option<&Node> {
-        self.arena.get(id)
-    }
-
-    /// IDs for new nodes in a transaction against this revision, in insertion order.
-    /// Previewing them does not advance the document's allocator.
-    ///
-    /// ```
-    /// use stratalith_document::{Document, Edit, Transaction, kind};
-    /// let mut doc = Document::new();
-    /// let id = doc.unissued_node_ids().next().unwrap();
-    ///
-    /// Transaction::new([Edit::InsertNode {
-    ///     id, parent: None, index: 0, kind: kind::Paragraph.into(),
-    /// }]).apply(&mut doc, None)?;
-    ///
-    /// assert_eq!(doc.blocks(), &[id]);
-    /// # Ok::<(), Box<dyn std::error::Error>>(())
-    /// ```
-    pub fn unissued_node_ids(&self) -> impl Iterator<Item = NodeId> + use<> {
-        self.arena.unissued_ids()
+        tree::empty()
     }
 
     /// Inserts a new top-level block with a fresh ID.
@@ -108,9 +80,9 @@ impl Document {
     ) -> Result<NodeId, DocumentError> {
         validate_insertion_index(index, self.blocks.len())?;
         let block = BlockKind::from(kind.into());
-        let id = self.allocate(None, block.into());
-        self.blocks.insert(index, id);
-        Ok(id)
+        self.arena
+            .allocate_root(&mut self.blocks, index, block.into())
+            .ok_or(DocumentError::NodeIdExhausted)
     }
 
     /// On error, neither the document nor its ID allocation state is changed.
@@ -120,66 +92,16 @@ impl Document {
         index: usize,
         kind: NodeKind,
     ) -> Result<NodeId, DocumentError> {
-        self.validate_node_placement(Some(parent), index, &kind)?;
-        let id = self.allocate(Some(parent), kind);
-        self.arena
-            .get_mut(parent)
-            .expect("parent exists")
-            .children
-            .insert(index, id);
-        Ok(id)
-    }
-
-    fn validate_node_placement(
-        &self,
-        parent: Option<NodeId>,
-        index: usize,
-        kind: &NodeKind,
-    ) -> Result<(), DocumentError> {
-        let Some(parent) = parent else {
-            if kind.is_top_level() {
-                return validate_insertion_index(index, self.blocks.len());
-            }
-            return Err(if kind.is_block() {
-                DocumentError::ListItemNeedsList
-            } else {
-                DocumentError::ExpectedRootBlock
-            });
-        };
-        let node = self
-            .node(parent)
-            .ok_or(DocumentError::NodeNotFound(parent))?;
-        if !node.kind.can_have_children() {
-            return Err(DocumentError::CannotHaveChildren(parent));
-        }
-        let ancestors = std::iter::successors(Some(node), |n| n.parent.map(|id| self.live(id)));
-        if !kind.can_be_placed_under(ancestors.map(Node::kind)) {
-            return Err(DocumentError::InvalidChild { parent });
-        }
-        validate_insertion_index(index, node.children.len())
+        self.insert_fresh(Some(parent), index, kind)
     }
 
     /// Removes a node and all its descendants, without reusing their IDs.
     pub(crate) fn remove_node(&mut self, id: NodeId) -> Result<(), DocumentError> {
-        let node = self.node(id).ok_or(DocumentError::NodeNotFound(id))?;
-        match node.parent {
-            Some(parent) => self
-                .arena
-                .get_mut(parent)
-                .expect("parent exists")
-                .children
-                .retain(|child| *child != id),
-            None => self.blocks.retain(|block| *block != id),
+        if prune::remove_subtree(&mut self.arena, &mut self.blocks, id) {
+            Ok(())
+        } else {
+            Err(DocumentError::NodeNotFound(id))
         }
-        let mut stack = vec![id];
-        while let Some(id) = stack.pop() {
-            let node = self
-                .arena
-                .remove(id)
-                .expect("linked nodes exist in the arena");
-            stack.extend(node.children);
-        }
-        Ok(())
     }
 
     /// Visits all nodes in document order using a depth-first preorder walk.
@@ -205,28 +127,16 @@ impl Document {
     fn walk_with<'doc, T>(
         &'doc self,
         mut pending: Vec<NodeId>,
-        mut visit: impl FnMut(&'doc Node) -> WalkStep<T> + 'doc,
+        visit: impl Fn(&'doc Node) -> WalkStep<T> + 'doc,
     ) -> impl Iterator<Item = T> + 'doc {
-        std::iter::from_fn(move || {
-            let node = self.live(pending.pop()?);
-            Some(match visit(node) {
-                WalkStep::Descend(item) => {
-                    pending.extend(node.children().iter().rev().copied());
-                    item
-                }
-                WalkStep::SkipChildren(item) => item,
-            })
-        })
+        std::iter::from_fn(move || walk::next(&self.arena, &mut pending, &visit))
     }
 
     // Copies a node from an already valid tree into a matching ancestry.
-    fn append_copy(&mut self, parent: Option<NodeId>, kind: NodeKind) -> NodeId {
-        let id = self.allocate(parent, kind);
-        match parent {
-            Some(parent) => self.arena.get_mut(parent).unwrap().children.push(id),
-            None => self.blocks.push(id),
-        }
-        id
+    fn append_copy(&mut self, parent: Option<NodeId>, kind: NodeKind) -> Result<NodeId, DocumentError> {
+        self.arena
+            .append_copy(&mut self.blocks, parent, kind)
+            .ok_or(DocumentError::NodeIdExhausted)
     }
 
     fn live(&self, id: NodeId) -> &Node {
@@ -238,37 +148,9 @@ impl Document {
             .get_mut(id)
             .expect("node ID refers to a live node")
     }
-
-    fn allocate(&mut self, parent: Option<NodeId>, kind: NodeKind) -> NodeId {
-        self.arena.insert_with_new_id(|id| Node {
-            id,
-            parent,
-            kind,
-            children: Vec::new(),
-        })
-    }
-}
-
-fn validate_insertion_index(index: usize, len: usize) -> Result<(), DocumentError> {
-    if index > len {
-        return Err(DocumentError::InvalidIndex { index, len });
-    }
-    Ok(())
 }
 
 impl Node {
-    pub fn id(&self) -> NodeId {
-        self.id
-    }
-
-    pub fn parent(&self) -> Option<NodeId> {
-        self.parent
-    }
-
-    pub fn kind(&self) -> &NodeKind {
-        &self.kind
-    }
-
     /// Compares the full node kind, including fields such as a heading's level.
     ///
     /// ```
@@ -288,22 +170,6 @@ impl Node {
     pub fn is_kind(&self, kind: impl Into<NodeKind>) -> bool {
         self.kind == kind.into()
     }
-
-    pub fn children(&self) -> &[NodeId] {
-        &self.children
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DocumentError {
-    InvalidIndex { index: usize, len: usize },
-    NodeNotFound(NodeId),
-    NoMatchingAncestor(NodeId),
-    CannotHaveChildren(NodeId),
-    InvalidChild { parent: NodeId },
-    ListItemNeedsList,
-    ExpectedRootBlock,
-    NodeUnavailable(NodeId),
 }
 
 impl std::fmt::Display for DocumentError {
@@ -316,6 +182,7 @@ impl std::fmt::Display for DocumentError {
             Self::InvalidChild { parent } => write!(f, "incompatible child for node {parent:?}"),
             Self::ListItemNeedsList => write!(f, "a list item must be a child of a list"),
             Self::ExpectedRootBlock => f.write_str("a document root must be a block"),
+            Self::NodeIdExhausted => f.write_str("node IDs exhausted"),
             Self::NodeUnavailable(id) => write!(f, "node {id:?} is unavailable for reuse"),
         }
     }

@@ -156,7 +156,7 @@ fn edit_every_selection(#[case] markdown: &str) {
             let changed = !committed.is_empty();
             let after = snapshot(&editor);
             if changed {
-                let reopened = EditorEngine::from_snapshot(&editor.snapshot()).unwrap();
+                let reopened = EditorEngine::from_snapshot(&editor.snapshot().unwrap()).unwrap();
                 assert_eq!(snapshot(&reopened), after, "{}: restore draft", context());
                 editor
                     .execute(Command::Undo, editor.selection(), None)

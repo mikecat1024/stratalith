@@ -89,50 +89,60 @@ class TreeReader {
   private node(kind: Kind): MarkdownNode {
     switch (kind) {
       case "bullet":
-        return { kind, tight: this.byte() !== 0, children: this.nodes() };
+        return { kind, tight: this.byte() !== 0, children: [] };
       case "ordered":
         return {
           kind,
           start: this.number(),
           tight: this.byte() !== 0,
-          children: this.nodes(),
+          children: [],
         };
       case "heading":
-        return { kind, level: this.byte() + 1, children: this.nodes() };
+        return { kind, level: this.byte() + 1, children: [] };
       case "codeBlock":
         return {
           kind,
           language: this.optionalString(),
           value: this.string(),
-          children: this.nodes(),
+          children: [],
         };
       case "htmlBlock":
       case "htmlInline":
       case "text":
       case "code":
-        return { kind, value: this.string(), children: this.nodes() };
+        return { kind, value: this.string(), children: [] };
       case "link":
       case "image":
         return {
           kind,
           url: this.string(),
           title: this.optionalString(),
-          children: this.nodes(),
+          children: [],
         };
       default:
-        return { kind, children: this.nodes() };
+        return { kind, children: [] };
     }
   }
 
   nodes(): MarkdownNode[] {
-    const count = this.number();
     const result: MarkdownNode[] = [];
-    for (let index = 0; index < count; index++) {
+    const stack = [{ nodes: result, count: this.number() }];
+    while (stack.length > 0) {
+      const frame = stack[stack.length - 1];
+      if (frame.nodes.length === frame.count) {
+        stack.pop();
+        continue;
+      }
       const kind = kinds[this.byte()];
       if (kind === undefined) {
         throw new Error("Received invalid document data from Wasm");
       }
-      result.push(this.node(kind));
+      const node = this.node(kind);
+      frame.nodes.push(node);
+      const count = this.number();
+      if (count > 0) {
+        stack.push({ nodes: node.children, count });
+      }
     }
     return result;
   }
@@ -303,12 +313,20 @@ export async function loadMarkdown(
   }
 
   const convert = (input: Uint8Array, run: () => number) => {
-    const ptr = api.prepare_markdown_input(input.length);
+    // Rust slices on wasm32 cannot exceed isize::MAX. Check before
+    // JavaScript narrows the host length to the module's i32 argument.
+    if (input.length > 0x7fff_ffff) {
+      throw new RangeError("Input exceeds the WASM buffer limit");
+    }
+    const ptr = api.prepare_markdown_input(input.length) >>> 0;
+    if (ptr === 0) {
+      throw new RangeError("Could not allocate the WASM input buffer");
+    }
     new Uint8Array(api.memory.buffer, ptr, input.length).set(input);
     const result = run();
     const output = new Uint8Array(
       api.memory.buffer,
-      api.markdown_output_pointer(),
+      api.markdown_output_pointer() >>> 0,
       api.markdown_output_length(),
     );
     if (!result) {

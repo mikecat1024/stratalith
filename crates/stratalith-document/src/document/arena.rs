@@ -1,65 +1,16 @@
 use crate::Node;
-use std::collections::HashMap;
+use super::store::{self, Store};
 
-/// Identifies a node within its document, including when undo restores it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct NodeId(u64);
+pub use super::id::NodeId;
+pub(super) type NodeArena = Store<Node>;
 
-#[derive(Clone, Default)]
-pub(super) struct NodeArena {
-    nodes: HashMap<NodeId, Node>,
-    next_id: u64,
+impl Default for NodeArena {
+    fn default() -> Self {
+        store::empty()
+    }
 }
 
 impl NodeArena {
-    fn issue_next_id(&mut self) -> NodeId {
-        let id = NodeId(self.next_id);
-        self.next_id = self.next_id.checked_add(1).expect("node IDs exhausted");
-        id
-    }
-
-    pub(super) fn insert_with_new_id(&mut self, create: impl FnOnce(NodeId) -> Node) -> NodeId {
-        let id = self.issue_next_id();
-        self.nodes.insert(id, create(id));
-        id
-    }
-
-    pub(super) fn unissued_ids(&self) -> impl Iterator<Item = NodeId> + use<> {
-        (self.next_id..u64::MAX).map(NodeId)
-    }
-
-    pub(super) fn insert_with_supplied_id(
-        &mut self,
-        node: Node,
-    ) -> Result<(), super::DocumentError> {
-        let id = node.id();
-        if id.0 > self.next_id || self.nodes.contains_key(&id) {
-            return Err(super::DocumentError::NodeUnavailable(id));
-        }
-        if id.0 == self.next_id {
-            self.issue_next_id();
-        }
-        self.nodes.insert(id, node);
-        Ok(())
-    }
-
-    pub(super) fn get(&self, id: NodeId) -> Option<&Node> {
-        self.nodes.get(&id)
-    }
-
-    pub(super) fn get_mut(&mut self, id: NodeId) -> Option<&mut Node> {
-        self.nodes.get_mut(&id)
-    }
-
-    pub(super) fn remove(&mut self, id: NodeId) -> Option<Node> {
-        self.nodes.remove(&id)
-    }
-
-    #[cfg(test)]
-    pub(super) fn len(&self) -> usize {
-        self.nodes.len()
-    }
-
     #[cfg(test)]
     pub(super) fn is_empty(&self) -> bool {
         self.nodes.is_empty()
@@ -75,23 +26,14 @@ impl NodeArena {
 mod tests {
     use super::{NodeArena, NodeId};
     use crate::kind;
-    use crate::{Node, NodeKind};
-
-    fn node(id: NodeId) -> Node {
-        Node {
-            id,
-            parent: None,
-            kind: NodeKind::from(kind::Paragraph),
-            children: Vec::new(),
-        }
-    }
+    use crate::NodeKind;
 
     #[test]
     fn stale_key_cannot_mutate_or_remove_replacement() {
         let mut arena = NodeArena::default();
-        let old = arena.insert_with_new_id(node);
+        let old = arena.allocate_node(None, NodeKind::from(kind::Paragraph)).unwrap();
         arena.remove(old).unwrap();
-        let new = arena.insert_with_new_id(node);
+        let new = arena.allocate_node(None, NodeKind::from(kind::Paragraph)).unwrap();
 
         let stale_mutation = arena.get_mut(old).is_some();
         let stale_removal = arena.remove(old);
@@ -105,7 +47,7 @@ mod tests {
     #[test]
     fn live_key_allows_mutation() {
         let mut arena = NodeArena::default();
-        let id = arena.insert_with_new_id(node);
+        let id = arena.allocate_node(None, NodeKind::from(kind::Paragraph)).unwrap();
 
         arena.get_mut(id).unwrap().kind = NodeKind::from(kind::Heading {
             level: crate::HeadingLevel::H2,
@@ -135,9 +77,33 @@ mod tests {
     }
 
     #[test]
+    fn exhaustion_preserves_the_last_node_and_allows_its_restoration() {
+        let mut arena = NodeArena::default();
+        arena.next_id = u64::MAX - 1;
+        let mut roots = Vec::new();
+        let block = || NodeKind::from(kind::Paragraph);
+        let last = arena.allocate_root(&mut roots, 0, block()).unwrap();
+        assert_eq!(last, NodeId(u64::MAX - 1));
+        assert!(arena.unissued_ids().next().is_none());
+
+        assert!(arena.allocate_root(&mut roots, 0, block()).is_none());
+        assert!(arena.allocate_child(last, 0, kind::SoftBreak.into()).is_none());
+        assert!(arena.append_copy(&mut roots, None, block()).is_none());
+        assert!(!arena.insert_with_supplied_id(&mut roots, NodeId(u64::MAX), None, 0, block()));
+        assert_eq!(roots, [last]);
+        assert_eq!(arena.len(), 1);
+        assert!(arena.get(last).unwrap().children.is_empty());
+
+        let saved = arena.remove(last).unwrap();
+        assert!(arena.register_node(saved));
+        assert_eq!(arena.next_id, u64::MAX);
+        assert_eq!(arena.get(last).unwrap().id(), last);
+    }
+
+    #[test]
     fn removal_invalidates_key() {
         let mut arena = NodeArena::default();
-        let id = arena.insert_with_new_id(node);
+        let id = arena.allocate_node(None, NodeKind::from(kind::Paragraph)).unwrap();
 
         let removed = arena.remove(id).unwrap();
 

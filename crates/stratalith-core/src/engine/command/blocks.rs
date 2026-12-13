@@ -89,20 +89,35 @@ fn stage_edit_and_map_caret(
 pub(super) fn stage_block_exit_on_backspace(
     document: &Document,
     at: TextBlockPosition,
-) -> Option<(Document, TextBlockPosition)> {
+) -> Result<Option<(Document, TextBlockPosition)>, EditError> {
     if at.offset != 0 {
-        return None;
+        return Ok(None);
     }
     let block = at.block;
-    let text_block = TextBlock::new(document, block).ok()?;
+    let Ok(text_block) = TextBlock::new(document, block) else {
+        return Ok(None);
+    };
     let node = text_block.node();
     if document.blocks() == [block]
         && matches!(node.kind(), NodeKind::Heading(_))
         && text_block.cursor_len() == 0
     {
-        return stage_edit_and_map_caret(document, Edit::ReplaceEmptyBlockWithParagraph(block), at)
-            .ok();
+        return optional_edit(stage_edit_and_map_caret(
+            document,
+            Edit::ReplaceEmptyBlockWithParagraph(block),
+            at,
+        ));
     }
+    let Some(item) = item_to_unwrap(document, &text_block) else {
+        return Ok(None);
+    };
+    let transaction = Transaction::new([Edit::UnwrapListItem(item)]);
+    optional_edit(transaction.stage(document).map(|(doc, _)| (doc, at)))
+}
+
+fn item_to_unwrap(document: &Document, text_block: &TextBlock<'_>) -> Option<NodeId> {
+    let node = text_block.node();
+    let block = node.id();
     let item = parent_list_item(document, block)?;
     let item_node = document.node(item)?;
     let list = item_node.parent()?;
@@ -117,10 +132,7 @@ pub(super) fn stage_block_exit_on_backspace(
     {
         return None;
     }
-    let (doc, _) = Transaction::new([Edit::UnwrapListItem(item)])
-        .stage(document)
-        .ok()?;
-    Some((doc, at))
+    Some(item)
 }
 
 pub(super) fn range_to_join_adjacent_blocks(

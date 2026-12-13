@@ -1,7 +1,10 @@
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
+#[cfg(verus_keep_ghost)]
+use vstd::{prelude::*, std_specs::cmp::{OrdSpec, PartialEqSpec}};
 
 /// Two different values claimed the same timestamp.
+#[cfg_attr(verus_keep_ghost, vstd::prelude::verus_verify)]
 #[derive(Debug, Eq, PartialEq)]
 pub struct ConflictingTimestamp;
 
@@ -15,12 +18,27 @@ impl std::error::Error for ConflictingTimestamp {}
 
 /// Last-writer-wins register. Each write needs a unique, totally ordered
 /// timestamp, typically a Lamport counter paired with a replica or operation ID.
+#[cfg_attr(verus_keep_ghost, vstd::prelude::verus_verify)]
 #[derive(Clone)]
 pub struct LwwRegister<Timestamp, T> {
     timestamp: Timestamp,
     value: T,
 }
 
+#[cfg(verus_keep_ghost)]
+verus! {
+impl<Timestamp, T> LwwRegister<Timestamp, T> {
+    pub closed spec fn stamp(&self) -> Timestamp {
+        self.timestamp
+    }
+
+    pub closed spec fn stored(&self) -> T {
+        self.value
+    }
+}
+}
+
+#[cfg_attr(verus_keep_ghost, vstd::prelude::verus_verify)]
 impl<Timestamp, T> LwwRegister<Timestamp, T> {
     /// ```
     /// use stratalith_crdt::LwwRegister;
@@ -31,6 +49,9 @@ impl<Timestamp, T> LwwRegister<Timestamp, T> {
     ///
     /// assert_eq!(register.value(), &42);
     /// ```
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures r.stamp() == timestamp, r.stored() == value,
+    ))]
     pub fn new(timestamp: Timestamp, value: T) -> Self {
         Self { timestamp, value }
     }
@@ -44,6 +65,7 @@ impl<Timestamp, T> LwwRegister<Timestamp, T> {
     ///
     /// assert_eq!(*current, 42);
     /// ```
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures *r == self.stored()))]
     pub fn value(&self) -> &T {
         &self.value
     }
@@ -60,6 +82,7 @@ impl<Timestamp, T> LwwRegister<Timestamp, T> {
     /// assert_eq!(*timestamp, (2, 'a'));
     /// # Ok::<(), stratalith_crdt::ConflictingTimestamp>(())
     /// ```
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures *r == self.stamp()))]
     pub fn timestamp(&self) -> &Timestamp {
         &self.timestamp
     }
@@ -89,10 +112,10 @@ impl<Timestamp: Ord, T: Eq> LwwRegister<Timestamp, T> {
     ) -> Result<Option<&Id>, ConflictingTimestamp> {
         let mut timestamps = BTreeMap::new();
         for (id, write) in writes {
-            if let Some((_, previous)) = timestamps.insert(&write.timestamp, (id, &write.value))
-                && previous != &write.value
-            {
-                return Err(ConflictingTimestamp);
+            if let Some((_, previous)) = timestamps.insert(&write.timestamp, (id, &write.value)) {
+                if previous != &write.value {
+                    return Err(ConflictingTimestamp);
+                }
             }
         }
         Ok(timestamps.last_key_value().map(|(_, &(id, _))| id))
@@ -111,6 +134,14 @@ impl<Timestamp: Ord, T: Eq> LwwRegister<Timestamp, T> {
     ///
     /// assert_eq!(register.value(), &17);
     /// ```
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires Timestamp::obeys_cmp_spec(), T::obeys_eq_spec(),
+        ensures ({
+            let order = other.stamp().cmp_spec(&old(self).stamp());
+            &&& *final(self) == if order == Ordering::Greater { other } else { *old(self) }
+            &&& r.is_err() == (order == Ordering::Equal && !old(self).stored().eq_spec(&other.stored()))
+        }),
+    ))]
     pub fn merge(&mut self, other: Self) -> Result<(), ConflictingTimestamp> {
         match other.timestamp.cmp(&self.timestamp) {
             Ordering::Greater => *self = other,
