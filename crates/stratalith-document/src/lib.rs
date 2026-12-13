@@ -41,7 +41,6 @@ pub mod kind;
 mod coordinates;
 mod remap;
 mod position;
-mod selection;
 mod commit;
 mod stage;
 mod command;

@@ -2,6 +2,7 @@ use crate::{Affinity, NodeId, NodeKind, TextBlockPosition};
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
+#[cfg_attr(verus_keep_ghost, derive(vstd::prelude::Structural))]
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(verus_keep_ghost, vstd::prelude::verus_verify)]
 pub(super) enum Side {
@@ -98,16 +99,8 @@ pub(super) fn supports_replicated_text(kind: &NodeKind) -> bool {
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires start.offset + local <= usize::MAX,
-    ensures r.block == start.block, r.offset == start.offset + local, r.affinity == affinity,
+    ensures r.0 == start.block, r.1 == start.offset + local,
 ))]
-pub(super) fn compose(
-    start: TextBlockPosition,
-    local: usize,
-    affinity: Affinity,
-) -> TextBlockPosition {
-    TextBlockPosition {
-        block: start.block,
-        offset: start.offset + local,
-        affinity,
-    }
+pub(super) fn compose(start: TextBlockPosition, local: usize) -> (NodeId, usize) {
+    (start.block, start.offset + local)
 }

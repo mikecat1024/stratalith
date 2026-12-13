@@ -10,6 +10,7 @@ use vstd::prelude::*;
 #[cfg_attr(test, derive(PartialEq))]
 pub enum PositionError {
     ForeignEndpoint,
+    SessionExhausted,
     NodeNotFound(NodeId),
     NotTextBlock(NodeId),
     NoCursorPosition(NodeId),

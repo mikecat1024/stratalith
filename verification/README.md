@@ -14,6 +14,7 @@ verus --no-cheating --crate-type lib verification/check.rs
 cargo test --locked --workspace
 cargo build --locked --profile wasm-release --target wasm32-unknown-unknown -p stratalith-wasm
 cargo test --locked -p stratalith-markdown --test common_mark wasm_commonmark -- --ignored --exact
+node --wasm-max-mem-pages=256 verification/wasm.mjs --limited-memory
 ```
 
 [check.rs](check.rs) imports production modules by path. Verus reads the contracts
@@ -31,8 +32,9 @@ the annotations or any Verus dependency. Keep executable logic unconditional.
 | [Quote and list wrapping](../crates/stratalith-document/src/document/wrap.rs) | On an indexed forest with matching roots and valid placements, the production helper accepts a paragraph or heading and requires a live list for an existing-list target. With one available ID for a quote or existing list and two for a new list, errors leave the document unchanged. Success consumes exactly that many IDs, preserves all prior IDs and kinds, and changes only the wrapped block’s parent among existing nodes. The block becomes the sole child of a quote or list item. A new list has the requested kind and is tight. |
 | [Transaction initialization](../crates/stratalith-document/src/document/tree.rs) | For an indexed forest with matching roots and valid placements, the production staging constructor uses the derived Clone implementation. The copy preserves root order, the next ID, the exact set of live keys and every node’s ID, parent, kind and ordered child IDs. All original in-bounds positions remain in bounds. Both the change log and deferred removal buffer start empty. |
 | [Selection validation](../crates/stratalith-document/src/document/validation.rs) | On a sound document where each referenced text block has a cursor width representable by `usize`, `BlockSpan::validate` succeeds exactly when both endpoints refer to live text blocks and their offsets are within the inclusive bounds. The scan may stop at the requested offset. A failed check reports the first invalid endpoint (anchor before focus), distinguishing a missing node, a non-text block and an excessive offset with the exact block length. |
+| [Selection order](../crates/stratalith-document/src/document/selection.rs) | On the same domain, `ordered_endpoints` rejects exactly the invalid spans. It compares scalar offsets within a block and uses the [unique preorder](preorder.rs) across blocks. Ties keep the anchor first, including opposite affinities. |
 | [Block and node positions](../crates/stratalith-document/src/document/resolve.rs) | Under the same document and width conditions, `to_node_position` accepts exactly the in-bounds positions, with the same errors as validation. The first eligible leaf depends on affinity, including at zero-width sites. [Calling both directions](resolve_pair.rs) recovers the original block and offset by adding the local offset to the node start. |
-| [Local anchor addresses](../crates/stratalith-core/src/collaboration/tree/anchors/side.rs) | Given a valid position, the same local node and an unchanged, correctly indexed replica of matching visible width, the [address and lookup composition](anchor_pair.rs) recovers the position with its original affinity. The ID-only lookup requires the predecessor contract. Session identity, relocations and the surrounding replica calls remain open. |
+| [Local anchor addresses](../crates/stratalith-core/src/collaboration/tree/anchors/side.rs) | Given a valid position, the same local node and an unchanged, correctly indexed replica of matching visible width, the [address and lookup composition](anchor_pair.rs) recovers the position with its original affinity. The ID-only lookup requires the predecessor contract. The [endpoint constructor](../crates/stratalith-core/src/collaboration/tree/anchors/endpoint.rs) binds the actual scalar ID, side and edge flag. Relocations and the surrounding replica calls remain open. |
 | [Code block deletion](../crates/stratalith-document/src/document/typing.rs) | On a sound document, `delete_code` validates the anchor before the focus and orders same-block endpoints by scalar offset. A nonempty deletion preserves the prefix and suffix, language, tree and next ID, and appends one matching `Change::Delete`. All valid cursors map to valid positions with the same block and affinity. Equal offsets and invalid ranges leave the document and log unchanged. Cross-block and non-code cases fall back unchanged. The production `Staged::apply` calls the helper for `Delete`. The width and success predictions include deletions. For code batches including whole-field replacement, the predictions also cover exact text and ordered logs across transactions. |
 | [Direct text insertion](../crates/stratalith-document/src/document/typing.rs) | On a sound document, `insert_direct` splices the input at the Unicode scalar offset, preserves the language and tree, and appends exactly one matching insert record for nonempty input. Empty input at a valid offset is a no-op. Invalid offsets fail without mutation. The resulting scalar width fits in `usize` because it is bounded by the UTF-8 byte length. The new records map every valid cursor to a valid cursor in the same block with the same affinity. The verified dispatch accepts `InsertText` in code blocks and in paragraphs or headings with exactly one direct `Text` or inline `Code` child. At the downstream end of inline code the helper returns control without mutation so the existing handler can create a plain text sibling. The child starts at offset zero and accounts for the full block width. The edit retains the child ID and the complete parent node, including the heading level. Only code blocks accept `InsertHardBreak` here, inserting one LF. Other cases leave the document and log untouched for fallback handling. |
 | [Plain text batches](plain.rs) | For insertions into code blocks or paragraphs and headings with a single text or inline code child, including hard breaks in code blocks, the initial tree and inputs determine the exact final Unicode scalar sequence for every such block. Successful batches preserve the heading level, code language and text node ID. |
@@ -71,17 +73,19 @@ the annotations or any Verus dependency. Keep executable logic unconditional.
 | [Deferred block removals](../crates/stratalith-document/src/document/removals.rs) | The first snapshot and change index for each ID survive repeated captures. Filtering preserves order and compares original indices against each block’s cutoff. For an indexed forest with matching roots and representable text-block widths, finalization looks up each ID in the staged arena. Live text blocks emit diffs against their cursor snapshots. Missing IDs and IDs reused for other kinds emit removals with the computed fallback. Diffs precede removals in first-capture order within each group. The buffer ends empty. |
 | [Selection mapping and commit](../crates/stratalith-document/src/commit.rs) | Given a staged document, a change trace satisfying the block-size transitions and two initially valid endpoints, the production commit installs the staged document and both mapped endpoints on success. This trace also permits block removal without a destination. Mapping stops at the first such removal affecting an endpoint and reports its block ID. Anchor is checked before focus. If either mapping fails, the original document and both endpoints remain unchanged. With no tracked selection, commit installs the staged document directly. |
 | [Change sets](../crates/stratalith-document/src/remap.rs) and [induction](trace.rs) | For any finite sequence of the six change variants satisfying the length transitions, an in-bounds cursor stays in bounds. Fragment insertion can adopt the caret's affinity. The success-only induction requires a valid removal destination. Text replacement finds the longest equal scalar prefix and longest non-overlapping equal suffix. The changed middle reconstructs the new string. The production helper assigns the requested string to the borrowed node field. Without a cursor location it preserves the change buffer. With a location it appends the corresponding deletion and insertion in order, omitting empty changes. For a replacement following any valid change trace, `map_replacement` preserves the prior records, extends the sequence of block sizes and proves the production remapping loop keeps the original cursor in bounds when the old span fits the block and the new block length is representable. |
-| [History](../crates/stratalith-history/src/boundary.rs) | For a valid history boundary, undo followed by redo targets the same group and restores the boundary. |
+| [History](../crates/stratalith-history/src/undo.rs) | For a valid history, successful Undo then Redo targets the same group and restores the boundary with grouping closed. A missing target or failed callback preserves the entire history. [Recording and replay](history_cycle.rs) include both saved selections and the logical clock. |
+| [Local history prefixes](history_trace.rs) | Under the conditions [below](#session-selection-and-local-history), any finite sequence of local history events preserves group order, session ownership and the clock bound, with exact transitions at every prefix. The document and replica effects are separate obligations. |
 | [Binary input](../crates/stratalith-codec/src/reader.rs) | Byte slices and little-endian u32 reads consume the specified bytes on success and preserve input on failure. |
 | [Draft selection header](snapshot_header_roundtrip.rs) | The [production codec](../crates/stratalith-core/src/engine/snapshot_header.rs) writes the five little-endian words exactly when both ordinals and scalar offsets fit u32. Decoding recovers ordered endpoints, both affinities and any trailing bytes. Every accepted header re-encodes identically. Short headers and reserved flag bits are rejected. |
 | [Draft strings](snapshot_field.rs) | A failed field write preserves prior bytes and a failed read preserves the cursor. The [UTF-8 validator](../crates/stratalith-codec/src/utf8.rs) accepts exactly complete sequences of Unicode scalars. A successful write followed by a read recovers the exact scalar sequence or absence marker and leaves any suffix untouched. Empty and absent strings are distinct. |
 | [Node records](snapshot_record.rs) | The [emitter](../crates/stratalith-document/src/binary/emit.rs) and [parser](../crates/stratalith-document/src/binary/payload.rs) agree with the [byte layout](../crates/stratalith-document/src/binary/layout.rs) of all 18 tags, their attributes and child counts. [Prefix uniqueness](payload_injective.rs) recovers the field values and the record boundary independently of subsequent bytes. |
 | [Draft tree reconstruction](../crates/stratalith-document/src/binary/shape.rs) | On arbitrary input the production decoder starts from the empty forest, fills positions in preorder and keeps every successful prefix sound. Each insertion consumes one fresh ID and at least five bytes. Success requires a complete root count, no pending children and no trailing data. The result distinguishes malformed input or exhausted node capacity from a failed placement. |
 | [Document Tree round trip](restore.rs) | For a [storable](restore_model.rs) forest with any prefix bytes, a successful [write](../crates/stratalith-document/src/document/persist.rs) preserves the prefix. Reading the body succeeds and yields a [bijection](restore_equiv.rs) preserving all roots, parent links, sibling positions, kinds and attributes. The proof derives the preorder witness from the source alone. Returned errors on this domain are limited to output capacity and reservation errors. |
-| [Draft endpoints](restore_selection.rs) | Given two in-bounds block positions with u32 scalar offsets on a storable tree, with each referenced text block’s full cursor width fitting `usize`, successful encoding and restoration preserve the anchor and focus under the same bijection as the tree. Both the block coordinates and resolved node coordinates agree, including offsets and affinities. The resulting span passes the production validator. Session-owned handles and replica initialization remain open. |
+| [Draft endpoints](restore_selection.rs) | Given two in-bounds block positions with u32 scalar offsets on a storable tree, with each referenced text block’s full cursor width fitting `usize`, successful encoding and restoration preserve the anchor and focus under the same bijection as the tree. Both the block coordinates and resolved node coordinates agree, including offsets and affinities. The resulting span passes the production validator and retains [range order and direction](restore_span_order.rs). Session-owned handles and replica initialization remain open. |
 | [Normalization](../crates/stratalith-markdown/src/parser/normalize.rs) and [columns](../crates/stratalith-markdown/src/parser/blocks/columns.rs) | CRLF, CR and NUL normalization, indentation and tab expansion under the stated bounds. |
 | [Block markers](../crates/stratalith-markdown/src/parser/blocks/markers.rs) and [emphasis](../crates/stratalith-markdown/src/parser/inlines/delimiters.rs) | Maximal marker runs, ATX prefixes, thematic breaks, bullet and decimal list markers, fence conditions, flanking given neighbor classes, the rule of three, nearest compatible opener and delimiter consumption. Callers supply the line context and Unicode classifications. |
 | [Fence emission](../crates/stratalith-markdown/src/serialize/fence.rs) | The selected width is the smallest allowed width longer than every marker run in the body. |
+| [WASM input](../crates/stratalith-wasm/src/input.rs) | The initial slice is empty. A successful resize returns the requested length, retains the common prefix and zeroes new bytes. Final contents follow the returned mutable slice. Lengths over `isize::MAX` fail. Every failure invalidates the input and clears its length. A read of invalid input returns `None`. |
 | [WASM positions](../crates/stratalith-wasm/src/utf16.rs) | Counting UTF-16 units and looking up byte boundaries are inverse on scalar boundaries. A missing boundary returns None. The caller provides UTF-8 bytes from Rust strings. [Patch bounds](../crates/stratalith-wasm/src/patch.rs) preserve scalar boundaries and reconstruct the new byte sequence exactly. |
 
 The Verus total includes loop and termination obligations and generated methods.
@@ -133,6 +137,12 @@ does not contain.
    nodes and equal node-relative offsets, including the fallback cases.
    The proof calls the public position APIs on both trees for each
    endpoint, preserving the order of anchor and focus.
+6. [Endpoint ordering](restore_span_order.rs) relates both preorder walks
+   to the same tree bijection. Calling `ordered_endpoints` on each side
+   gives corresponding starts and ends, with the same endpoint first.
+   [Existence and uniqueness](preorder.rs) of the traversal itself holds
+   for every sound forest, including the empty forest, independently of
+   the storage format.
 
 ## From block positions to local anchors
 
@@ -166,6 +176,82 @@ use the preceding scalar upstream and the following scalar downstream.
 The two outer edges, empty text, empty blocks and one-unit objects
 recover the offset without accessing a nonexistent character.
 
+## Session selection and local history
+
+[Capture and resolution](../crates/stratalith-core/src/engine/selection.rs)
+attach the session and affinity to each endpoint, in anchor and focus order.
+Equal endpoints share a single lookup. The lookup callbacks supply anchors
+or block coordinates. Resolution succeeds exactly when both handles belong
+to this session. Tracking an unchanged valid span reuses its original handle.
+For another span the caller must supply a checkable document and be able to
+bind the endpoints if validation succeeds. The public view still has to
+discharge these callback and current-position conditions.
+
+[Selection changes](selection_history.rs) compose the actual `install`
+used by `EditorEngine::set_selection`. At each prefix the result is the
+last owned request or the initial selection if none was accepted. Foreign
+endpoints leave selection and history untouched. An accepted move closes
+the typing group, even if a later move returns to the original position.
+Every prefix retains the group sequence and both undo and redo targets.
+
+The [local history trace](history_trace.rs) covers any finite interleaving
+of these requests, local edit publications, newly applied remote updates,
+Undo and Redo. The trace records history, selection, clock and the result
+of each helper call. It distinguishes a successful replay, a missing
+target and a failure. It omits the error payload and the operation slice
+returned by `EditorEngine::execute`. Its invariant requires an owned selection, a valid history boundary, nonempty
+groups with owned endpoints, and [strictly increasing operation times](history_ids.rs)
+through all groups, including the redo suffix. The clock bounds all these
+times. The initial case uses the production empty history and zero clock,
+then observes a seed timestamp. A nonempty starting history must satisfy
+the same invariant. For an input of length `n`, each starting vector length
+plus `n` must fit in `usize`. Each step consumes at most one unit of this
+headroom. This is a length bound, with allocation success still required.
+
+- [Recording](../crates/stratalith-core/src/engine/edit_group.rs) extends an
+  open group only when the dispatch selection equals its last selection and
+  both typing timestamps exist with a nonnegative gap of at most 500 ms.
+  The contract uses nanoseconds. It preserves the first selection, appends
+  the operation ID, and updates the final selection and time. Otherwise the
+  applied prefix gains a new group and the redo suffix is discarded.
+  A newly applied remote operation closes the group, installs the supplied
+  selection and observes its timestamp without adding a local group.
+- [ID reservation](../crates/stratalith-core/src/engine/issue.rs) returns
+  distinct consecutive IDs for the requested writer, starting one past
+  the [clock](../crates/stratalith-crdt/src/lamport_clock.rs). If the
+  entire range does not fit in `u64`, the clock stays unchanged and no
+  IDs are returned. Zero requests succeed even at exhaustion.
+- [Replay](../crates/stratalith-core/src/engine/replay.rs) chooses the last
+  applied group or first redo group and supplies its complete ordered IDs,
+  the next writer ID and the undo flag to the update callback. A missing
+  target returns `Ok(false)` even at clock exhaustion. Exhaustion with a
+  target and a rejected update both return errors. All three paths leave
+  local history, selection and clock equal to their starting values.
+  Success moves the boundary once, closes the group, restores the relevant
+  saved selection and advances the clock.
+- [One edit followed by Undo and Redo](history_cycle.rs) composes these
+  calls with three remaining timestamps and callbacks that accept the
+  predicted IDs. Undo restores the group's initial dispatch selection.
+  Redo restores its final selection and the recorded history with the
+  group closed. A witness starts empty and extends an existing group at
+  exactly 500 ms. This cycle alone requires ownership and history shape.
+  The mixed trace supplies the separate ID ordering and clock invariant.
+  [Local group laws](local_groups.rs) also cover failed
+  callbacks, retries and branching from an undone state.
+
+The mixed trace uses one writer and a copyable callback callable on any
+nonempty target vector and valid new operation ID. Its result distinguishes
+success and failure. The production replay contract allows a one-shot
+callback and retains its exact error. The editor's closure borrows the
+replica and document mutably and cannot serve as the copyable callback
+in the trace. Both proofs cover the local fields.
+They require session-owned dispatch and result selections for edit
+publications and an owned selection for remote publication. The actual
+`Duration::as_nanos` conversion, writer assignment, patch admission, effects
+on the replica and document, atomicity of a compound command, and resolution
+of restored handles after remote edits remain open. A shared group reference
+does not protect arbitrary callback side effects or interior mutability.
+
 ## Remaining trust boundaries
 
 The [draft API](../crates/stratalith-core/src/engine/snapshot.rs) starts
@@ -184,14 +270,29 @@ select the right cached runs, and prove that the visible text matches
 each document field. The local composition uses width agreement for
 the selected field. The standard library predecessor search in
 [the union string](../crates/stratalith-replica/src/text/union.rs)
-still needs a proof of [its contract](mark_bounds.rs). The session
-wrapper, character relocation, missing targets, remote changes and undo
-remain outside that composition. The
+still needs a proof of [its contract](mark_bounds.rs). Global session
+allocation uses a checked successor and returns `SessionExhausted` at
+`usize::MAX`. The successor is verified. Atomic allocation, uniqueness
+across concurrent calls, retry progress, character relocation and missing
+targets after remote changes or undo remain outside that composition. The
 [public API regression](../crates/stratalith-core/tests/selection.rs)
 checks immediate round trips on 2,116 ordered endpoint pairs. The
 [WASM fixtures](wasm.mjs) exercise 3,264 directional drafts with
 different neighboring inlines, plus 288 out-of-range restores that
 must leave the open draft intact. These are finite checks.
+
+The shared WASM input proof ends at the Rust slice. On preparation failure
+the host receives a null pointer. The [browser](../packages/browser/src/markdown.ts)
+checks the length before narrowing to 32 bits and checks the pointer before
+writing. Raw pointer conversion, host writes, dispatch, all output allocations
+and publication are outside the proof. [Runtime checks](wasm.mjs) submit
+lengths `0x80000000` and `0xffffffff` to both input paths. A separate run
+caps linear memory at 16 MiB and requests 32 MiB to exercise an actual
+reservation failure within the integer limit. Both runs check
+stale input rejection, unchanged draft and history, and recovery after a
+successful preparation. The limited-memory run also exercises
+`loadMarkdown` with the production browser adapter and checks that a failed
+restore leaves the previous edit undoable.
 
 The [UTF-8 implementation](../crates/stratalith-codec/src/utf8.rs) calls
 `str::from_utf8_unchecked` only after establishing `valid_utf8` for the same

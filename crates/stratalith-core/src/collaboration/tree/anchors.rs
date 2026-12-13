@@ -1,47 +1,44 @@
 //! Node-scoped character identities and boundaries for live and saved selections.
+mod endpoint;
 mod side;
+
+use endpoint::Target;
+pub(crate) use endpoint::{Anchor, Endpoint, SessionId};
 
 use super::{MappedDocument, NodeEdit, NodeMap, Replica};
 use crate::collaboration::{ElementId, OperationId};
 use crate::{Affinity, Document, NodeId, TextBlockPosition};
-use side::{Address, Side, supports_replicated_text};
+use side::{Side, supports_replicated_text};
 use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use stratalith_document::{CursorKind, PositionError, TextBlock};
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Target {
-    Character {
-        node: OperationId,
-        id: ElementId,
-        side: Side,
-        at_edge: bool,
-    },
-    Boundary {
-        node: OperationId,
-        side: Side,
-    },
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct Endpoint {
-    session: SessionId,
-    block: OperationId,
-    target: Target,
-    affinity: Affinity,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct SessionId(usize);
-
-impl Default for SessionId {
-    fn default() -> Self {
-        use std::sync::atomic::{AtomicUsize, Ordering};
+impl SessionId {
+    pub(super) fn try_new() -> Result<Self, PositionError> {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
-        Self(
-            NEXT.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
-                .expect("editor session IDs exhausted"),
-        )
+        Self::issue(&NEXT)
+    }
+
+    // Retained handles outlive editors. Reserve usize::MAX as a permanent
+    // exhaustion marker so a new editor can never reuse a previous session.
+    fn issue(next: &AtomicUsize) -> Result<Self, PositionError> {
+        next.try_update(Ordering::Relaxed, Ordering::Relaxed, Self::successor)
+            .map(Self)
+            .map_err(|_| PositionError::SessionExhausted)
+    }
+}
+
+#[test]
+fn exhausted_sessions_never_wrap_or_reuse_an_id() {
+    let next = AtomicUsize::new(usize::MAX - 1);
+    assert_eq!(SessionId::issue(&next).unwrap(), SessionId(usize::MAX - 1));
+    for _ in 0..2 {
+        assert!(matches!(
+            SessionId::issue(&next),
+            Err(PositionError::SessionExhausted)
+        ));
+        assert_eq!(next.load(Ordering::Relaxed), usize::MAX);
     }
 }
 
@@ -147,15 +144,11 @@ impl Relocations {
 }
 
 impl Replica {
-    pub(crate) fn owns_endpoint(&self, endpoint: Endpoint) -> bool {
-        self.session == endpoint.session
-    }
-
     pub(crate) fn anchor_for_position(
         &self,
         mapped: MappedDocument<'_>,
         pos: TextBlockPosition,
-    ) -> Endpoint {
+    ) -> Anchor {
         let MappedDocument { document: doc, ids } = mapped;
         let point = pos.to_node_position(doc).expect("valid selection");
         let local = point.node();
@@ -163,36 +156,14 @@ impl Replica {
         let text = self.texts.get(&node);
         let len = text.map_or(0, |text| text.visible_len());
         let kind = doc.node(local).unwrap().kind();
-        let target = match side::address(pos, local, kind, point.node_offset(), len) {
-            Address::Character {
-                index,
-                side,
-                at_edge,
-            } => Target::Character {
-                node,
-                id: text
-                    .and_then(|text| text.element_at(index))
-                    .expect("live scalar"),
-                side,
-                at_edge,
-            },
-            Address::Boundary(side) => Target::Boundary { node, side },
-        };
-        Endpoint {
-            session: self.session,
-            block: ids.shared[&pos.block],
-            target,
-            affinity: pos.affinity,
-        }
+        let address = side::address(pos, local, kind, point.node_offset(), len);
+        Anchor::bind(ids.shared[&pos.block], node, address, |index| {
+            text.and_then(|text| text.element_at(index))
+        })
     }
 
-    pub(crate) fn resolve_endpoint(&self, doc: &Document, endpoint: Endpoint) -> TextBlockPosition {
-        let at = |block, offset| TextBlockPosition {
-            block,
-            offset,
-            affinity: endpoint.affinity,
-        };
-        match endpoint.target {
+    pub(crate) fn resolve_endpoint(&self, doc: &Document, endpoint: Endpoint) -> (NodeId, usize) {
+        match endpoint.anchor.target {
             Target::Character {
                 node,
                 id,
@@ -213,13 +184,13 @@ impl Replica {
                             .expect("anchor refers to an observed scalar");
                         side::pick(side, range.start, range.end)
                     };
-                    return side::compose(location, offset, endpoint.affinity);
+                    return side::compose(location, offset);
                 }
             }
             Target::Boundary { node, side } => {
                 if let Some(id) = self.ids.local_id(node) {
                     if let Ok(block) = TextBlock::new(doc, id) {
-                        return at(
+                        return (
                             id,
                             if side == Side::After {
                                 block.cursor_len()
@@ -236,7 +207,7 @@ impl Replica {
                             Side::Before => 0,
                             Side::After => usize::from(kind.cursor_len()),
                         };
-                        return side::compose(location, offset, endpoint.affinity);
+                        return side::compose(location, offset);
                     }
                 }
             }
@@ -245,14 +216,14 @@ impl Replica {
         // block. If the entire block disappeared, use the first editable one.
         let block = self
             .ids
-            .local_id(endpoint.block)
+            .local_id(endpoint.anchor.block)
             .and_then(|id| TextBlock::new(doc, id).ok())
             .or_else(|| {
                 doc.walk()
                     .find_map(|node| TextBlock::new(doc, node.id()).ok())
             })
             .expect("replica has a caret destination");
-        at(
+        (
             block.node().id(),
             if endpoint.affinity == Affinity::Upstream {
                 0

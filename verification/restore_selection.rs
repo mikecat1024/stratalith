@@ -3,17 +3,12 @@ use crate::{
     resolve::point, resolve_choice::Point, resolve_scan::{correct, projection},
     restore_equiv::{self, names, isomorphism}, restore_model::{Plan, Walk, aligned, describes, storable},
     restore_lookup::hit, restore_rank::{self, block, rank}, restore_reindex::{self, serial, reindex},
-    snapshot_header::{self as header, Endpoint}, validation, wrap::sound, wrapping::in_bounds,
+    restore_span_order::{self, position}, snapshot_header::{self as header, Endpoint},
+    validation, wrap::sound, wrapping::in_bounds,
 };
 use vstd::prelude::*;
 
 verus! {
-spec fn position(f: Map<u64, NodeId>, p: TextBlockPosition, q: TextBlockPosition) -> bool {
-    &&& f.contains_key(q.block.0)
-    &&& f[q.block.0] == p.block
-    &&& q.offset == p.offset && q.affinity == p.affinity
-}
-
 spec fn same_site(
     src: Document, dst: Document, f: Map<u64, NodeId>, p: TextBlockPosition, q: TextBlockPosition,
 ) -> bool {
@@ -60,6 +55,7 @@ spec fn preserved(src: Document, before: BlockSpan, dst: Document, after: BlockS
         &&& position(f, before.focus, after.focus)
         &&& same_site(src, dst, f, before.anchor, after.anchor)
         &&& same_site(src, dst, f, before.focus, after.focus)
+        &&& restore_span_order::preserved(src, before, dst, after, f)
     }
 }
 
@@ -165,6 +161,9 @@ fn roundtrip(src: &Document, span: BlockSpan)
     proof {
         commit::unpack(after, start, end);
         validation::span_bounds(dst, after);
+    }
+    restore_span_order::verify(src, span, &dst, after, Ghost(plan), Ghost(raw));
+    proof {
         assert(isomorphism(*src, dst, names(plan.ids, dst)));
         assert(preserved(*src, span, dst, after));
     }

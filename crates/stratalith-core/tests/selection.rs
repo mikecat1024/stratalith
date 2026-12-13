@@ -76,3 +76,62 @@ fn local_handles_preserve_both_endpoints_at_leaf_and_block_boundaries() {
     }
     assert_eq!(view.selection_positions(), initial);
 }
+
+#[test]
+fn rejecting_a_foreign_selection_preserves_typing_undo_and_redo() {
+    use std::time::Duration;
+    use stratalith_core::Command::{InsertText, Redo, Undo};
+    use stratalith_document::PositionError;
+
+    let doc = document([paragraph([])]).unwrap();
+    let start = BlockSpan::caret(TextBlockPosition {
+        block: doc.blocks()[0],
+        offset: 0,
+        affinity: Affinity::Downstream,
+    });
+    let mut editor = EditorEngine::new(doc, start).unwrap();
+    let empty = editor.snapshot().unwrap();
+
+    let reject = |editor: &mut EditorEngine| {
+        let own = editor.selection();
+        let bytes = editor.snapshot().unwrap();
+        let other = EditorEngine::from_snapshot(&bytes).unwrap();
+        assert_eq!(
+            other.view().selection_positions(),
+            editor.view().selection_positions()
+        );
+        assert!(matches!(
+            editor.set_selection(other.selection()),
+            Err(PositionError::ForeignEndpoint)
+        ));
+        assert_eq!(editor.selection(), own);
+        assert_eq!(editor.snapshot().unwrap(), bytes);
+    };
+    let apply = |editor: &mut EditorEngine, command, time| {
+        let changes = editor.execute(command, editor.selection(), time).unwrap();
+        assert!(!changes.is_empty());
+    };
+
+    apply(&mut editor, InsertText("x".into()), None);
+    let first = editor.snapshot().unwrap();
+    apply(&mut editor, InsertText("猫".into()), Some(Duration::ZERO));
+    reject(&mut editor);
+    apply(
+        &mut editor,
+        InsertText("🌱".into()),
+        Some(Duration::from_millis(100)),
+    );
+    let typed = editor.snapshot().unwrap();
+
+    // Both timed insertions undo together. The untimed insertion remains undoable.
+    apply(&mut editor, Undo, None);
+    assert_eq!(editor.snapshot().unwrap(), first);
+    reject(&mut editor);
+    apply(&mut editor, Undo, None);
+    assert_eq!(editor.snapshot().unwrap(), empty);
+    reject(&mut editor);
+    apply(&mut editor, Redo, None);
+    assert_eq!(editor.snapshot().unwrap(), first);
+    apply(&mut editor, Redo, None);
+    assert_eq!(editor.snapshot().unwrap(), typed);
+}

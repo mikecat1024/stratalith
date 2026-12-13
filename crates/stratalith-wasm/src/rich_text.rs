@@ -6,16 +6,26 @@ use stratalith_core::{
     Affinity, BlockSpan, Command, Document, EditorEngine, NodeId, TextBlockPosition, builder,
 };
 
-thread_local! { static EDITOR: RefCell<EditorEngine> = RefCell::new(empty_editor()); }
+thread_local! { static EDITOR: RefCell<Option<EditorEngine>> = const { RefCell::new(None) }; }
 
-fn empty_editor() -> EditorEngine {
-    let document = builder::document([builder::paragraph([])]).unwrap();
+fn empty_editor() -> Result<EditorEngine, String> {
+    let document = builder::document([builder::paragraph([])]).map_err(|e| e.to_string())?;
     let selection = BlockSpan::caret(TextBlockPosition {
         block: document.blocks()[0],
         offset: 0,
         affinity: Affinity::Downstream,
     });
-    EditorEngine::new(document, selection).unwrap()
+    EditorEngine::new(document, selection).map_err(|e| e.to_string())
+}
+
+fn with_editor<T>(f: impl FnOnce(&mut EditorEngine) -> Result<T, String>) -> Result<T, String> {
+    EDITOR.with_borrow_mut(|slot| {
+        let editor = match slot {
+            Some(editor) => editor,
+            None => slot.insert(empty_editor()?),
+        };
+        f(editor)
+    })
 }
 
 fn blocks(document: &Document) -> impl Iterator<Item = NodeId> + '_ {
@@ -51,14 +61,14 @@ fn selection(document: &Document, coordinates: [usize; 5]) -> Result<BlockSpan, 
 
 #[unsafe(no_mangle)]
 extern "C" fn rich_text_state() -> bool {
-    convert(|_| EDITOR.with_borrow(EditorEngine::snapshot))
+    convert(|_| with_editor(|editor| editor.snapshot()))
 }
 
 #[unsafe(no_mangle)]
 extern "C" fn restore_rich_text() -> bool {
     convert(|bytes| {
         let editor = EditorEngine::from_snapshot(bytes)?;
-        EDITOR.replace(editor);
+        EDITOR.replace(Some(editor));
         Ok(Vec::new())
     })
 }
@@ -66,7 +76,7 @@ extern "C" fn restore_rich_text() -> bool {
 #[unsafe(no_mangle)]
 extern "C" fn document_markdown() -> bool {
     convert(|_| {
-        EDITOR.with_borrow(|editor| {
+        with_editor(|editor| {
             stratalith_markdown::serialize(editor.document())
                 .map(String::into_bytes)
                 .map_err(|error| error.to_string())
@@ -85,7 +95,7 @@ extern "C" fn selected_markdown(
     clipboard: bool,
 ) -> bool {
     convert(|_| {
-        EDITOR.with_borrow(|editor| {
+        with_editor(|editor| {
             let doc = editor.document();
             let range = selection(doc, [anchor, start, focus, end, affinity])?;
             let selected = if clipboard {
@@ -118,7 +128,7 @@ extern "C" fn edit_rich_text(
     target_affinity: usize,
 ) -> bool {
     convert(|input| {
-        EDITOR.with_borrow_mut(|editor| {
+        with_editor(|editor| {
             let command = match op {
                 0 => Command::InsertText(
                     std::str::from_utf8(input)
@@ -206,7 +216,7 @@ extern "C" fn edit_rich_text(
 #[unsafe(no_mangle)]
 extern "C" fn start_sharing() -> bool {
     convert(|input| {
-        EDITOR.with_borrow_mut(|editor| {
+        with_editor(|editor| {
             let writer = input
                 .try_into()
                 .map_err(|_| "Expected a 16-byte writer ID")?;
@@ -221,12 +231,12 @@ extern "C" fn start_sharing() -> bool {
 #[unsafe(no_mangle)]
 extern "C" fn document_operation(index: usize) -> bool {
     convert(|_| {
-        Ok(EDITOR.with_borrow(|editor| {
-            editor
+        with_editor(|editor| {
+            Ok(editor
                 .operations()
                 .get(index)
-                .map_or_else(Vec::new, |op| op.to_bytes())
-        }))
+                .map_or_else(Vec::new, |op| op.to_bytes()))
+        })
     })
 }
 
@@ -240,7 +250,7 @@ extern "C" fn apply_document_operation(
     affinity: usize,
 ) -> bool {
     convert(|input| {
-        EDITOR.with_borrow_mut(|editor| {
+        with_editor(|editor| {
             let cursor = selection(editor.document(), [anchor, start, focus, end, affinity])?;
             let op = stratalith_core::collaboration::DocumentOperation::from_bytes(input)?;
             let result = editor

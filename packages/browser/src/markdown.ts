@@ -313,12 +313,20 @@ export async function loadMarkdown(
   }
 
   const convert = (input: Uint8Array, run: () => number) => {
-    const ptr = api.prepare_markdown_input(input.length);
+    // Rust slices on wasm32 cannot exceed isize::MAX. Check before
+    // JavaScript narrows the host length to the module's i32 argument.
+    if (input.length > 0x7fff_ffff) {
+      throw new RangeError("Input exceeds the WASM buffer limit");
+    }
+    const ptr = api.prepare_markdown_input(input.length) >>> 0;
+    if (ptr === 0) {
+      throw new RangeError("Could not allocate the WASM input buffer");
+    }
     new Uint8Array(api.memory.buffer, ptr, input.length).set(input);
     const result = run();
     const output = new Uint8Array(
       api.memory.buffer,
-      api.markdown_output_pointer(),
+      api.markdown_output_pointer() >>> 0,
       api.markdown_output_length(),
     );
     if (!result) {

@@ -6,6 +6,7 @@ use vstd::prelude::*;
 /// The anchor stays where the gesture started and the focus follows the caret.
 /// Use [`Self::caret`] for an insertion point with no selected content.
 #[cfg_attr(verus_keep_ghost, vstd::prelude::verus_verify)]
+#[cfg_attr(verus_keep_ghost, derive(vstd::prelude::Structural))]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BlockSpan {
     pub(crate) anchor: TextBlockPosition,

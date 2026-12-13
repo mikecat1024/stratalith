@@ -47,11 +47,11 @@ proof fn witness(order: Order, index: int, id: ElementId) -> (i: int)
 }
 
 // A nonempty row is selected even when adjacent hidden runs repeat an end.
-fn span(order: &[(ElementId, usize)], index: usize, id: ElementId, key: ElementId, i: Ghost<int>)
+fn span(order: &[(ElementId, usize)], index: Ghost<usize>, id: ElementId, key: ElementId, i: Ghost<int>)
     -> (r: Range<usize>)
-    requires indexed(order@), unique_keys(order@), row(order@, index as int, id, i@),
+    requires indexed(order@), unique_keys(order@), row(order@, index@ as int, id, i@),
         order@[i@].0 == key,
-    ensures r.start == index, r.end == index + 1,
+    ensures r.start == index@, r.end == index@ + 1,
 {
     proof {
         assert forall|j: int| 0 <= j < order.len() && (#[trigger] order@[j]).0 == key
@@ -84,23 +84,22 @@ pub(crate) fn roundtrip(order: &[(ElementId, usize)], index: usize) -> (r: (Elem
         if j > 0 { assert(order@[j-1].1 <= index); }
         assert(j == i);
     }
-    (id, span(order, index, id, order[i].0, Ghost(i as int)))
+    (id, span(order, Ghost(index), id, order[i].0, Ghost(i as int)))
 }
 
 // UnionString recovers the run from the ID alone. A valid predecessor
 // must identify the very same row as the forward visible lookup.
 pub(crate) fn by_id<F: Fn(&BTreeMap<ElementId, Run>, ElementId) -> Option<(ElementId, usize)>>(
     runs: &BTreeMap<ElementId, Run>, roots: &[ElementId], groups: &Groups,
-    order: &[(ElementId, usize)], index: usize, read: F,
-) -> (r: (ElementId, Range<usize>))
+    order: &[(ElementId, usize)], id: ElementId, index: Ghost<usize>, read: F,
+) -> (r: Range<usize>)
     requires btree_map_wf(runs), forest(runs@, roots@), cached(runs@, roots@, groups, order@),
-        crate::mark_bounds::search(read), index < length(order@),
-    ensures represents(order@, index as int, r.0), r.1.start == index, r.1.end == index + 1,
+        crate::mark_bounds::search(read), represents(order@, index@ as int, id),
+    ensures r.start == index@, r.end == index@ + 1,
 {
-    let id = visible::visible_at(order, index).unwrap();
     let entry = read(runs, id);
     let found = containing(entry, id);
-    let ghost i = witness(order@, index as int, id);
+    let ghost i = witness(order@, index@ as int, id);
     proof {
         let m = runs@;
         valid(m, roots@, groups, order@);
@@ -117,6 +116,6 @@ pub(crate) fn by_id<F: Fn(&BTreeMap<ElementId, Run>, ElementId) -> Option<(Eleme
         assert(entry.unwrap().0 == k);
         assert(found == Some(k));
     }
-    (id, span(order, index, id, found.unwrap(), Ghost(i)))
+    span(order, index, id, found.unwrap(), Ghost(i))
 }
 }

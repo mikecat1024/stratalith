@@ -6,7 +6,7 @@ use stratalith_document::kind;
 use stratalith_replica::text::{TextOperation, TextReplica, TextSplice};
 mod anchors;
 use crate::{Document, Edit, NodeId, NodeKind, PositionError, TextBlockPosition, Transaction};
-pub(crate) use anchors::Endpoint;
+pub(crate) use anchors::{Anchor, Endpoint, SessionId};
 use anchors::{CopiedSuffix, Relocations};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use stratalith_history::{OperationLog, RecordError};
@@ -150,9 +150,8 @@ impl<'a> MappedDocument<'a> {
 
 type UndoState = stratalith_replica::undo::UndoneGroups<OperationId, (u64, OperationId)>;
 
-#[derive(Default)]
 pub(crate) struct Replica {
-    session: anchors::SessionId,
+    pub(crate) session: SessionId,
     log: OperationLog<OperationId, DocumentOperation>,
     heads: BTreeMap<[u8; 16], OperationId>,
     // Structural replay reads only these patches, in Lamport order.
@@ -292,6 +291,23 @@ fn validate_patch_and_collect_created_node_ids(
 }
 
 impl Replica {
+    pub(crate) fn try_new() -> Result<Self, PositionError> {
+        Ok(Self {
+            session: SessionId::try_new()?,
+            log: OperationLog::default(),
+            heads: BTreeMap::new(),
+            structural_ops: BTreeSet::new(),
+            texts: BTreeMap::new(),
+            known_nodes: HashSet::new(),
+            relocations: Relocations::default(),
+            undone: UndoState::default(),
+            ids: NodeMap::default(),
+            removed_ids: HashMap::new(),
+            #[cfg(test)]
+            document_updates: Vec::new(),
+        })
+    }
+
     fn local_id_including_removed(&self, shared: OperationId) -> Option<NodeId> {
         self.ids
             .local_id(shared)
@@ -812,7 +828,7 @@ mod tests {
     fn removing_the_first_paragraph_emits_only_its_removal() {
         let mut doc = document([paragraph([])]).unwrap();
         let first = doc.blocks()[0];
-        let mut replica = Replica::default();
+        let mut replica = Replica::try_new().unwrap();
         replica.ids.insert(first, ROOT_PARAGRAPH);
         let create_id = OperationId {
             writer: [1; 16],
@@ -858,7 +874,7 @@ mod tests {
     #[test]
     fn projecting_a_conflict_restores_the_reserved_caret_id_only_once() {
         let mut doc = document([paragraph([])]).unwrap();
-        let mut replica = Replica::default();
+        let mut replica = Replica::try_new().unwrap();
         replica.ids.insert(doc.blocks()[0], ROOT_PARAGRAPH);
         let id = OperationId {
             writer: [1; 16],

@@ -3,11 +3,13 @@
 
 #![cfg(target_arch = "wasm32")]
 
+mod input;
 mod markdown;
 mod patch;
 mod rich_text;
 mod utf16;
 
+use input::Input;
 use std::{cell::RefCell, time::Duration};
 use stratalith_core::{
     Affinity, BlockSpan, Command, Document, EditorEngine, NodeId, NodeKind, TextBlockPosition,
@@ -82,20 +84,14 @@ fn patch<'a>(before: &str, after: &'a str) -> (usize, usize, &'a str) {
 struct Session {
     engine: EditorEngine,
     view: View,
-    input: Vec<u8>,
 }
 
 impl Session {
-    fn new() -> Self {
-        let document = builder::document([builder::paragraph([])]).unwrap();
+    fn new() -> Option<Self> {
+        let document = builder::document([builder::paragraph([])]).ok()?;
         let view = View::render(&document);
-        let engine =
-            EditorEngine::new(document, BlockSpan::caret(view.position(0).unwrap())).unwrap();
-        Self {
-            engine,
-            view,
-            input: Vec::new(),
-        }
+        let engine = EditorEngine::new(document, BlockSpan::caret(view.position(0)?)).ok()?;
+        Some(Self { engine, view })
     }
 
     fn selection(&self, anchor: usize, focus: usize) -> Option<stratalith_core::Selection> {
@@ -118,20 +114,29 @@ impl Session {
     }
 }
 
-thread_local! { static SESSION: RefCell<Session> = RefCell::new(Session::new()); }
+thread_local! {
+    static SESSION: RefCell<Option<Session>> = RefCell::new(Session::new());
+    // The host writes its input before execute can report a session error.
+    static INPUT: RefCell<Input> = const { RefCell::new(Input::new()) };
+}
 
-/// Writable UTF-8 input for the next InsertText. A subsequent resize invalidates the pointer.
+/// InsertText initially sees an empty input. On success write `len` UTF-8
+/// bytes to the returned non-null pointer before executing InsertText.
+/// The next `prepare_input` invalidates the pointer. Zero length succeeds
+/// and permits no writes.
+/// Lengths above `isize::MAX` and failed reservations return null. InsertText
+/// then fails until a successful prepare. Other commands do not use this input.
 #[unsafe(no_mangle)]
 extern "C" fn prepare_input(len: usize) -> *mut u8 {
-    SESSION.with_borrow_mut(|s| {
-        s.input.resize(len, 0);
-        s.input.as_mut_ptr()
-    })
+    INPUT.with_borrow_mut(|input| input.prepare(len))
 }
 
 #[unsafe(no_mangle)]
 extern "C" fn select(anchor: usize, focus: usize) -> bool {
-    SESSION.with_borrow_mut(|s| {
+    SESSION.with_borrow_mut(|session| {
+        let Some(s) = session else {
+            return false;
+        };
         s.selection(anchor, focus)
             .is_some_and(|selection| s.engine.set_selection(selection).is_ok())
     })
@@ -145,19 +150,24 @@ unsafe extern "C" {
 /// Opcodes 0..5 are InsertText, Backspace, Delete, Enter, Undo, Redo.
 /// Opcodes 6..8 are InsertHardBreak, IndentListItem, OutdentListItem.
 /// A successful command (including a no-op) synchronously delivers one patch.
-/// Invalid commands, text or positions return false without invoking the host.
+/// An unavailable session, invalid command, text or position returns false without invoking the host.
 #[unsafe(no_mangle)]
 extern "C" fn execute(op: u32, anchor: usize, focus: usize, millis: u32) -> bool {
-    SESSION.with_borrow_mut(|s| {
+    SESSION.with_borrow_mut(|session| {
+        let Some(s) = session else {
+            return false;
+        };
         let Some(selection) = s.selection(anchor, focus) else {
             return false;
         };
         let command = match op {
             0 => {
-                let Ok(text) = std::str::from_utf8(&s.input) else {
+                let Some(text) = INPUT.with_borrow(|input| {
+                    std::str::from_utf8(input.get()?).ok().map(str::to_owned)
+                }) else {
                     return false;
                 };
-                Command::InsertText(text.to_owned())
+                Command::InsertText(text)
             }
             1 => Command::Backspace,
             2 => Command::Delete,

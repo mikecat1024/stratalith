@@ -82,34 +82,30 @@ impl Editor {
     fn new(
         storage: std::io::Result<save::Draft>,
         window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        let (engine, draft, draft_status) =
-            match storage.and_then(|draft| Ok((draft.restore()?, draft))) {
-                Ok((engine, draft)) => match draft.start(cx) {
-                    Ok(draft) => (engine, Some(draft), String::new()),
-                    Err(error) => (engine, None, format!("Autosave unavailable: {error}")),
-                },
-                Err(error) => (None, None, format!("Autosave unavailable: {error}")),
+        cx: &mut App,
+    ) -> Result<Entity<Self>, String> {
+        let (engine, draft) = match storage.and_then(|draft| Ok((draft.restore()?, draft))) {
+            Ok((Some(engine), draft)) => (engine, Ok(draft)),
+            Ok((None, draft)) => (Self::empty_engine()?, Ok(draft)),
+            Err(error) => (Self::empty_engine()?, Err(error)),
+        };
+        Ok(cx.new(|cx| {
+            let (draft, status) = match draft.and_then(|draft| draft.start(cx)) {
+                Ok(draft) => (Some(draft), String::new()),
+                Err(error) => (None, format!("Autosave unavailable: {error}")),
             };
-        let engine = engine.unwrap_or_else(Self::empty_engine);
-        Self::with_session(
-            EditingSession::Local(engine),
-            draft,
-            draft_status,
-            window,
-            cx,
-        )
+            Self::with_session(EditingSession::Local(engine), draft, status, window, cx)
+        }))
     }
 
-    fn empty_engine() -> EditorEngine {
-        let doc = document([paragraph([])]).unwrap();
+    fn empty_engine() -> Result<EditorEngine, String> {
+        let doc = document([paragraph([])]).map_err(|error| error.to_string())?;
         let at = TextBlockPosition {
             block: doc.blocks()[0],
             offset: 0,
             affinity: Affinity::Downstream,
         };
-        EditorEngine::new(doc, BlockSpan::caret(at)).unwrap()
+        EditorEngine::new(doc, BlockSpan::caret(at)).map_err(|error| error.to_string())
     }
 
     fn with_session(

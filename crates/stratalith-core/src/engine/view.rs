@@ -1,13 +1,6 @@
-use super::{EditorEngine, Replica};
-use crate::collaboration::tree::{Endpoint, MappedDocument};
-use crate::{BlockSpan, PositionError, TextBlockPosition};
-
-/// Directional endpoints retained across edits in one editor session.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Selection {
-    anchor: Endpoint,
-    focus: Endpoint,
-}
+use super::{EditorEngine, Replica, Selection};
+use crate::collaboration::tree::MappedDocument;
+use crate::{BlockSpan, PositionError};
 
 impl Selection {
     pub(super) fn from_positions(
@@ -15,13 +8,7 @@ impl Selection {
         document: MappedDocument<'_>,
         positions: BlockSpan,
     ) -> Self {
-        let anchor = replica.anchor_for_position(document, positions.anchor());
-        let focus = if positions.anchor() == positions.focus() {
-            anchor
-        } else {
-            replica.anchor_for_position(document, positions.focus())
-        };
-        Self { anchor, focus }
+        Self::capture(replica.session, positions, |p| replica.anchor_for_position(document, p))
     }
 }
 
@@ -52,22 +39,15 @@ impl<'a> EditorView<'a> {
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     pub fn track_selection(&self, positions: BlockSpan) -> Result<Selection, PositionError> {
-        if positions == self.selection_positions() {
-            return Ok(self.0.selection);
-        }
-        positions.validate(self.0.document())?;
-        Ok(Selection::from_positions(
-            &self.0.replica,
-            MappedDocument::new(self.0.document(), &self.0.replica.ids),
+        let replica = &self.0.replica;
+        let doc = self.0.document();
+        self.0.selection.track(
+            replica.session,
+            doc,
+            self.selection_positions(),
             positions,
-        ))
-    }
-
-    fn resolve_endpoint(&self, endpoint: Endpoint) -> Result<TextBlockPosition, PositionError> {
-        if !self.0.replica.owns_endpoint(endpoint) {
-            return Err(PositionError::ForeignEndpoint);
-        }
-        Ok(self.0.replica.resolve_endpoint(self.0.document(), endpoint))
+            |p| replica.anchor_for_position(MappedDocument::new(doc, &replica.ids), p),
+        )
     }
 
     /// Resolves both endpoints in the current document, preserving selection direction.
@@ -92,14 +72,8 @@ impl<'a> EditorView<'a> {
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     pub fn resolve_selection(&self, selection: Selection) -> Result<BlockSpan, PositionError> {
-        let anchor = self.resolve_endpoint(selection.anchor)?;
-        if selection.anchor == selection.focus {
-            return Ok(BlockSpan::caret(anchor));
-        }
-        Ok(BlockSpan::new(
-            anchor,
-            self.resolve_endpoint(selection.focus)?,
-        ))
+        let replica = &self.0.replica;
+        selection.resolve(replica.session, |e| replica.resolve_endpoint(self.0.document(), e))
     }
 }
 

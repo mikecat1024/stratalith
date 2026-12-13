@@ -1,7 +1,7 @@
 use crate::{
     Document, TextBlockPosition, anchor_side::{self as side, Address, Side, replicated},
     anchor_visible, attachment::forest, cursor::{self, atomic, node_width, subtree_width},
-    element::ElementId, kind, mark_bounds::search, resolve::point, resolve_choice::Point,
+    element::{ElementId, OperationId}, endpoint::{Anchor, Endpoint, SessionId, Target}, kind, mark_bounds::search, resolve::point, resolve_choice::Point,
     resolve_kind, resolve_pair, resolve_scan::correct, run::Run, tail_index::cached,
     undo_update::Groups, visible, wrap::sound, wrapping::in_bounds,
 };
@@ -37,6 +37,7 @@ proof fn block_boundary(doc: Document, p: TextBlockPosition, x: Point)
 fn unchanged<F: Fn(&BTreeMap<ElementId, Run>, ElementId) -> Option<(ElementId, usize)>>(
     doc: &Document, p: TextBlockPosition, runs: &BTreeMap<ElementId, Run>, roots: &[ElementId],
     groups: &Groups, order: &[(ElementId, usize)], read: F,
+    session: SessionId, shared: OperationId, block: OperationId,
 ) -> (r: TextBlockPosition)
     requires sound(*doc), in_bounds(*doc, p), matches_width(*doc, p, visible::length(order@)),
         btree_map_wf(runs), forest(runs@, roots@), cached(runs@, roots@, groups, order@), search(read),
@@ -51,24 +52,42 @@ fn unchanged<F: Fn(&BTreeMap<ElementId, Run>, ElementId) -> Option<(ElementId, u
         assert(correct(*doc, p, point(q)));
         assert(replicated(node.kind) ==> node_width(node.kind) == len);
     }
-    let side = match side::address(p, id, &node.kind, offset, len) {
-        Address::Boundary(side) => side,
-        Address::Character { index, side, at_edge: edge } => {
-            let (_, range) = anchor_visible::by_id(runs, roots, groups, order, index, read);
+    proof { anchor_visible::valid(runs@, roots@, groups, order@); }
+    let at = |i: usize| -> (r: Option<ElementId>)
+        requires i < visible::length(order@),
+        ensures r.is_some(), visible::represents(order@, i as int, r.unwrap()),
+    { visible::visible_at(order, i) };
+    let address = side::address(p, id, &node.kind, offset, len);
+    let ghost index = match address {
+        Address::Character { index, .. } => index,
+        _ => 0usize,
+    };
+    let anchor = Anchor::bind(block, shared, address, at);
+    let endpoint = Endpoint { session, anchor, affinity: p.affinity };
+    assert(anchor.block == block);
+    let side = match anchor.target {
+        Target::Boundary { node: n, side } => {
+            assert(n == shared);
+            side
+        },
+        Target::Character { node: n, id: scalar, side, at_edge: edge } => {
+            assert(n == shared);
+            assert(at.ensures((index,), Some(scalar)));
+            let range = anchor_visible::by_id(runs, roots, groups, order, scalar, Ghost(index), read);
             let local = if edge {
                 side::pick(side, 0, len)
             } else {
                 side::pick(side, range.start, range.end)
             };
             assert(local == offset);
-            return side::compose(start, local, p.affinity);
+            return endpoint.at(side::compose(start, local));
         },
     };
     if id == p.block {
         proof { block_boundary(*doc, p, point(q)); }
         let end = cursor::length(&doc.arena, id);
         assert(end == 0);
-        return TextBlockPosition { block: id, offset: side::pick(side, 0, end), affinity: p.affinity };
+        return endpoint.at((id, side::pick(side, 0, end)));
     }
     proof {
         resolve_kind::shape(*doc, p, point(q));
@@ -81,6 +100,6 @@ fn unchanged<F: Fn(&BTreeMap<ElementId, Run>, ElementId) -> Option<(ElementId, u
         Side::After => kind::measure(&kind),
     };
     assert(local == offset);
-    side::compose(start, local, p.affinity)
+    endpoint.at(side::compose(start, local))
 }
 }

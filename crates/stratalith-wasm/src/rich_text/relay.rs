@@ -1,4 +1,4 @@
-use super::{EDITOR, convert, selection};
+use super::{convert, selection, with_editor};
 use std::{cell::RefCell, collections::VecDeque};
 use stratalith_core::{
     EditorError, Selection,
@@ -15,7 +15,7 @@ thread_local! { static PEER: RefCell<Option<Peer>> = const { RefCell::new(None) 
 
 fn apply(cursor: &mut Option<Selection>, bytes: &[u8]) -> Result<Apply, String> {
     let operation = DocumentOperation::from_bytes(bytes)?;
-    EDITOR.with_borrow_mut(|editor| {
+    with_editor(|editor| {
         let at = cursor.unwrap_or_else(|| editor.selection());
         match editor.apply_remote_with_selection(&operation, at) {
             Ok(ApplyOutcome::Applied) => {
@@ -45,11 +45,11 @@ extern "C" fn join_relay() -> bool {
                 return Err("Already joined a relay session".into());
             }
             let mut session = Session::new(TargetId(*target), writer, None, apply);
-            EDITOR.with_borrow_mut(|editor| {
+            with_editor(|editor| {
                 editor.start_sharing(writer).map_err(|e| e.to_string())?;
                 let _ =
                     session.publish(editor.operations().iter().map(DocumentOperation::to_bytes));
-                Ok::<_, String>(())
+                Ok(())
             })?;
             *peer = Some(Peer {
                 session,
@@ -87,7 +87,7 @@ extern "C" fn relay_receive(
     with_peer(|peer, bytes| {
         let message = Message::from_bytes(bytes)?;
         if matches!(message, Message::Delta(_)) {
-            peer.session.replica = Some(EDITOR.with_borrow(|editor| {
+            peer.session.replica = Some(with_editor(|editor| {
                 let cursor = selection(editor.document(), [anchor, start, focus, end, affinity])?;
                 editor
                     .view()
@@ -108,7 +108,7 @@ extern "C" fn relay_receive(
                 if report.applied == 0 {
                     return Ok(Vec::new());
                 }
-                EDITOR.with_borrow(|editor| editor.snapshot())
+                with_editor(|editor| editor.snapshot())
             }
             RelayReply::Subscribed(deltas) => {
                 peer.upload = deltas.into();

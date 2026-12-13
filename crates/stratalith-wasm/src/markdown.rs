@@ -1,21 +1,28 @@
-use std::cell::RefCell;
+use crate::input::Input;
+use std::{borrow::Cow, cell::RefCell};
 use stratalith_document::binary;
 
-#[derive(Default)]
 struct Buffers {
-    input: Vec<u8>,
-    output: Vec<u8>,
+    input: Input,
+    output: Cow<'static, [u8]>,
 }
 
-thread_local! { static BUFFERS: RefCell<Buffers> = RefCell::default(); }
+thread_local! {
+    static BUFFERS: RefCell<Buffers> = const { RefCell::new(Buffers {
+        input: Input::new(),
+        output: Cow::Borrowed(&[]),
+    }) };
+}
 
-/// The returned input buffer is writable until the next call to this function.
+/// The shared input starts empty. On success write `len` bytes to the returned
+/// non-null pointer before dispatch. The next `prepare_markdown_input` call
+/// invalidates the pointer. Zero length succeeds and permits no writes.
+/// Lengths above `isize::MAX` and failed reservations return null. After a
+/// failure and until the next successful prepare, Markdown, rich-text and relay
+/// operations return false and set a UTF-8 diagnostic without dispatch.
 #[unsafe(no_mangle)]
 extern "C" fn prepare_markdown_input(len: usize) -> *mut u8 {
-    BUFFERS.with_borrow_mut(|buffers| {
-        buffers.input.resize(len, 0);
-        buffers.input.as_mut_ptr()
-    })
+    BUFFERS.with_borrow_mut(|buffers| buffers.input.prepare(len))
 }
 
 /// Converts Markdown to a tree (0) or a tree to Markdown (1).
@@ -41,14 +48,17 @@ extern "C" fn convert_markdown(direction: u32) -> bool {
 
 pub(super) fn convert(operation: impl FnOnce(&[u8]) -> Result<Vec<u8>, String>) -> bool {
     BUFFERS.with_borrow_mut(|buffers| {
-        let result = operation(&buffers.input);
-        match result {
+        let Some(input) = buffers.input.get() else {
+            buffers.output = Cow::Borrowed(b"Failed to reserve Markdown input buffer");
+            return false;
+        };
+        match operation(input) {
             Ok(output) => {
-                buffers.output = output;
+                buffers.output = Cow::Owned(output);
                 true
             }
             Err(message) => {
-                buffers.output = message.into_bytes();
+                buffers.output = Cow::Owned(message.into_bytes());
                 false
             }
         }

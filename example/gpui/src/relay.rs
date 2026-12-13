@@ -1,5 +1,5 @@
 use super::{BlockText, Command, EditingSession, Editor};
-use gpui::{AsyncApp, Context, WeakEntity, Window};
+use gpui::{App, AppContext, AsyncApp, Context, Entity, WeakEntity, Window};
 use std::{
     hash::{BuildHasher, RandomState},
     io,
@@ -103,25 +103,32 @@ impl Editor {
         address: String,
         target: [u8; 16],
         window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
+        cx: &mut App,
+    ) -> Result<Entity<Self>, String> {
         let random = RandomState::new();
         let mut writer = [0; 16];
         writer[..8].copy_from_slice(&random.hash_one(0u8).to_le_bytes());
         writer[8..].copy_from_slice(&random.hash_one(1u8).to_le_bytes());
-        let session = sync::share(Self::empty_engine(), TargetId(target), writer)
-            .expect("valid writer for a new editor");
+        let session = sync::share(Self::empty_engine()?, TargetId(target), writer)
+            .map_err(|error| error.to_string())?;
         let engine = EditingSession::Shared(Peer {
             session,
             outgoing: None,
         });
-        let editor = Self::with_session(
-            engine,
-            None,
-            "Connecting to shared document…".into(),
-            window,
-            cx,
-        );
+        Ok(cx.new(|cx| {
+            let editor = Self::with_session(
+                engine,
+                None,
+                "Connecting to shared document…".into(),
+                window,
+                cx,
+            );
+            Self::connect(address, cx);
+            editor
+        }))
+    }
+
+    fn connect(address: String, cx: &mut Context<Self>) {
         cx.spawn(async move |view, cx| {
             while let Err(error) = exchange(address.clone(), &view, cx).await {
                 let retry = error.kind() != io::ErrorKind::InvalidData;
@@ -145,7 +152,6 @@ impl Editor {
             }
         })
         .detach();
-        editor
     }
 
     fn receive_frame(&mut self, bytes: &[u8], cx: &mut Context<Self>) -> Result<(), String> {

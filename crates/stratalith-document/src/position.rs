@@ -4,6 +4,7 @@ impl std::fmt::Display for PositionError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::ForeignEndpoint => f.write_str("endpoint belongs to another editor"),
+            Self::SessionExhausted => f.write_str("editor session IDs exhausted"),
             Self::NodeNotFound(id) => write!(f, "node {id:?} was not found"),
             Self::NotTextBlock(id) => write!(f, "node {id:?} is not a text-bearing block"),
             Self::NoCursorPosition(id) => write!(f, "node {id:?} has no cursor position"),

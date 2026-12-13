@@ -1,12 +1,28 @@
-use crate::{Document, PositionError, TextBlockPosition};
+use super::{Document, NodeId, PositionError, walk};
+use crate::{BlockSpan, TextBlockPosition};
+#[cfg(verus_keep_ghost)]
+use crate::{preorder::{self, preorder}, span_order, validation, wrap::sound};
+#[cfg(verus_keep_ghost)]
+use vstd::prelude::*;
 
-use crate::BlockSpan;
+#[cfg(verus_keep_ghost)]
+verus! {
+pub closed spec fn endpoints(span: BlockSpan) -> (TextBlockPosition, TextBlockPosition) {
+    (span.anchor, span.focus)
+}
+
+pub(crate) proof fn positions(span: BlockSpan)
+    ensures endpoints(span) == (span.anchor, span.focus),
+{}
+}
 
 impl BlockSpan {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r == endpoints(*self).0))]
     pub fn anchor(&self) -> TextBlockPosition {
         self.anchor
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r == endpoints(*self).1))]
     pub fn focus(&self) -> TextBlockPosition {
         self.focus
     }
@@ -33,29 +49,91 @@ impl BlockSpan {
     /// assert_eq!((start.block, start.offset), (first, 1));
     /// assert_eq!((end.block, end.offset), (second, 2));
     /// ```
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires validation::checkable(*document, self),
+        ensures
+            r.is_ok() == validation::valid_span(*document, self),
+            r.is_ok() ==> span_order::ordered(*document, self, r.unwrap()),
+            r matches Err(e) ==> validation::validation_result(*document, self) == Err(e),
+    ))]
     pub fn ordered_endpoints(
         self,
         document: &Document,
     ) -> Result<[TextBlockPosition; 2], PositionError> {
         self.validate(document)?;
+        #[cfg(verus_keep_ghost)]
+        proof! { validation::span_bounds(*document, self); }
         Ok(self.order_valid_endpoints(document))
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires sound(*document), validation::valid_span(*document, self),
+        ensures span_order::ordered(*document, self, r),
+    ))]
     pub(crate) fn order_valid_endpoints(self, document: &Document) -> [TextBlockPosition; 2] {
+        #[cfg(verus_keep_ghost)]
+        proof! { validation::span_bounds(*document, self); }
         let (anchor, focus) = (self.anchor(), self.focus());
         let anchor_first = if anchor.block == focus.block {
             anchor.offset <= focus.offset
         } else {
-            let first = document
-                .walk()
-                .find(|node| node.id() == anchor.block || node.id() == focus.block)
-                .expect("validated blocks exist in document order");
-            first.id() == anchor.block
+            before(document, anchor.block, focus.block)
         };
-        if anchor_first {
-            [anchor, focus]
-        } else {
-            [focus, anchor]
+        let ordered = if anchor_first { [anchor, focus] } else { [focus, anchor] };
+        #[cfg(verus_keep_ghost)]
+        proof! { span_order::arrange(*document, self, anchor_first, ordered); }
+        ordered
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires sound(*doc), a != b,
+        doc.arena.nodes@.contains_key(a.0), doc.arena.nodes@.contains_key(b.0),
+    ensures span_order::before(*doc, a, b, r),
+))]
+#[cfg_attr(verus_keep_ghost, verifier::spinoff_prover)]
+fn before(doc: &Document, a: NodeId, b: NodeId) -> bool {
+    let mut stack = Vec::new();
+    walk::descend(&mut stack, doc.blocks.as_slice());
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        preorder::complete(*doc);
+        let ghost (ids, stacks) = choose|ids: Seq<NodeId>, stacks: Seq<Seq<NodeId>>|
+            #[trigger] preorder(*doc, ids, stacks);
+        let ghost mut i = 0int;
+        assert(stack@ =~= doc.blocks@.reverse());
+        assert(ids.contains(a));
+        assert(ids.contains(b));
+    }
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant
+            doc.arena.indexed(), preorder(*doc, ids, stacks), stack@ == stacks[i], a != b,
+            ids.contains(a), ids.contains(b),
+            0 <= i <= ids.index_of(a) < ids.len(),
+            0 <= i <= ids.index_of(b) < ids.len(),
+        decreases ids.len() - i,
+    ))]
+    loop {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(stacks[i].last() == ids[i]);
+            assert(ids.contains(ids[i]));
+            assert(doc.arena.nodes@.contains_key(ids[i].0));
+        }
+        let node = walk::pop_live(&doc.arena, &mut stack).expect("validated block is reachable");
+        if node.id == a || node.id == b {
+            #[cfg(verus_keep_ghost)]
+            proof! { span_order::found(*doc, ids, stacks, i, a, b); }
+            return node.id == a;
+        }
+        walk::descend(&mut stack, node.children.as_slice());
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(ids[ids.index_of(a)] == a);
+            assert(ids[ids.index_of(b)] == b);
+            assert(i < ids.index_of(a) && i < ids.index_of(b));
+            assert(stack@ == stacks[i+1]);
+            i = i + 1;
         }
     }
 }
@@ -145,14 +223,13 @@ mod tests {
         };
         let focus = TextBlockPosition {
             block: earlier,
+            affinity: Affinity::Upstream,
             ..anchor
         };
 
-        let [start, end] = BlockSpan::new(anchor, focus)
-            .ordered_endpoints(&doc)
-            .unwrap();
-
-        assert_eq!((start.block, end.block), (earlier, later));
+        for span in [BlockSpan::new(anchor, focus), BlockSpan::new(focus, anchor)] {
+            assert_eq!(span.ordered_endpoints(&doc).unwrap(), [focus, anchor]);
+        }
     }
 
     #[test]

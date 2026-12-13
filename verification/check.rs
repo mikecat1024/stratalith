@@ -348,3 +348,42 @@ mod anchor_visible;
 mod anchor_side;
 mod resolve_pair;
 mod anchor_pair;
+
+#[path = "../crates/stratalith-history/src/undo.rs"]
+mod local_history;
+use local_history::UndoHistory;
+mod preorder;
+mod span_order;
+#[path = "../crates/stratalith-document/src/document/selection.rs"]
+mod selection;
+use element::{ElementId, OperationId};
+use anchor_side as side;
+#[path = "../crates/stratalith-core/src/collaboration/tree/anchors/endpoint.rs"]
+mod endpoint;
+mod collaboration {
+    pub(crate) mod tree {
+        pub(crate) use crate::endpoint::{Anchor, Endpoint, SessionId};
+    }
+}
+mod local_groups;
+#[path = "../crates/stratalith-core/src/engine/selection.rs"]
+mod session_selection;
+mod restore_span_order;
+mod selection_history;
+use session_selection::Selection;
+#[path = "../crates/stratalith-core/src/engine/edit_group.rs"]
+mod edit_group;
+#[path = "../crates/stratalith-crdt/src/lamport_clock.rs"]
+mod lamport_clock;
+use boundary::HistoryCommand;
+use lamport_clock::LamportClock;
+use edit_group::EditGroup;
+#[path = "../crates/stratalith-core/src/engine/replay.rs"]
+mod replay;
+#[path = "../crates/stratalith-core/src/engine/issue.rs"]
+mod issue;
+mod history_cycle;
+mod history_ids;
+mod history_trace;
+#[path = "../crates/stratalith-wasm/src/input.rs"]
+mod input;

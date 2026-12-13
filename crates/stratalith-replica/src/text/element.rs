@@ -72,6 +72,7 @@ impl PartialOrd for OperationId {
 
 /// Identifies a Unicode scalar, ordered by insertion ID and then zero-based scalar index.
 #[cfg_attr(verus_keep_ghost, vstd::prelude::verus_verify)]
+#[cfg_attr(verus_keep_ghost, derive(vstd::prelude::Structural))]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ElementId {
     pub insertion: OperationId,

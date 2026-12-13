@@ -163,9 +163,8 @@ impl EditorEngine {
         dispatch: Selection,
         steps: Vec<EditStep>,
     ) -> Result<(), super::EditorError> {
-        let ids = (0..steps.len())
-            .map(|_| super::issue_operation_id(self.writer, &mut self.clock))
-            .collect::<Result<Vec<_>, _>>()?;
+        let ids = super::issue::reserve(self.writer, &self.clock, steps.len())
+            .ok_or(super::EditorError::ClockExhausted)?;
         let mut before = dispatch;
         let mut previous = None;
         for (step, id) in steps.into_iter().zip(ids) {

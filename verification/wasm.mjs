@@ -9,12 +9,29 @@ const { instance } = await WebAssembly.instantiate(bytes, { host: {
   },
 }});
 const wasm = instance.exports;
-const read = (ptr, len) => Buffer.from(wasm.memory.buffer, ptr, len);
+const read = (ptr, len) => Buffer.from(wasm.memory.buffer, ptr >>> 0, len);
 function input(prepare, data) {
   const bytes = Buffer.from(data);
-  bytes.copy(read(prepare(bytes.length), bytes.length));
+  const ptr = prepare(bytes.length);
+  assert.notEqual(ptr, 0);
+  bytes.copy(read(ptr, bytes.length));
 }
 
+const rejectedLengths = [0x80000000, 0xffffffff];
+if (process.argv.includes('--limited-memory')) {
+  // 256 pages cap this module at 16 MiB. A 32 MiB slice fits isize but
+  // cannot be reserved, so this also exercises the allocator error path.
+  assert.ok(process.execArgv.includes('--wasm-max-mem-pages=256'));
+  rejectedLengths.push(32 * 1024 * 1024);
+}
+
+// The old text must never be inserted after a failed resize.
+for (const length of rejectedLengths) {
+  input(wasm.prepare_input, 'stale');
+  assert.equal(wasm.prepare_input(length), 0);
+  assert.equal(wasm.execute(0, 0, 0, 1), 0);
+  assert.equal(patches.length, 0);
+}
 input(wasm.prepare_input, 'あ😀b');
 assert.equal(wasm.execute(0, 0, 0, 1), 1);
 assert.equal(wasm.execute(2, 2, 2, 2), 0); // Inside the surrogate pair
@@ -196,6 +213,17 @@ assert.equal(wasm.edit_rich_text(0, ...backwards, 0, 0, 0, 0, 0, 0), 1);
 const edited = state();
 assert.deepEqual(edited.subarray(20), parse('猫😀x'));
 
+// A rejected input must not let restore reuse the previous valid draft.
+for (const length of rejectedLengths) {
+  input(wasm.prepare_markdown_input, original);
+  assert.equal(wasm.prepare_markdown_input(length), 0);
+  assert.equal(wasm.restore_rich_text(), 0);
+  assert.equal(wasm.convert_markdown(0), 0);
+  assert.match(output().toString(), /Failed to reserve Markdown input buffer/);
+  assert.equal(wasm.edit_rich_text(4), 0);
+  input(wasm.prepare_markdown_input, '');
+  assert.deepEqual(state(), edited);
+}
 const other = parse('**別の文書**');
 for (const damaged of [
   original.subarray(0, 19),
@@ -224,4 +252,20 @@ for (const clipboard of [0, 1]) {
   assert.equal(wasm.selected_markdown(depth, 2, depth, 1, 2, clipboard), 0);
   assert.match(output().toString(), /Markdown nesting exceeds/);
   assert.deepEqual(state(), deep);
+}
+
+if (process.argv.includes('--limited-memory')) {
+  // Exercise the same host adapter as the browser with a real failed
+  // reservation. It must check the null pointer before writing to memory.
+  const { loadMarkdown, EditCommand } = await import('../packages/browser/src/markdown.ts');
+  const editor = await loadMarkdown('data:application/wasm;base64,' + bytes.toString('base64'));
+  const initial = editor.current();
+  editor.edit(EditCommand.InsertText, initial.selection, '猫🌱');
+  const saved = editor.current();
+  assert.throws(() => editor.restoreDraft(new Uint8Array(32 * 1024 * 1024)), {
+    name: 'RangeError', message: 'Could not allocate the WASM input buffer',
+  });
+  assert.deepEqual(editor.current(), saved);
+  editor.edit(EditCommand.Undo, saved.selection);
+  assert.deepEqual(editor.current(), initial);
 }

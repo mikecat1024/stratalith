@@ -1,21 +1,27 @@
 mod caret;
 mod command;
+mod edit_group;
 mod error;
+mod issue;
+mod replay;
 mod snapshot;
 mod snapshot_header;
+mod selection;
 mod view;
 use crate::collaboration::tree::{MappedDocument, NodeMap, ROOT_PARAGRAPH, Replica};
 #[cfg(any(feature = "sync", test))]
 use crate::collaboration::{ApplyOutcome, DocumentOperation};
 use crate::collaboration::{DocumentEdit, NodeEdit, OperationId};
 pub use command::Command;
+use edit_group::EditGroup;
 pub use error::EditorError;
 use stratalith_crdt::lamport_clock::LamportClock;
 use stratalith_document::binary::{block_at_ordinal, block_ordinal};
 use stratalith_document::kind;
 use stratalith_history::HistoryCommand;
 use stratalith_replica::text::TextSplice;
-pub use view::{EditorView, Selection};
+pub use selection::Selection;
+pub use view::EditorView;
 
 use crate::{
     Affinity, BlockSpan, Document, EditError, PositionError, TextBlockPosition, Transaction,
@@ -61,6 +67,7 @@ pub struct EditorEngine {
 impl EditorEngine {
     /// Initializes the operation log from the complete AST. An empty paragraph
     /// is the common starting point for peers importing this log.
+    /// Returns an error for an invalid selection or if all session IDs have been issued.
     ///
     /// ```
     /// use stratalith_core::{builder, Affinity, TextBlockPosition, EditorEngine, BlockSpan};
@@ -76,7 +83,7 @@ impl EditorEngine {
         selection.validate(&document)?;
 
         let mut clock = LamportClock::default();
-        let mut replica = Replica::default();
+        let mut replica = Replica::try_new()?;
         let first = document.blocks()[0];
         let starts_with_paragraph =
             document.node(first).unwrap().kind() == &crate::NodeKind::Paragraph(kind::Paragraph);
@@ -151,12 +158,7 @@ impl EditorEngine {
     /// sees the original caret. Reporting the same selection leaves the group intact.
     /// Selection changes themselves create no undo entry.
     pub fn set_selection(&mut self, selection: Selection) -> Result<(), PositionError> {
-        if selection != self.selection {
-            self.view().resolve_selection(selection)?;
-            self.selection = selection;
-            self.history.close_group();
-        }
-        Ok(())
+        self.selection.install(self.replica.session, selection, &mut self.history)
     }
 
     /// Operations in delivery order, including the initial tree and selective undo.
@@ -275,30 +277,38 @@ impl EditorEngine {
         }
         let outcome = self.replica.apply(&mut self.document, op)?;
         if outcome == ApplyOutcome::Applied {
-            self.clock.observe(op.id.sequence);
-            self.selection = selection;
-            self.history.close_group();
+            edit_group::remote_applied(
+                &mut self.history,
+                &mut self.selection,
+                &mut self.clock,
+                selection,
+                op.id.sequence,
+            );
         }
         Ok(outcome)
     }
 
     fn apply_history(&mut self, command: HistoryCommand) -> Result<(), EditorError> {
-        self.history
-            .try_apply(command, |group| {
-                let undone = matches!(command, HistoryCommand::Undo);
-                let id = issue_operation_id(self.writer, &mut self.clock)?;
+        replay::apply(
+            &mut self.history,
+            &mut self.selection,
+            &mut self.clock,
+            self.writer,
+            command,
+            EditorError::ClockExhausted,
+            |operations, id, undone| {
                 let op = self.replica.operation_with_current_dependencies(
                     id,
                     DocumentEdit::SetUndone {
-                        targets: group.operations.clone(),
+                        targets: operations.clone(),
                         undone,
                     },
                 );
                 self.replica.apply(&mut self.document, &op)?;
-                self.selection = if undone { group.before } else { group.after };
                 Ok(())
-            })
-            .map(|_| ())
+            },
+        )
+        .map(|_| ())
     }
 
     fn commit_edit_step(
@@ -340,7 +350,7 @@ impl EditorEngine {
         after: TextBlockPosition,
         typing_at: Option<Duration>,
     ) -> Result<(), EditorError> {
-        let id = issue_operation_id(self.writer, &mut self.clock)?;
+        let id = issue::next(self.writer, &self.clock).ok_or(EditorError::ClockExhausted)?;
         let op = self.replica.prepare_local_splice(id, node, splice);
         self.replica.apply(&mut self.document, &op)?;
         let after = Selection::from_positions(
@@ -359,23 +369,15 @@ impl EditorEngine {
         after: Selection,
         typing_at: Option<Duration>,
     ) {
-        if let Some(group) = self
-            .history
-            .open_group_mut()
-            .filter(|g| g.continues_typing(before_anchors, typing_at))
-        {
-            group.operations.push(id);
-            group.after = after;
-            group.last_typing_at = typing_at;
-        } else {
-            self.history.record(EditGroup {
-                operations: vec![id],
-                before: before_anchors,
-                after,
-                last_typing_at: typing_at,
-            });
-        }
-        self.selection = after;
+        edit_group::record(
+            &mut self.history,
+            &mut self.selection,
+            &mut self.clock,
+            id,
+            before_anchors,
+            after,
+            typing_at.map(|at| at.as_nanos()),
+        );
     }
 }
 
@@ -385,35 +387,7 @@ struct CommandPreview {
     ids: NodeMap,
 }
 
-struct EditGroup {
-    operations: Vec<OperationId>,
-    before: Selection,
-    after: Selection,
-    last_typing_at: Option<Duration>,
-}
-
 const PRIVATE_WRITER: [u8; 16] = [0; 16];
-
-fn issue_operation_id(
-    writer: [u8; 16],
-    clock: &mut LamportClock,
-) -> Result<OperationId, EditorError> {
-    Ok(OperationId {
-        writer,
-        sequence: clock.tick().ok_or(EditorError::ClockExhausted)?,
-        operation: 0,
-    })
-}
-
-impl EditGroup {
-    fn continues_typing(&self, before: Selection, now: Option<Duration>) -> bool {
-        self.after == before
-            && now
-                .zip(self.last_typing_at)
-                .and_then(|(now, last)| now.checked_sub(last))
-                .is_some_and(|gap| gap <= Duration::from_millis(500))
-    }
-}
 
 struct EditStep {
     document: Document,
@@ -521,6 +495,114 @@ mod tests {
                 );
             }
         }
+    }
+
+    fn execute_unchanged(editor: &mut EditorEngine, command: Command) -> Result<(), EditorError> {
+        let state = |editor: &mut EditorEngine| {
+            let targets = [HistoryCommand::Undo, HistoryCommand::Redo].map(|direction| {
+                editor.history.target_group(direction).map(|group| {
+                    (
+                        group.operations.clone(),
+                        group.before,
+                        group.after,
+                        group.last_typing_at,
+                    )
+                })
+            });
+            (
+                editor.snapshot().unwrap(),
+                editor.selection(),
+                editor.operations().to_vec(),
+                targets,
+                editor.history.open_group_mut().is_some(),
+                editor.clock.next_timestamp(),
+            )
+        };
+        let before = state(editor);
+        let result = editor
+            .execute(command, editor.selection(), None)
+            .map(|operations| assert!(operations.is_empty()));
+        assert_eq!(state(editor), before);
+        result
+    }
+
+    #[test]
+    fn exhausted_clock_rejects_only_history_commands_with_a_target() {
+        for undone in [false, true] {
+            let mut editor = empty_editor();
+            type_text(&mut editor, "猫", Some(Duration::ZERO));
+            editor.clock.observe(u64::MAX - 1);
+            let (pending, missing) = if undone {
+                editor
+                    .execute(Command::Undo, editor.selection(), None)
+                    .unwrap();
+                (Command::Redo, Command::Undo)
+            } else {
+                type_text(&mut editor, "🌱", Some(Duration::from_millis(100)));
+                (Command::Undo, Command::Redo)
+            };
+            assert_eq!(editor.operations().last().unwrap().id.sequence, u64::MAX);
+            assert_eq!(editor.clock.next_timestamp(), None);
+            execute_unchanged(&mut editor, missing).unwrap();
+            assert!(matches!(
+                execute_unchanged(&mut editor, pending),
+                Err(EditorError::ClockExhausted)
+            ));
+        }
+    }
+
+    #[test]
+    fn rejected_history_target_can_be_retried_at_the_same_timestamp() {
+        let mut editor = empty_editor();
+        type_text(&mut editor, "猫", Some(Duration::ZERO));
+        let next = editor.clock.next_timestamp().unwrap();
+        let original = editor.operations()[0].id;
+        let missing = OperationId {
+            writer: [42; 16],
+            ..original
+        };
+        editor.history.open_group_mut().unwrap().operations[0] = missing;
+        assert!(matches!(
+            execute_unchanged(&mut editor, Command::Undo),
+            Err(EditorError::SharedOperation(
+                crate::collaboration::ApplyError::MissingDependency(id)
+            )) if id == missing
+        ));
+        editor.history.open_group_mut().unwrap().operations[0] = original;
+        let undo = editor
+            .execute(Command::Undo, editor.selection(), None)
+            .unwrap();
+        assert_eq!(undo.len(), 1);
+        assert_eq!(undo[0].id.sequence, next);
+        assert_eq!(editor.view().selection_positions().focus().offset, 0);
+        assert!(editor.history.target_group(HistoryCommand::Redo).is_some());
+    }
+
+    #[test]
+    fn exhausted_shortcut_reservation_leaves_the_last_timestamp_usable() {
+        let mut control = empty_editor();
+        type_text(&mut control, "# ", None);
+        assert_eq!(control.operations().len(), 2);
+
+        let mut editor = empty_editor();
+        type_text(&mut editor, "a", None);
+        editor
+            .execute(Command::Undo, editor.selection(), None)
+            .unwrap();
+        editor.clock.observe(u64::MAX - 1);
+        assert!(matches!(
+            execute_unchanged(&mut editor, Command::InsertText("# ".into())),
+            Err(EditorError::ClockExhausted)
+        ));
+        let write = editor
+            .execute(Command::InsertText("猫".into()), editor.selection(), None)
+            .unwrap();
+        assert_eq!(write.len(), 1);
+        assert_eq!(write[0].id.sequence, u64::MAX);
+        assert_eq!(editor.view().selection_positions().focus().offset, 1);
+        assert_eq!(editor.clock.next_timestamp(), None);
+        assert!(editor.history.target_group(HistoryCommand::Undo).is_some());
+        assert!(editor.history.target_group(HistoryCommand::Redo).is_none());
     }
 
     #[test]

@@ -10,7 +10,7 @@ crate-type = ["cdylib"]
 [features]
 sync = ["stratalith-core/sync", "dep:stratalith-sync"]
 
-[dependencies]
+[target.'cfg(target_arch = "wasm32")'.dependencies]
 stratalith-document.workspace = true
 stratalith-core.workspace = true
 stratalith-markdown.workspace = true
