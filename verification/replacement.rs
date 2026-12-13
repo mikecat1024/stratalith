@@ -655,6 +655,7 @@ proof fn replay_boundaries<H: crate::wrap::EditHandler>(
     if n > 0 {
         replay_boundaries::<H>(doc, start, xs, es, n-1);
         let a = xs[n-1];
+        assert(!crate::mutation::node_edit(es[n-1])) by { reveal(code_batch); }
         assert(Staged::apply::<H>.ensures((a, es[n-1]), Ok(xs[n])));
         assert(a.changes@ == stream.take(a.changes@.len() as int)) by {
             assert(a.changes@ =~= stream.take(a.changes@.len() as int));

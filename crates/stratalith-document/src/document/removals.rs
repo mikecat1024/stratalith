@@ -488,10 +488,45 @@ impl Pending {
 
 #[cfg(verus_keep_ghost)]
 verus! {
+// Skip blocks recorded by earlier cuts, retaining their first snapshots.
+// Newly captured blocks follow the subtree walk, regardless of map order.
+pub(super) open spec fn capture_order(
+    m: Map<u64, Node<NodeKind>>, initial: Pending, current: Pending, seen: Seq<NodeId>,
+) -> bool {
+    let start = initial.snapshots@.len();
+    let ids = seen.filter(|id: NodeId| live_block(m, id) && !initial.starts@.contains_key(id.0));
+    &&& current.snapshots@.len() == start + ids.len()
+    &&& forall|i: int| 0 <= i < ids.len() ==> current.snapshots@[start + i].0 == #[trigger] ids[i]
+}
+
+proof fn capture_step(
+    m: Map<u64, Node<NodeKind>>, initial: Pending, prior: Pending, current: Pending,
+    seen: Seq<NodeId>, id: NodeId,
+)
+    requires
+        capture_order(m, initial, prior, seen),
+        if live_block(m, id) && !initial.starts@.contains_key(id.0) {
+            current.snapshots@ == prior.snapshots@.push((id, current.snapshots@.last().1))
+        } else { current.snapshots@ == prior.snapshots@ },
+    ensures capture_order(m, initial, current, seen.push(id)),
+{
+    let keep = |x: NodeId| live_block(m, x) && !initial.starts@.contains_key(x.0);
+    let ids = seen.filter(keep);
+    let next = seen.push(id).filter(keep);
+    let start = initial.snapshots@.len();
+    seen.lemma_filter_push(id, keep);
+    assert forall|i: int| 0 <= i < next.len() implies
+        current.snapshots@[start + i].0 == #[trigger] next[i] by {
+        if i < ids.len() { assert(prior.snapshots@[start+i].0 == ids[i]); }
+        else { assert(start + i == prior.snapshots@.len()); }
+    }
+}
+
 pub(super) open spec fn captured(
     m: Map<u64, Node<NodeKind>>, initial: Pending, current: Pending,
     seen: Seq<NodeId>, index: usize,
 ) -> bool {
+    &&& capture_order(m, initial, current, seen)
     &&& forall|id: NodeId| #[trigger] current.starts@.contains_key(id.0) ==
         (initial.starts@.contains_key(id.0) || (seen.contains(id) && live_block(m, id)))
     &&& forall|k: u64| #[trigger] current.starts@.contains_key(k) ==>
@@ -568,6 +603,7 @@ impl Pending {
             let ghost mut seen = Seq::<NodeId>::empty();
             let ghost mut stacks = seq![stack@];
             let ghost mut choices = Seq::<bool>::empty();
+            assert(capture_order(m, *old(self), *self, seen)) by { reveal(Seq::filter); }
         }
         #[cfg_attr(verus_keep_ghost, verus_spec(
             invariant
@@ -592,6 +628,9 @@ impl Pending {
                 let id = node.id;
                 assert(stack@ == advance(m, stacks.last(), true));
                 extend(m, root, seen, stacks, choices, stack@, true);
+                assert(!seen.contains(id));
+                assert(prior.starts@.contains_key(id.0) == old(self).starts@.contains_key(id.0));
+                capture_step(m, *old(self), prior, *self, seen, id);
                 assert forall|x: NodeId| #[trigger] self.starts@.contains_key(x.0) ==
                     (old(self).starts@.contains_key(x.0) || (seen.push(id).contains(x) && live_block(m, x))) by {
                     assert(prior.starts@.contains_key(x.0) ==

@@ -5,6 +5,7 @@ use crate::document::EditHandler;
 use crate::{
     identity::{permitted, retired}, plain,
     mixed::{batch_targets, code_batch, code_fits, code_result, exact_result},
+    structural_batch as structural,
     trace::single_replace,
     validation::{checkable, valid_span},
     wrap::{EditHandler, sound},
@@ -79,7 +80,8 @@ proof fn no_supplied_ids(doc: Document, es: Seq<Edit>)
 impl Transaction {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires sound(*old(document)),
-            permitted(*old(document), self.edits@) ==> {
+            permitted(*old(document), self.edits@) ==>
+                (selection.is_none() && structural::batch(*old(document), self.edits@)) || {
                 &&& code_batch(*old(document), self.edits@) || plain::batch(*old(document), self.edits@)
                 &&& old(document).arena.next_id + budget(self.edits@, self.edits.len() as int) <= u64::MAX
                 &&& match selection {
@@ -105,8 +107,16 @@ impl Transaction {
                 plain::result(*old(document), *final(document), self.edits@)
                 && r.unwrap().records() == plain::log(self.edits@, self.edits.len() as int),
             r.is_ok() && crate::mixed::wraps(self.edits@) ==> r.unwrap().records().len() == 0,
-            r.is_ok() ==> sound(*final(document))
-                && final(document).arena.next_id == old(document).arena.next_id
+            r.is_ok() ==> sound(*final(document)),
+            selection.is_none() && permitted(*old(document), self.edits@)
+                && structural::batch(*old(document), self.edits@) ==>
+                structural::outcome(*old(document), self.edits@, match r {
+                    Ok(changes) => Some((*final(document), changes.records())),
+                    Err(_) => None,
+                }),
+            r.is_ok() && (code_batch(*old(document), self.edits@)
+                || plain::batch(*old(document), self.edits@)) ==>
+                final(document).arena.next_id == old(document).arena.next_id
                     + budget(self.edits@, self.edits.len() as int)
                 && crate::mixed::maps(*old(document), *final(document), r.unwrap().records()),
             r.is_ok() && code_batch(*old(document), self.edits@) ==>
@@ -138,6 +148,13 @@ impl Transaction {
         }
         #[cfg(verus_keep_ghost)]
         proof! {
+            if structural::batch(*document, self.edits@) && self.edits@.len() > 0 {
+                assert(crate::mutation::node_edit(self.edits@[0]));
+                assert(!single_replace(self.edits@));
+                assert(!crate::mixed::wraps(self.edits@));
+                assert(!code_batch(*document, self.edits@));
+                assert(!plain::batch(*document, self.edits@));
+            }
             if plain::batch(*document, self.edits@) {
                 crate::transactions::plain_conditions(*document, self.edits@, self.edits.len() as int);
             }
@@ -173,7 +190,7 @@ impl Transaction {
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires sound(*document),
-            permitted(*document, self.edits@) ==> {
+            permitted(*document, self.edits@) ==> structural::batch(*document, self.edits@) || {
                 &&& code_batch(*document, self.edits@) || plain::batch(*document, self.edits@)
                 &&& document.arena.next_id + budget(self.edits@, self.edits.len() as int) <= u64::MAX
             },
@@ -185,8 +202,14 @@ impl Transaction {
                 plain::result(*document, r.unwrap().0, self.edits@)
                 && r.unwrap().1.records() == plain::log(self.edits@, self.edits.len() as int),
             r.is_ok() && crate::mixed::wraps(self.edits@) ==> r.unwrap().1.records().len() == 0,
-            r.is_ok() ==> sound(r.unwrap().0)
-                && r.unwrap().0.arena.next_id == document.arena.next_id
+            r.is_ok() ==> sound(r.unwrap().0),
+            permitted(*document, self.edits@) && structural::batch(*document, self.edits@) ==>
+                structural::outcome(*document, self.edits@, match r {
+                    Ok((staged, changes)) => Some((staged, changes.records())),
+                    Err(_) => None,
+                }),
+            r.is_ok() && (code_batch(*document, self.edits@) || plain::batch(*document, self.edits@)) ==>
+                r.unwrap().0.arena.next_id == document.arena.next_id
                     + budget(self.edits@, self.edits.len() as int)
                 && crate::mixed::maps(*document, r.unwrap().0, r.unwrap().1.records()),
             r.is_ok() && code_batch(*document, self.edits@) ==>
@@ -208,6 +231,13 @@ impl Transaction {
         }
         #[cfg(verus_keep_ghost)]
         proof! {
+            if structural::batch(*document, self.edits@) && self.edits@.len() > 0 {
+                assert(crate::mutation::node_edit(self.edits@[0]));
+                assert(!single_replace(self.edits@));
+                assert(!crate::mixed::wraps(self.edits@));
+                assert(!code_batch(*document, self.edits@));
+                assert(!plain::batch(*document, self.edits@));
+            }
             if plain::batch(*document, self.edits@) {
                 crate::transactions::plain_conditions(*document, self.edits@, self.edits.len() as int);
             }

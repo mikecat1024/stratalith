@@ -725,6 +725,7 @@ proof fn invalid_list_reference<H: EditHandler>(
     }
 }
 
+#[verifier::spinoff_prover]
 proof fn target_source(a: Document, b: Document, es: Seq<Edit>, id: NodeId)
     requires crate::mixed::code_result(a, b, es), b.arena.nodes@.contains_key(id.0),
         b.arena.next_id == a.arena.next_id + budget(es, es.len() as int),
@@ -746,7 +747,14 @@ proof fn target_source(a: Document, b: Document, es: Seq<Edit>, id: NodeId)
         assert(crate::mixed::created(b, es[j], base + budget(es, j)));
         crate::wrapping::monotone(es, j+1, es.len() as int);
         assert(budget(es, j+1) == budget(es, j) + crate::wrapping::cost(es[j]));
-        if live_list(b, id) { assert(creates_list(es, base, j, id)); }
+        let first = base + budget(es, j);
+        if id.0 != first {
+            assert(id.0 == first + 1 && crate::wrapping::cost(es[j]) == 2);
+            assert(b.arena.nodes@[id.0].kind is ListItem);
+        } else if live_list(b, id) {
+            assert(creates_list(es, base, j, id));
+            assert(crate::mixed::earlier_list(es, base, es.len() as int, id));
+        }
     }
 }
 

@@ -460,3 +460,10 @@ mod seed_ids;
 #[path = "../crates/stratalith-document/src/document/project.rs"]
 mod project;
 mod projection;
+mod structural_width;
+mod assigned_prefix;
+#[path = "../crates/stratalith-document/src/document/mutation.rs"]
+mod mutation;
+mod structural_batch;
+mod projection_trace;
+mod structural_example;

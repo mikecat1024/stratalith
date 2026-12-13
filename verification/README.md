@@ -31,6 +31,7 @@ the annotations or any Verus dependency. Keep executable logic unconditional.
 | [Arena storage](../crates/stratalith-document/src/document/store.rs) | The empty map satisfies the invariant that all live keys are below the next ID. Fresh insertion, supplied-ID insertion, lookup, mutable borrowing and removal preserve it. This internal primitive can restore a missing older ID or consume the next ID. Its callers enforce [identity across revisions](#node-identity-across-revisions). Duplicate and future keys are rejected. Fresh allocation requires counter space. Supplied insertion requires an ID below u64::MAX. The restoration proof covers removal, an intervening fresh allocation and restoration without overwriting that allocation. |
 | [Ordinary transactions](retirement.rs) | On a sound document, any batch containing an insertion of a previously issued ID already absent from the starting revision fails in preview and application. This includes all descendants of a removed subtree under the measurement preconditions. The document, allocator and optional selection remain unchanged. |
 | [Projection keys](projection.rs) | [Seeding](../crates/stratalith-document/src/document/seed_ids.rs) establishes a one-to-one correspondence with the live IDs. [Reservations](reserved_ids.rs) preserve all previous assignments and bind every insertion to its key. Reopening a tree cannot grant a new projection permission to restore a missing older ID. See the [write conditions](#node-identity-across-revisions). |
+| [Structural batches](structural_batch.rs) | Given a sound forest with [width headroom](structural_width.rs), the production staging loop handles any finite sequence of node insertions and removals. Each successful step preserves the forest and records the specified tree transition. The first failing edit discards the batch. [Allocator progress](assigned_prefix.rs) agrees with successful reservations even when some IDs are restored. These results cover preview and untracked writes. |
 | [Node registration](../crates/stratalith-document/src/document/node.rs) | Fresh allocation and supplied-ID registration preserve equality of every map key with its node ID. Fresh nodes have the requested parent and kind and no children. |
 | [Forest structure](forest.rs) | The empty arena and root list satisfy the forest invariant. Given a valid forest, available ID space, an in-range insertion index and a live parent for child insertion, the production helpers preserve it for fresh IDs, supplied IDs below u64::MAX and single-node copy appends. Rejection of a duplicate or future ID preserves the node map, root sequence and allocation counter. Roots are exactly the parentless nodes. Root and sibling lists are duplicate-free. Each parent link agrees with child membership in both directions. A strictly increasing rank on every parent-to-child edge rules out cycles. |
 | [Quote and list wrapping](../crates/stratalith-document/src/document/wrap.rs) | On an indexed forest with matching roots and valid placements, the production helper accepts a paragraph or heading and requires a live list for an existing-list target. With one available ID for a quote or existing list and two for a new list, errors leave the document unchanged. Success consumes exactly that many IDs, preserves all prior IDs and kinds, and changes only the wrapped block’s parent among existing nodes. The block becomes the sole child of a quote or list item. A new list has the requested kind and is tight. |
@@ -73,7 +74,7 @@ the annotations or any Verus dependency. Keep executable logic unconditional.
 | [Removal fallback](../crates/stratalith-document/src/document/removals.rs) | In an indexed forest with matching roots, the first paragraph, heading or code block in root order and depth-first preorder supplies a live destination at offset zero with downstream affinity. The search returns no destination if every root search is empty. |
 | [Edit preparation](../crates/stratalith-document/src/document/removals.rs) for [production edits](../crates/stratalith-document/src/command.rs) | The empty pending buffer has no cutoffs. Given an indexed forest with matching roots and representable widths, and a valid buffer with cutoffs within the current log, preparation preserves that bound. Node removal captures against the current log, node insertion preserves both buffers, and every other edit finalizes pending records before mutation. |
 | [Removal guard](../crates/stratalith-document/src/document/removals.rs) and [block classification](../crates/stratalith-document/src/kind.rs) | Given a valid pending buffer and an indexed forest with representable text-block widths, missing IDs and inline nodes leave the buffer unchanged. For a live block, the guard establishes the subtree capture preconditions and uses the supplied change slice’s length as the cutoff. |
-| [Subtree capture](../crates/stratalith-document/src/document/removals.rs) | Given a live root in an indexed forest with representable text-block widths and a valid pending buffer, the traversal visits the root and all descendants without duplicates. The resulting keys are exactly the previous keys plus the visited text blocks. Existing snapshots and cutoffs are unchanged. New snapshots contain the cursor rendering and use the supplied change index. |
+| [Subtree capture](../crates/stratalith-document/src/document/removals.rs) | Given a live root in an indexed forest with representable text-block widths and a valid pending buffer, the traversal visits the root and all descendants without duplicates. The resulting keys are exactly the previous keys plus the visited text blocks. Existing snapshots and cutoffs are unchanged. New snapshots follow preorder, contain the cursor rendering and use the supplied change index. |
 | [Deferred block removals](../crates/stratalith-document/src/document/removals.rs) | The first snapshot and change index for each ID survive repeated captures. Filtering preserves order and compares original indices against each block’s cutoff. For an indexed forest with matching roots and representable text-block widths, finalization looks up each ID in the staged arena. Live text blocks emit diffs against their cursor snapshots. Missing IDs and IDs reused for other kinds emit removals with the computed fallback. Diffs precede removals in first-capture order within each group. The buffer ends empty. |
 | [Selection mapping and commit](../crates/stratalith-document/src/commit.rs) | Given a staged document, a change trace satisfying the block-size transitions and two initially valid endpoints, the production commit installs the staged document and both mapped endpoints on success. This trace also permits block removal without a destination. Mapping stops at the first such removal affecting an endpoint and reports its block ID. Anchor is checked before focus. If either mapping fails, the original document and both endpoints remain unchanged. With no tracked selection, commit installs the staged document directly. |
 | [Change sets](../crates/stratalith-document/src/remap.rs) and [induction](trace.rs) | For any finite sequence of the six change variants satisfying the length transitions, an in-bounds cursor stays in bounds. Fragment insertion can adopt the caret's affinity. The success-only induction requires a valid removal destination. Text replacement finds the longest equal scalar prefix and longest non-overlapping equal suffix. The changed middle reconstructs the new string. The production helper assigns the requested string to the borrowed node field. Without a cursor location it preserves the change buffer. With a location it appends the corresponding deletion and insertion in order, omitting empty changes. For a replacement following any valid change trace, `map_replacement` preserves the prior records, extends the sequence of block sizes and proves the production remapping loop keeps the original cursor in bounds when the old span fits the block and the new block length is representable. |
@@ -99,10 +100,11 @@ It is not a percentage of the editor covered by proofs.
 
 ## Node identity across revisions
 
-An ID belongs to a document session. The allocator issues consecutive u64
-values and never reuses a number for a new node. Its map contains only live
-nodes. The logical identity of a moved node survives a temporary removal in
-a batch, including a node first allocated by that batch.
+Interpret a `NodeId` within one document. The number alone cannot distinguish
+equal IDs from different documents. The allocator issues consecutive u64
+values and its map contains only live nodes. The logical identity of a moved
+node survives a temporary removal in a batch, including a node first
+allocated by that batch. The caller must establish shared key provenance.
 
 **Ordinary edits.** The [entry check](../crates/stratalith-document/src/document/identity.rs)
 scans all insertions against the starting revision. It returns
@@ -148,8 +150,9 @@ bindings and avoids copying prior assignments.
    preserves both inputs. A write error preserves the map and propagates the
    write's document result. Success publishes exactly the union above.
    For the actual `apply_edits` callback, the composed proof covers binding
-   rejection and a single `ReplaceNodeText` under `trace::replacement_fits`
-   on a sound document. That write preserves the tree and allocator,
+   rejection, structural batches as detailed below, and a single
+   `ReplaceNodeText` under `trace::replacement_fits` on a sound document.
+   The single replacement preserves the tree and allocator,
    establishes the exact text and change records on success, and preserves
    the node map and roots on failure. [The shared-key proof](projection.rs)
    derives comparison laws for `OperationId`, proves rejection of an older ID
@@ -157,10 +160,66 @@ bindings and avoids copying prior assignments.
    initialization to rejection when a new projection opens a tree that
    already lacks the ID.
 
+### Structural changes and publication
+
+A structural batch contains only `InsertNode` and `RemoveNode` in any
+order, including an empty batch. The sufficient [width bound](structural_width.rs)
+adds the sum of all inserted node widths to each initial live text block's
+width. This sum and each resulting upper bound must fit in `usize`. Removing
+a subtree need not free any capacity. This bound is a proof hypothesis.
+The runtime does not reserve that much memory or restrict valid documents
+to this domain.
+
+The [staged handler](../crates/stratalith-document/src/document/mutation.rs)
+captures pending block removals before mutation. On success the
+[insert and cut contracts](../crates/stratalith-document/src/document/offset.rs)
+specify the exact new entry or deleted subtree, the sibling sequence,
+unchanged entries, allocator and immediate cursor records. An insertion
+requires valid placement and an available ID. Removal requires a live ID.
+[Induction over prefixes](structural_batch.rs) proves these transitions
+from the staged copy, maintaining a sound document, bounded pending log
+indices and enough width for the unprocessed suffix. Failure identifies a
+successful prefix followed by a disallowed step. Success reaches the last
+state and returns the [finalized records](../crates/stratalith-document/src/document/removals.rs),
+including deferred diffs and fallbacks. The pending buffer appends exactly
+the text blocks in subtree preorder that have no earlier snapshot. The
+[regression test](../crates/stratalith-document/tests/retired.rs) checks the
+public change order, both endpoints and rollback when the last destination
+is removed.
+
+[Transaction dispatch](../crates/stratalith-document/src/transaction/dispatch.rs)
+first rejects retired IDs. Otherwise this proof reaches the real preview
+and application with no tracked selection. A failed application keeps the
+original document. In a projection, [allocation and binding](assigned_prefix.rs)
+agree at every successful prefix. Each retained or restored ID consumes no
+number. Each fresh ID increments the cursor once. A failed structural batch
+keeps both the original tree and its assignments. Successful publication
+keeps the historical assignments and covers every live ID whenever the
+initial map did. An [executable proof witness](structural_example.rs)
+starts with the empty constructor. It derives that the real application
+path must insert the first paragraph and then remove it in a second
+transaction. The final forest is empty and the next ID is one.
+
+[Multiple batches](projection_trace.rs) start from any sound forest and
+a stable, distinct shared key for each live ID. The proof invokes the
+production initializer and `project_edits` with `OperationId` keys. Each
+request supplies a stable lookup for that batch, which can differ between
+batches. The error conversion must be callable for each binding error.
+The width bound uses all proposed insertions over the entire sequence.
+Each prefix preserves document soundness, injectivity of the assignments
+and coverage of every live node. Rejection preserves the document and
+mapping and the next request still runs. On success the proof connects
+the structural transition, final records and exact allocator increment.
+For any two prefix lengths in order, every earlier binding survives, and
+no other key can name its ID at the later revision. The harness records
+only ghost states and calls production code for each transition.
+
 **Remaining obligations.** The public wrappers and concrete error conversions
-are outside the driver. For structural writes the caller must still establish
-tree atomicity, the actual allocator increment, complete change records and
-agreement of the live maps with the resulting document. The [replica](../crates/stratalith-core/src/collaboration/tree.rs)
+are outside the driver. The caller must still establish the width bounds,
+agreement of the replica's live maps with the resulting document, and the
+complete position semantics of finalized records when tracking a selection.
+Batches mixing structural edits with replacement or other commands remain
+open. The [replica](../crates/stratalith-core/src/collaboration/tree.rs)
 must prove uniqueness of its initial shared identities, stability of the
 lookup it supplies, and the provenance of every restored key. The calls that
 expect infallible seeding or reconstruction, ID exhaustion, allocation
@@ -1225,14 +1284,13 @@ by each successful edit, and a finalizer that returns a valid change trace
 connecting the original and staged block sizes. Under those hypotheses,
 staging or mapping failure preserves the original document and selection.
 Success leaves both endpoints within the new block sizes.
-The concrete `Staged::apply` and `Staged::finish` callbacks
-still need to establish the forest, width and buffer invariants at each call,
-show that each successful document mutation preserves the prepared log
-prefix and prove that the finalized records implement the required block-size
-transitions for batches that include commands beyond replacement and wrapping.
-The application proof excludes
-other edit sequences and selected replacements outside the target and width
-conditions above.
+[Structural changes](#structural-changes-and-publication) establish the
+forest, width and buffer invariants separately. Their finalized records
+still require a proof of block-size transitions before the tracked
+selection theorem applies. For other mixed command sequences, the concrete
+`Staged::apply` and `Staged::finish` callbacks must also establish those
+invariants and the effects of preparation and finalization on the log.
+Selected replacements outside the target and width conditions remain open.
 
 ### Editor text replacement
 

@@ -201,6 +201,11 @@ impl Document {
             crate::forest::roots_match(final(self).arena.nodes@, final(self).blocks@),
             exists|d: Map<u64, nat>| #[trigger] crate::forest::forest(final(self).arena.nodes@, d),
             r ==> crate::forest::subtree_cut(old(self).arena.nodes@, final(self).arena.nodes@, id),
+            r ==> crate::cut_width::ordered(old(self).arena.nodes@, final(self).arena.nodes@, id),
+            r ==> if old(self).arena.nodes@[id.0].parent.is_none() {
+                super::prune::unlinked(old(self).blocks@, final(self).blocks@, id)
+                    && final(self).blocks@ == old(self).blocks@.remove(old(self).blocks@.index_of(id))
+            } else { final(self).blocks@ == old(self).blocks@ },
             r ==> forall|block: NodeId| #[trigger] final(self).arena.nodes@.contains_key(block.0) ==>
                 cursor::subtree_width(old(self).arena.nodes@, block)
                     == cursor::subtree_width(final(self).arena.nodes@, block)
@@ -248,6 +253,12 @@ impl Document {
                 let n = self.arena.nodes@;
                 let d = choose|d: Map<u64, nat>| #[trigger] measurable(m, d, id);
                 let e = choose|e: Map<u64, nat>| #[trigger] crate::forest::forest(n, e);
+                if m[id.0].parent.is_none() {
+                    let roots = old(self).blocks@;
+                    let i = choose|i: int| 0 <= i < roots.len() && roots[i] == id
+                        && self.blocks@ == #[trigger] roots.remove(i);
+                    assert(roots.index_of(id) == i);
+                }
                 if crate::placement_invariant::valid(m) {
                     assert(crate::placement_invariant::retained(n, m));
                     crate::placement_invariant::after_removal(m, n, d);
@@ -271,6 +282,41 @@ use crate::forest::{forest, roots_match, preserve_child, preserve_root};
 
 use super::placement::DocumentError;
 
+#[cfg(verus_keep_ghost)]
+verus! {
+pub(crate) open spec fn inserted(
+    a: Document, b: Document, id: NodeId, parent: Option<NodeId>, index: usize, kind: NodeKind,
+) -> bool {
+    let m = a.arena.nodes@;
+    let n = b.arena.nodes@;
+    let added = m.insert(id.0, n[id.0]);
+    &&& id.0 < u64::MAX && id.0 <= a.arena.next_id && !m.contains_key(id.0)
+    &&& b.arena.next_id == if id.0 == a.arena.next_id {
+        a.arena.next_id + 1
+    } else { a.arena.next_id as int }
+    &&& n.dom() == m.dom().insert(id.0)
+    &&& n[id.0].id == id && n[id.0].parent == parent && n[id.0].kind == kind
+    &&& n[id.0].children@.len() == 0
+    &&& cursor::subtree_width(n, id) == cursor::node_width(kind)
+    &&& crate::cut_width::ordered(n, m, id)
+    &&& crate::placement_invariant::retained(m, n)
+    &&& forall|k: u64| #[trigger] m.contains_key(k) && parent != Some(NodeId(k)) ==> n[k] == m[k]
+    &&& crate::order::order(b) == crate::order::insert(crate::order::order(a), parent, index as int, id)
+    &&& match parent {
+        None => {
+            &&& index <= a.blocks@.len()
+            &&& n == added && b.blocks@ == a.blocks@.insert(index as int, id)
+        },
+        Some(p) => {
+            &&& m.contains_key(p.0) && index <= m[p.0].children@.len()
+            &&& n == added.insert(p.0, n[p.0]) && b.blocks@ == a.blocks@
+            &&& n[p.0].id == m[p.0].id
+            &&& n[p.0].children@ == m[p.0].children@.insert(index as int, id)
+        },
+    }
+}
+}
+
 impl Document {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires
@@ -280,11 +326,12 @@ impl Document {
             cursor::node_width(kind) <= usize::MAX,
             forall|d: Map<u64, nat>| #[trigger] forest(old(self).arena.nodes@, d) ==>
                 match parent {
-                    Some(p) => match crate::ancestor::nearest(old(self).arena.nodes@, d, p) {
-                        Some(b) => cursor::subtree_width(old(self).arena.nodes@, b)
-                            + cursor::node_width(kind) <= usize::MAX,
-                        None => true,
-                    },
+                    Some(p) => old(self).arena.nodes@.contains_key(p.0) ==>
+                        match crate::ancestor::nearest(old(self).arena.nodes@, d, p) {
+                            Some(b) => cursor::subtree_width(old(self).arena.nodes@, b)
+                                + cursor::node_width(kind) <= usize::MAX,
+                            None => true,
+                        },
                     None => true,
                 },
         ensures
@@ -302,7 +349,10 @@ impl Document {
             exists|d: Map<u64, nat>| #[trigger] forest(final(self).arena.nodes@, d),
             r.is_err() ==> final(self).arena.nodes@ == old(self).arena.nodes@
                 && final(self).arena.next_id == old(self).arena.next_id
-                && final(self).blocks@ == old(self).blocks@ && final(changes)@ == old(changes)@,
+                && final(self).blocks@ == old(self).blocks@
+                && crate::order::order(*final(self)) == crate::order::order(*old(self))
+                && *final(changes) == *old(changes),
+            r.is_ok() ==> inserted(*old(self), *final(self), id, parent, index, kind),
             final(changes)@.len() > old(changes)@.len() ==> match final(changes)@.last() {
                 Change::Insert { block, offset, len } =>
                     old(self).arena.nodes@.contains_key(block.0) && len > 0
@@ -341,6 +391,8 @@ impl Document {
             return Err(DocumentError::NodeUnavailable(id));
         }
         if !self.arena.insert_with_supplied_id(&mut self.blocks, id, parent, index, kind) {
+            #[cfg(verus_keep_ghost)]
+            proof! { assert(crate::order::order(*self) =~= crate::order::order(*old(self))); }
             return Err(DocumentError::NodeUnavailable(id));
         }
         #[cfg(verus_keep_ghost)]
@@ -353,11 +405,20 @@ impl Document {
                 None => preserve_root(m, n, d, old(self).blocks@, index as int, id),
                 Some(p) => preserve_child(m, n, d, old(self).blocks@, p, index as int, id),
             }
+            assert(n.dom() =~= m.dom().insert(id.0));
+            let expected = crate::order::insert(crate::order::order(*old(self)), parent, index as int, id);
+            assert forall|p: Option<NodeId>| #[trigger] crate::order::order(*self)[p] == expected[p] by {
+                if let Some(x) = p {
+                    if x == id { assert(n[x.0].children@ =~= Seq::<NodeId>::empty()); }
+                }
+            }
+            assert(crate::order::order(*self) =~= expected);
+            assert(crate::placement_invariant::retained(m, n));
             if crate::placement_invariant::valid(m) {
-                assert(crate::placement_invariant::retained(m, n));
                 crate::placement_invariant::after_insertion(*old(self), n, d, id, index);
             }
             crate::cut_width::reverse_insert(m, n, d, e, id, index as int);
+            assert(inserted(*old(self), *self, id, parent, index, kind));
             if let Some(b) = crate::ancestor::nearest(n, e, id) {
                 crate::cut_width::ancestor_rank(n, e, id, b);
                 if b != id {

@@ -1,7 +1,7 @@
-use stratalith_document::builder::{document, paragraph, strong, text};
+use stratalith_document::builder::{block, document, paragraph, strong, text};
 use stratalith_document::{
-    Affinity, BlockSpan, Document, DocumentError, Edit, EditError, NodeId, NodeKind,
-    ProjectedDocument, TextBlockPosition, Transaction, kind,
+    Affinity, BlockSpan, Change, Document, DocumentError, Edit, EditError, NodeId, NodeKind,
+    PositionError, ProjectedDocument, TextBlockPosition, Transaction, kind,
 };
 
 fn tree() -> (Document, [NodeId; 4]) {
@@ -136,6 +136,54 @@ fn a_move_within_one_transaction_keeps_nested_ids_and_selection() {
 }
 
 #[test]
+fn subtree_removals_keep_first_capture_order_and_map_both_endpoints() {
+    let (mut a, mut b, mut c) = (None, None, None);
+    let mut doc = document([
+        block(kind::BlockQuote, [
+            paragraph([text("猫")]).capture(&mut a),
+            block(kind::BlockQuote, [
+                paragraph([]).capture(&mut b),
+                paragraph([text("🌱e\u{301}")]).capture(&mut c),
+            ]),
+        ]),
+        paragraph([]),
+    ])
+    .unwrap();
+    let (a, b, c) = (a.unwrap(), b.unwrap(), c.unwrap());
+    let (root, last) = (doc.blocks()[0], doc.blocks()[1]);
+    let at = |block, offset, affinity| TextBlockPosition { block, offset, affinity };
+    let original = BlockSpan::new(at(c, 3, Affinity::Upstream), at(a, 1, Affinity::Downstream));
+    let mut selection = original;
+    let remove = || [Edit::RemoveNode(b), Edit::RemoveNode(root)];
+    let before = contents(&doc);
+    let next_id = doc.unissued_node_ids().next();
+    let all = Transaction::new(remove().into_iter().chain([Edit::RemoveNode(last)]));
+    assert!(matches!(
+        all.apply(&mut doc, Some(&mut selection)),
+        Err(EditError::Position(PositionError::NoCursorPosition(_)))
+    ));
+    assert_eq!(contents(&doc), before);
+    assert_eq!(doc.unissued_node_ids().next(), next_id);
+    assert_eq!(selection, original);
+
+    let fallback = at(last, 0, Affinity::Downstream);
+    let expected = BlockSpan::new(at(last, 0, Affinity::Upstream), fallback);
+    let (_, preview) = Transaction::new(remove()).stage(&doc).unwrap();
+    assert_eq!(preview.map_selection(original).unwrap(), expected);
+    let applied = Transaction::new(remove()).apply(&mut doc, Some(&mut selection)).unwrap();
+    for records in [preview.changes(), applied.changes()] {
+        assert_eq!(records.len(), 3);
+        for (record, id) in records.iter().zip([b, a, c]) {
+            assert!(matches!(record, Change::RemoveBlock { block, into }
+                if *block == id && *into == Some(fallback)));
+        }
+    }
+    assert_eq!(doc.blocks(), &[last]);
+    assert_eq!(selection, expected);
+    selection.validate(&doc).unwrap();
+}
+
+#[test]
 fn projection_reports_the_first_missing_or_duplicate_key_in_preorder() {
     let mut doc = document([paragraph([]), paragraph([])]).unwrap();
     let (first, second) = (doc.blocks()[0], doc.blocks()[1]);
@@ -177,6 +225,76 @@ fn only_the_original_projection_can_restore_a_hidden_id_with_its_key() {
     view.apply(add(id), |_| Some('a')).unwrap();
     assert_eq!(view.blocks(), &[id]);
     assert_eq!(view.unissued_node_ids().next(), Some(fresh));
+}
+
+#[test]
+fn projection_restores_nested_ids_interleaved_with_new_nodes_atomically() {
+    let doc = document([
+        block(kind::BlockQuote, [paragraph([text("猫🌱")])]),
+        paragraph([text("keep")]),
+    ])
+    .unwrap();
+    let mut expected = contents(&doc);
+    let quote = doc.blocks()[0];
+    let para = doc.node(quote).unwrap().children()[0];
+    let leaf = doc.node(para).unwrap().children()[0];
+    let mut unissued = doc.unissued_node_ids();
+    let other = unissued.next().unwrap();
+    let fresh = unissued.next().unwrap();
+    let child = unissued.next().unwrap();
+    let ids: Vec<_> = doc
+        .walk()
+        .map(|node| node.id())
+        .chain([other, fresh, child])
+        .collect();
+    let key = |id| ids.iter().position(|&node| node == id);
+    let mut view = ProjectedDocument::new(doc, key).unwrap();
+    view.apply(Transaction::new([Edit::RemoveNode(quote)]), key)
+        .unwrap();
+    let add_other = Transaction::new([insert(other, None, 1, kind::Paragraph)]);
+    view.apply(add_other, key).unwrap();
+    let hidden = contents(&view);
+    assert_eq!(view.unissued_node_ids().next(), Some(fresh));
+
+    let batch = |id, parent| {
+        Transaction::new([
+            insert(quote, None, 0, kind::BlockQuote),
+            insert(fresh, None, 3, kind::Paragraph),
+            insert(id, Some(parent), 0, kind::Paragraph),
+            insert(child, Some(fresh), 0, kind::Text("追加".into())),
+            insert(leaf, Some(para), 0, kind::Text("猫🌱".into())),
+        ])
+    };
+    for (id, parent, error) in [
+        (other, quote, DocumentError::NodeUnavailable(other)),
+        (para, other, DocumentError::InvalidChild { parent: other }),
+    ] {
+        assert!(matches!(
+            view.apply(batch(id, parent), key),
+            Err(EditError::Document(actual)) if actual == error
+        ));
+        assert_eq!(contents(&view), hidden);
+        assert_eq!(view.unissued_node_ids().next(), Some(fresh));
+        for absent in [quote, para, leaf, fresh, child] {
+            assert!(view.node(absent).is_none());
+        }
+        for (k, &node) in ids.iter().enumerate() {
+            let assigned = (node != fresh && node != child).then_some(node);
+            assert_eq!(view.assigned(&k), assigned);
+        }
+    }
+
+    view.apply(batch(para, quote), key).unwrap();
+    expected.extend([
+        (other, None, kind::Paragraph.into()),
+        (fresh, None, kind::Paragraph.into()),
+        (child, Some(fresh), kind::Text("追加".into()).into()),
+    ]);
+    assert_eq!(contents(&view), expected);
+    assert_eq!(view.unissued_node_ids().next(), unissued.next());
+    for (k, &id) in ids.iter().enumerate() {
+        assert_eq!(view.assigned(&k), Some(id));
+    }
 }
 
 #[test]

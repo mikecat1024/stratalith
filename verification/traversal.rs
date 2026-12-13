@@ -442,6 +442,7 @@ pub(crate) proof fn top_live<K>(
         forest(m, d), m.contains_key(root.0),
         follows(m, root, seen, stacks, choices), stacks.last().len() > 0,
     ensures m.contains_key(stacks.last().last().0), seen.len() < m.dom().len(),
+        !seen.contains(stacks.last().last()),
 {
     prefix_frontier(m, d, root, seen, stacks, choices, seen.len() as int);
     assert(seen.take(seen.len() as int) =~= seen);

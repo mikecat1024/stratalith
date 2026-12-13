@@ -230,6 +230,9 @@ use crate::forest::{children, edge, forest, roots_match, subtree_cut};
         final(arena).indexed(), final(arena).next_id == old(arena).next_id,
         !r ==> final(arena).nodes@ == old(arena).nodes@ && final(roots)@ == old(roots)@,
         r ==> subtree_cut(old(arena).nodes@, final(arena).nodes@, root),
+        r ==> if old(arena).nodes@[root.0].parent.is_none() {
+            unlinked(old(roots)@, final(roots)@, root)
+        } else { final(roots)@ == old(roots)@ },
         forall|k: u64| #[trigger] final(arena).nodes@.contains_key(k) ==>
             old(arena).nodes@.contains_key(k)
             && final(arena).nodes@[k].parent == old(arena).nodes@[k].parent

@@ -319,7 +319,7 @@ impl Document {
 }
 
 #[cfg(verus_keep_ghost)]
-use crate::{mixed::{accepts, maps, pending_empty}, wrapping::{cost, only_wrap, in_bounds}};
+use crate::{mutation, mixed::{accepts, maps, pending_empty}, wrapping::{cost, only_wrap, in_bounds}};
 
 // Wrapping has no cursor records. Other edits share the same preparation
 // step but may append records to the transaction log.
@@ -336,15 +336,23 @@ pub(crate) trait EditHandler {
 
 impl super::tree::Staged {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires pending_empty(self), accepts(self.document, edit),
-            self.document.arena.next_id + cost(edit) <= u64::MAX,
+        requires if mutation::node_edit(edit) {
+            mutation::ready(self, crate::structural_width::cost(edit))
+        } else {
+            pending_empty(self) && accepts(self.document, edit)
+                && self.document.arena.next_id + cost(edit) <= u64::MAX
+        },
         ensures
-            r.is_ok() == (if only_wrap(edit) {
+            mutation::node_edit(edit) ==> {
+                &&& r.is_ok() == mutation::permitted(self.document, edit)
+                &&& r.is_ok() ==> mutation::changed(self, r.unwrap(), edit)
+            },
+            !mutation::node_edit(edit) ==> (r.is_ok() == (if only_wrap(edit) {
                 crate::wrapping::eligible(self.document, edit)
             } else {
                 crate::mixed::offsets_valid(self.document, edit)
-            }),
-            r.is_ok() ==> {
+            })),
+            !mutation::node_edit(edit) && r.is_ok() ==> {
                 let next = r.unwrap();
                 let delta = next.changes@.skip(self.changes@.len() as int);
                 &&& pending_empty(next)
@@ -376,6 +384,12 @@ impl super::tree::Staged {
             },
     ))]
     pub(crate) fn apply<H: EditHandler>(mut self, edit: crate::Edit) -> Result<Self, H::Error> {
+        if matches!(edit, crate::Edit::InsertNode { .. } | crate::Edit::RemoveNode(_)) {
+            return match self.apply_node(edit) {
+                Ok(staged) => Ok(staged),
+                Err(error) => Err(H::document_error(error)),
+            };
+        }
         self.removed_blocks.prepare(&self.document, &edit, &mut self.changes);
         #[cfg(verus_keep_ghost)]
         proof_decl! { let ghost before = self.document; let ghost prior = self.changes@; }

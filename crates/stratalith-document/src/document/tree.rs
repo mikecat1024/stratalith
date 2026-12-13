@@ -173,15 +173,28 @@ impl Staged {
 use crate::{mixed::{self, wraps}, stage::{prefix, completed}, wrapping::{budget, eligible, in_bounds, only_wrap,
     path, retained_kinds}};
 
+#[cfg(verus_keep_ghost)]
+use crate::structural_batch as structural;
+#[cfg(verus_keep_ghost)]
+verus! {
+#[verifier::prophetic]
+pub(crate) open spec fn content_batch<H: super::wrap::EditHandler>(doc: Document, xs: Seq<crate::Edit>) -> bool {
+    &&& crate::initial::sufficient(doc, xs) || mixed::code_batch(doc, xs)
+        || crate::plain::batch(doc, xs) || mixed::supported::<H>(doc, xs)
+    &&& doc.arena.next_id + budget(xs, xs.len() as int) <= u64::MAX
+}
+}
+
 impl Document {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires
-            sound(*self),
-            crate::initial::sufficient(*self, edits@) || mixed::code_batch(*self, edits@)
-                || crate::plain::batch(*self, edits@) || mixed::supported::<H>(*self, edits@),
-            self.arena.next_id + budget(edits@, edits.len() as int) <= u64::MAX,
+        requires sound(*self), content_batch::<H>(*self, edits@) || structural::batch(*self, edits@),
         ensures
-            (crate::initial::sufficient(*self, edits@) || mixed::code_fits(*self, edits@)
+            structural::batch(*self, edits@) ==> structural::outcome(*self, edits@, match r {
+                Ok((doc, cs)) => Some((doc, cs@)),
+                Err(_) => None,
+            }),
+            content_batch::<H>(*self, edits@)
+            && (crate::initial::sufficient(*self, edits@) || mixed::code_fits(*self, edits@)
                 || crate::plain::valid(*self, edits@) || mixed::offsets_ok::<H>(*self, edits@))
             && (forall|i: int| 0 <= i < edits.len() && only_wrap(#[trigger] edits@[i])
                 ==> eligible(*self, edits@[i])) ==> r.is_ok(),
@@ -191,7 +204,7 @@ impl Document {
             r.is_ok() && mixed::code_batch(*self, edits@) ==> mixed::code_fits(*self, edits@)
                 && mixed::code_result(*self, r.unwrap().0, edits@)
                 && mixed::exact_result(*self, r.unwrap().0, edits@, r.unwrap().1@),
-            r.is_ok() ==> {
+            content_batch::<H>(*self, edits@) && r.is_ok() ==> {
                 let (doc, changes) = r.unwrap();
                 &&& sound(doc)
                 &&& mixed::targets(*self, doc)
@@ -230,10 +243,22 @@ impl Document {
                 if states.len() - 1 < edits.len() {
                     apply.requires((states.last(), edits@[states.len() - 1]))
                 } else { finish.requires((states.last(),)) } by {
-                mixed::path::<H>(*self, initial, edits@, states);
+                if content_batch::<H>(*self, edits@) {
+                    mixed::path::<H>(*self, initial, edits@, states);
+                } else {
+                    structural::path::<H>(*self, initial, edits@, states);
+                }
             }
         }
         let output = crate::stage::run(initial, edits, apply, finish);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            if structural::batch(*self, edits@) {
+                let states = choose|states: Seq<Staged>|
+                    #[trigger] completed(initial, edits@, apply, finish, states, output);
+                structural::conclude::<H>(*self, initial, edits@, states, output);
+            }
+        }
         let (staged, changes) = match output {
             Ok(pair) => pair,
             Err(error) => {
@@ -241,18 +266,20 @@ impl Document {
                 proof! {
                     let states = choose|states: Seq<Staged>|
                         #[trigger] completed(initial, edits@, apply, finish, states, output);
-                    mixed::path::<H>(*self, initial, edits@, states);
-                    let i = states.len()-1;
-                    assert(apply.ensures((states.last(), edits@[i]), Err(error)));
-                    if only_wrap(edits@[i]) {
-                        assert(!eligible(states.last().document, edits@[i]));
-                        assert(!eligible(*self, edits@[i]));
-                        if mixed::code_batch(*self, edits@) && mixed::batch_targets(*self, edits@) {
-                            mixed::staged_target::<H>(*self, initial, states, edits@, i);
+                    if content_batch::<H>(*self, edits@) {
+                        mixed::path::<H>(*self, initial, edits@, states);
+                        let i = states.len()-1;
+                        assert(apply.ensures((states.last(), edits@[i]), Err(error)));
+                        if only_wrap(edits@[i]) {
+                            assert(!eligible(states.last().document, edits@[i]));
+                            assert(!eligible(*self, edits@[i]));
+                            if mixed::code_batch(*self, edits@) && mixed::batch_targets(*self, edits@) {
+                                mixed::staged_target::<H>(*self, initial, states, edits@, i);
+                            }
+                        } else {
+                            assert(!mixed::offsets_ok::<H>(*self, edits@));
+                            assert(!crate::initial::sufficient(*self, edits@));
                         }
-                    } else {
-                        assert(!mixed::offsets_ok::<H>(*self, edits@));
-                        assert(!crate::initial::sufficient(*self, edits@));
                     }
                 }
                 return Err(error);
@@ -261,31 +288,33 @@ impl Document {
         #[cfg(verus_keep_ghost)]
         proof! {
             let states = choose|states: Seq<Staged>| #[trigger] completed(initial, edits@, apply, finish, states, output);
-            mixed::path::<H>(*self, initial, edits@, states);
-            if crate::plain::batch(*self, edits@) {
-                crate::plain::completed::<H>(*self, initial, states, edits@);
-            }
-            if mixed::code_batch(*self, edits@) {
-                mixed::completed_code::<H>(*self, initial, states, edits@);
-            }
-            assert(finish.ensures((states.last(),), (staged, changes)));
-            assert(changes@ == states.last().changes@);
-            if crate::initial::sufficient(*self, edits@) {
-                crate::initial::reachable::<H>(*self, initial, edits@, states, states.len()-1);
-                assert(crate::initial::remaining(edits@, states.len()-1) == 0);
-            }
-            assert forall|p: crate::TextBlockPosition| #[trigger] in_bounds(*self, p) implies {
-                let q = crate::transactions::end(changes@, p);
-                &&& crate::remap::admissible(changes@, p) && crate::remap::mappable(changes@, p)
-                &&& in_bounds(staged, q) && q.block == p.block && q.affinity == p.affinity
-            } by {
-                assert(in_bounds(initial.document, p));
-            }
-            if wraps(edits@) {
-                path::<H>(initial, edits@, states, states.len()-1);
-                assert(retained_kinds(*self, initial.document));
-                assert(wrapping::unchanged(self.arena.nodes@, initial.document.arena.nodes@));
-                wrapping::compose(self.arena.nodes@, initial.document.arena.nodes@, staged.arena.nodes@);
+            if content_batch::<H>(*self, edits@) {
+                mixed::path::<H>(*self, initial, edits@, states);
+                if crate::plain::batch(*self, edits@) {
+                    crate::plain::completed::<H>(*self, initial, states, edits@);
+                }
+                if mixed::code_batch(*self, edits@) {
+                    mixed::completed_code::<H>(*self, initial, states, edits@);
+                }
+                assert(finish.ensures((states.last(),), (staged, changes)));
+                assert(changes@ == states.last().changes@);
+                if crate::initial::sufficient(*self, edits@) {
+                    crate::initial::reachable::<H>(*self, initial, edits@, states, states.len()-1);
+                    assert(crate::initial::remaining(edits@, states.len()-1) == 0);
+                }
+                assert forall|p: crate::TextBlockPosition| #[trigger] in_bounds(*self, p) implies {
+                    let q = crate::transactions::end(changes@, p);
+                    &&& crate::remap::admissible(changes@, p) && crate::remap::mappable(changes@, p)
+                    &&& in_bounds(staged, q) && q.block == p.block && q.affinity == p.affinity
+                } by {
+                    assert(in_bounds(initial.document, p));
+                }
+                if wraps(edits@) {
+                    path::<H>(initial, edits@, states, states.len()-1);
+                    assert(retained_kinds(*self, initial.document));
+                    assert(wrapping::unchanged(self.arena.nodes@, initial.document.arena.nodes@));
+                    wrapping::compose(self.arena.nodes@, initial.document.arena.nodes@, staged.arena.nodes@);
+                }
             }
         }
         Ok((staged, changes))
@@ -341,9 +370,8 @@ impl Document {
                         #[trigger] crate::trace::replacement_block(*old(self), edits@[0], block),
                 }
             } else {
-                &&& crate::initial::sufficient(*old(self), edits@) || mixed::code_batch(*old(self), edits@)
-                || crate::plain::batch(*old(self), edits@) || mixed::supported::<H>(*old(self), edits@)
-                &&& old(self).arena.next_id + budget(edits@, edits.len() as int) <= u64::MAX
+                content_batch::<H>(*old(self), edits@)
+                    || (selection.is_none() && structural::batch(*old(self), edits@))
             },
             match selection {
                 Some(span) => checkable(*old(self), *span),
@@ -382,32 +410,41 @@ impl Document {
                     },
                 }
             } else {
-                &&& (match selection {
-                    Some(span) => valid_span(*old(self), *span),
-                    None => true,
-                }) && (crate::initial::sufficient(*old(self), edits@) || mixed::code_fits(*old(self), edits@)
-                || crate::plain::valid(*old(self), edits@) || mixed::offsets_ok::<H>(*old(self), edits@))
-                && (forall|i: int| 0 <= i < edits.len() && only_wrap(#[trigger] edits@[i])
-                    ==> eligible(*old(self), edits@[i])) ==> r.is_ok()
-                &&& (match selection {
-                    Some(span) => valid_span(*old(self), *span),
-                    None => true,
-                }) && mixed::code_fits(*old(self), edits@)
-                    && mixed::batch_targets(*old(self), edits@) ==> r.is_ok()
-                &&& r.is_err() ==> *final(self) == *old(self)
-                &&& r.is_ok() ==> sound(*final(self))
-                    && mixed::targets(*old(self), *final(self))
-                    && mixed::maps(*old(self), *final(self), r.unwrap()@)
-                    && final(self).arena.next_id == old(self).arena.next_id + budget(edits@, edits.len() as int)
-                &&& r.is_ok() && crate::plain::batch(*old(self), edits@)
-                    ==> crate::plain::result(*old(self), *final(self), edits@)
-                        && r.unwrap()@ == crate::plain::log(edits@, edits.len() as int)
-                &&& r.is_ok() && mixed::code_batch(*old(self), edits@) ==> mixed::code_fits(*old(self), edits@)
-                    && mixed::code_result(*old(self), *final(self), edits@)
-                    && mixed::exact_result(*old(self), *final(self), edits@, r.unwrap()@)
-                &&& r.is_ok() && wraps(edits@) ==> r.unwrap()@.len() == 0
-                    && retained_kinds(*old(self), *final(self))
-                    && wrapping::unchanged(old(self).arena.nodes@, final(self).arena.nodes@)
+                &&& structural::batch(*old(self), edits@) && selection.is_none() ==> {
+                    &&& r.is_err() ==> *final(self) == *old(self)
+                    &&& structural::outcome(*old(self), edits@, match r {
+                        Ok(cs) => Some((*final(self), cs@)),
+                        Err(_) => None,
+                    })
+                }
+                &&& content_batch::<H>(*old(self), edits@) ==> {
+                    &&& (match selection {
+                        Some(span) => valid_span(*old(self), *span),
+                        None => true,
+                    }) && (crate::initial::sufficient(*old(self), edits@) || mixed::code_fits(*old(self), edits@)
+                    || crate::plain::valid(*old(self), edits@) || mixed::offsets_ok::<H>(*old(self), edits@))
+                    && (forall|i: int| 0 <= i < edits.len() && only_wrap(#[trigger] edits@[i])
+                        ==> eligible(*old(self), edits@[i])) ==> r.is_ok()
+                    &&& (match selection {
+                        Some(span) => valid_span(*old(self), *span),
+                        None => true,
+                    }) && mixed::code_fits(*old(self), edits@)
+                        && mixed::batch_targets(*old(self), edits@) ==> r.is_ok()
+                    &&& r.is_err() ==> *final(self) == *old(self)
+                    &&& r.is_ok() ==> sound(*final(self))
+                        && mixed::targets(*old(self), *final(self))
+                        && mixed::maps(*old(self), *final(self), r.unwrap()@)
+                        && final(self).arena.next_id == old(self).arena.next_id + budget(edits@, edits.len() as int)
+                    &&& r.is_ok() && crate::plain::batch(*old(self), edits@)
+                        ==> crate::plain::result(*old(self), *final(self), edits@)
+                            && r.unwrap()@ == crate::plain::log(edits@, edits.len() as int)
+                    &&& r.is_ok() && mixed::code_batch(*old(self), edits@) ==> mixed::code_fits(*old(self), edits@)
+                        && mixed::code_result(*old(self), *final(self), edits@)
+                        && mixed::exact_result(*old(self), *final(self), edits@, r.unwrap()@)
+                    &&& r.is_ok() && wraps(edits@) ==> r.unwrap()@.len() == 0
+                        && retained_kinds(*old(self), *final(self))
+                        && wrapping::unchanged(old(self).arena.nodes@, final(self).arena.nodes@)
+                }
             },
     ))]
     pub(crate) fn apply_edits<H: super::wrap::EditHandler>(

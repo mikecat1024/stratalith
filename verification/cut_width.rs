@@ -208,7 +208,8 @@ verus! {
 pub(crate) proof fn ancestor_rank(m: Tree, d: Rank, id: NodeId, block: NodeId)
     requires forest(m, d), m.contains_key(id.0),
         crate::ancestor::nearest(m, d, id) == Some(block),
-    ensures m.contains_key(block.0), block != id ==> d[block.0] < d[id.0],
+    ensures m.contains_key(block.0), crate::ancestor::is_block(m[block.0].kind),
+        block != id ==> d[block.0] < d[id.0],
     decreases d[id.0],
 {
     if !crate::ancestor::is_block(m[id.0].kind) {

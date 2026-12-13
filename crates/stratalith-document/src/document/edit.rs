@@ -54,18 +54,8 @@ impl Document {
         cursor_position_changes: &mut Vec<Change>,
     ) -> Result<(), EditError> {
         match edit {
-            Edit::InsertNode {
-                id,
-                parent,
-                index,
-                kind,
-            } => {
-                self.insert_with_changes(id, parent, index, kind, cursor_position_changes)?;
-            }
-            Edit::RemoveNode(id) => {
-                if !self.remove_with_changes(id, cursor_position_changes) {
-                    return Err(super::DocumentError::NodeNotFound(id).into());
-                }
+            Edit::InsertNode { .. } | Edit::RemoveNode(_) => {
+                self.mutate_node(edit, cursor_position_changes)?;
             }
             Edit::InsertText { at, text } => {
                 let point = at.to_node_position(self)?;

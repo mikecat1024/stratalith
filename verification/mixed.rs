@@ -228,6 +228,16 @@ pub(crate) proof fn compose(a: Document, b: Document, c: Document, x: Seq<Change
     }
 }
 
+pub(crate) proof fn excludes_node_edit(doc: Document, e: Edit)
+    requires accepts(doc, e),
+    ensures !crate::mutation::node_edit(e),
+{
+    if available(doc, e) {
+        let block = choose|block: NodeId| #[trigger] crate::trace::replacement_block(doc, e, block);
+        assert(e is ReplaceNodeText);
+    }
+}
+
 pub(crate) proof fn path<H: EditHandler>(doc: Document, start: Staged, es: Seq<Edit>, states: Seq<Staged>)
     requires
         origin(doc, start), supported::<H>(doc, es),
@@ -238,7 +248,8 @@ pub(crate) proof fn path<H: EditHandler>(doc: Document, start: Staged, es: Seq<E
         states.last().document.arena.next_id == doc.arena.next_id + budget(es, states.len()-1),
         maps(start.document, states.last().document, states.last().changes@),
         states.len()-1 < es.len() ==>
-            Staged::apply::<H>.requires((states.last(), es[states.len()-1])),
+            !crate::mutation::node_edit(es[states.len()-1])
+            && Staged::apply::<H>.requires((states.last(), es[states.len()-1])),
     decreases states.len(),
 {
     hide(sound);
@@ -254,12 +265,14 @@ pub(crate) proof fn path<H: EditHandler>(doc: Document, start: Staged, es: Seq<E
         path::<H>(doc, start, es, prior);
         let s = prior.last();
         let t = states.last();
+        assert(!crate::mutation::node_edit(es[i-1]));
         assert(apply.ensures((s, es[i-1]), Ok(t)));
         let delta = t.changes@.skip(s.changes@.len() as int);
         compose(start.document, s.document, t.document, s.changes@, delta);
         assert(targets(s.document, t.document));
     }
     if i < es.len() {
+        excludes_node_edit(states.last().document, es[i]);
         monotone(es, i+1, es.len() as int);
         assert(budget(es, i+1) == budget(es, i) + cost(es[i]));
     }
@@ -684,13 +697,14 @@ pub(crate) proof fn staged_target<H: EditHandler>(
 proof fn next_after<H: EditHandler>(
     doc: Document, start: Staged, states: Seq<Staged>, es: Seq<Edit>, i: int,
 )
-    requires origin(doc, start), staged_prefix(start, es, Staged::apply::<H>, states),
+    requires code_batch(doc, es), origin(doc, start), staged_prefix(start, es, Staged::apply::<H>, states),
         0 <= i < states.len(),
     ensures states[i].document.arena.next_id == doc.arena.next_id + budget(es, i),
     decreases i,
 {
     if i > 0 {
         next_after::<H>(doc, start, states, es, i-1);
+        assert(!crate::mutation::node_edit(es[i-1]));
         assert(Staged::apply::<H>.ensures((states[i-1], es[i-1]), Ok(states[i])));
     }
 }
@@ -770,7 +784,7 @@ proof fn same_parents(a: Document, b: Document)
 proof fn shape_prefix<H: EditHandler>(
     doc: Document, start: Staged, states: Seq<Staged>, es: Seq<Edit>, i: int,
 )
-    requires origin(doc, start), staged_prefix(start, es, Staged::apply::<H>, states),
+    requires code_batch(doc, es), origin(doc, start), staged_prefix(start, es, Staged::apply::<H>, states),
         0 <= i < states.len(),
     ensures allocated(doc, states[i].document),
         crate::order::order(states[i].document) == crate::order::batch(
@@ -789,6 +803,7 @@ proof fn shape_prefix<H: EditHandler>(
 
         shape_prefix::<H>(doc, start, states, es, i-1);
         next_after::<H>(doc, start, states, es, i-1);
+        assert(!crate::mutation::node_edit(e));
         assert(Staged::apply::<H>.ensures((a, e), Ok(b)));
         if only_wrap(e) {
             compose_allocated(doc, a.document, b.document);
@@ -841,6 +856,8 @@ proof fn target_origin<H: EditHandler>(
             || earlier_list(es, doc.arena.next_id as int, i, id)
     }),
 {
+    hide(code_batch);
+    hide(origin);
     let base = doc.arena.next_id as int;
     if doc.arena.nodes@.contains_key(id.0) {
         kinds_prefix::<H>(doc, start, states, es, i, id.0);
@@ -852,7 +869,11 @@ proof fn target_origin<H: EditHandler>(
         assert(states[i].document.arena.next_id == base + budget(es, i));
         monotone(es, j+1, i);
         assert(budget(es, j+1) == budget(es, j) + cost(es[j]));
-        if states[i].document.arena.nodes@[id.0].kind is List {
+        let first = base + budget(es, j);
+        if id.0 != first {
+            assert(id.0 == first+1 && cost(es[j]) == 2);
+            assert(states[i].document.arena.nodes@[id.0].kind is ListItem);
+        } else if states[i].document.arena.nodes@[id.0].kind is List {
             assert(crate::transactions::creates_list(es, base, j, id));
             assert(earlier_list(es, base, i, id));
         }
