@@ -435,7 +435,7 @@ impl<H: EditHandler> Transaction<H> {
 #[cfg(verus_keep_ghost)]
 verus! {
 impl ChangeSet {
-    pub closed spec fn records(&self) -> Seq<Change> {
+    pub open(crate) spec fn records(&self) -> Seq<Change> {
         self.0@
     }
 }

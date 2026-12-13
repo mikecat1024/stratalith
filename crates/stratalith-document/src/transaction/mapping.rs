@@ -14,11 +14,11 @@ use crate::{
 #[cfg(verus_keep_ghost)]
 verus! {
 impl ChangeSet {
-    pub closed spec fn can_map_selection(&self, span: BlockSpan) -> bool {
+    pub open(crate) spec fn can_map_selection(&self, span: BlockSpan) -> bool {
         crate::commit::ready(self.records(), span)
     }
 
-    pub closed spec fn selection_result(
+    pub open(crate) spec fn selection_result(
         &self, span: BlockSpan, result: Result<BlockSpan, PositionError>,
     ) -> bool {
         match result {

@@ -1369,10 +1369,36 @@ The successive proof requires twice the scalar length to fit in
 `usize` because the general width bound includes retained sites. This
 additional bound is unnecessary when rebuilding from the initial
 paragraph. Both results start with one specific text patch, generated
-by the harness using the public replacement builder. The harness checks
-the production functions in sequence. It does not establish all the
-dispatch decisions of the surrounding editor, its saved selections or
-atomicity across mixed commands.
+by the harness using the public replacement builder.
+
+For an arbitrary valid block span after the insertion, the successive
+proof also tracks the result of the public `ChangeSet::map_selection`
+at every prefix. The [independent endpoint rule](first_map.rs) keeps
+both affinities. Deletion maps every offset to zero. Reinsertion moves
+only downstream endpoints to the new end. No change keeps the entire
+span. In particular, a pair of endpoints that collapsed on deletion
+can separate again. This is position transport through changes. Local
+Undo restoring a separately saved selection has a different contract.
+
+[Resolution](first_position.rs) establishes the exact width, valid
+offsets and rejection cases for any position in each resulting tree.
+At the end of a sequence of any length [both endpoints](first_tracked.rs)
+are resolved against that same tree. Each selects the text child with
+the requested scalar offset while visible or the empty paragraph at
+offset zero while hidden. The inverse block start is zero.
+
+An optional [document and selection checkpoint](first_saved.rs) runs
+the production save and restore on the resulting document and mapped
+span. The harness requires a UTF-8 length below `u32::MAX` when saving,
+since this format reserves the all-ones length. The proof derives the
+storage and span bounds from the actual published tree. It obtains
+content, structure and directional selection preservation on success,
+or the capacity error. The checkpoint does not save the operation log.
+
+The harness checks the production functions in sequence. It does not
+establish all dispatch decisions of the surrounding editor, session
+handle resolution, saved local selections or whole-command atomicity
+across mixed edits.
 
 The [editor regression](../crates/stratalith-core/src/collaboration/tree/first_tests.rs)
 checks that the public command on an empty paragraph actually generates

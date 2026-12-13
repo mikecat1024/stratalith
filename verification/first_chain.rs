@@ -1,4 +1,6 @@
 use crate::{
+    BlockSpan, first_map::transport, first_saved::fits_text,
+    first_tracked::{within, follows, observe, stored, Saved},
     ApplyError, ApplyOutcome, DocumentOperation, NodeEdit, OperationId, TextEdit, TextOperation,
     TextReplica, document_log::Log, document_patch::initial, document_trace::{self, Reply, State, Trace, trace, valid},
     first_delivery::{at, hidden, project, projected, view}, first_insert::{write, written},
@@ -58,6 +60,20 @@ spec fn correct(
         observed(#[trigger] trees[i], text, i > 0 && shown(xs, run.1, id, i-1), shown(xs, run.1, id, i))
 }
 
+proof fn visibility(
+    xs: Seq<DocumentOperation>, run: Trace, id: OperationId, text: Seq<char>, i: int,
+)
+    requires trace(run.0[0], xs, run), written(run.0[0], id, text), 0 <= i <= run.1.len(),
+    ensures live(run.0[i], id) == shown(xs, run.1, id, i),
+{
+    hide(trace);
+    hide(written);
+    hide(hidden);
+    hide(crate::first_cycle::seeded);
+    hide(crate::first_replay::displayed);
+    at(xs, run, id, text, i);
+}
+
 proof fn conclude(
     xs: Seq<DocumentOperation>, run: Trace, trees: Seq<Output>, id: OperationId, text: Seq<char>,
 )
@@ -68,11 +84,17 @@ proof fn conclude(
 {
     hide(hidden);
     hide(observed);
+    hide(live);
+    hide(shown);
+    hide(written);
+    hide(valid);
+    hide(document_trace::patches);
+    hide(document_trace::step);
     reveal(recorded);
     assert forall|i: int| 0 <= i <= xs.len() implies
         observed(#[trigger] trees[i], text, i > 0 && shown(xs, run.1, id, i-1), shown(xs, run.1, id, i)) by {
-        at(xs, run, id, text, i);
-        if i > 0 { at(xs, run, id, text, i-1); }
+        visibility(xs, run, id, text, i);
+        if i > 0 { visibility(xs, run, id, text, i-1); }
     }
 }
 
@@ -92,19 +114,87 @@ proof fn ready(
     assert(live(run.0[n], id) == !hidden(xs.take(n), run.1.take(n), id));
 }
 
+#[verifier::opaque]
+spec fn positions(states: Seq<State>, spans: Seq<BlockSpan>, text: Seq<char>, id: OperationId) -> bool {
+    &&& spans.len() == states.len() && spans.len() > 0
+    &&& within(spans[0], text, live(states[0], id))
+    &&& forall|i: int| 0 < i < states.len() ==>
+        follows(spans[i-1], #[trigger] spans[i], text, live(states[i-1], id), live(states[i], id))
+}
+
+proof fn advance(
+    states: Seq<State>, spans: Seq<BlockSpan>, text: Seq<char>, id: OperationId, next: State, span: BlockSpan,
+)
+    requires
+        positions(states, spans, text, id),
+        follows(spans.last(), span, text, live(states.last(), id), live(next, id)),
+    ensures positions(states.push(next), spans.push(span), text, id),
+{
+    reveal(positions);
+    let ss = states.push(next);
+    let ps = spans.push(span);
+    assert forall|i: int| 0 < i < ss.len() implies
+        follows(ps[i-1], #[trigger] ps[i], text, live(ss[i-1], id), live(ss[i], id)) by {
+        if i == states.len() {
+            assert(ss[i-1] == states.last() && ps[i-1] == spans.last());
+        } else { assert(ps[i] == spans[i]); }
+    }
+}
+
+type Record = (Trace, Seq<Output>, Seq<BlockSpan>);
+type Answer = (Ghost<Record>, BlockSpan, Option<Saved>);
+
+spec fn complete(
+    xs: Seq<DocumentOperation>, id: OperationId, text: Seq<char>, span: BlockSpan, save: bool, out: Answer,
+) -> bool {
+    let (run, trees, spans) = out.0@;
+    &&& correct(xs, run, trees, id, text)
+    &&& spans.len() == xs.len()+1 && spans[0] == span && out.1 == spans.last()
+    &&& within(spans[0], text, true)
+    &&& forall|i: int| 0 < i <= xs.len() ==>
+        follows(spans[i-1], #[trigger] spans[i], text, shown(xs, run.1, id, i-1), shown(xs, run.1, id, i))
+    &&& stored(trees.last().0.document, out.1, save, out.2)
+}
+
+proof fn tracked(xs: Seq<DocumentOperation>, id: OperationId, text: Seq<char>, run: Trace, spans: Seq<BlockSpan>)
+    requires
+        trace(run.0[0], xs, run), written(run.0[0], id, text), run.1.len() == xs.len(),
+        positions(run.0, spans, text, id),
+    ensures
+        spans.len() == xs.len()+1,
+        forall|i: int| 0 < i <= xs.len() ==>
+            follows(spans[i-1], #[trigger] spans[i], text, shown(xs, run.1, id, i-1), shown(xs, run.1, id, i)),
+{
+    hide(hidden);
+    hide(follows);
+    hide(live);
+    hide(shown);
+    hide(written);
+    hide(valid);
+    hide(document_trace::patches);
+    hide(document_trace::step);
+    reveal(positions);
+    assert forall|i: int| 0 < i <= xs.len() implies
+        follows(spans[i-1], #[trigger] spans[i], text, shown(xs, run.1, id, i-1), shown(xs, run.1, id, i)) by {
+        visibility(xs, run, id, text, i);
+        visibility(xs, run, id, text, i-1);
+    }
+}
+
 // Run the production visibility change and structural write successively.
 // Each iteration consumes the projection and live bindings left by the last.
 #[verifier::spinoff_prover]
 fn run(
     mut s: State, requests: &[DocumentOperation], index: &BTreeSet<Stamp>,
-    id: OperationId, Ghost(text): Ghost<Seq<char>>,
-) -> (out: Ghost<(Trace, Seq<Output>)>)
+    id: OperationId, Ghost(text): Ghost<Seq<char>>, initial_span: BlockSpan, save: bool,
+) -> (out: Answer)
     requires
         written(s, id, text), initial(s.0.entries()[0], text),
         btree_set_wf(index), index@ == set![(id.sequence, id)],
         0 < text.len() && 2 * text.len() <= usize::MAX,
         forall|i: int| 0 <= i < requests.len() ==> (#[trigger] requests@[i]).edit is SetUndone,
-    ensures correct(requests@, out@.0, out@.1, id, text), out@.0.0[0] == s,
+        within(initial_span, text, true), save ==> fits_text(text),
+    ensures complete(requests@, id, text, initial_span, save, out), out.0@.0.0[0] == s,
 {
     let ghost start = s;
     let ghost mut states = seq![start];
@@ -126,6 +216,13 @@ fn run(
         assert(observed(trees[0], text, false, true));
         assert(recorded(states, trees, text, id));
     }
+    let mut span = initial_span;
+    let ghost mut spans = seq![initial_span];
+    proof {
+        reveal(positions);
+        assert(spans[0] == initial_span);
+        assert(positions(states, spans, text, id));
+    }
     let mut i = 0;
     while i < requests.len()
         invariant
@@ -133,6 +230,10 @@ fn run(
             valid(s), written(start, id, text), initial(start.0.entries()[0], text),
             trace(start, requests@, (states, replies)),
             recorded(states, trees, text, id),
+            trees.len() == states.len(), trees.last().0 == doc && trees.last().1 == ids,
+            positions(states, spans, text, id), spans.len() == states.len(), spans[0] == initial_span,
+            spans.last() == span, within(span, text, live(s, id)), within(initial_span, text, true),
+            save ==> fits_text(text),
             first_steps::valid(doc, ids, text, true, live(s, id)),
             btree_set_wf(index), index@ == set![(id.sequence, id)],
             0 < text.len() && 2 * text.len() <= usize::MAX,
@@ -150,7 +251,10 @@ fn run(
             assert(h == view(&s, index));
         }
         let changes = refresh(&h, id, &mut doc, &mut ids, Ghost(text), Ghost(true), Ghost(prior), Ghost(live(s, id)));
+        span = transport(&changes, Ghost(text), Ghost(prior), Ghost(live(s, id)), span);
         proof {
+            advance(states, spans, text, id, s, span);
+            spans = spans.push(span);
             append(states, trees, text, id, s, (doc, ids, changes));
             trees = trees.push((doc, ids, changes));
             states = states.push(s);
@@ -158,8 +262,12 @@ fn run(
         }
         i += 1;
     }
-    proof { conclude(requests@, (states, replies), trees, id, text); }
-    Ghost(((states, replies), trees))
+    let saved = observe(&doc, &ids, Ghost(text), Ghost(live(s, id)), span, save);
+    proof {
+        conclude(requests@, (states, replies), trees, id, text);
+        tracked(requests@, id, text, (states, replies), spans);
+    }
+    (Ghost(((states, replies), trees, spans)), span, saved)
 }
 
 fn execute<
@@ -168,15 +276,16 @@ fn execute<
     M: Fn(&NodeEdit) -> Result<(), ApplyError>,
     A: Fn(&mut TextReplica, &TextOperation) -> Result<ApplyOutcome, ApplyError>,
 >(
-    writer: [u8; 16], body: String, requests: &[DocumentOperation],
+    writer: [u8; 16], body: String, requests: &[DocumentOperation], span: BlockSpan, save: bool,
     reference: R, validate_existing: V, relocate: M, apply_existing: A,
-) -> (out: Ghost<(Trace, Seq<Output>)>)
+) -> (out: Answer)
     requires 0 < body@.len() <= u32::MAX as int + 1, 2 * body@.len() <= usize::MAX,
         forall|i: int| 0 <= i < requests.len() ==> (#[trigger] requests@[i]).edit is SetUndone,
-    ensures correct(requests@, out@.0, out@.1, issued(writer, 1), body@),
+        within(span, body@, true), save ==> fits_text(body@),
+    ensures complete(requests@, issued(writer, 1), body@, span, save, out),
 {
     let s = write(writer, body, reference, validate_existing, relocate, apply_existing);
     let (id, index) = crate::first_delivery::recorded(&s, Ghost(body@));
-    run(s, requests, &index, id, Ghost(body@))
+    run(s, requests, &index, id, Ghost(body@), span, save)
 }
 }
