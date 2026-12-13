@@ -46,7 +46,7 @@ mod stage;
 mod command;
 mod transaction;
 
-pub use document::{CursorNode, Document, DocumentError, Node, NodeId, NodePosition, PositionError, TextBlock};
+pub use document::{CursorNode, Document, DocumentError, Node, NodeId, NodeIdMap, NodePosition, PositionError, TextBlock};
 pub use kind::{
     BlockKind, CursorKind, CursorLen, HeadingLevel, InlineFormat, InlineKind, ListKind, NodeKind,
 };

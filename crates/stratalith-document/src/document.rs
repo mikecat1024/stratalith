@@ -1,4 +1,5 @@
 mod id;
+mod node_map;
 mod identity;
 mod mutation;
 mod registry;
@@ -8,6 +9,7 @@ pub(crate) use project::assigned_id;
 pub(crate) use reservations::{BindingError, publish_bindings};
 mod seed_ids;
 mod arena;
+mod unissued;
 #[cfg(test)]
 mod exhaustion;
 mod node;
@@ -47,6 +49,7 @@ use crate::kind::TopLevelBlockKind;
 use crate::{BlockKind, NodeKind};
 use arena::NodeArena;
 pub use arena::NodeId;
+pub use node_map::NodeIdMap;
 
 pub(crate) mod tree;
 mod validation;
@@ -69,25 +72,6 @@ impl Document {
     /// IDs of top-level blocks in document order.
     pub fn blocks(&self) -> &[NodeId] {
         &self.blocks
-    }
-
-    /// IDs for new nodes in a transaction against this revision, in insertion order.
-    /// Previewing them does not advance the document's allocator.
-    ///
-    /// ```
-    /// use stratalith_document::{Document, Edit, Transaction, kind};
-    /// let mut doc = Document::new();
-    /// let id = doc.unissued_node_ids().next().unwrap();
-    ///
-    /// Transaction::new([Edit::InsertNode {
-    ///     id, parent: None, index: 0, kind: kind::Paragraph.into(),
-    /// }]).apply(&mut doc, None)?;
-    ///
-    /// assert_eq!(doc.blocks(), &[id]);
-    /// # Ok::<(), Box<dyn std::error::Error>>(())
-    /// ```
-    pub fn unissued_node_ids(&self) -> impl Iterator<Item = NodeId> + use<> {
-        self.arena.unissued_ids()
     }
 
     /// Inserts a new top-level block with a fresh ID.

@@ -88,8 +88,8 @@ impl EditorEngine {
         let first = document.blocks()[0];
         let starts_with_paragraph =
             document.node(first).unwrap().kind() == &crate::NodeKind::Paragraph(kind::Paragraph);
-        if starts_with_paragraph {
-            replica.ids.insert(first, ROOT_PARAGRAPH);
+        if starts_with_paragraph && !replica.ids.bind(first, ROOT_PARAGRAPH) {
+            return Err(PositionError::UnrepresentableDocument);
         }
         let id = OperationId {
             sequence: 1,

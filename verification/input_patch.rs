@@ -1,5 +1,5 @@
 use crate::{
-    Affinity, BlockSpan, Document, DocumentOperation, NodeId, OperationId, PositionError, TextBlockPosition,
+    Affinity, BlockSpan, Document, DocumentOperation, NodeId, NodeMap, OperationId, PositionError, TextBlockPosition,
     TextReplica, TextSplice, command_endpoints::ordered,
     command_input::{self, Intent, Plan, decision, single},
     mixed::code_node, plain::{content, leaf}, shortcut_trigger::triggers,
@@ -68,15 +68,17 @@ pub(crate) open spec fn patch_result(
 }
 
 pub(crate) fn apply(
-    plan: Plan, texts: &BTreeMap<OperationId, TextReplica>, shared: Option<OperationId>,
+    plan: Plan, texts: &BTreeMap<OperationId, TextReplica>, ids: &NodeMap,
     id: OperationId, dependencies: Vec<OperationId>, Ghost(doc): Ghost<Document>,
     Ghost(before): Ghost<BlockSpan>, Ghost(target): Ghost<BlockSpan>, Ghost(text): Ghost<String>,
 ) -> (r: Output)
-    requires splice_patch::ready(texts, shared), direct_facts(doc, before, target, text, plan),
-    ensures patch_result(doc, before, target, text, texts, shared, id, dependencies@, r),
+    requires ids.valid(), splice_patch::ready(texts, ids.key(leaf(doc, target.anchor.block))),
+        direct_facts(doc, before, target, text, plan),
+    ensures patch_result(doc, before, target, text, texts, ids.key(r.0), id, dependencies@, r),
+        r.3.is_some() ==> ids.back(ids.key(r.0).unwrap()) == Some(r.0),
 {
     let Plan::Direct { node, splice, after, typing } = plan else { unreachable!() };
-    let op = splice_patch::prepare(texts, shared, splice, id, dependencies);
+    let op = splice_patch::prepare(texts, ids, node, splice, id, dependencies).ok();
     (node, after, typing, op)
 }
 
@@ -92,14 +94,16 @@ pub(crate) open spec fn eligible(
     &&& code_node(doc, block) || (!url && !triggers(text@))
 }
 
-// The caller supplies the binding for leaf(doc, target.anchor.block).
+// The chosen leaf determines the shared key used in the patch.
 // Ok(None) leaves a staged edit or no-op to its existing command path.
 pub(crate) fn route(
     doc: &Document, before: BlockSpan, target: BlockSpan, text: String, url: bool, intent: Intent,
-    texts: &BTreeMap<OperationId, TextReplica>, shared: Option<OperationId>,
+    texts: &BTreeMap<OperationId, TextReplica>, ids: &NodeMap,
     id: OperationId, dependencies: Vec<OperationId>,
 ) -> (r: Result<Option<Output>, PositionError>)
-    requires sound(*doc), valid_span(*doc, target), splice_patch::ready(texts, shared),
+    requires sound(*doc), valid_span(*doc, target), ids.valid(),
+        eligible(*doc, target, text, url, intent) ==>
+            splice_patch::ready(texts, ids.key(leaf(*doc, target.anchor.block))),
     ensures ({
         if !eligible(*doc, target, text, url, intent) {
             r == Ok(None)
@@ -107,7 +111,8 @@ pub(crate) fn route(
             r == Err(PositionError::UnrepresentableDocument)
         } else {
             r matches Ok(Some(out)) && patch_result(*doc, before, target, text, texts,
-                shared, id, dependencies@, out)
+                ids.key(out.0), id, dependencies@, out)
+                && (out.3.is_some() ==> ids.back(ids.key(out.0).unwrap()) == Some(out.0))
         }
     }),
 {
@@ -124,7 +129,7 @@ pub(crate) fn route(
     }
     let plan = planned?;
     if matches!(plan, Plan::Direct { .. }) {
-        Ok(Some(apply(plan, texts, shared, id, dependencies,
+        Ok(Some(apply(plan, texts, ids, id, dependencies,
             Ghost(*doc), Ghost(before), Ghost(target), Ghost(text))))
     } else {
         Ok(None)

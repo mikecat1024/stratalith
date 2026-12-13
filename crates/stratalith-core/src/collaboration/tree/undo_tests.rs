@@ -17,7 +17,7 @@ const SPLICE: OperationId = id(1, 2);
 fn edited() -> (Replica, ProjectedDocument<OperationId>) {
     let mut replica = Replica::try_new().unwrap();
     let doc = document([paragraph([])]).unwrap();
-    replica.ids.insert(doc.blocks()[0], ROOT_PARAGRAPH);
+    assert!(replica.ids.bind(doc.blocks()[0], ROOT_PARAGRAPH));
     let mut doc = replica.ids.project(doc).unwrap();
     let after = document([paragraph([text("猫")]), paragraph([text("🌱")])]).unwrap();
     let (patch, _) = replica
@@ -79,8 +79,7 @@ fn state(r: &Replica, d: &ProjectedDocument<OperationId>) -> impl std::fmt::Debu
         r.document_updates.clone(),
         r.known_nodes.clone(),
         r.structural_ops.clone(),
-        r.ids.shared.clone(),
-        r.ids.local.clone(),
+        r.ids.clone(),
         (assigned, d.unissued_node_ids().next()),
         texts,
         r.effects.undone.is_undone(&PATCH),
@@ -96,8 +95,8 @@ fn invalid_local_splices_leave_the_operation_id_available_for_retry() {
     let unbound = doc.unissued_node_ids().next().unwrap();
     let paragraph = doc.blocks()[0];
     let leaf = replica.ids.local_id(FIRST_TEXT).unwrap();
-    assert!(!replica.ids.shared.contains_key(&unbound));
-    assert_eq!(replica.ids.shared.get(&paragraph), Some(&ROOT_PARAGRAPH));
+    assert_eq!(replica.ids.shared_id(unbound), None);
+    assert_eq!(replica.ids.shared_id(paragraph), Some(ROOT_PARAGRAPH));
     assert!(!replica.effects.texts.contains_key(&ROOT_PARAGRAPH));
     let prepare = |node, range| {
         replica.prepare_local_splice(candidate, node, TextSplice { range, insert: "狐".into() })
@@ -143,7 +142,7 @@ fn a_rejected_patch_preserves_all_texts_and_allows_a_corrected_retry() {
             .unwrap(),
     };
     let first = replace(FIRST_TEXT, "狐");
-    let second = replace(replica.ids.shared[&second_leaf], "🌳");
+    let second = replace(replica.ids.required(second_leaf).unwrap(), "🌳");
     let patch = |last| DocumentOperation {
         id: candidate,
         dependencies: vec![SPLICE],
@@ -217,7 +216,7 @@ fn exhausted_ids_leave_the_patch_and_its_relocation_available_for_retry() {
         .prepare_local_patch(id(2, 3), mapped, &after, None, Some((source, dest)))
         .unwrap();
     let leaf = after.node(dest.block).unwrap().children()[0];
-    let added = [ids.shared[&dest.block], ids.shared[&leaf]];
+    let added = [ids.required(dest.block).unwrap(), ids.required(leaf).unwrap()];
     let before = state(&replica, &doc);
     for available in [0, 1] {
         let fresh = doc.unissued_node_ids().take(available);
@@ -247,10 +246,70 @@ fn exhausted_ids_leave_the_patch_and_its_relocation_available_for_retry() {
 }
 
 #[test]
+fn conflicting_projection_ids_leave_the_same_patch_available_for_retry() {
+    let (mut replica, mut doc) = edited();
+    let live = doc.blocks()[0];
+    let hidden = doc.blocks()[1];
+    let hidden_key = replica.ids.required(hidden).unwrap();
+    let undo = set(id(2, 3), &[PATCH, SPLICE], true);
+    replica.apply(&mut doc, &undo).unwrap();
+    assert_eq!(doc.blocks(), &[live]);
+    assert_eq!(doc.assigned(&hidden_key), Some(hidden));
+    assert_eq!(replica.ids.local_id(hidden_key), None);
+
+    let candidate = id(3, 4);
+    let first = OperationId { operation: 1, ..candidate };
+    let second = OperationId { operation: 2, ..candidate };
+    let op = replica.operation_with_current_dependencies(
+        candidate,
+        DocumentEdit::Patch(vec![
+            NodeEdit::Remove(ROOT_PARAGRAPH),
+            NodeEdit::Kind { node: first, kind: kind::Paragraph.into() },
+            NodeEdit::Place { node: first, parent: None, after: None },
+            NodeEdit::Kind { node: second, kind: kind::Paragraph.into() },
+            NodeEdit::Place { node: second, parent: None, after: Some(first) },
+        ]),
+    );
+    let before = state(&replica, &doc);
+    let mut fresh = doc.unissued_node_ids();
+    let a = fresh.next().unwrap();
+    let b = fresh.next().unwrap();
+    for (conflict, supplied) in [
+        // Same parent, kind and index as the old root, but a different shared key.
+        (live, vec![live, a]),
+        // Reject the hidden ID before asking for the second allocation.
+        (hidden, vec![hidden]),
+        (a, vec![a, a]),
+    ] {
+        assert!(matches!(
+            replica.apply_with_ids(&mut doc, &op, supplied.into_iter()),
+            Err(EditorError::Edit(EditError::Document(DocumentError::NodeUnavailable(id))))
+                if id == conflict
+        ));
+        assert_eq!(state(&replica, &doc), before);
+        assert_eq!(doc.assigned(&first), None);
+        assert_eq!(doc.assigned(&second), None);
+    }
+
+    assert!(matches!(
+        replica.apply_with_ids(&mut doc, &op, [a, b].into_iter()),
+        Ok(ApplyOutcome::Applied)
+    ));
+    assert_eq!(doc.blocks(), &[a, b]);
+    assert_eq!(doc.unissued_node_ids().next(), fresh.next());
+    for (key, local) in [(ROOT_PARAGRAPH, live), (hidden_key, hidden), (first, a), (second, b)] {
+        assert_eq!(doc.assigned(&key), Some(local));
+        assert_eq!(replica.ids.local_id(key), doc.node(local).map(|node| node.id()));
+    }
+    assert_eq!(replica.operations().last(), Some(&op));
+}
+
+#[test]
 fn grouped_undo_and_concurrent_redo_order_structure_and_text_together() {
     let (mut replica, mut doc) = edited();
     let original = doc.blocks().to_vec();
-    let original_ids = replica.ids.local.clone();
+    let original_ids = replica.ids.clone();
+    let live: Vec<_> = doc.walk().map(|n| (original_ids.required(n.id()).unwrap(), n.id())).collect();
     assert_eq!(blocks(&doc), ["犬", "🌱"]);
     let targets = [PATCH, SPLICE, PATCH];
     let undo = set(id(2, 4), &targets, true);
@@ -259,7 +318,7 @@ fn grouped_undo_and_concurrent_redo_order_structure_and_text_together() {
     let stale = set(id(9, 3), &targets, true);
     assert!(matches!(replica.apply(&mut doc, &undo), Ok(ApplyOutcome::Applied)));
     assert_eq!(blocks(&doc), [""]);
-    for (&key, &id) in &original_ids {
+    for &(key, id) in &live {
         assert_eq!(doc.assigned(&key), Some(id));
         assert_eq!(doc.node(id).is_some(), key == ROOT_PARAGRAPH);
     }
@@ -289,7 +348,7 @@ fn grouped_undo_and_concurrent_redo_order_structure_and_text_together() {
         ));
         assert_eq!(doc.unissued_node_ids().next(), next);
         assert_eq!(doc.blocks(), original);
-        assert_eq!(replica.ids.local, original_ids);
+        assert_eq!(replica.ids, original_ids);
         assert_eq!(blocks(&doc), ["犬", "🌱"]);
         assert!(!replica.effects.undone.is_undone(&PATCH));
         assert!(!replica.effects.undone.is_undone(&SPLICE));

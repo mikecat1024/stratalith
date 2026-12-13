@@ -99,7 +99,7 @@ pub(crate) fn preview<H: EditHandler>(
 }
 }
 
-use crate::{DocumentEdit, DocumentOperation, NodeEdit, NodeId, OperationId, TextEdit, TextReplica,
+use crate::{DocumentEdit, DocumentOperation, NodeEdit, NodeId, NodeMap, OperationId, TextEdit, TextReplica,
     element, input_patch, splice_patch, text_replica, transactions::same_value};
 use std::collections::BTreeMap;
 
@@ -118,7 +118,7 @@ pub(crate) proof fn compose(a: Document, b: Document, c: Document, block: NodeId
 
 // Interpret the wire edit directly against the visible scalar IDs and
 // contents of the same revision that supplied the Document Tree.
-spec fn agrees(
+pub(crate) open spec fn agrees(
     replica: &TextReplica, t: BlockSpan, text: String, staged: State, op: DocumentOperation,
 ) -> bool {
     let a = start(t).offset as int;
@@ -139,23 +139,36 @@ spec fn agrees(
     }
 }
 
-fn prepare<H: EditHandler>(
+pub(crate) open spec fn aligned(
+    doc: Document, block: NodeId, ids: &NodeMap, texts: &BTreeMap<OperationId, TextReplica>,
+) -> bool {
+    let shared = ids.key(block);
+    &&& ids.valid()
+    &&& splice_patch::ready(texts, shared)
+    &&& shared.is_some() && texts@.contains_key(shared.unwrap()) ==>
+        texts@[shared.unwrap()].rendered() == content(doc, block)
+}
+
+pub(crate) fn prepare<H: EditHandler>(
     initial: State, before: BlockSpan, t: BlockSpan, text: String, url: bool, intent: Intent,
-    texts: &BTreeMap<OperationId, TextReplica>, shared: Option<OperationId>,
+    texts: &BTreeMap<OperationId, TextReplica>, ids: &NodeMap,
     id: OperationId, dependencies: Vec<OperationId>,
 ) -> (out: (State, input_patch::Output))
     requires ready(initial), ready((initial.0, before)), local(initial.0, t),
         intent is Insert ==> before == t,
         !noop(t, text, intent), partial(initial.0, t),
-        splice_patch::ready(texts, shared),
-        shared.is_some() && texts@.contains_key(shared.unwrap()) ==>
-            texts@[shared.unwrap()].rendered() == content(initial.0, t.anchor.block),
+        aligned(initial.0, t.anchor.block, ids, texts),
     ensures result(initial, t, text, intent, out.0),
-        input_patch::patch_result(initial.0, before, t, text, texts, shared, id, dependencies@, out.1),
         out.1.0 == t.anchor.block && out.1.1 == out.0.1.focus,
-        out.1.3.is_some() == (shared matches Some(k) && texts@.contains_key(k)),
-        out.1.3.is_some() ==> agrees(&texts@[shared.unwrap()], t, text, out.0, out.1.3.unwrap()),
+        ({
+            let shared = ids.key(t.anchor.block);
+            &&& input_patch::patch_result(initial.0, before, t, text, texts, shared, id, dependencies@, out.1)
+            &&& out.1.3.is_some() == (shared matches Some(k) && texts@.contains_key(k))
+            &&& out.1.3.is_some() ==> ids.back(shared.unwrap()) == Some(t.anchor.block)
+                && agrees(&texts@[shared.unwrap()], t, text, out.0, out.1.3.unwrap())
+        }),
 {
+    let ghost shared = ids.key(t.anchor.block);
     let (staged, route) = preview::<H>(initial, before, t, text, url, intent);
     proof {
         let p = choose|p: [TextBlockPosition; 2]| #[trigger] ordered(initial.0, t, p)
@@ -167,7 +180,7 @@ fn prepare<H: EditHandler>(
         crate::typing::direct_width(initial.0, crate::Edit::InsertHardBreak(at), at, t.anchor.block, d);
         assert(at.offset <= content(initial.0, t.anchor.block).len());
     }
-    let r = input_patch::apply(route, texts, shared, id, dependencies,
+    let r = input_patch::apply(route, texts, ids, id, dependencies,
         Ghost(initial.0), Ghost(before), Ghost(t), Ghost(text));
     proof {
         if r.3.is_some() {

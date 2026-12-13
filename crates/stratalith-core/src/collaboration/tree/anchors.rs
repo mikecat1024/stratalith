@@ -152,12 +152,12 @@ impl Replica {
         let MappedDocument { document: doc, ids } = mapped;
         let point = pos.to_node_position(doc).expect("valid selection");
         let local = point.node();
-        let node = ids.shared[&local];
+        let (block, node) = ids.anchor_keys(pos.block, local);
         let text = self.effects.texts.get(&node);
         let len = text.map_or(0, |text| text.visible_len());
         let kind = doc.node(local).unwrap().kind();
         let address = side::address(pos, local, kind, point.node_offset(), len);
-        Anchor::bind(ids.shared[&pos.block], node, address, |index| {
+        Anchor::bind(block, node, address, |index| {
             text.and_then(|text| text.element_at(index))
         })
     }
@@ -326,16 +326,17 @@ impl CopiedSuffix {
         edits: &mut Vec<NodeEdit>,
     ) -> Result<(), PositionError> {
         for run in &self.runs {
-            let from = before.shared[&run.from];
-            let to = ids.shared[&run.to];
+            let from = before.required(run.from)?;
+            let to = ids.required(run.to)?;
             if from == to {
                 continue;
             }
-            let spans = replica.effects.texts[&from]
+            let spans = replica.effects.texts.get(&from)
+                .ok_or(PositionError::UnrepresentableDocument)?
                 .element_spans(run.source.clone())
                 .ok_or(PositionError::UnrepresentableDocument)?;
             let mut offset = run.destination.start
-                .checked_sub(insertion_starts[&run.to])
+                .checked_sub(*insertion_starts.get(&run.to).ok_or(PositionError::UnrepresentableDocument)?)
                 .ok_or(PositionError::UnrepresentableDocument)?;
             for span in spans {
                 let len = u64::from(span.last) + 1 - u64::from(span.first.character);

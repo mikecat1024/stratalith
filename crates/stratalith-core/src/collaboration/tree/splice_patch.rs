@@ -1,4 +1,4 @@
-use super::{DocumentEdit, DocumentOperation, NodeEdit, OperationId, TextReplica, TextSplice};
+use super::{DocumentEdit, DocumentOperation, NodeEdit, NodeId, NodeMap, OperationId, PositionError, TextReplica, TextSplice};
 use std::collections::BTreeMap;
 #[cfg(verus_keep_ghost)]
 use super::TextEdit;
@@ -43,29 +43,36 @@ pub(crate) open spec fn prepared(
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires ready(texts, node),
+    requires ids.valid(), ready(texts, ids.key(local)),
     ensures
-        r.is_some() == (node matches Some(k) && texts@.contains_key(k)
+        r.is_ok() == (ids.key(local) matches Some(k) && texts@.contains_key(k)
             && splice.range.start <= splice.range.end <= texts@[k].rendered().len()),
-        r.is_some() ==> prepared(&texts@[node.unwrap()], node.unwrap(), splice,
-            id, dependencies@, r.unwrap()),
+        r.is_err() ==> r == Err(PositionError::UnrepresentableDocument),
+        r matches Ok(op) ==> {
+            let k = ids.key(local).unwrap();
+            &&& ids.back(k) == Some(local)
+            &&& prepared(&texts@[k], k, splice, id, dependencies@, op)
+        },
 ))]
 pub(super) fn prepare(
     texts: &BTreeMap<OperationId, TextReplica>,
-    node: Option<OperationId>,
+    ids: &NodeMap,
+    local: NodeId,
     splice: TextSplice,
     id: OperationId,
     dependencies: Vec<OperationId>,
-) -> Option<DocumentOperation> {
-    let node = node?;
+) -> Result<DocumentOperation, PositionError> {
+    let node = ids.required(local)?;
     let found = texts.get(&node);
     #[cfg(verus_keep_ghost)]
     proof! {
         crate::operation_order::order_laws();
         lemma_btree_map_get_ensures_if_obeys_cmp_concrete_eq(texts, &node, found);
     }
-    let edit = found?.prepare_replace(splice.range, splice.insert)?;
-    Some(DocumentOperation {
+    let replica = found.ok_or(PositionError::UnrepresentableDocument)?;
+    let edit = replica.prepare_replace(splice.range, splice.insert)
+        .ok_or(PositionError::UnrepresentableDocument)?;
+    Ok(DocumentOperation {
         id,
         dependencies,
         edit: DocumentEdit::Patch(vec![NodeEdit::Text { node, edit }]),

@@ -32,6 +32,7 @@ the annotations or any Verus dependency. Keep executable logic unconditional.
 | [Public transaction API](../crates/stratalith-document/src/transaction/dispatch.rs) | [Construction](construction.rs) preserves the exact edit sequence for vectors and fixed-size arrays. The production `stage` and `apply` methods check IDs and dispatch the verified [classes of edits](#public-transaction-api). Starting with the empty forest, both paths can build a paragraph containing an arbitrary Rust string and return the specified change records. |
 | [Ordinary transactions](retirement.rs) | On a sound document, any batch containing an insertion of a previously issued ID already absent from the starting revision fails in preview and application. This includes all descendants of a removed subtree under the measurement preconditions. The document, allocator and optional selection remain unchanged. |
 | [Public projection API](../crates/stratalith-document/src/transaction/projection.rs) | [Seeding](../crates/stratalith-document/src/document/seed_ids.rs) establishes a one-to-one correspondence with the live IDs. [Reservations](reserved_ids.rs) preserve all previous assignments and bind every insertion to its key. Reopening a tree cannot grant a new projection permission to restore a missing older ID. See the [write conditions](#node-identity-across-revisions). |
+| [Local IDs and shared keys](#local-ids-and-shared-keys) | [Registration](binding_trace.rs) preserves inverse lookups after every prefix, including duplicate and conflicting requests. With a valid map and sound document, [projection](../crates/stratalith-core/src/collaboration/tree/binding_projection.rs) succeeds exactly when the map covers all live nodes. The new projection contains exactly their assignments. |
 | [Structural batches](structural_batch.rs) | Given a sound forest with [width headroom](structural_width.rs), the production staging loop handles any finite sequence of node insertions, subtree removals and whole-field text replacements. Each successful step preserves the forest and records the specified tree transition. Inside staging, the first failing edit discards the batch. [Allocator progress](assigned_prefix.rs) agrees with successful reservations even when some IDs are restored. The proof covers preview and both tracked and untracked application. |
 | [Selections across structural transactions](structural_run.rs) | Given the same width bound over all proposed edits and an initially valid selection, every prefix preserves tree soundness and resolves both endpoints. Between any two prefixes the concatenated successful records carry every valid position to a valid position with the same affinity. An issued ID absent at one ordinary transaction boundary stays absent at later boundaries. See the [scope and failure cases](#positions-across-structural-transactions). |
 | [Node registration](../crates/stratalith-document/src/document/node.rs) | Fresh allocation and supplied-ID registration preserve equality of every map key with its node ID. Fresh nodes have the requested parent and kind and no children. At exhaustion, fresh node, root, child and copy allocation return `None` with the arena and any root list unchanged. See [Node ID exhaustion](#node-id-exhaustion). |
@@ -41,7 +42,7 @@ the annotations or any Verus dependency. Keep executable logic unconditional.
 | [Selection validation](../crates/stratalith-document/src/document/validation.rs) | On a sound document where each referenced text block has a cursor width representable by `usize`, `BlockSpan::validate` succeeds exactly when both endpoints refer to live text blocks and their offsets are within the inclusive bounds. The scan may stop at the requested offset. A failed check reports the first invalid endpoint (anchor before focus), distinguishing a missing node, a non-text block and an excessive offset with the exact block length. |
 | [Selection order](../crates/stratalith-document/src/document/selection.rs) | On the same domain, `ordered_endpoints` rejects exactly the invalid spans. It compares scalar offsets within a block and uses the [unique preorder](preorder.rs) across blocks. Ties keep the anchor first, including opposite affinities. |
 | [Block and node positions](../crates/stratalith-document/src/document/resolve.rs) | Under the same document and width conditions, `to_node_position` accepts exactly the in-bounds positions, with the same errors as validation. The first eligible leaf depends on affinity, including at zero-width sites. [Calling both directions](resolve_pair.rs) recovers the original block and offset by adding the local offset to the node start. |
-| [Local anchor addresses](../crates/stratalith-core/src/collaboration/tree/anchors/side.rs) | Given a valid position, the same local node and an unchanged, correctly indexed replica of matching visible width, the [address and lookup composition](anchor_pair.rs) recovers the position with its original affinity. The ID-only lookup requires the predecessor contract. The [endpoint constructor](../crates/stratalith-core/src/collaboration/tree/anchors/endpoint.rs) binds the actual scalar ID, side and edge flag. Relocations and the surrounding replica calls remain open. |
+| [Local anchor addresses](../crates/stratalith-core/src/collaboration/tree/anchors/side.rs) | Given a valid position, a valid `NodeMap` covering the tree and an unchanged, correctly indexed replica of matching visible width, the [address and lookup composition](anchor_pair.rs) recovers both local IDs and the original position and affinity. Scalar ID lookup requires the predecessor contract. The [endpoint constructor](../crates/stratalith-core/src/collaboration/tree/anchors/endpoint.rs) binds the actual scalar ID, side and edge flag. Relocations and the surrounding replica calls remain open. |
 | [Code block deletion](../crates/stratalith-document/src/document/typing.rs) | On a sound document, `delete_code` validates the anchor before the focus and orders same-block endpoints by scalar offset. A nonempty deletion preserves the prefix and suffix, language, tree and next ID, and appends one matching `Change::Delete`. All valid cursors map to valid positions with the same block and affinity. Equal offsets and invalid ranges leave the document and log unchanged. Cross-block and non-code cases fall back unchanged. The production `Staged::apply` calls the helper for `Delete`. The width and success predictions include deletions. For code batches including whole-field replacement, the predictions also cover exact text and ordered logs across transactions. |
 | [Direct text insertion](../crates/stratalith-document/src/document/typing.rs) | On a sound document, `insert_direct` splices the input at the Unicode scalar offset, preserves the language and tree, and appends exactly one matching insert record for nonempty input. Empty input at a valid offset is a no-op. Invalid offsets fail without mutation. The resulting scalar width fits in `usize` because it is bounded by the UTF-8 byte length. The new records map every valid cursor to a valid cursor in the same block with the same affinity. The verified dispatch accepts `InsertText` in code blocks and in paragraphs or headings with exactly one direct `Text` or inline `Code` child. At the downstream end of inline code the helper returns control without mutation so the existing handler can create a plain text sibling. The child starts at offset zero and accounts for the full block width. The edit retains the child ID and the complete parent node, including the heading level. Only code blocks accept `InsertHardBreak` here, inserting one LF. Other cases leave the document and log untouched for fallback handling. |
 | [Plain text batches](plain.rs) | For insertions into code blocks or paragraphs and headings with a single text or inline code child, including hard breaks in code blocks, the initial tree and inputs determine the exact final Unicode scalar sequence for every such block. Successful batches preserve the heading level, code language and text node ID. |
@@ -300,7 +301,10 @@ Interpret a `NodeId` within one document. The number alone cannot distinguish
 equal IDs from different documents. The allocator issues consecutive u64
 values and its map contains only live nodes. The logical identity of a moved
 node survives a temporary removal in a batch, including a node first
-allocated by that batch. The caller must establish shared key provenance.
+allocated by that batch. [`Document::previously_issued`](../crates/stratalith-document/src/document/identity.rs)
+tests whether the number is below the next ID. This includes deleted and
+hidden nodes. `Document::node` checks current membership. The caller must
+establish shared key provenance.
 
 **Ordinary edits.** The [entry check](../crates/stratalith-document/src/document/identity.rs)
 scans all insertions against the starting revision. It returns
@@ -353,7 +357,8 @@ bindings and avoids copying prior assignments.
    the node map and roots on failure.
 5. The [public methods](../crates/stratalith-document/src/transaction/projection.rs)
    call the preceding functions. `ProjectedDocument::new` establishes
-   coverage, injectivity and the ordered map's well-formedness.
+   coverage, injectivity and the ordered map's well-formedness. The
+   read-only `Deref` returns a reference to the projection's Document Tree.
    `assigned` returns the original local ID for a known key, including
    while its node is hidden. `apply` checks reservations in input order
    before writing. An unavailable ID gives `EditError::Document` with
@@ -374,6 +379,88 @@ can dispatch other commands to the [general editor](../crates/stratalith-documen
 The projection rejects such commands during reservation. Its fallback
 also returns an error without writing. Both paths use the same tree,
 staging loop and text writer.
+
+### Local IDs and shared keys
+
+[`NodeIdMap<T>`](../crates/stratalith-document/src/document/node_map.rs)
+indexes values by a document's `NodeId`. `new` and `default` create an
+empty hash map. On a well-formed map, `get` returns the value exactly
+when the ID is present. `insert` returns any previous value, updates
+only that ID and preserves well-formedness. Removing a node from the
+tree leaves the independent map unchanged.
+
+The replica's [`NodeMap`](../crates/stratalith-core/src/collaboration/tree/bindings.rs)
+uses this map for `shared_id` and an ordered map for `local_id`. The two
+lookups are inverses on registered pairs. `bind` adds a pair when both
+ends are free. Repeating a pair succeeds unchanged. A conflict at either
+end fails unchanged, leaving any unused end free. `required` reports
+`UnrepresentableDocument` when a local ID has no registered key.
+
+The [registration trace](binding_trace.rs) starts empty and calls `bind`
+and both lookups for every request in a finite vector. At every prefix
+the maps represent exactly the set obtained by accepting each pair
+`(i, k)` for which every previously accepted `(j, l)` satisfies
+`(i == j) == (k == l)`. Each reply follows this rule, including after
+rejections. Pairwise consistent input installs every requested pair.
+
+For a valid map and a sound document, [`NodeMap::project`](../crates/stratalith-core/src/collaboration/tree/binding_projection.rs)
+proves the stability of the lookup supplied to `ProjectedDocument::new`.
+Coverage gives distinct keys for all live IDs by the inverse property.
+Missing coverage yields `UnrepresentableDocument`.
+On success the tree is unchanged and each initial assignment agrees with
+the reverse lookup restricted to live IDs. Given a pairwise consistent
+request list, [`binding_input::project`](binding_input.rs) establishes
+success exactly when the requests mention every live node.
+Extra pairs remain in `NodeMap` and confer no permission
+to restore absent nodes in the new projection. Later writes retain
+historical assignments as described above.
+
+The forward index uses the private numeric representation of `NodeId`
+inside the document crate. The reverse index is a `BTreeMap`, so
+lookups and insertions there take logarithmic time. They rely on the
+[comparison laws](operation_order.rs) of `OperationId`. No hash or
+equality axiom for a user-defined key is needed.
+
+### Rebuilding visible assignments
+
+The projection is the authority when a key reappears.
+[`bind_visible`](../crates/stratalith-core/src/collaboration/tree/rebind.rs)
+reads the permanent assignment before consulting the allocator. A known
+key leaves the iterator untouched, even if the node is hidden. An unknown
+key needs an iterator satisfying the Verus iterator laws. It consumes
+one ID when available and reports `NodeIdExhausted` otherwise.
+[`previously_issued`](../crates/stratalith-document/src/document/identity.rs)
+rejects reuse of any issued number for an unknown key, even a number
+absent from the live arena. A collision leaves the candidate map intact
+and returns `NodeUnavailable`. The consumed candidate is private to
+the attempt. Publication and the lifetime of the replica are separate
+obligations.
+
+The [allocator](../crates/stratalith-document/src/document/unissued.rs)
+establishes the iterator laws directly. The number of remaining items
+is `u64::MAX - next_id`. A produced item at offset `i` has number
+`next_id + i`. The [numbering proof](numbering.rs) calls the public
+allocator through the projection and passes that iterator to the same
+binding function used by the replica. Given an injective historical
+map below the allocation frontier and a sequence of distinct visible
+keys, each prefix includes exactly the bindings visited so far. A new
+key gets its initial frontier plus the number of preceding new keys.
+The first new key beyond capacity fails, with the successful prefix
+unchanged. A historical key succeeds even at the limit. The proof
+does not require the iterator to fit in a vector or the number of
+remaining IDs to fit in a platform-sized integer.
+
+The [replay proof](rebind_trace.rs) starts at the public projection
+constructor, inherits the [batch trace](projection_trace.rs) assumptions
+and considers any query sequence after the last batch. It calls
+`bind_visible` with an empty iterator, including for duplicate and
+unknown keys. A key assigned at any intermediate revision and queried
+at the end is recovered in both directions. An unknown key is rejected.
+
+It remains to derive the traversal and its uniqueness from replica
+history, prove agreement between the chosen assignments and the
+structural edits, and carry that agreement through publication and
+rollback of the replica, selection and history together.
 
 ### Structural changes and publication
 
@@ -562,18 +649,20 @@ equals the original sequence before passing it to `ProjectedDocument::apply`
 or `ProjectionStage::apply`. The projection contracts specify the exact
 error variant for reservation failures.
 
-**Remaining obligations.** The general command fallback and the projection’s
-read-only `Deref` are outside the driver. For failures after reservation,
-the caller still needs the precise error from each staged or direct write.
-The shared conversions are verified separately. The caller must also
-establish the width bounds and agreement of the
-replica's live maps with the resulting document. Combining cuts or
-insertions with commands outside these three variants in the same batch
-remains open. The [replica](../crates/stratalith-core/src/collaboration/tree.rs)
-must prove uniqueness of its initial shared identities, stability of the
-lookup it supplies, and the provenance of every restored key. Seeding
-and reconstruction errors, resource limits in full commands and atomicity
-from log admission through recovery or tree publication remain open. The [public transaction tests](../crates/stratalith-document/tests/retired.rs)
+**Remaining obligations.** The general command fallback is outside the
+driver. For failures after reservation, the caller still needs the precise
+error from each staged or direct write. The shared conversions are verified
+separately. Combining cuts or insertions with commands outside these three
+variants in the same batch remains open.
+
+The [replica](../crates/stratalith-core/src/collaboration/tree.rs) must
+establish that its initial registration requests are consistent, cover
+the tree and identify the intended nodes. At subsequent writes it must
+derive the width bounds, stable key lookup and provenance of restored
+keys, and maintain agreement between the live maps and published tree.
+Seeding and reconstruction errors, resource limits in full commands
+and atomicity from log admission through recovery or tree publication
+remain open. The [public transaction tests](../crates/stratalith-document/tests/retired.rs)
 exercise these checks, including reservation error priority and a subtree
 move followed by replacement through the projection. [Editor tests](../crates/stratalith-core/src/engine.rs)
 cover Undo, intervening input and remote Redo, including a first leaf
@@ -711,11 +800,20 @@ zero-width block. For text, [visible lookup](anchor_visible.rs) maps any
 in-range index to a scalar ID and back to the one-unit range starting
 there. Its `by_id` proof uses the run forest, current cached order and
 the predecessor search contract to identify the owner from the ID.
-The [local composition](anchor_pair.rs) calls the production address
-function with the chosen node and offset. Interior character anchors
-use the preceding scalar upstream and the following scalar downstream.
-The two outer edges, empty text, empty blocks and one-unit objects
-recover the offset without accessing a nonexistent character.
+
+The [local composition](anchor_pair.rs) starts with a sound document and
+an in-bounds position. Given a valid `NodeMap` covering that document,
+both the block and the node selected by the cursor walk have shared
+keys. `anchor_keys` obtains them and `Anchor::bind` records the block and
+target. `local_id` recovers the original IDs for both character and
+boundary targets. Interior character anchors use the preceding scalar
+upstream and the following scalar downstream. The two outer edges, empty
+text, empty blocks and one-unit objects recover the offset without
+accessing a nonexistent character. The resulting position retains its
+affinity. The `projected` harness first calls `NodeMap::project` to
+establish coverage or return `UnrepresentableDocument`. The supplied run
+forest and cached order must be valid, with matching visible width for
+the selected replicated field.
 
 ## Session selection and local history
 
@@ -990,10 +1088,10 @@ The WASM fixtures include adjacent empty paragraphs, an empty heading,
 and malformed UTF-8 at word boundaries, constructed without Markdown.
 
 The [session anchor methods](../crates/stratalith-core/src/collaboration/tree/anchors.rs)
-must still establish the correspondence between local and shared IDs,
-select the right cached runs, and prove that the visible text matches
-each document field. The local composition uses width agreement for
-the selected field. The standard library predecessor search in
+must still supply a valid map covering the same revision as the position,
+select the cached runs belonging to the resolved key, and prove that the
+visible text matches each document field. The local composition uses
+width agreement for the selected field. The standard library predecessor search in
 [the union string](../crates/stratalith-replica/src/text/union.rs)
 still needs a proof of [its contract](mark_bounds.rs). Global session
 allocation uses a checked successor and returns `SessionExhausted` at
@@ -1822,28 +1920,46 @@ matches both staged selection endpoints.
 
 #### Direct patch preparation and history
 
-[`input_patch::route`](input_patch.rs) passes the production plan to
-[patch preparation](../crates/stratalith-core/src/collaboration/tree/splice_patch.rs)
-for direct requests, including ordinary single-leaf paragraphs and
-headings. For a well-formed text map and a ready replica when present,
-preparation rejects a missing binding, absent text, reversed range or
-end past the visible length. Success constructs exactly one text edit
-with the supplied operation ID and ordered dependencies. The target,
-insertion anchor, deletion spans, input, caret and typing eligibility
-are specified using the two original target offsets. The production
-caller maps failure to `UnrepresentableDocument` before application.
+[`input_patch::route`](input_patch.rs) calls the production planner for
+either selection direction. For direct requests it passes the chosen
+local node to [`splice_patch::prepare`](../crates/stratalith-core/src/collaboration/tree/splice_patch.rs).
+This node is the code block itself or the sole Text child of a paragraph
+or heading. Preparation requires a valid `NodeMap`, a well-formed text
+map and a ready replica at the chosen key if present. It uses `required`
+to resolve the shared key. A missing binding, missing text replica,
+reversed range or end past the visible length gives
+`UnrepresentableDocument`. Success constructs exactly one text edit,
+whose key maps back to the chosen node, with the supplied operation ID
+and ordered dependencies.
 
-For a partial nonempty edit in a code block,
-[`input_route::prepare`](input_route.rs) combines this result with the
-staged comparison. If a corresponding text replica exists, its rendered
-scalars must match the initial block. The proof derives the range bounds
-and shows that expanding the deletion spans yields exactly the selected
-visible IDs. The preceding ID anchors the unmodified input, or the
-anchor is absent at zero. The resulting scalar splice equals the staged
-text and the requested caret equals both staged endpoints. This identifies
-the requested operation. It leaves open the shared ID lookup, agreement
-between the replica and tree, dependency construction, admission and
-application of a general replacement, and publication of the selection.
+The harness distinguishes a staged edit or no-op, a direct caret overflow,
+and a direct plan with an optional patch. Only the harness converts
+preparation failure to an absent patch. It specifies the splice from the
+original target offsets and input, together with the caret, affinity and
+typing eligibility. The target's direction need not match document order.
+
+[`input_route::prepare`](input_route.rs) combines this result with staging
+for a partial code-block edit, including deletion but excluding no-ops.
+When the key and replica exist, the replica's rendered scalars must
+match the initial block. The proof derives the range bounds and
+shows that preparation succeeds exactly when both lookups succeed.
+Expanding the deletion spans yields exactly the selected visible IDs.
+The preceding ID anchors the unmodified input, or the anchor is absent
+at zero. The resulting scalar splice equals the staged text and the
+requested caret equals both staged endpoints.
+
+[`binding_input::prepare`](binding_input.rs) starts one step earlier
+with consistent registration requests covering the initial document.
+It builds both maps and projects the tree. For the block's requested
+pair, `required` and `ProjectedDocument::assigned` recover the shared
+key and local block. Given a ready replica for that key rendering the
+initial body, the patch must exist and target exactly that key.
+
+These comparisons end before admission. The editor must still derive
+the registration requests, replica readiness and rendering agreement
+from its state, construct dependencies, apply the replacement and
+publish the selection. Agreement with staging for arbitrary inline
+blocks remains open.
 
 The [one-write history comparison](input_history.rs) uses the same plan
 and the production timing filter, ID issuer and history recorder. The

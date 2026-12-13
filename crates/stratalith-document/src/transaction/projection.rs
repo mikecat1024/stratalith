@@ -63,9 +63,18 @@ pub struct ProjectionStage<'a, K> {
     candidate: ProjectedDocument<K>,
 }
 
+#[cfg(verus_keep_ghost)]
+verus! {
+impl<K> ProjectedDocument<K> {
+    pub open(crate) spec fn tree(&self) -> Document { self.document }
+}
+}
+
+#[cfg_attr(verus_keep_ghost, vstd::prelude::verus_verify)]
 impl<K> Deref for ProjectedDocument<K> {
     type Target = Document;
 
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures *r == self.tree()))]
     fn deref(&self) -> &Document {
         &self.document
     }

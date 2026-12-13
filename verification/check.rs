@@ -5,6 +5,8 @@ use vstd::prelude::*;
 
 #[path = "../crates/stratalith-document/src/document/id.rs"]
 mod id;
+#[path = "../crates/stratalith-document/src/document/node_map.rs"]
+mod node_map;
 #[path = "../crates/stratalith-document/src/document/store.rs"]
 mod store;
 #[path = "../crates/stratalith-document/src/document/node.rs"]
@@ -500,6 +502,20 @@ mod mutation;
 mod structural_batch;
 #[path = "../crates/stratalith-document/src/transaction/projection.rs"]
 mod projected;
+use projected::ProjectedDocument;
+#[path = "../crates/stratalith-core/src/collaboration/tree/bindings.rs"]
+mod bindings;
+use bindings::NodeMap;
+#[path = "../crates/stratalith-core/src/collaboration/tree/binding_projection.rs"]
+mod binding_projection;
+mod binding_trace;
+mod binding_input;
+#[path = "../crates/stratalith-core/src/collaboration/tree/rebind.rs"]
+mod rebind;
+mod rebind_trace;
+#[path = "../crates/stratalith-document/src/document/unissued.rs"]
+mod unissued;
+mod numbering;
 mod projection_trace;
 mod structural_example;
 mod node_delta;

@@ -11,10 +11,6 @@ impl Default for NodeArena {
 }
 
 impl NodeArena {
-    pub(super) fn unissued_ids(&self) -> impl Iterator<Item = NodeId> + use<> {
-        (self.next_id..u64::MAX).map(NodeId)
-    }
-
     #[cfg(test)]
     pub(super) fn is_empty(&self) -> bool {
         self.nodes.is_empty()

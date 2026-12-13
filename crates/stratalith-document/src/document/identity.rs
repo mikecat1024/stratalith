@@ -16,13 +16,19 @@ pub(crate) open spec fn retired(doc: Document, edit: Edit) -> Option<NodeId> {
 pub(crate) open spec fn permitted(doc: Document, edits: Seq<Edit>) -> bool {
     forall|i: int| 0 <= i < edits.len() ==> retired(doc, #[trigger] edits[i]).is_none()
 }
+
+impl Document {
+    pub open(crate) spec fn issued(&self, id: NodeId) -> bool {
+        id.0 < self.arena.next_id
+    }
+}
 }
 
 impl Document {
-    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        ensures r == (id.0 < self.arena.next_id),
-    ))]
-    pub(crate) fn previously_issued(&self, id: NodeId) -> bool {
+    /// Returns whether this document has already issued `id`, including
+    /// IDs of deleted or hidden nodes. Check membership with [`Self::node`].
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r == self.issued(id),))]
+    pub fn previously_issued(&self, id: NodeId) -> bool {
         id.0 < self.arena.next_id
     }
 

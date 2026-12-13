@@ -6,6 +6,10 @@ use stratalith_document::{DocumentError, ProjectedDocument, ProjectionStage, kin
 use crate::{EditError, EditorError};
 use stratalith_replica::text::{TextOperation, TextReplica, TextSplice};
 mod anchors;
+mod binding_projection;
+mod bindings;
+#[cfg(test)]
+mod bindings_tests;
 mod builtin;
 mod dependencies;
 mod membership;
@@ -14,6 +18,7 @@ mod patch;
 mod patch_check;
 mod patch_text;
 mod propagate;
+mod rebind;
 mod selective;
 mod splice_patch;
 mod targets;
@@ -29,6 +34,7 @@ use anchors::{CopiedSuffix, Relocations};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use stratalith_history::{OperationLog, RecordError};
 
+use bindings::NodeMap;
 use membership as document_membership;
 pub(crate) use builtin::ROOT_PARAGRAPH;
 use builtin::{CARET_PARAGRAPH, FIRST_TEXT};
@@ -84,28 +90,6 @@ fn text_replacement_splice(
     }
 }
 
-#[derive(Clone, Default)]
-pub(crate) struct NodeMap {
-    shared: HashMap<NodeId, OperationId>,
-    local: HashMap<OperationId, NodeId>,
-}
-
-impl NodeMap {
-    pub(crate) fn project(&self, document: Document) -> Result<Projection, PositionError> {
-        ProjectedDocument::new(document, |id| self.shared.get(&id).copied())
-            .map_err(|_| PositionError::UnrepresentableDocument)
-    }
-
-    pub(crate) fn insert(&mut self, local: NodeId, shared: OperationId) {
-        self.shared.insert(local, shared);
-        self.local.insert(shared, local);
-    }
-
-    fn local_id(&self, shared: OperationId) -> Option<NodeId> {
-        self.local.get(&shared).copied()
-    }
-}
-
 /// Local coordinates and their shared identities from the same command preview or live tree.
 #[derive(Clone, Copy)]
 pub(crate) struct MappedDocument<'a> {
@@ -151,7 +135,7 @@ impl Destination<'_> {
     }
 
     fn write(&mut self, edits: Vec<Edit>, ids: &NodeMap) -> Result<(), EditError> {
-        let key = |id| ids.shared.get(&id).copied();
+        let key = |id| ids.shared_id(id);
         let tx = Transaction::new(edits);
         match self {
             Self::Single(doc) => doc.apply(tx, key)?,
@@ -286,12 +270,12 @@ impl Replica {
     ) -> Result<DocumentOperation, PositionError> {
         splice_patch::prepare(
             &self.effects.texts,
-            self.ids.shared.get(&node).copied(),
+            &self.ids,
+            node,
             splice,
             id,
             self.current_dependencies(),
         )
-        .ok_or(PositionError::UnrepresentableDocument)
     }
 
     pub(crate) fn prepare_local_patch(
@@ -329,19 +313,19 @@ impl Replica {
         let mut old_locations = HashMap::new();
         let mut previous = HashMap::new();
         for node in old.walk() {
-            let parent = node.parent().map(|p| old_ids.shared[&p]);
-            let key = old_ids.shared[&node.id()];
+            let parent = node.parent().map(|p| old_ids.required(p)).transpose()?;
+            let key = old_ids.required(node.id())?;
             old_locations.insert(key, (parent, previous.insert(parent, key)));
         }
         previous.clear();
         for (index, node) in new.walk().enumerate() {
-            let parent = node.parent().map(|key| ids.shared[&key]);
+            let parent = node.parent().map(|p| ids.required(p)).transpose()?;
             let after = previous.get(&parent).copied();
             let canonical_text = parent == Some(ROOT_PARAGRAPH)
                 && after.is_none()
                 && matches!(node.kind(), NodeKind::Text(_))
                 && !self.known_nodes.contains(&FIRST_TEXT);
-            let key = if let Some(&key) = old_ids.shared.get(&node.id()) {
+            let key = if let Some(key) = old_ids.shared_id(node.id()) {
                 key
             } else if canonical_text {
                 FIRST_TEXT
@@ -349,7 +333,9 @@ impl Replica {
                 builtin::created_key(id, index).ok_or(PositionError::NodeIdExhausted)?
             };
             previous.insert(parent, key);
-            ids.insert(node.id(), key);
+            if !ids.bind(node.id(), key) {
+                return Err(PositionError::UnrepresentableDocument);
+            }
             let prior = old_ids.local_id(key).and_then(|local| old.node(local));
             if old_locations.get(&key) != Some(&(parent, after)) {
                 edits.push(NodeEdit::Place {
@@ -405,19 +391,20 @@ impl Replica {
                         node: key,
                         edit: text
                             .prepare_replace(delta.range, delta.insert)
-                            .expect("valid local splice"),
+                            .ok_or(PositionError::UnrepresentableDocument)?,
                     });
                 }
             }
         }
         for node in old.walk() {
-            let key = old_ids.shared[&node.id()];
+            let key = old_ids.required(node.id())?;
             if ids.local_id(key).is_none() {
                 if let Some(text) = self.effects.texts.get(&key) {
                     let len = text.visible_len();
                     edits.push(NodeEdit::Text {
                         node: key,
-                        edit: text.prepare_replace(0..len, String::new()).unwrap(),
+                        edit: text.prepare_replace(0..len, String::new())
+                            .ok_or(PositionError::UnrepresentableDocument)?,
                     });
                 }
                 edits.push(NodeEdit::Remove(key));
@@ -581,7 +568,7 @@ impl Replica {
             && let Some(kind) = doc.node(local).map(|n| n.kind())
             && matches!(kind, NodeKind::CodeBlock(kind::CodeBlock{ code: body, .. }) | NodeKind::Text(kind::Text(body)) | NodeKind::Code(kind::Code(body)) if !body.is_empty())
         {
-            let text = self.effects.texts[node].text();
+            let text = self.effects.texts.get(node)?.text();
             if !text.is_empty() {
                 return Some(Edit::ReplaceNodeText { node: local, text });
             }
@@ -724,12 +711,10 @@ impl Replica {
         let mut sibling_indices = HashMap::new();
         let mut insertions = Vec::new();
         self.visit_visible_nodes_from_history(|key, parent, kind| {
-            let parent = parent.map(|p| ids.local_id(p).expect("parent precedes its children"));
-            let id = self.ids.local_id(key)
-                .or_else(|| doc.assigned(&key))
-                .or_else(|| unissued_ids.next())
-                .ok_or(DocumentError::NodeIdExhausted)?;
-            ids.insert(id, key);
+            let parent = parent
+                .map(|p| ids.local_id(p).ok_or(PositionError::UnrepresentableDocument))
+                .transpose()?;
+            let id = rebind::bind_visible(doc, &mut ids, key, &mut unissued_ids)?;
             let (new_index, min_old_index) = sibling_indices.entry(parent).or_insert((0, 0));
             // Keep siblings already in the required relative order. A moved
             // subtree is removed once and reinserted with its original IDs.
@@ -786,7 +771,7 @@ mod tests {
         let doc = document([paragraph([])]).unwrap();
         let first = doc.blocks()[0];
         let mut replica = Replica::try_new().unwrap();
-        replica.ids.insert(first, ROOT_PARAGRAPH);
+        assert!(replica.ids.bind(first, ROOT_PARAGRAPH));
         let mut doc = replica.ids.project(doc).unwrap();
         let create_id = OperationId {
             writer: [1; 16],
@@ -832,7 +817,7 @@ mod tests {
     fn projecting_a_conflict_restores_the_reserved_caret_id_only_once() {
         let doc = document([paragraph([])]).unwrap();
         let mut replica = Replica::try_new().unwrap();
-        replica.ids.insert(doc.blocks()[0], ROOT_PARAGRAPH);
+        assert!(replica.ids.bind(doc.blocks()[0], ROOT_PARAGRAPH));
         let mut doc = replica.ids.project(doc).unwrap();
         let id = OperationId {
             writer: [1; 16],
