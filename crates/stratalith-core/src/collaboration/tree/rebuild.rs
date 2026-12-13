@@ -1,20 +1,21 @@
 //! Reconstruct the visible tree from committed structural patches. Read
 //! the same undo state throughout, including when it hides earlier writes.
 use super::{
-    DocumentOperation, EditError, NodeId, NodeKind, NodeMap, OperationId, OperationLog, PositionError,
-    UndoState, materialize::Kinds, plan, replica_write::Destination,
+    DocumentOperation, EditError, NodeId, NodeMap, OperationId, OperationLog, PositionError,
+    materialize::Kinds, plan, replica_write::Destination, selective::Effects, text_reads,
 };
 use std::collections::BTreeSet;
 #[cfg(not(verus_keep_ghost))]
-use super::{admission, scan, structure::Structure, walk::Site};
+use super::{admission, scan, walk::Site};
 #[cfg(not(verus_keep_ghost))]
 use stratalith_document::ChangeSet;
 #[cfg(verus_keep_ghost)]
 use crate::{
-    availability::{finish, reached}, builtin::CARET_PARAGRAPH, catalog, diff_budget::amount,
-    dispatch::ChangeSet, document_log::indexed, numbering::cursor,
-    projection_trace::{consistent, state}, propose::Sites, reconstruct::updated,
-    replay_layout::{admission, admitted, scan, structure::Structure, walk::{Site, keys, ordered}},
+    NodeKind, builtin::CARET_PARAGRAPH, catalog, current_text::{self, current, fetched, reads},
+    diff_budget::amount, document_effects, log_activity, removed_text,
+    dispatch::ChangeSet, document_log::indexed,
+    projection_trace::{consistent, state}, propose::Sites,
+    replay_layout::{admission, admitted, scan, structure::Structure, walk::{Site, ordered}},
     replica_write::Projection, scan_order::stamps, stream::{Source, materialized, source},
     structural_log, structural_width::fits, unissued::supply, visible_install::aligned,
 };
@@ -24,7 +25,7 @@ use vstd::{prelude::*, std_specs::btree::{btree_map_wf, btree_set_wf}};
 #[cfg_attr(verus_keep_ghost, vstd::prelude::verus_verify)]
 pub(crate) struct History<'a> {
     pub(crate) log: &'a OperationLog<OperationId, DocumentOperation>,
-    pub(crate) groups: &'a UndoState,
+    pub(crate) effects: &'a Effects,
     pub(crate) index: &'a BTreeSet<(u64, OperationId)>,
 }
 
@@ -32,35 +33,54 @@ pub(crate) struct History<'a> {
 verus! {
 impl History<'_> {
     pub(crate) open spec fn valid(&self) -> bool {
-        self.log.valid() && self.groups.well_formed() && btree_set_wf(self.index)
+        self.log.valid() && self.effects.undone.well_formed()
+            && text_reads::valid(&self.effects.texts) && btree_set_wf(self.index)
     }
 
     pub(crate) open spec fn covered(&self) -> bool {
         scan::covered(self.log, self.index@)
     }
 
-    #[verifier::prophetic]
-    pub(crate) open spec fn shown<
-        A: Fn(&Structure, Site, &NodeKind) -> bool, F: Fn(OperationId) -> Option<bool>,
-    >(&self, allowed: A, live: F, sites: Sites, kinds: Source, flag: bool) -> bool {
+    // The delivery proofs speak about the committed log and its effects.
+    // Translate that invariant to the weaker lookup contracts used by replay.
+    pub(crate) open spec fn linked(&self) -> bool {
+        &&& document_effects::ready(self.log, self.effects)
+        &&& btree_set_wf(self.index)
+        &&& structural_log::exact(self.log, self.index@)
+    }
+
+    pub(crate) proof fn inputs(&self)
+        requires self.linked(),
+        ensures self.valid(), self.covered(),
+    {
+        text_reads::from_effects(self.log, self.effects);
+        structural_log::complete(self.log, self.index@);
+    }
+
+    pub(crate) open spec fn displayed(
+        &self, s: &Structure, sites: Sites, kinds: Source, flag: bool,
+    ) -> bool {
+        &&& s.valid() && s.kinds@ == kinds
+        &&& scan::scanned(self.log, &self.effects.undone, self.index@, s)
+        &&& admitted::projection(s, &self.effects.texts, sites, flag)
+        &&& forall|values: Seq<NodeKind>|
+            #[trigger] current(&self.effects.texts, sites, source(kinds, flag), values) ==>
+                removed_text::nonempty(s.removed.keys(), sites, flag, values)
+    }
+
+    pub(crate) open spec fn shown(&self, sites: Sites, kinds: Source, flag: bool) -> bool {
         &&& ordered(sites) && sites.len() > 0
         &&& flag ==> sites.last() == (CARET_PARAGRAPH, None)
         &&& forall|i: int| 0 <= i < sites.len() ==>
             source(kinds, flag).contains_key((#[trigger] sites[i]).0)
-        &&& exists|s: Structure| {
-            &&& s.valid() && s.kinds@ == kinds
-            &&& #[trigger] scan::scanned(self.log, self.groups, self.index@, &s)
-            &&& admitted::projection(&s, allowed, live, sites, flag)
-        }
+        &&& self.linked() ==> log_activity::canonical(self.log, self.index@,
+            scan::events(self.log, &self.effects.undone, stamps(self.index@)))
+        &&& exists|s: Structure| #[trigger] self.displayed(&s, sites, kinds, flag)
     }
 
-    #[verifier::prophetic]
-    pub(crate) open spec fn outcome<
-        A: Fn(&Structure, Site, &NodeKind) -> bool, F: Fn(OperationId) -> Option<bool>,
-        G: Fn(OperationId) -> Option<String>,
-    >(
+    pub(crate) open spec fn outcome(
         &self, before: Projection, after: Projection, old_ids: NodeMap, ids: NodeMap,
-        allowed: A, live: F, read: G, result: Result<Option<ChangeSet>, EditError>,
+        result: Result<Option<ChangeSet>, EditError>,
     ) -> bool {
         &&& indexed(self.log) && structural_log::exact(self.log, self.index@) ==> self.covered()
         &&& if !self.covered() {
@@ -68,10 +88,9 @@ impl History<'_> {
                 && result == Err(EditError::Position(PositionError::UnrepresentableDocument))
         } else {
             exists|sites: Sites, kinds: Source, flag: bool| {
-                &&& #[trigger] self.shown(allowed, live, sites, kinds, flag)
-                &&& updated(before, after, old_ids, ids, sites, source(kinds, flag), read, result)
-                &&& result.is_ok() || cursor(before, keys(sites), sites.len() as int) <= u64::MAX ==>
-                    reached(before, after, old_ids, ids, sites, kinds, flag, read, result)
+                &&& #[trigger] self.shown(sites, kinds, flag)
+                &&& current_text::result(before, after, old_ids, ids, &self.effects.texts, sites,
+                    kinds, flag, result)
             }
         }
     }
@@ -81,36 +100,39 @@ impl History<'_> {
 #[cfg_attr(verus_keep_ghost, vstd::prelude::verus_verify)]
 impl History<'_> {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires
-            self.valid(),
-            forall|s: &Structure, site: Site, k: &NodeKind| #[trigger] allowed.requires((s, site, k)),
-            forall|key: OperationId| #[trigger] live.requires((key,)),
+        requires self.valid(),
         ensures r.is_some() == self.covered(),
             r matches Some((sites, kinds, flag)) ==> btree_map_wf(&kinds)
-                && self.shown(*allowed, *live, sites@, kinds@, flag),
+                && self.shown(sites@, kinds@, flag),
     ))]
-    pub(super) fn gather<A: Fn(&Structure, Site, &NodeKind) -> bool, F: Fn(OperationId) -> Option<bool>>(
-        &self,
-        allowed: &A,
-        live: &F,
-    ) -> Option<(Vec<Site>, Kinds, bool)> {
-        let s = scan::replay(self.log, self.groups, self.index)?;
+    pub(super) fn gather(&self) -> Option<(Vec<Site>, Kinds, bool)> {
+        let s = scan::replay(self.log, &self.effects.undone, self.index)?;
         #[cfg(verus_keep_ghost)]
         proof! {
+            if self.linked() {
+                log_activity::from_ready(self.log, self.effects, self.index@);
+            }
             let rows = stamps(self.index@);
-            let input = scan::events(self.log, self.groups, rows);
+            let input = scan::events(self.log, &self.effects.undone, rows);
             let init = choose|init: catalog::Table| catalog::initial(init)
                 && #[trigger] scan::resolved(&s, init, input, rows.len() as int);
             assert(s.represents(catalog::replay(init, input, rows.len() as int)));
         }
-        let (sites, flag) = admission::visible(&s, allowed, live);
+        let (sites, flag) = admission::visible(&s, &self.effects.texts);
         #[cfg(verus_keep_ghost)]
         proof! {
             assert forall|i: int| 0 <= i < sites.len() implies
                 source(s.kinds@, flag).contains_key((#[trigger] sites@[i]).0) by {
                 if flag && i == sites.len()-1 { assert(sites@[i] == sites@.last()); }
             }
-            assert(self.shown(*allowed, *live, sites@, s.kinds@, flag));
+            let texts = &self.effects.texts;
+            assert forall|values: Seq<NodeKind>|
+                #[trigger] current(texts, sites@, source(s.kinds@, flag), values) implies
+                removed_text::nonempty(s.removed.keys(), sites@, flag, values) by {
+                removed_text::preserved(&s, texts, sites@, flag, values);
+            }
+            assert(self.displayed(&s, sites@, s.kinds@, flag));
+            assert(self.shown(sites@, s.kinds@, flag));
         }
         Some((sites, s.kinds, flag))
     }
@@ -121,33 +143,22 @@ impl History<'_> {
             consistent(state(old(target).current())), btree_map_wf(&old(target).current().known),
             aligned(state(old(target).current()), *old(active)),
             supply(fresh, old(target).current().document.arena.next_id),
-            forall|s: &Structure, site: Site, k: &NodeKind| #[trigger] allowed.requires((s, site, k)),
-            forall|key: OperationId| #[trigger] live.requires((key,)),
-            forall|key: OperationId| #[trigger] read.requires((key,)),
             forall|sites: Sites, kinds: Source, flag: bool, values: Seq<NodeKind>|
-                #[trigger] self.shown(*allowed, *live, sites, kinds, flag)
-                && #[trigger] materialized(*read, sites, source(kinds, flag), values) ==>
+                #[trigger] self.shown(sites, kinds, flag)
+                && #[trigger] current(&self.effects.texts, sites, source(kinds, flag), values) ==>
                 fits(old(target).current().document, amount(values, values.len() as int)),
         ensures
             final(target).compound() == old(target).compound(),
             final(target).published() == old(target).published(),
             old(target).compound() ==> final(target).owner() == old(target).owner(),
             self.outcome(old(target).current(), final(target).current(), *old(active), *final(active),
-                *allowed, *live, *read, r),
+                r),
     ))]
-    pub(super) fn update<
-        I: Iterator<Item = NodeId>,
-        A: Fn(&Structure, Site, &NodeKind) -> bool,
-        F: Fn(OperationId) -> Option<bool>,
-        G: Fn(OperationId) -> Option<String>,
-    >(
+    pub(super) fn update<I: Iterator<Item = NodeId>>(
         &self,
         target: &mut Destination<'_>,
         active: &mut NodeMap,
         fresh: I,
-        allowed: &A,
-        live: &F,
-        read: &G,
     ) -> Result<Option<ChangeSet>, EditError> {
         #[cfg(verus_keep_ghost)]
         proof! {
@@ -155,15 +166,31 @@ impl History<'_> {
                 structural_log::complete(self.log, self.index@);
             }
         }
-        let (sites, kinds, flag) = self.gather(allowed, live)
+        let (sites, kinds, flag) = self.gather()
             .ok_or(EditError::Position(PositionError::UnrepresentableDocument))?;
-        let result = plan::update(target, active, &sites, kinds, flag, fresh, read);
+        let texts = &self.effects.texts;
+        let read = {
+            #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+                requires text_reads::valid(texts),
+                ensures text_reads::body(texts, key, r),
+            ))]
+            |key: OperationId| -> Option<String> { text_reads::read(texts, key) }
+        };
         #[cfg(verus_keep_ghost)]
         proof! {
-            let view = old(target).current();
-            if result.is_ok() || cursor(view, keys(sites@), sites.len() as int) <= u64::MAX {
-                finish(view, target.current(), *old(active), *active, sites@, flag, kinds@, *read, result);
+            assert(reads(texts, read));
+            let src = source(kinds@, flag);
+            assert forall|values: Seq<NodeKind>|
+                #[trigger] materialized(read, sites@, src, values) implies
+                fits(old(target).current().document, amount(values, values.len() as int)) by {
+                fetched(texts, read, sites@, src, values);
             }
+        }
+        let result = plan::update(target, active, &sites, kinds, flag, fresh, &read);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            current_text::connect(old(target).current(), target.current(), *old(active), *active,
+                texts, sites@, kinds@, flag, read, result);
         }
         result
     }

@@ -2,7 +2,7 @@
 //! histories include unknown keys and edits that admission would reject.
 use super::{
     CARET_PARAGRAPH, DocumentEdit, DocumentOperation, FIRST_TEXT, NodeEdit, NodeKind, OperationId,
-    PositionError, ROOT_PARAGRAPH, Replica, TextEdit, kind, structure::Structure,
+    PositionError, ROOT_PARAGRAPH, Replica, TextEdit, kind, placement_check, structure::Structure,
 };
 use crate::collaboration::{ElementId, ElementSpan};
 
@@ -233,4 +233,78 @@ fn concurrent_text_keeps_a_removed_inline_code_node_visible_until_undone() {
     replica.apply_to_replica_state(&undo).unwrap();
     assert_eq!(visible(&replica), [(ROOT_PARAGRAPH, None)]);
     assert_eq!(replica.structural_ops.len(), 2);
+}
+
+#[test]
+fn moving_formatted_content_into_an_image_description_reopens_the_link_context() {
+    let [outer, image, style, inner, leaf] = [1, 2, 3, 4, 5].map(|i| id(1, i));
+    let link = |url: &str| NodeKind::from(kind::Link { url: url.into(), title: None });
+    let rows = [
+        (outer, ROOT_PARAGRAPH, None, link("/outer")),
+        (image, outer, None, kind::Image { url: "/img".into(), title: None }.into()),
+        (style, outer, Some(image), kind::Strong.into()),
+        (inner, style, None, link("/inner")),
+        (leaf, inner, None, kind::Text(String::new()).into()),
+    ];
+    let mut edits = Vec::new();
+    for (node, parent, after, kind) in rows {
+        edits.push(NodeEdit::Kind { node, kind });
+        edits.push(NodeEdit::Place { node, parent: Some(parent), after });
+    }
+    let mut replica = Replica::try_new().unwrap();
+    replica.apply_to_replica_state(&patch(1, edits)).unwrap();
+    let prefix = [(ROOT_PARAGRAPH, None), (outer, Some(ROOT_PARAGRAPH)), (image, Some(outer))];
+    let (visible, kinds, repaired) = replica.visible_nodes_from_history().unwrap();
+    assert!(!repaired);
+    let mut nested = prefix.to_vec();
+    nested.push((style, Some(outer)));
+    assert_eq!(visible, nested);
+    let permitted = |ancestors: &[OperationId]| {
+        kinds[&inner].can_be_placed_under(ancestors.iter().map(|key| &kinds[key]))
+    };
+    assert!(!permitted(&[style, outer, ROOT_PARAGRAPH]));
+    assert!(permitted(&[style, image, outer, ROOT_PARAGRAPH]));
+
+    let mut description = prefix.to_vec();
+    description.extend([(style, Some(image)), (inner, Some(style)), (leaf, Some(inner))]);
+    for (sequence, parent, after, expected) in [
+        (2, image, None, description.clone()),
+        (3, outer, Some(image), nested),
+        (4, CARET_PARAGRAPH, None, prefix.to_vec()), // No such parent in the layout.
+        (5, image, None, description),
+    ] {
+        let op = replica.operation_with_current_dependencies(
+            id(sequence, 0),
+            DocumentEdit::Patch(vec![NodeEdit::Place { node: style, parent: Some(parent), after }]),
+        );
+        replica.apply_to_replica_state(&op).unwrap();
+        let (visible, _, repaired) = replica.visible_nodes_from_history().unwrap();
+        assert!(!repaired);
+        assert_eq!(visible, expected, "sequence {sequence}");
+    }
+}
+
+#[test]
+fn a_deep_link_check_stops_at_the_nearest_boundary_or_missing_kind() {
+    const DEPTH: u32 = 8192;
+    let mut state = Structure::seeded();
+    let boundary = id(1, 1);
+    let emphasis = NodeKind::from(kind::Emphasis);
+    let link = NodeKind::from(kind::Link { url: "/guide".into(), title: None });
+    let image = NodeKind::from(kind::Image { url: "/image".into(), title: None });
+    let site = (id(1, DEPTH + 2), Some(id(1, DEPTH + 1)));
+    // Build from the leaf up so insertion never walks the whole chain.
+    for i in (2..=DEPTH + 1).rev() {
+        state.kinds.insert(id(1, i), emphasis.clone());
+        assert!(state.layout.place(id(1, i), Some(id(1, i - 1)), None, true));
+    }
+    assert!(!placement_check::allowed(&state, (site.0, Some(boundary)), &link));
+    assert!(placement_check::allowed(&state, site, &link));
+    assert!(state.layout.place(boundary, Some(ROOT_PARAGRAPH), None, true));
+    for (kind, expected) in [(&link, false), (&image, true)] {
+        state.kinds.insert(boundary, kind.clone());
+        let chain = std::iter::repeat_n(&emphasis, DEPTH as usize).chain([kind]);
+        assert_eq!(link.can_be_placed_under(chain), expected);
+        assert_eq!(placement_check::allowed(&state, site, &link), expected);
+    }
 }

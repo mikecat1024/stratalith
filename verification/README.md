@@ -476,11 +476,14 @@ replica's state into that document without a Markdown conversion.
    iterates the actual ordered set. Every stamp occurs once, in increasing
    order of sequence number and then operation ID. The
    [sorted sequence is unique](scan_order.rs) for a given set. Each
-   operation comes from the log lookup, with its activity determined by
-   the undo table. This uses the current winning registers for the
-   **entire** scan, including writes preceding their undo. A missing log
-   entry stops reconstruction before a write and returns
-   `UnrepresentableDocument`. Exact coverage rules out that branch.
+   operation comes from the log lookup. For a log with matching effects
+   and an exact index, [the event sequence](log_activity.rs) contains
+   every structural patch exactly once, including hidden anchors.
+   Activity is defined directly by the greatest committed `SetUndone`
+   targeting that patch, with the operation ID breaking ties. The proof
+   shows that the cached undo lookup gives this answer throughout the
+   scan. A missing log entry stops reconstruction before a write and
+   returns `UnrepresentableDocument`. Exact coverage rules out this error.
 3. [Patch replay](../crates/stratalith-core/src/collaboration/tree/structure.rs)
    maintains the [kind table, removal marks and placement trace](catalog.rs)
    across the processed prefix. A [direct selection rule](kind_choice.rs)
@@ -493,26 +496,38 @@ replica's state into that document without a Markdown conversion.
    standard-library ordered set for [removals](../crates/stratalith-core/src/collaboration/tree/tombstones.rs)
    with logarithmic lookup and update cost.
 4. [Site admission](../crates/stratalith-core/src/collaboration/tree/admission.rs)
-   needs a recorded kind and a positive placement check. A removed
-   entry is visible only for text or inline code whose current body is
-   nonempty. If no replica supplies a body, the recorded body is used.
-   [The walk trace](admitted.rs) carries those decisions and the
-   text-block flag through subtree pruning and caret repair. All output
-   keys have a recorded kind except possibly the final repair paragraph,
-   which receives its own kind. This discharges the kind-availability
-   premise of the [installation proof](availability.rs).
+   requires a recorded kind and a legal placement. The
+   [ancestor walk](../crates/stratalith-core/src/collaboration/tree/placement_check.rs)
+   checks the direct parent or root rule. For links, the nearest link,
+   image or block determines the nesting context. A missing kind ends
+   the available ancestry. The rank from the acyclic layout decreases
+   on every step. The walk uses the same
+   [`NodeKind::check_ancestor`](../crates/stratalith-document/src/kind.rs)
+   as the public iterator adapter. The proof covers the production walk
+   and that single step. The adapter over arbitrary iterators is separate.
+5. A removed site must be text or inline code with a nonempty body.
+   [Both reads](../crates/stratalith-core/src/collaboration/tree/text_reads.rs)
+   use the same text replicas. A missing replica permits the recorded
+   body to stand. An empty replica overrides it. The
+   [walk trace](admitted.rs) carries admission and caret eligibility
+   through subtree pruning. Each emitted site has a recorded kind
+   except possibly the final repair paragraph, which gets its own kind.
+   This supplies the kind premise of the [installation proof](availability.rs).
+   [After materialization](removed_text.rs), every emitted removed site
+   outside that repair still has a nonempty text or inline code body.
 
-The [empty-log witness](scan_witness.rs) starts with the production
-constructors and has no preconditions. For a placement check accepting
-all sites and no live text, the initial text key is hidden and only
-the root paragraph appears. Repair is unnecessary.
+[Initialization](rebuild_initial.rs) starts with production constructors
+and has no preconditions. The [seed traversal](scan_witness.rs) hides
+the empty first text, visits only the paragraph and needs no repair.
+The actual history update, direct publication and lookup succeed.
+The result is exactly one empty root at `NodeId(0)`, with matching live
+and permanent bindings, next ID one and no text change records.
 
-The log and ordered set must be well formed, and the undo table must
-support lookup. The proof covers index maintenance conditional on a
-successful append. Connecting every delivery and rollback to that
-append contract, deriving the winning registers for mixed edits, and
-justifying the ancestor and live-text callbacks remain open. Equal
-stamp sets alone say nothing about the equality of patch payloads.
+`History::inputs` derives the lookup and coverage contracts from
+[`document_effects::ready`](document_effects.rs), a well-formed ordered
+set and exact structural index membership. Connecting every mixed
+delivery and rollback to these invariants still requires a proof.
+Equal stamp sets alone say nothing about the equality of patch payloads.
 
 ### From placements to a visible traversal
 
@@ -603,10 +618,10 @@ The [history path](#from-the-committed-log-to-a-visible-traversal)
 supplies the visible sites, kind table and repair flag to the same
 `plan::update`. It starts with a consistent projection, well-formed
 assignments, an agreeing live map and fresh IDs from the current
-revision. The placement callback must accept every structure, site
-and kind as input. The two text callbacks must accept any shared key.
-Their answers describe the presence of nonempty text and the actual
-body respectively. Their agreement is still a caller obligation.
+revision. On this path [the materialized values](current_text.rs)
+are related to the recorded kinds and the current replica bodies,
+including when a complete plan is rejected by the write. The same
+replica validity premise supplies both the visibility and body reads.
 
 [The traversal proof](accepted_sites.rs) shows that the visibility
 contract permits acceptance of each emitted site with its actual parent.
@@ -623,9 +638,8 @@ value at a time.
 Under the stated preconditions, `plan::build` succeeds exactly when
 [all kinds and IDs are available](availability.rs). After repair, every
 visited key must have a kind and the initial next ID plus the number
-of first-time assignments must fit in `u64`. If the visibility callback
-only accepts keys with a recorded kind, the traversal proves the first
-condition. Repair supplies its own kind. The proof distinguishes planning
+of first-time assignments must fit in `u64`. History replay proves the
+first condition. Repair supplies its own kind. The proof distinguishes planning
 success from successful application of the generated transaction.
 
 1. [Sibling indices](../crates/stratalith-document/src/document/sibling_positions.rs)
@@ -680,7 +694,7 @@ of the emitted sites after applying current text, including nodes that
 stay in place. Hidden entries cost nothing. The sum must fit in
 `usize` alone and when added to each initial text block's width.
 The bound must hold for every traversal and sequence of values allowed
-by the callback contracts. Removal costs zero. The caller need not supply
+by the history and current text. Removal costs zero. The caller need not supply
 a diff, a post-edit coverage condition or a bound on the generated batch
 itself.
 
@@ -693,7 +707,7 @@ starts a write. After planning, even a rejected batch has a complete
 sequence of materialized values and proposed edits. For a compound
 write, publication still depends on finishing the batch.
 
-Open obligations include the [log and callback premises](#from-the-committed-log-to-a-visible-traversal),
+Open obligations include the [log, index and effect invariants](#from-the-committed-log-to-a-visible-traversal),
 establishing the allocator position and width bound across
 dependent writes, showing when the generated transaction must succeed,
 and recovering the rest of the editor on failure.
@@ -1313,6 +1327,52 @@ IDs. A redo winner or no winner yields the original scalars with their
 original IDs. This also covers conflicts, retries and missing dependencies
 without requiring the ordered delivery conditions. The production public
 text reader returns that result at the end of the sequence.
+
+[The first patch](first_insert.rs) also retains its placement, kind
+and text through the actual log copy. [Index membership](first_index.rs)
+stays exact at every prefix. The placement preserves the
+[seed layout](first_layout.rs), even while inactive. This supplies the
+[replay contract](first_projection.rs) for each revision. The root
+always survives, no repair is needed and the only possible child is
+the original text with its complete body.
+
+[Refreshing a fresh projection](first_refresh.rs) calls the same
+`History::update` as the replica on the final state of any such sequence,
+including the empty sequence. The proof derives the width bound from the
+original UTF-8 string and takes fresh IDs from the initial paragraph
+projection. If visible, the [generated diff](first_diff.rs) keeps
+`NodeId(0)` and requests exactly one insertion. The
+[published document](first_applied.rs) contains that paragraph with
+one text child at `NodeId(1)`. The live and permanent IDs agree. The
+change log records one insertion of the input scalar length at offset
+zero. If hidden, the [empty diff](first_diff.rs) keeps the original
+empty paragraph and leaves the leaf unbound.
+
+[Successive refreshes](first_chain.rs) use a single mutable projection,
+starting by publishing the first insertion. A verification harness calls
+the production selective apply and structural write for each delivery.
+The trace relates every published tree to the greatest accepted write
+at that prefix, including when a delivery is rejected or duplicated.
+[Each step](first_steps.rs) preserves the original root, the paragraph
+and leaf assignments, and the correspondence of the live map. The
+following cases cover every pair of consecutive visibility states.
+
+* A [cut](first_cut.rs) removes only the text child, records deletion
+  of its full scalar range and keeps its permanent ID for the same key.
+* A [restoration](first_applied.rs) reinserts the same text at the same
+  position with that ID. It consumes no new ID. The insertion change
+  covers exactly the restored text.
+* If visibility stays the same, the plan is empty and the result is
+  `Ok(None)`. The tree and permanent assignments stay unchanged.
+
+The successive proof requires twice the scalar length to fit in
+`usize` because the general width bound includes retained sites. This
+additional bound is unnecessary when rebuilding from the initial
+paragraph. Both results start with one specific text patch, generated
+by the harness using the public replacement builder. The harness checks
+the production functions in sequence. It does not establish all the
+dispatch decisions of the surrounding editor, its saved selections or
+atomicity across mixed commands.
 
 The [editor regression](../crates/stratalith-core/src/collaboration/tree/first_tests.rs)
 checks that the public command on an empty paragraph actually generates

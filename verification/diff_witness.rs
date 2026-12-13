@@ -16,7 +16,7 @@ use vstd::{prelude::*, std_specs::btree::lemma_btree_map_insert_ensures_if_obeys
 verus! {
 type Answer = Result<Option<ChangeSet>, EditError>;
 
-spec fn blank(view: Projection) -> bool {
+pub(crate) open spec fn blank(view: Projection) -> bool {
     &&& view.document.arena.nodes@ == Map::empty() && view.document.arena.next_id == 0
     &&& view.document.blocks@.len() == 0 && view.known@ == Map::empty()
 }
@@ -104,7 +104,7 @@ proof fn applied(
     assert(answer.unwrap() =~= seq![]);
 }
 
-proof fn success(
+pub(crate) proof fn success(
     before: Projection, after: Projection, seed: NodeMap, ids: NodeMap, key: OperationId,
     sites: Sites, kinds: Seq<NodeKind>, result: Answer,
 )

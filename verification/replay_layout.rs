@@ -1,6 +1,6 @@
 use crate::{
-    DocumentEdit, DocumentOperation, NodeEdit, NodeKind, OperationId, OperationLog, UndoState, builtin, kind, materialize,
-    recorded_kind, tombstones,
+    DocumentEdit, DocumentOperation, NodeEdit, NodeKind, OperationId, OperationLog, UndoState,
+    builtin, kind, materialize, recorded_kind, text_reads, tombstones,
 };
 #[path = "../crates/stratalith-core/src/collaboration/tree/structure.rs"]
 pub(crate) mod structure;
@@ -10,10 +10,14 @@ pub(crate) mod scan;
 pub(crate) mod structural_index;
 #[path = "../crates/stratalith-core/src/collaboration/tree/admission.rs"]
 pub(crate) mod admission;
+#[path = "../crates/stratalith-core/src/collaboration/tree/placement_check.rs"]
+pub(crate) mod placement_check;
 #[path = "admitted.rs"]
 pub(crate) mod admitted;
 #[path = "scan_witness.rs"]
-mod scan_witness;
+pub(crate) mod scan_witness;
+#[path = "first_layout.rs"]
+pub(crate) mod first_layout;
 #[path = "../crates/stratalith-core/src/collaboration/tree/ancestry.rs"]
 mod ancestry;
 #[path = "../crates/stratalith-core/src/collaboration/tree/child_order.rs"]
@@ -44,7 +48,7 @@ verus! {
 pub(crate) type Move = (OperationId, Option<OperationId>, Option<OperationId>, bool);
 type Revision = (Layout, bool);
 
-spec fn initial(l: Layout) -> bool {
+pub(crate) open spec fn initial(l: Layout) -> bool {
     &&& l.links() == Map::empty().insert(ROOT_PARAGRAPH, None)
         .insert(FIRST_TEXT, Some(ROOT_PARAGRAPH))
     &&& l.list(None) == seq![ROOT_PARAGRAPH] && l.list(Some(ROOT_PARAGRAPH)) == seq![FIRST_TEXT]

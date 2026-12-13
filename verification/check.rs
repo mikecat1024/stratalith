@@ -491,6 +491,11 @@ mod structural_log;
 mod recorded_kind;
 #[path = "../crates/stratalith-core/src/collaboration/tree/tombstones.rs"]
 mod tombstones;
+#[path = "../crates/stratalith-core/src/collaboration/tree/text_reads.rs"]
+mod text_reads;
+mod current_text;
+mod removed_text;
+mod log_activity;
 mod stream;
 mod availability;
 #[path = "../crates/stratalith-core/src/collaboration/tree/plan.rs"]
@@ -506,6 +511,7 @@ mod diff_indices;
 mod diff_insert;
 mod reconstruct;
 mod diff_witness;
+mod rebuild_initial;
 mod cut_coverage;
 use builtin::{ROOT_PARAGRAPH, FIRST_TEXT, CARET_PARAGRAPH};
 #[path = "../crates/stratalith-core/src/collaboration/tree/patch_check.rs"]
@@ -515,6 +521,14 @@ mod first_replay;
 mod document_patch;
 mod first_view;
 mod first_insert;
+mod first_index;
+mod first_projection;
+mod first_applied;
+mod first_diff;
+mod first_cut;
+mod first_steps;
+mod first_chain;
+mod first_refresh;
 mod document_convergence;
 mod document_delivery;
 mod first_delivery;

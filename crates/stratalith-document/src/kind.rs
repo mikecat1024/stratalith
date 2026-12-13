@@ -251,6 +251,21 @@ pub(crate) open spec fn accepts_child(parent: NodeKind, child: NodeKind) -> bool
     }
 }
 
+pub open(crate) spec fn ancestor_decision(
+    child: NodeKind, ancestor: Option<&NodeKind>, immediate: bool,
+) -> Option<bool> {
+    match ancestor {
+        None => Some(!immediate || (block_kind(child) && !(child is ListItem))),
+        Some(a) => {
+            if immediate && !accepts_child(*a, child) { Some(false) }
+            else if !(child is Link) { Some(true) }
+            else if *a is Link { Some(false) }
+            else if block_kind(*a) || *a is Image { Some(true) }
+            else { None }
+        },
+    }
+}
+
 pub(crate) open spec fn units(kind: CursorKind) -> nat {
     match kind {
         CursorKind::Text(t) => t.0@.len(),
@@ -329,20 +344,53 @@ impl NodeKind {
         ancestors: impl IntoIterator<Item = &'a NodeKind>,
     ) -> bool {
         let mut ancestors = ancestors.into_iter();
-        let Some(parent) = ancestors.next() else {
-            return self.is_top_level();
+        let mut immediate = true;
+        loop {
+            if let Some(allowed) = self.check_ancestor(ancestors.next(), immediate) {
+                return allowed;
+            }
+            immediate = false;
+        }
+    }
+
+    /// Checks one ancestor while walking from the parent towards the root.
+    ///
+    /// Set `immediate` on the first call only. Pass `None` at the end of the
+    /// chain. A result of `None` requests the next ancestor for a link check.
+    /// For an iterator of ancestors, use [`Self::can_be_placed_under`].
+    ///
+    /// ```
+    /// use stratalith_document::{kind, NodeKind};
+    /// let link = NodeKind::from(kind::Link { url: "/".into(), title: None });
+    /// let strong = NodeKind::from(kind::Strong);
+    ///
+    /// let parent = link.check_ancestor(Some(&strong), true);
+    /// let outer = link.check_ancestor(Some(&link), false);
+    ///
+    /// assert_eq!(parent, None);
+    /// assert_eq!(outer, Some(false));
+    /// ```
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures r == ancestor_decision(*self, ancestor, immediate),
+    ))]
+    pub fn check_ancestor(&self, ancestor: Option<&Self>, immediate: bool) -> Option<bool> {
+        let Some(kind) = ancestor else {
+            return Some(!immediate || self.is_top_level());
         };
-        if !parent.accepts(self) {
-            return false;
+        if immediate && !kind.accepts(self) {
+            return Some(false);
         }
         if !matches!(self, Self::Link(_)) {
-            return true;
+            return Some(true);
         }
         // Image descriptions start a new context for links.
-        let boundary = std::iter::once(parent)
-            .chain(ancestors)
-            .find(|kind| kind.is_block() || matches!(kind, Self::Link(_) | Self::Image(_)));
-        !matches!(boundary, Some(Self::Link(_)))
+        if matches!(kind, Self::Link(_)) {
+            return Some(false);
+        }
+        if kind.is_block() || matches!(kind, Self::Image(_)) {
+            return Some(true);
+        }
+        None
     }
 
     /// A caret can be positioned within a paragraph, heading, or code block.

@@ -32,6 +32,7 @@ mod patch;
 mod patch_check;
 mod patch_text;
 mod pending;
+mod placement_check;
 mod plan;
 #[cfg(test)]
 mod plan_tests;
@@ -49,6 +50,7 @@ mod structure;
 #[cfg(test)]
 mod structure_tests;
 mod targets;
+mod text_reads;
 mod tombstones;
 mod walk;
 #[cfg(test)]
@@ -538,18 +540,10 @@ impl Replica {
             } else {
                 let history = rebuild::History {
                     log: &self.log,
-                    groups: &self.effects.undone,
+                    effects: &self.effects,
                     index: &self.structural_ops,
                 };
-                let texts = &self.effects.texts;
-                history.update(
-                    target,
-                    &mut self.ids,
-                    fresh,
-                    &Self::allowed,
-                    &|id| texts.get(&id).map(|text| text.visible_len() != 0),
-                    &|id| texts.get(&id).map(|text| text.text()),
-                )?;
+                history.update(target, &mut self.ids, fresh)?;
             }
             #[cfg(test)]
             self.document_updates.push(op.id);
@@ -572,25 +566,16 @@ impl Replica {
         None
     }
 
-    fn allowed(s: &structure::Structure, (_, parent): walk::Site, kind: &NodeKind) -> bool {
-        // Only accepted ancestors are on this path. Their kinds are
-        // stable while we check structural constraints such as nested links.
-        let ancestors = std::iter::successors(parent, |p| s.layout.parent(*p).flatten())
-            .map_while(|p| s.kinds.get(&p));
-        kind.can_be_placed_under(ancestors)
-    }
-
     #[cfg(test)]
     fn visible_nodes_from_history(
         &self,
     ) -> Result<(Vec<walk::Site>, materialize::Kinds, bool), PositionError> {
         let history = rebuild::History {
             log: &self.log,
-            groups: &self.effects.undone,
+            effects: &self.effects,
             index: &self.structural_ops,
         };
-        let live = |id| self.effects.texts.get(&id).map(|text| text.visible_len() != 0);
-        history.gather(&Self::allowed, &live).ok_or(PositionError::UnrepresentableDocument)
+        history.gather().ok_or(PositionError::UnrepresentableDocument)
     }
 
     #[cfg(test)]

@@ -32,6 +32,18 @@ proof fn validated(op: DocumentOperation, body: Seq<char>)
         first_patch::created(xs@, FIRST_TEXT, body);
     }
 }
+
+proof fn recorded(op: DocumentOperation, stored: DocumentOperation, body: Seq<char>)
+    requires initial(op, body), cloned(op, stored),
+    ensures initial(stored, body),
+{
+    if let (DocumentEdit::Patch(xs), DocumentEdit::Patch(ys)) = (op.edit, stored.edit) {
+        assert(cloned(xs@[0], ys@[0]));
+        assert(cloned(xs@[1], ys@[1]));
+        assert(cloned(xs@[2], ys@[2]));
+        assert(patch_check::canonical(ys@, body));
+    }
+}
 }
 
 // Check all references before mutating any text replica. Only a new record
@@ -44,6 +56,8 @@ proof fn validated(op: DocumentOperation, body: Seq<char>)
         document_local::linked((*final(log), *final(state)), seq![op.id], op.id.sequence),
         document_render::origins((*final(log), *final(state))),
         targets::changes(final(log), op.id, FIRST_TEXT), !final(state).undone.inactive(op.id),
+        forall|body: Seq<char>| #[trigger] initial(*op, body) ==>
+            initial(final(log).entries()[0], body),
         forall|body: Seq<char>| #[trigger] initial(*op, body) ==>
             first_cycle::seeded((*final(log), *final(state)), op.id, FIRST_TEXT, body),
 ))]
@@ -112,6 +126,10 @@ pub(super) fn apply<
         let text = choose|body: Seq<char>| #[trigger] initial(*op, body);
         validated(*op, text);
         first_publish::committed(old(log), old(state), log, state, *op, FIRST_TEXT, text);
+        assert forall|body: Seq<char>| #[trigger] initial(*op, body) implies
+            initial(log.entries()[0], body) by {
+            recorded(*op, log.entries().last(), body);
+        }
         assert forall|body: Seq<char>| #[trigger] initial(*op, body) implies
             first_cycle::seeded((*log, *state), op.id, FIRST_TEXT, body) by {
             assert(patch_text::filled(state.texts@, op.id, FIRST_TEXT, body));

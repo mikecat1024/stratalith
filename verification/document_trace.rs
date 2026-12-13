@@ -66,7 +66,7 @@ proof fn unchanged_patches(start: &Log, a: State, b: State, op: DocumentOperatio
     }
 }
 
-proof fn extend(
+pub(crate) proof fn extend(
     start: State, requests: Seq<DocumentOperation>, states: Seq<State>, replies: Seq<Reply>,
     b: State, r: Reply,
 )

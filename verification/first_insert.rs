@@ -41,7 +41,7 @@ pub(crate) fn write<
     reference: R, validate_existing: V, relocate: M, apply_existing: A,
 ) -> (s: State)
     requires 0 < body@.len() <= u32::MAX as int + 1,
-    ensures written(s, issued(writer, 1), body@),
+    ensures written(s, issued(writer, 1), body@), document_patch::initial(s.0.entries()[0], body@),
 {
     let clock = LamportClock::default();
     let id = crate::issue::next(writer, &clock).unwrap();
