@@ -1,9 +1,13 @@
 use super::tables::Tables;
 use stratalith_document::{Affinity, BlockSpan, NodeKind, TextBlockPosition, binary};
-use stratalith_markdown::{Markdown, MarkdownError};
+use stratalith_markdown::{Markdown, MarkdownError, plugins::CommonMark};
 
 fn tables() -> Markdown<'static> {
-    Markdown::new(&[&Tables]).unwrap()
+    Markdown::builder()
+        .plugin(CommonMark)
+        .block(Tables)
+        .build()
+        .unwrap()
 }
 
 // Cases adapted from the GFM table spec and cmark-gfm's test/extensions.txt.
@@ -60,7 +64,7 @@ fn malformed_tables_and_fenced_code_keep_commonmark_meaning() {
 
 #[test]
 fn plain_commonmark_paragraph_can_be_saved_in_the_table_dialect() {
-    let doc = Markdown::COMMONMARK.parse("| a |\n| - |").unwrap();
+    let doc = stratalith_markdown::parse("| a |\n| - |").unwrap();
 
     let output = tables().serialize(&doc).unwrap();
 
@@ -71,14 +75,19 @@ fn plain_commonmark_paragraph_can_be_saved_in_the_table_dialect() {
 fn writing_a_table_without_its_codec_reports_the_extension_id() {
     let table = tables().parse("|a|\n|-|").unwrap();
 
-    let error = Markdown::COMMONMARK.serialize(&table).unwrap_err();
+    let error = stratalith_markdown::serialize(&table).unwrap_err();
 
     assert!(matches!(error, MarkdownError::MissingExtension(id) if id == "gfm.table"));
 }
 
 #[test]
 fn a_custom_block_and_a_gfm_table_share_the_same_codec_registry() {
-    let options = Markdown::new(&[&super::callouts::Callouts, &Tables]).unwrap();
+    let options = Markdown::builder()
+        .plugin(CommonMark)
+        .block(super::callouts::Callouts)
+        .block(Tables)
+        .build()
+        .unwrap();
     let source = ":::note\nRead **this**.\n:::\n\n| a |\n| --- |\n";
 
     let doc = options.parse(source).unwrap();
@@ -93,7 +102,12 @@ fn a_custom_block_and_a_gfm_table_share_the_same_codec_registry() {
 
 #[test]
 fn callout_preserves_preceding_text_nested_blocks_and_following_sibling() {
-    let md = Markdown::new(&[&super::callouts::Callouts, &Tables]).unwrap();
+    let md = Markdown::builder()
+        .plugin(CommonMark)
+        .block(super::callouts::Callouts)
+        .block(Tables)
+        .build()
+        .unwrap();
     let source =
         "before\n:::warning\nRead **this**.\n\n- first\n  - nested\n\n| x |\n| --- |\n:::\nafter";
 
@@ -164,10 +178,11 @@ fn code_and_escaped_markers_stay_literal() {
 
 #[test]
 fn registered_rule_order_decides_whether_mermaid_is_a_code_block() {
-    use stratalith_markdown::{COMMONMARK_BLOCKS, COMMONMARK_INLINES};
-    let mut rules = COMMONMARK_BLOCKS.to_vec();
-    rules.push(&super::objects::MERMAID);
-    let late = Markdown::from_rules(&rules, COMMONMARK_INLINES).unwrap();
+    let late = Markdown::builder()
+        .plugin(CommonMark)
+        .block(super::objects::MERMAID)
+        .build()
+        .unwrap();
     let source = "```mermaid\nA --> B\n```";
 
     let code = late.parse(source).unwrap();
@@ -241,10 +256,11 @@ fn native_heading_syntax_can_be_replaced_and_written_by_an_application() {
 
 #[test]
 fn inline_priority_preserves_normal_links_and_shortcuts() {
-    use stratalith_markdown::{COMMONMARK_BLOCKS, COMMONMARK_INLINES};
-    let mut rules = COMMONMARK_INLINES.to_vec();
-    rules.push(&super::objects::WIKI);
-    let normal = Markdown::from_rules(COMMONMARK_BLOCKS, &rules).unwrap();
+    let normal = Markdown::builder()
+        .plugin(CommonMark)
+        .inline(super::objects::WIKI)
+        .build()
+        .unwrap();
 
     let literal = normal.parse("[[Help]]").unwrap();
     let custom = super::dialect().parse("[[Help]] and [Home](/)").unwrap();

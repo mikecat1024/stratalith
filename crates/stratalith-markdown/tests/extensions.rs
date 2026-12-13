@@ -1,9 +1,11 @@
+#![cfg(feature = "commonmark")]
+
 //! Exercise the same public surface available to a downstream application.
 use stratalith_document::NodeKind;
 use stratalith_markdown::{
     Block, BlockContext, BlockExtension, BlockParser, BlockState, COMMONMARK_BLOCKS,
     COMMONMARK_INLINES, Delimiter, ExtensionStart, Inline, InlineExtension, InlineMatch,
-    InlineValue, Line, Markdown, MarkdownError, Step, commonmark,
+    InlineValue, Line, Markdown, MarkdownError, Step, commonmark, plugins::CommonMark,
 };
 
 struct Aside;
@@ -91,17 +93,6 @@ fn custom_container_and_delimiters_share_forward_references_with_standard_rules(
 }
 
 #[test]
-fn empty_registry_leaves_all_markers_as_text() {
-    let md = Markdown::from_rules(&[], &[]).unwrap();
-    let source = "# *x* [a](b) &amp; <i> `c`\n> - y\n---";
-
-    let doc = md.parse(source).unwrap();
-
-    assert_eq!(doc.text_content(doc.blocks()[0]).as_deref(), Some(source));
-    assert_eq!(doc.walk().count(), 2);
-}
-
-#[test]
 fn each_commonmark_rule_can_be_removed_independently() {
     let cases = [
         ("indented-code", "    code"),
@@ -128,6 +119,7 @@ fn each_commonmark_rule_can_be_removed_independently() {
         cases.len(),
         COMMONMARK_BLOCKS.len() + COMMONMARK_INLINES.len()
     );
+    let standard_md = Markdown::builder().plugin(CommonMark).build().unwrap();
     for (name, source) in cases {
         let id = format!("commonmark.{name}");
         let blocks = COMMONMARK_BLOCKS
@@ -141,7 +133,7 @@ fn each_commonmark_rule_can_be_removed_independently() {
             .filter(|r| r.id() != id)
             .collect::<Vec<_>>();
         let md = Markdown::from_rules(&blocks, &inlines).unwrap();
-        let standard = Markdown::COMMONMARK.parse(source).unwrap();
+        let standard = standard_md.parse(source).unwrap();
 
         let changed = md.parse(source).unwrap();
 
@@ -153,4 +145,15 @@ fn each_commonmark_rule_can_be_removed_independently() {
             "{id}"
         );
     }
+}
+
+#[test]
+fn builder_rejects_duplicate_ids_across_a_plugin_and_an_individual_rule() {
+    let builder = Markdown::builder()
+        .plugin(CommonMark)
+        .inline(commonmark::Emphasis);
+
+    let result = builder.build();
+
+    assert!(matches!(result, Err(MarkdownError::Unrepresentable(_))));
 }

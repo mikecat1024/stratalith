@@ -1,3 +1,5 @@
+#![cfg(feature = "commonmark")]
+
 use stratalith_core::{Affinity, BlockSpan, Command, Document, EditorEngine, TextBlockPosition};
 use stratalith_document::{NodeKind, TextBlock};
 use stratalith_macros::stratest;

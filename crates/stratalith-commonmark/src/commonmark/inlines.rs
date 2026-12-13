@@ -1,9 +1,9 @@
 use super::{html, links};
-use crate::{
-    Delimiter, Inline, InlineExtension, InlineInput, InlineMatch, InlineSequence, InlineValue,
-    LinkTarget, References, ResolvedSpan, Span, escape,
-};
 use stratalith_document::NodeKind;
+use stratalith_markdown_core::{
+    Delimiter, Inline, InlineExtension, InlineInput, InlineMatch, InlineSequence, InlineValue,
+    LinkTarget, References, ResolvedSpan, Span, is_punctuation,
+};
 
 use std::collections::HashMap;
 
@@ -64,8 +64,8 @@ fn run(source: &str, start: usize, mark: char) -> Delimiter {
         max_width: std::num::NonZeroUsize::new(2).unwrap(),
         mark,
         width,
-        opens: left && (mark == '*' || !right || before.is_some_and(escape::punctuation)),
-        closes: right && (mark == '*' || !left || after.is_some_and(escape::punctuation)),
+        opens: left && (mark == '*' || !right || before.is_some_and(is_punctuation)),
+        closes: right && (mark == '*' || !left || after.is_some_and(is_punctuation)),
     }
 }
 
@@ -73,8 +73,7 @@ fn run(source: &str, start: usize, mark: char) -> Delimiter {
 fn flanking(inner: Option<char>, outer: Option<char>) -> bool {
     inner.is_some_and(|c| {
         !c.is_whitespace()
-            && (!escape::punctuation(c)
-                || outer.is_none_or(|o| o.is_whitespace() || escape::punctuation(o)))
+            && (!is_punctuation(c) || outer.is_none_or(|o| o.is_whitespace() || is_punctuation(o)))
     })
 }
 

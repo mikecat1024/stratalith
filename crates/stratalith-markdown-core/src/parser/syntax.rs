@@ -6,7 +6,6 @@ use crate::MarkdownError;
 use stratalith_document::kind;
 use stratalith_document::{BlockKind, Document, HeadingLevel, InlineKind, ListKind, builder};
 
-#[cfg_attr(test, derive(Debug, PartialEq))]
 #[derive(Clone)]
 pub struct LinkTarget {
     pub url: String,
@@ -16,7 +15,6 @@ pub struct LinkTarget {
 /// Document-wide targets collected before the inline pass.
 pub type References = std::collections::HashMap<String, LinkTarget>;
 
-#[cfg_attr(test, derive(Debug, PartialEq))]
 pub enum Block {
     Extension(&'static str, String, Vec<Block>),
     Paragraph(String),
@@ -35,7 +33,6 @@ pub enum Block {
     Html(String),
 }
 
-#[cfg_attr(test, derive(Debug, PartialEq))]
 pub enum Inline {
     Extension(super::ParsedAtom),
     Text(String),
@@ -49,7 +46,6 @@ pub enum Inline {
     Image(LinkTarget, InlineSequence),
 }
 
-#[cfg_attr(test, derive(Debug, PartialEq))]
 #[derive(Default)]
 pub struct InlineSequence {
     nodes: Vec<Inline>,
@@ -59,7 +55,7 @@ pub struct InlineSequence {
 /// Adjacent text fragments are combined before conversion to document nodes.
 ///
 /// ```
-/// use stratalith_markdown::{Inline, InlineSequence};
+/// use stratalith_markdown_core::{Inline, InlineSequence};
 /// let mut children = InlineSequence::default();
 ///
 /// children.push(Inline::Text("ab".into()));
@@ -117,7 +113,7 @@ impl ParsedBlocks {
     // The complete reference table is needed even for the first paragraph.
     pub(super) fn into_document(
         self,
-        codecs: &[crate::InlineRule<'_>],
+        codecs: &[crate::builder::RegisteredInline<'_>],
     ) -> Result<Document, MarkdownError> {
         let roots = build_blocks(self.roots, &self.references, 0, codecs)?;
         Ok(builder::document(roots)?)
@@ -128,7 +124,7 @@ fn build_blocks(
     blocks: Vec<Block>,
     refs: &References,
     depth: usize,
-    codecs: &[crate::InlineRule<'_>],
+    codecs: &[crate::builder::RegisteredInline<'_>],
 ) -> Result<Vec<builder::NodeBuilder<'static, BlockKind>>, MarkdownError> {
     crate::error::check_depth(depth)?;
     blocks

@@ -16,6 +16,15 @@ name = "stratalith-codec"
 version = "0.1.0"
 
 [[package]]
+name = "stratalith-commonmark"
+version = "0.1.0"
+dependencies = [
+ "stratalith-document",
+ "stratalith-macros",
+ "stratalith-markdown-core",
+]
+
+[[package]]
 name = "stratalith-core"
 version = "0.1.0"
 dependencies = [
@@ -50,9 +59,19 @@ version = "0.1.0"
 name = "stratalith-markdown"
 version = "0.1.0"
 dependencies = [
+ "stratalith-commonmark",
  "stratalith-core",
  "stratalith-document",
  "stratalith-macros",
+ "stratalith-markdown-core",
+]
+
+[[package]]
+name = "stratalith-markdown-core"
+version = "0.1.0"
+dependencies = [
+ "stratalith-core",
+ "stratalith-document",
 ]
 
 [[package]]

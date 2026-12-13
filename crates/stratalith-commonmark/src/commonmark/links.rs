@@ -1,4 +1,5 @@
-use crate::{LinkTarget, References, escape};
+use crate::escape;
+use stratalith_markdown_core::{LinkTarget, References};
 // Definitions at the start of a paragraph disappear from its visible text.
 // When labels repeat, the first definition in document order wins.
 pub(super) fn collect_prefix<'a>(refs: &mut References, mut text: &'a str) -> &'a str {

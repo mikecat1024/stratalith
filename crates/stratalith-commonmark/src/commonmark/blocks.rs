@@ -1,10 +1,11 @@
 mod list;
 use super::html;
-use crate::{
-    Block, BlockContext, BlockExtension, BlockParser, BlockState, ExtensionStart, Line,
-    MarkdownError, References, Step, escape,
-};
+use crate::escape;
 use stratalith_document::{HeadingLevel, ListKind, NodeKind};
+use stratalith_markdown_core::{
+    Block, BlockContext, BlockExtension, BlockParser, BlockState, ExtensionStart, Line,
+    MarkdownError, References, Step,
+};
 
 struct Fence {
     marker: char,

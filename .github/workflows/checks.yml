@@ -20,13 +20,19 @@ jobs:
             | INDEX(.resolve.nodes[]; .id) as $nodes
             | INDEX(.packages[]; .id) as $packages
             | [$workspace.packages[]
-               | select(.name == "stratalith-core" or .name == "stratalith-markdown")
+               | select(.name == "stratalith-core" or .name == "stratalith-markdown" or .name == "stratalith-commonmark")
                | $nodes[.id]
                | recurse(.deps[] | select(any(.dep_kinds[]; .kind == null)) | $nodes[.pkg])
                | $packages[.id].source] as $sources
             | ($sources | length > 0 and all(. == null)) and
               any($workspace.packages[];
+                  .name == "stratalith-markdown-core" and
+                  all(.dependencies[]; .name != "stratalith-commonmark" and .name != "stratalith-markdown")) and
+              any($workspace.packages[];
+                  .name == "stratalith-commonmark" and all(.dependencies[]; .name != "stratalith-markdown")) and
+              any($workspace.packages[];
                   .name == "stratalith-websocket" and all(.dependencies[]; .kind != null))'
+      - run: cargo test --locked -p stratalith-markdown --no-default-features
       - run: cargo test --locked --workspace --all-features
       - run: cargo check --locked -p stratalith --no-default-features
       - run: cargo check --locked -p stratalith --no-default-features --features markdown

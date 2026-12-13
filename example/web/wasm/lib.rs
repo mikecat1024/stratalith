@@ -7,20 +7,18 @@ mod objects;
 
 #[cfg(any(test, target_arch = "wasm32"))]
 fn dialect() -> stratalith_markdown::Markdown<'static> {
-    use stratalith_markdown::{
-        BlockRule, COMMONMARK_BLOCKS, COMMONMARK_INLINES, InlineRule, Markdown,
-    };
-    let mut blocks: Vec<BlockRule<'static>> = vec![
-        &objects::MERMAID,
-        &objects::DISPLAY,
-        &objects::PageBreak,
-        &callouts::Callouts,
-    ];
-    blocks.extend_from_slice(COMMONMARK_BLOCKS);
-    blocks.push(&tables::Tables);
-    let mut inlines: Vec<InlineRule<'static>> = vec![&objects::WIKI, &objects::MATH];
-    inlines.extend_from_slice(COMMONMARK_INLINES);
-    Markdown::from_rules(&blocks, &inlines).expect("valid web editor syntax")
+    use stratalith_markdown::{Markdown, plugins::CommonMark};
+    Markdown::builder()
+        .block(objects::MERMAID)
+        .block(objects::DISPLAY)
+        .block(objects::PageBreak)
+        .block(callouts::Callouts)
+        .inline(objects::WIKI)
+        .inline(objects::MATH)
+        .plugin(CommonMark)
+        .block(tables::Tables)
+        .build()
+        .expect("valid web editor syntax")
 }
 #[cfg(any(test, target_arch = "wasm32"))]
 mod tables;

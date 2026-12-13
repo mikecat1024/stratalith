@@ -1,20 +1,5 @@
 mod data;
 
-pub(super) fn punctuation(c: char) -> bool {
-    c.is_ascii_punctuation()
-        || data::PUNCTUATION
-            .binary_search_by(|&(start, end)| {
-                if end < c {
-                    std::cmp::Ordering::Less
-                } else if start > c {
-                    std::cmp::Ordering::Greater
-                } else {
-                    std::cmp::Ordering::Equal
-                }
-            })
-            .is_ok()
-}
-
 pub(super) fn entity(input: &str) -> Option<(String, usize)> {
     let rest = input.strip_prefix('&')?;
     let end = rest.bytes().take(33).position(|b| b == b';')?;

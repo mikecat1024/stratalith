@@ -18,7 +18,7 @@ impl InlineInput<'_> {
     /// Use a rule-specific type as the key. Each paragraph starts with a fresh cache.
     ///
     /// ```
-    /// use stratalith_markdown::{InlineExtension, InlineInput, InlineMatch, Markdown};
+    /// use stratalith_markdown_core::{InlineExtension, InlineInput, InlineMatch, Markdown};
     /// struct Counter;
     /// impl InlineExtension for Counter {
     ///     fn id(&self) -> &'static str { "test.counter" }
@@ -36,7 +36,7 @@ impl InlineInput<'_> {
     /// let doc = md.parse("@@\n\n@")?;
     ///
     /// assert_eq!(doc.blocks().len(), 2);
-    /// # Ok::<(), stratalith_markdown::MarkdownError>(())
+    /// # Ok::<(), stratalith_markdown_core::MarkdownError>(())
     /// ```
     pub fn cache<T: Default + 'static>(&mut self) -> &mut T {
         self.cache
@@ -77,16 +77,11 @@ struct Pending {
     active: bool,
 }
 
-#[cfg(test)]
-fn parse(source: &str, refs: &References, depth: usize) -> Result<Vec<Inline>, MarkdownError> {
-    parse_with(source, refs, depth, crate::COMMONMARK_INLINES)
-}
-
 pub(super) fn parse_with(
     source: &str,
     refs: &References,
     depth: usize,
-    codecs: &[crate::InlineRule<'_>],
+    codecs: &[crate::builder::RegisteredInline<'_>],
 ) -> Result<Vec<Inline>, MarkdownError> {
     let mut pieces = Vec::new();
     let mut pending = Vec::<Pending>::new();
@@ -185,95 +180,5 @@ fn invalidate(pending: &mut [Pending]) {
             break;
         }
         outer.active = false;
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::LinkTarget;
-
-    #[test]
-    fn unmatched_opener_leaves_later_matching_widths_available() {
-        let refs = References::default();
-        let source = "``` x `one` and ``two``";
-
-        let nodes = parse(source, &refs, 0).unwrap();
-
-        assert_eq!(
-            nodes,
-            [
-                Inline::Text("``` x ".into()),
-                Inline::Code("one".into()),
-                Inline::Text(" and ".into()),
-                Inline::Code("two".into())
-            ]
-        );
-    }
-
-    fn partly_closed_emphasis(width: usize) -> String {
-        // Two of the three asterisks close around 'a'. One remains open.
-        format!("***a** {}b", "_".repeat(width))
-    }
-
-    #[test]
-    fn partly_closed_emphasis_allows_remaining_markers_at_the_nesting_limit() {
-        let source = partly_closed_emphasis(127);
-        let refs = References::default();
-
-        let result = parse(&source, &refs, 0);
-
-        assert!(result.is_ok());
-    }
-
-    #[test]
-    fn partly_closed_emphasis_rejects_remaining_markers_over_the_nesting_limit() {
-        let source = partly_closed_emphasis(128);
-        let refs = References::default();
-
-        let result = parse(&source, &refs, 0);
-
-        assert!(matches!(result, Err(MarkdownError::NestingLimit)));
-    }
-
-    #[test]
-    fn code_span_in_link_label_keeps_delimiters_literal() {
-        let source = "[**a `]*`**](page)";
-        let refs = References::default();
-        let expected = [Inline::Link(
-            LinkTarget {
-                url: "page".into(),
-                title: None,
-            },
-            InlineSequence::from_iter([Inline::Strong(InlineSequence::from_iter([
-                Inline::Text("a ".into()),
-                Inline::Code("]*".into()),
-            ]))]),
-        )];
-
-        let nodes = parse(source, &refs, 0).unwrap();
-
-        assert_eq!(nodes, expected);
-    }
-
-    #[test]
-    fn inner_link_closes_before_outer_literal_brackets() {
-        let source = "[outer [inner](b)](a)";
-        let refs = References::default();
-        let expected = [
-            Inline::Text("[outer ".into()),
-            Inline::Link(
-                LinkTarget {
-                    url: "b".into(),
-                    title: None,
-                },
-                InlineSequence::from_iter([Inline::Text("inner".into())]),
-            ),
-            Inline::Text("](a)".into()),
-        ];
-
-        let nodes = parse(source, &refs, 0).unwrap();
-
-        assert_eq!(nodes, expected);
     }
 }

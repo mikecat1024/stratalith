@@ -4,7 +4,7 @@
 /// Column offsets preserve partial tabs and UTF-8 characters.
 ///
 /// ```
-/// use stratalith_markdown::Line;
+/// use stratalith_markdown_core::Line;
 /// let line = Line::new("\t猫 漢");
 /// let mut output = String::new();
 ///

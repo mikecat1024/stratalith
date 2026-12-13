@@ -84,7 +84,7 @@ impl PreviousInline {
 }
 
 fn is_word_character(c: char) -> bool {
-    !c.is_whitespace() && !crate::escape::punctuation(c)
+    !c.is_whitespace() && !crate::is_punctuation(c)
 }
 
 fn write_text(
@@ -185,13 +185,12 @@ impl Renderer<'_, '_> {
             .is_some_and(|child| matches!(child.kind(), NodeKind::Strong(_)))
             && nested.next().is_none();
         self.write_inlines(out, ids, (!closes_as_one_run).then_some(mark), depth + 1)?;
-        let following = if matches!(mark, EmphasisMark::Underscore)
-            || out.ends_with(crate::escape::punctuation)
-        {
-            TextEdge::EmphasisBoundary
-        } else {
-            TextEdge::Ordinary
-        };
+        let following =
+            if matches!(mark, EmphasisMark::Underscore) || out.ends_with(crate::is_punctuation) {
+                TextEdge::EmphasisBoundary
+            } else {
+                TextEdge::Ordinary
+            };
         out.push_str(delimiter);
         Ok(PreviousInline::Emphasis { mark, following })
     }

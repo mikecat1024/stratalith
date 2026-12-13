@@ -3,11 +3,12 @@ mod blocks;
 mod html;
 mod inlines;
 mod links;
-use crate::{
-    BlockExtension, ExtensionStart, InlineExtension, InlineMatch, InlineValue, heading::LEVELS,
-};
+use crate::heading::LEVELS;
 pub use blocks::*;
 pub use inlines::*;
+use stratalith_markdown_core::{
+    Block, BlockExtension, ExtensionStart, Inline, InlineExtension, InlineMatch, InlineValue,
+};
 
 use stratalith_document::HeadingLevel;
 
@@ -49,10 +50,7 @@ impl BlockExtension for AtxHeading {
     }
     fn start(&self, _previous: Option<&str>, line: &str) -> Option<ExtensionStart> {
         let (level, text) = heading(line)?;
-        Some(ExtensionStart::Emit(crate::Block::Heading(
-            level,
-            text.into(),
-        )))
+        Some(ExtensionStart::Emit(Block::Heading(level, text.into())))
     }
 }
 impl BlockExtension for ThematicBreak {
@@ -63,7 +61,7 @@ impl BlockExtension for ThematicBreak {
         Some("***")
     }
     fn start(&self, _previous: Option<&str>, line: &str) -> Option<ExtensionStart> {
-        rule(line).then_some(ExtensionStart::Emit(crate::Block::Rule))
+        rule(line).then_some(ExtensionStart::Emit(Block::Rule))
     }
 }
 impl InlineExtension for Entity {
@@ -77,7 +75,7 @@ impl InlineExtension for Entity {
         let (text, bytes) = crate::escape::entity(source)?;
         Some(InlineMatch {
             bytes,
-            value: InlineValue::Node(crate::Inline::Text(text)),
+            value: InlineValue::Node(Inline::Text(text)),
         })
     }
 }
@@ -92,7 +90,7 @@ impl InlineExtension for InlineHtml {
         let bytes = html::inline(source)?;
         Some(InlineMatch {
             bytes,
-            value: InlineValue::Node(crate::Inline::Html(source[..bytes].into())),
+            value: InlineValue::Node(Inline::Html(source[..bytes].into())),
         })
     }
 }

@@ -1,6 +1,6 @@
 use std::cell::{OnceCell, RefCell};
 use stratalith_document::binary;
-use stratalith_markdown::Markdown;
+use stratalith_markdown::{Markdown, plugins::CommonMark};
 
 #[derive(Default)]
 struct Buffers {
@@ -23,7 +23,14 @@ pub fn configure_markdown(markdown: Markdown<'static>) -> Result<(), &'static st
 }
 
 pub(super) fn with_markdown<T>(run: impl FnOnce(&Markdown<'static>) -> T) -> T {
-    MARKDOWN.with(|current| run(current.get_or_init(|| Markdown::COMMONMARK)))
+    MARKDOWN.with(|current| {
+        run(current.get_or_init(|| {
+            Markdown::builder()
+                .plugin(CommonMark)
+                .build()
+                .expect("valid CommonMark rules")
+        }))
+    })
 }
 
 /// The returned input buffer is writable until the next call to this function.

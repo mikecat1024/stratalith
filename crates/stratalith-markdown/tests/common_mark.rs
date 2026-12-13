@@ -1,3 +1,5 @@
+#![cfg(feature = "commonmark")]
+
 //! Examples from CommonMark 0.31.2 by John MacFarlane and contributors.
 //! Copyright (C) 2014-16 John MacFarlane. Adapted from the
 //! [official JSON distribution](https://spec.commonmark.org/0.31.2/spec.json)

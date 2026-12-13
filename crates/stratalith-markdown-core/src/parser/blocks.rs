@@ -1,8 +1,8 @@
 mod line;
 use super::syntax::{Block, ParsedBlocks};
 use crate::{
-    BlockRule, ExtensionBlock, ExtensionChild, ExtensionStart, MarkdownError, OpenExtension,
-    References, error::check_depth,
+    ExtensionBlock, ExtensionChild, ExtensionStart, MarkdownError, OpenExtension, References,
+    builder::RegisteredBlock, error::check_depth,
 };
 pub use line::Line;
 
@@ -47,7 +47,7 @@ enum OpenBlock {
 /// returning its children to the parent.
 ///
 /// ```
-/// use stratalith_markdown::{Block, BlockContext, BlockParser, Line, MarkdownError, Step};
+/// use stratalith_markdown_core::{Block, BlockContext, BlockParser, Line, MarkdownError, Step};
 /// fn nested(line: Line<'_>, context: &mut BlockContext<'_>, depth: usize)
 ///     -> Result<Vec<Block>, MarkdownError>
 /// {
@@ -72,7 +72,7 @@ pub struct BlockParser {
 
 pub struct Context<'a> {
     references: References,
-    rules: &'a [BlockRule<'a>],
+    rules: &'a [RegisteredBlock<'a>],
 }
 
 impl Context<'_> {
@@ -147,7 +147,10 @@ impl ExtensionStart {
     }
 }
 
-pub(super) fn parse(input: &str, rules: &[BlockRule<'_>]) -> Result<ParsedBlocks, MarkdownError> {
+pub(super) fn parse(
+    input: &str,
+    rules: &[RegisteredBlock<'_>],
+) -> Result<ParsedBlocks, MarkdownError> {
     let mut root = BlockParser::default();
     let mut context = Context {
         references: References::default(),
@@ -313,31 +316,5 @@ impl BlockParser {
             ExtensionStart::Paragraph(_) => unreachable!("paragraph conversion handled above"),
         }
         Ok(())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use stratalith_document::ListKind;
-
-    #[test]
-    fn collects_inline_source_only_in_text_blocks() {
-        let source = ["> - **label**", ">   ~~~md", ">   **literal**", ">   ~~~"].join("\n");
-        let expected = [Block::Quote(vec![Block::List {
-            kind: ListKind::Bullet,
-            tight: true,
-            items: vec![vec![
-                Block::Paragraph("**label**".to_owned()),
-                Block::Code {
-                    info: Some("md".to_owned()),
-                    body: "**literal**\n".to_owned(),
-                },
-            ]],
-        }])];
-
-        let blocks = parse(&source, crate::COMMONMARK_BLOCKS).unwrap().roots;
-
-        assert_eq!(blocks, expected);
     }
 }

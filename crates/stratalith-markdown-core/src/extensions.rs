@@ -1,4 +1,5 @@
 use crate::MarkdownError;
+use crate::builder::{RegisteredBlock, RegisteredInline};
 use stratalith_core::{Command, EditorEngine, Selection};
 use stratalith_document::{
     Affinity, BlockSpan, Document, Node, NodeId, NodeKind, TextBlockPosition, kind,
@@ -171,13 +172,11 @@ pub trait OpenExtension {
     fn finish(self: Box<Self>) -> Result<ExtensionBlock, MarkdownError>;
 }
 
-#[cfg_attr(test, derive(Debug, PartialEq))]
 pub struct ExtensionBlock {
     pub data: String,
     pub children: Vec<ExtensionChild>,
 }
 
-#[cfg_attr(test, derive(Debug, PartialEq))]
 pub enum ExtensionChild {
     Block(ExtensionBlock),
     /// A paragraph whose source is resolved with the document's link references.
@@ -191,87 +190,41 @@ pub enum ExtensionChild {
 pub type BlockRule<'a> = &'a dyn BlockExtension;
 pub type InlineRule<'a> = &'a dyn InlineExtension;
 
-use crate::commonmark as cm;
-pub const COMMONMARK_BLOCKS: &[BlockRule<'static>] = &[
-    &cm::IndentedCode,
-    &cm::SetextHeading,
-    &cm::AtxHeading,
-    &cm::FencedCode,
-    &cm::ThematicBreak,
-    &cm::BlockQuote,
-    &cm::List,
-    &cm::HtmlBlock,
-    &cm::LinkDefinition,
-    &cm::Paragraph,
-];
-pub const COMMONMARK_INLINES: &[InlineRule<'static>] = &[
-    &cm::Entity,
-    &cm::Autolink,
-    &cm::InlineHtml,
-    &cm::Escape,
-    &cm::CodeSpan,
-    &cm::Image,
-    &cm::Link,
-    &cm::Emphasis,
-    &cm::LineBreak,
-];
-
-/// Markdown conversions with a caller-selected set of block extensions.
-///
-/// ```
-/// use stratalith_markdown::Markdown;
-///
-/// let markdown = Markdown::new(&[])?;
-/// let source = "An **important** note.\n";
-///
-/// let document = markdown.parse(source)?;
-/// let exported = markdown.serialize(&document)?;
-///
-/// assert_eq!(exported, source);
-/// # Ok::<(), stratalith_markdown::MarkdownError>(())
-/// ```
+/// The selected block and inline rules, in matching order.
 pub struct Markdown<'a> {
-    pub(crate) blocks: std::borrow::Cow<'a, [BlockRule<'a>]>,
-    pub(crate) inlines: std::borrow::Cow<'a, [InlineRule<'a>]>,
+    pub(crate) blocks: Vec<RegisteredBlock<'a>>,
+    pub(crate) inlines: Vec<RegisteredInline<'a>>,
 }
 
 impl<'a> Markdown<'a> {
-    pub const COMMONMARK: Self = Self {
-        blocks: std::borrow::Cow::Borrowed(COMMONMARK_BLOCKS),
-        inlines: std::borrow::Cow::Borrowed(COMMONMARK_INLINES),
-    };
-
-    /// Select and order standard and application syntax together. First match wins.
+    /// Select and order syntax rules. First match wins.
     ///
     /// ```
-    /// use stratalith_markdown::{commonmark, Markdown};
-    /// let md = Markdown::from_rules(&[&commonmark::AtxHeading], &[&commonmark::CodeSpan])?;
+    /// use stratalith_markdown_core::Markdown;
+    /// let source = "# literal";
     ///
-    /// let doc = md.parse("# `code` and *literal*")?;
+    /// let md = Markdown::from_rules(&[], &[])?;
+    /// let doc = md.parse(source)?;
     ///
-    /// assert_eq!(doc.walk().count(), 3);
-    /// # Ok::<(), stratalith_markdown::MarkdownError>(())
+    /// assert_eq!(doc.text_content(doc.blocks()[0]).as_deref(), Some(source));
+    /// # Ok::<(), stratalith_markdown_core::MarkdownError>(())
     /// ```
     pub fn from_rules(
         blocks: &[BlockRule<'a>],
         inlines: &[InlineRule<'a>],
     ) -> Result<Self, MarkdownError> {
-        Self {
-            blocks: blocks.to_vec().into(),
-            inlines: inlines.to_vec().into(),
-        }
-        .validated()
+        Self::builder().rules(blocks, inlines).build()
     }
 
-    pub(crate) fn extensions(&self) -> impl Iterator<Item = &'a dyn BlockExtension> + '_ {
-        self.blocks.iter().copied()
+    pub(crate) fn extensions(&self) -> impl Iterator<Item = &dyn BlockExtension> + '_ {
+        self.blocks.iter().map(|rule| &**rule)
     }
 
-    pub(crate) fn inline_extensions(&self) -> impl Iterator<Item = &'a dyn InlineExtension> + '_ {
-        self.inlines.iter().copied()
+    pub(crate) fn inline_extensions(&self) -> impl Iterator<Item = &dyn InlineExtension> + '_ {
+        self.inlines.iter().map(|rule| &**rule)
     }
 
-    fn validated(self) -> Result<Self, MarkdownError> {
+    pub(crate) fn validated(self) -> Result<Self, MarkdownError> {
         let mut ids = std::collections::HashSet::new();
         for id in self
             .extensions()
@@ -295,80 +248,16 @@ impl<'a> Markdown<'a> {
         Ok(self)
     }
 
-    /// Builds a configuration with unique extension IDs.
+    /// Resolves the registered block and inline syntax.
     ///
     /// ```
-    /// use stratalith_markdown::{BlockExtension, BlockWriter, ExtensionStart, ExtensionBlock, Markdown, MarkdownError, OpenExtension};
-    /// use stratalith_document::{Document, Node};
+    /// use stratalith_markdown_core::Markdown;
+    /// let source = "text";
     ///
-    /// struct Divider;
-    /// struct DividerBlock;
+    /// let doc = Markdown::from_rules(&[], &[])?.parse(source)?;
     ///
-    /// impl OpenExtension for DividerBlock {
-    ///     fn push(&mut self, _line: &str) -> bool { false }
-    ///     fn finish(self: Box<Self>) -> Result<ExtensionBlock, MarkdownError> {
-    ///         Ok(ExtensionBlock { data: String::new(), children: vec![] })
-    ///     }
-    /// }
-    ///
-    /// impl BlockExtension for Divider {
-    ///     fn id(&self) -> &'static str { "example.divider" }
-    ///     fn start(&self, previous: Option<&str>, line: &str) -> Option<ExtensionStart> {
-    ///         (previous.is_none() && line == ":::divider")
-    ///             .then(|| ExtensionStart::CurrentLine(Box::new(DividerBlock)))
-    ///     }
-    ///     fn write(
-    ///         &self, _doc: &Document, _root: &Node,
-    ///         _writer: &BlockWriter<'_>,
-    ///     ) -> Result<String, MarkdownError> {
-    ///         Ok(":::divider".into())
-    ///     }
-    /// }
-    ///
-    /// let extensions: [&dyn BlockExtension; 1] = [&Divider];
-    ///
-    /// let markdown = Markdown::new(&extensions)?;
-    /// let doc = markdown.parse(":::divider")?;
-    /// let output = markdown.serialize(&doc)?;
-    ///
-    /// assert_eq!(output, ":::divider\n");
-    /// # Ok::<(), MarkdownError>(())
-    /// ```
-    pub fn new(extensions: &'a [&'a dyn BlockExtension]) -> Result<Self, MarkdownError> {
-        let mut md = Self::COMMONMARK;
-        md.blocks.to_mut().extend(extensions.iter().copied());
-        md.validated()
-    }
-
-    /// Inline markers must be escapable ASCII punctuation. IDs are unique across both registries.
-    ///
-    /// ```
-    /// use stratalith_markdown::Markdown;
-    /// let blocks = Markdown::COMMONMARK;
-    ///
-    /// let md = blocks.with_inlines(&[])?;
-    ///
-    /// assert!(md.parse("ordinary text").is_ok());
-    /// # Ok::<(), stratalith_markdown::MarkdownError>(())
-    /// ```
-    pub fn with_inlines(
-        mut self,
-        inlines: &'a [&'a dyn InlineExtension],
-    ) -> Result<Self, MarkdownError> {
-        self.inlines.to_mut().splice(..0, inlines.iter().copied());
-        self.validated()
-    }
-
-    /// Resolves registered block syntax and shared CommonMark inlines.
-    ///
-    /// ```
-    /// use stratalith_document::NodeKind;
-    /// use stratalith_markdown::Markdown;
-    ///
-    /// let doc = Markdown::COMMONMARK.parse("**a**")?;
-    ///
-    /// assert!(doc.walk().any(|node| matches!(node.kind(), NodeKind::Strong(_))));
-    /// # Ok::<(), stratalith_markdown::MarkdownError>(())
+    /// assert_eq!(doc.blocks().len(), 1);
+    /// # Ok::<(), stratalith_markdown_core::MarkdownError>(())
     /// ```
     pub fn parse(&self, source: &str) -> Result<Document, MarkdownError> {
         crate::parser::parse_with(source, self)
@@ -378,15 +267,15 @@ impl<'a> Markdown<'a> {
     ///
     /// ```
     /// use stratalith_document::{builder, kind};
-    /// use stratalith_markdown::{Markdown, MarkdownError};
+    /// use stratalith_markdown_core::{Markdown, MarkdownError};
     ///
     /// let divider = kind::ExtensionBlock { id: "example.divider".into(), data: String::new() };
     /// let doc = builder::document([builder::block(divider, [])])?;
     ///
-    /// let error = Markdown::COMMONMARK.serialize(&doc).unwrap_err();
+    /// let error = Markdown::from_rules(&[], &[])?.serialize(&doc).unwrap_err();
     ///
     /// assert!(matches!(error, MarkdownError::MissingExtension(id) if id == "example.divider"));
-    /// # Ok::<(), stratalith_markdown::MarkdownError>(())
+    /// # Ok::<(), stratalith_markdown_core::MarkdownError>(())
     /// ```
     pub fn serialize(&self, doc: &Document) -> Result<String, MarkdownError> {
         crate::serialize::serialize_with(doc, self)
@@ -395,15 +284,15 @@ impl<'a> Markdown<'a> {
     /// Formats a fragment without a final document line ending.
     ///
     /// ```
-    /// use stratalith_markdown::Markdown;
+    /// use stratalith_markdown_core::Markdown;
     ///
-    /// let markdown = Markdown::COMMONMARK;
-    /// let doc = markdown.parse("*a*")?;
+    /// let markdown = Markdown::from_rules(&[], &[])?;
+    /// let doc = markdown.parse("a")?;
     ///
     /// let source = markdown.serialize_fragment(&doc)?;
     ///
-    /// assert_eq!(source, "*a*");
-    /// # Ok::<(), stratalith_markdown::MarkdownError>(())
+    /// assert_eq!(source, "a");
+    /// # Ok::<(), stratalith_markdown_core::MarkdownError>(())
     /// ```
     pub fn serialize_fragment(&self, doc: &Document) -> Result<String, MarkdownError> {
         crate::serialize::serialize_fragment_with(doc, self)
@@ -414,17 +303,17 @@ impl<'a> Markdown<'a> {
     ///
     /// ```
     /// use stratalith_document::{Affinity, BlockSpan, TextBlockPosition};
-    /// use stratalith_markdown::Markdown;
+    /// use stratalith_markdown_core::Markdown;
     ///
-    /// let markdown = Markdown::COMMONMARK;
-    /// let doc = markdown.parse("**a** text")?;
+    /// let markdown = Markdown::from_rules(&[], &[])?;
+    /// let doc = markdown.parse("a text")?;
     /// let from = TextBlockPosition { block: doc.blocks()[0], offset: 0, affinity: Affinity::Downstream };
     /// let range = BlockSpan::new(from, TextBlockPosition { offset: 1, ..from });
     ///
     /// let source = markdown.serialize_selection(&doc, range)?;
     ///
-    /// assert_eq!(source, "**a**");
-    /// # Ok::<(), stratalith_markdown::MarkdownError>(())
+    /// assert_eq!(source, "a");
+    /// # Ok::<(), stratalith_markdown_core::MarkdownError>(())
     /// ```
     pub fn serialize_selection(
         &self,
@@ -438,17 +327,18 @@ impl<'a> Markdown<'a> {
     ///
     /// ```
     /// use stratalith_core::{Affinity, BlockSpan, Command, EditorEngine, TextBlockPosition};
-    /// use stratalith_markdown::{Markdown, parse};
+    /// use stratalith_markdown_core::Markdown;
     ///
-    /// let doc = parse("a")?;
+    /// let markdown = Markdown::from_rules(&[], &[])?;
+    /// let doc = markdown.parse("a")?;
     /// let caret = BlockSpan::caret(TextBlockPosition {
     ///     block: doc.blocks()[0], offset: 1, affinity: Affinity::Upstream,
     /// });
     /// let editor = EditorEngine::new(doc, caret)?;
     ///
-    /// let command = Markdown::COMMONMARK.paste_command(&editor, editor.selection(), "**b**")?;
+    /// let command = markdown.paste_command(&editor, editor.selection(), "**b**")?;
     ///
-    /// assert!(matches!(command, Some(Command::Paste { .. })));
+    /// assert!(matches!(command, Some(Command::ReplaceRange { text, .. }) if text == "**b**"));
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     pub fn paste_command(
@@ -473,15 +363,15 @@ impl<'a> Markdown<'a> {
     /// repaired or removed. Unmodified invalid subtrees remain editable elsewhere.
     ///
     /// ```
-    /// use stratalith_markdown::Markdown;
-    /// let markdown = Markdown::COMMONMARK;
+    /// use stratalith_markdown_core::Markdown;
+    /// let markdown = Markdown::from_rules(&[], &[])?;
     /// let before = markdown.parse("one")?;
     /// let after = markdown.parse("one\n\ntwo")?;
     ///
     /// let accepted = markdown.accepts_structure(&before, &after);
     ///
     /// assert!(accepted);
-    /// # Ok::<(), stratalith_markdown::MarkdownError>(())
+    /// # Ok::<(), stratalith_markdown_core::MarkdownError>(())
     /// ```
     pub fn accepts_structure(&self, before: &Document, after: &Document) -> bool {
         after.walk().all(|node| {
@@ -591,8 +481,8 @@ impl<'a> Markdown<'a> {
     ///
     /// ```
     /// use stratalith_core::{Affinity, BlockSpan, Command, EditorEngine, TextBlockPosition};
-    /// use stratalith_markdown::{BlockAction, Markdown};
-    /// let md = Markdown::COMMONMARK;
+    /// use stratalith_markdown_core::{BlockAction, Markdown};
+    /// let md = Markdown::from_rules(&[], &[])?;
     /// let doc = md.parse("Hello")?;
     /// let at = TextBlockPosition { block: doc.blocks()[0], offset: 0, affinity: Affinity::Downstream };
     /// let editor = EditorEngine::new(doc, BlockSpan::caret(at))?;
