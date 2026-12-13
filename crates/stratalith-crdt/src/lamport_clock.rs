@@ -2,7 +2,7 @@
 
 /// One replica's logical clock. Observe received timestamps before issuing
 /// the next local timestamp. The initial counter is zero.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct LamportClock(u64);
 
 impl LamportClock {

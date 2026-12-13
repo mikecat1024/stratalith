@@ -2,10 +2,13 @@
 //! Structural writes are replayed in Lamport order; child lists retain hidden
 //! siblings as insertion anchors. Each editable leaf has its own text CRDT.
 use super::{ApplyError, ApplyOutcome, OperationId, TextEdit};
-use stratalith_document::kind;
+use stratalith_document::{DocumentError, ProjectedDocument, kind};
 use stratalith_replica::text::{TextOperation, TextReplica, TextSplice};
 mod anchors;
-use crate::{Document, Edit, NodeId, NodeKind, PositionError, TextBlockPosition, Transaction};
+use crate::{
+    Document, Edit, EditError, EditorError, NodeId, NodeKind, PositionError, TextBlockPosition,
+    Transaction,
+};
 pub(crate) use anchors::Endpoint;
 use anchors::{CopiedSuffix, Relocations};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -118,13 +121,18 @@ fn text_replacement_splice(
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct NodeMap {
     shared: HashMap<NodeId, OperationId>,
     local: HashMap<OperationId, NodeId>,
 }
 
 impl NodeMap {
+    pub(crate) fn project(&self, doc: Document) -> ProjectedDocument<OperationId> {
+        ProjectedDocument::new(doc, |id| self.shared.get(&id).copied())
+            .expect("each initial node has its own shared key")
+    }
+
     pub(crate) fn insert(&mut self, local: NodeId, shared: OperationId) {
         self.shared.insert(local, shared);
         self.local.insert(shared, local);
@@ -162,8 +170,6 @@ pub(crate) struct Replica {
     relocations: Relocations,
     undone: UndoState,
     pub(crate) ids: NodeMap,
-    // Undo can make a removed shared node visible again under its original local ID.
-    removed_ids: HashMap<OperationId, NodeId>,
     #[cfg(test)]
     pub(crate) document_updates: Vec<OperationId>,
 }
@@ -178,6 +184,15 @@ fn validate_patch_and_collect_created_node_ids(
     let created: HashSet<_> = edits
         .iter()
         .filter_map(|edit| match edit {
+            // A peer can receive the first text while its paragraph is hidden.
+            // Reserve its key before a local ID is assigned.
+            NodeEdit::Kind { node, .. }
+            | NodeEdit::Place { node, .. }
+            | NodeEdit::Text { node, .. }
+                if *node == FIRST_TEXT && !known.contains(node) =>
+            {
+                Some(*node)
+            }
             NodeEdit::Kind { node, .. }
                 if node.operation != 0
                     && node.sequence == id.sequence
@@ -292,25 +307,6 @@ fn validate_patch_and_collect_created_node_ids(
 }
 
 impl Replica {
-    fn local_id_including_removed(&self, shared: OperationId) -> Option<NodeId> {
-        self.ids
-            .local_id(shared)
-            .or_else(|| self.removed_ids.get(&shared).copied())
-    }
-
-    /// Keep the IDs of removed nodes available in case undo restores them.
-    pub(crate) fn replace_live_node_ids(&mut self, ids: NodeMap) {
-        for (shared, local) in &self.ids.local {
-            if !ids.local.contains_key(shared) {
-                self.removed_ids.insert(*shared, *local);
-            }
-        }
-        for shared in ids.local.keys() {
-            self.removed_ids.remove(shared);
-        }
-        self.ids = ids;
-    }
-
     pub(crate) fn operations(&self) -> &[DocumentOperation] {
         self.log.records()
     }
@@ -389,7 +385,7 @@ impl Replica {
             let canonical_text = parent == Some(ROOT_PARAGRAPH)
                 && after.is_none()
                 && matches!(node.kind(), NodeKind::Text(_))
-                && self.local_id_including_removed(FIRST_TEXT).is_none();
+                && !self.known_nodes.contains(&FIRST_TEXT);
             let key = old_ids.shared.get(&node.id()).copied().unwrap_or_else(|| {
                 if canonical_text {
                     FIRST_TEXT
@@ -582,35 +578,67 @@ impl Replica {
 
     pub(crate) fn apply(
         &mut self,
-        doc: &mut Document,
+        doc: &mut ProjectedDocument<OperationId>,
         op: &DocumentOperation,
-    ) -> Result<ApplyOutcome, ApplyError> {
+    ) -> Result<ApplyOutcome, EditorError> {
+        let fresh = doc.unissued_node_ids();
+        self.apply_with_ids(doc, op, fresh)
+    }
+
+    fn apply_with_ids(
+        &mut self,
+        doc: &mut ProjectedDocument<OperationId>,
+        op: &DocumentOperation,
+        fresh: impl Iterator<Item = NodeId>,
+    ) -> Result<ApplyOutcome, EditorError> {
+        let before = self.operations().len();
         let outcome = self.apply_to_replica_state(op)?;
         if outcome == ApplyOutcome::Applied {
-            self.update_document_from_replica(doc, op);
+            if let Err(error) = self.update_document_from_replica(doc, op, fresh) {
+                self.restore_prefix(before);
+                return Err(error.into());
+            }
             #[cfg(test)]
             self.document_updates.push(op.id);
         }
         Ok(outcome)
     }
 
-    fn update_document_from_replica(&mut self, doc: &mut Document, op: &DocumentOperation) {
-        let (edits, updated_node_ids) = if let Some(edit) = self.text_replacement_for_patch(doc, op)
-        {
-            (vec![edit], None)
+    // A failed projection must not leave the attempted operation in the log.
+    // Replaying the accepted prefix keeps the normal path free of log copies.
+    pub(crate) fn restore_prefix(&mut self, len: usize) {
+        #[cfg(test)]
+        self.document_updates
+            .retain(|id| self.log.records()[..len].iter().any(|op| op.id == *id));
+        let log = std::mem::take(&mut self.log);
+        self.heads.clear();
+        self.structural_ops.clear();
+        self.texts.clear();
+        self.known_nodes.clear();
+        self.relocations = Relocations::default();
+        self.undone = UndoState::default();
+        for op in &log.records()[..len] {
+            self.apply_to_replica_state(op)
+                .expect("previously accepted operation");
+        }
+    }
+
+    fn update_document_from_replica(
+        &mut self,
+        doc: &mut ProjectedDocument<OperationId>,
+        op: &DocumentOperation,
+        fresh: impl Iterator<Item = NodeId>,
+    ) -> Result<(), EditError> {
+        if let Some(edit) = self.text_replacement_for_patch(doc, op) {
+            doc.apply(Transaction::new([edit]), |_| None)?;
         } else {
-            let mut node_ids_after_edits = NodeMap::default();
-            let edits = self.edits_to_match_replica(doc, &mut node_ids_after_edits);
-            (edits, Some(node_ids_after_edits))
-        };
-        if !edits.is_empty() {
-            Transaction::new(edits)
-                .apply(doc, None)
-                .expect("edits derived from the visible document");
+            let (edits, ids) = self.edits_to_match_replica(doc, fresh)?;
+            if !edits.is_empty() {
+                doc.apply(Transaction::new(edits), |id| ids.shared.get(&id).copied())?;
+            }
+            self.ids = ids;
         }
-        if let Some(ids) = updated_node_ids {
-            self.replace_live_node_ids(ids);
-        }
+        Ok(())
     }
 
     fn text_replacement_for_patch(&self, doc: &Document, op: &DocumentOperation) -> Option<Edit> {
@@ -630,8 +658,8 @@ impl Replica {
 
     fn visit_visible_nodes_from_history(
         &self,
-        mut visit: impl FnMut(OperationId, Option<OperationId>, NodeKind),
-    ) {
+        mut visit: impl FnMut(OperationId, Option<OperationId>, NodeKind) -> Result<(), DocumentError>,
+    ) -> Result<(), DocumentError> {
         let mut kinds = BTreeMap::from([
             (ROOT_PARAGRAPH, NodeKind::from(kind::Paragraph)),
             (FIRST_TEXT, NodeKind::from(kind::Text(String::new()))),
@@ -743,30 +771,31 @@ impl Replica {
                 id,
                 parent,
                 kinds.remove(&id).expect("visible node has a kind"),
-            );
+            )?;
         }
+        Ok(())
     }
 
     /// The ID mapping becomes valid once the caller applies the returned edits.
     fn edits_to_match_replica(
         &self,
-        doc: &Document,
-        node_ids_after_edits: &mut NodeMap,
-    ) -> Vec<Edit> {
+        doc: &ProjectedDocument<OperationId>,
+        mut unissued_ids: impl Iterator<Item = NodeId>,
+    ) -> Result<(Vec<Edit>, NodeMap), DocumentError> {
         let old_sibling_indices: HashMap<_, _> = std::iter::once(doc.blocks())
             .chain(doc.walk().map(|node| node.children()))
             .flat_map(|children| children.iter().enumerate().map(|(i, &id)| (id, i)))
             .collect();
-        let mut unissued_ids = doc.unissued_node_ids();
         let mut ids = NodeMap::default();
         let mut retained_nodes = HashSet::new();
         let mut sibling_indices = HashMap::new();
         let mut insertions = Vec::new();
         self.visit_visible_nodes_from_history(|key, parent, kind| {
             let parent = parent.map(|p| ids.local_id(p).expect("parent precedes its children"));
-            let id = self
-                .local_id_including_removed(key)
-                .unwrap_or_else(|| unissued_ids.next().expect("node IDs exhausted"));
+            let id = doc
+                .assigned(&key)
+                .or_else(|| unissued_ids.next())
+                .ok_or(DocumentError::NodeIdExhausted)?;
             ids.insert(id, key);
             let (new_index, min_old_index) = sibling_indices.entry(parent).or_insert((0, 0));
             // Keep siblings already in the required relative order. A moved
@@ -788,7 +817,8 @@ impl Replica {
                 });
             }
             *new_index += 1;
-        });
+            Ok(())
+        })?;
         let mut edits: Vec<_> = doc
             .walk()
             .filter(|n| {
@@ -798,8 +828,7 @@ impl Replica {
             .map(|n| Edit::RemoveNode(n.id()))
             .collect();
         edits.extend(insertions);
-        *node_ids_after_edits = ids;
-        edits
+        Ok((edits, ids))
     }
 }
 
@@ -810,10 +839,11 @@ mod tests {
 
     #[test]
     fn removing_the_first_paragraph_emits_only_its_removal() {
-        let mut doc = document([paragraph([])]).unwrap();
+        let doc = document([paragraph([])]).unwrap();
         let first = doc.blocks()[0];
         let mut replica = Replica::default();
         replica.ids.insert(first, ROOT_PARAGRAPH);
+        let mut doc = replica.ids.project(doc);
         let create_id = OperationId {
             writer: [1; 16],
             sequence: 1,
@@ -847,19 +877,69 @@ mod tests {
             DocumentEdit::Patch(vec![NodeEdit::Remove(ROOT_PARAGRAPH)]),
         );
         replica.apply_to_replica_state(&remove).unwrap();
-        let mut node_ids_after_edits = NodeMap::default();
-
-        let edits = replica.edits_to_match_replica(&doc, &mut node_ids_after_edits);
+        let (edits, node_ids_after_edits) = replica
+            .edits_to_match_replica(&doc, doc.unissued_node_ids())
+            .unwrap();
 
         assert!(matches!(edits.as_slice(), [Edit::RemoveNode(id)] if *id == first));
         assert_eq!(node_ids_after_edits.local_id(second), Some(remaining));
     }
 
     #[test]
+    fn failed_projection_keeps_the_prefix_and_accepts_the_same_operation_on_retry() {
+        let doc = document([paragraph([])]).unwrap();
+        let root = doc.blocks()[0];
+        let mut replica = Replica::default();
+        replica.ids.insert(root, ROOT_PARAGRAPH);
+        let mut doc = replica.ids.project(doc);
+        let id = OperationId {
+            writer: [1; 16],
+            sequence: 1,
+            operation: 0,
+        };
+        let seed = replica.operation_with_current_dependencies(
+            id,
+            DocumentEdit::Patch(vec![NodeEdit::Kind {
+                node: ROOT_PARAGRAPH,
+                kind: kind::Paragraph.into(),
+            }]),
+        );
+        replica.apply(&mut doc, &seed).unwrap();
+        let remove = replica.operation_with_current_dependencies(
+            OperationId { sequence: 2, ..id },
+            DocumentEdit::Patch(vec![NodeEdit::Remove(ROOT_PARAGRAPH)]),
+        );
+        let next = doc.unissued_node_ids().next();
+        // Removing the last paragraph needs an ID for the replacement caret.
+        let result = replica.apply_with_ids(&mut doc, &remove, std::iter::empty());
+        assert!(matches!(
+            result,
+            Err(EditorError::Edit(EditError::Document(
+                DocumentError::NodeIdExhausted
+            )))
+        ));
+        assert_eq!(replica.operations(), &[seed]);
+        assert_eq!(replica.ids.local_id(ROOT_PARAGRAPH), Some(root));
+        assert_eq!(doc.blocks(), &[root]);
+        assert_eq!(doc.assigned(&CARET_PARAGRAPH), None);
+        assert_eq!(doc.unissued_node_ids().next(), next);
+        assert_eq!(
+            replica.apply(&mut doc, &remove).unwrap(),
+            ApplyOutcome::Applied
+        );
+        assert_eq!(doc.assigned(&CARET_PARAGRAPH), next);
+        assert_eq!(
+            replica.apply(&mut doc, &remove).unwrap(),
+            ApplyOutcome::Duplicate
+        );
+    }
+
+    #[test]
     fn projecting_a_conflict_restores_the_reserved_caret_id_only_once() {
-        let mut doc = document([paragraph([])]).unwrap();
+        let doc = document([paragraph([])]).unwrap();
         let mut replica = Replica::default();
         replica.ids.insert(doc.blocks()[0], ROOT_PARAGRAPH);
+        let mut doc = replica.ids.project(doc);
         let id = OperationId {
             writer: [1; 16],
             sequence: 1,

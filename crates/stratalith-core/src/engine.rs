@@ -47,7 +47,7 @@ use std::time::Duration;
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 pub struct EditorEngine {
-    document: Document,
+    document: stratalith_document::ProjectedDocument<OperationId>,
     selection: Selection,
     history: UndoHistory<EditGroup>,
     replica: Replica,
@@ -115,7 +115,8 @@ impl EditorEngine {
                 clock.observe(id.sequence);
             }
         }
-        replica.replace_live_node_ids(initial_node_ids);
+        replica.ids = initial_node_ids;
+        let document = replica.ids.project(document);
         let selection = Selection::from_positions(
             &replica,
             MappedDocument::new(&document, &replica.ids),
@@ -301,10 +302,9 @@ impl EditorEngine {
     fn commit_edit_step(
         &mut self,
         id: OperationId,
-        before_anchors: Selection,
         step: EditStep,
         previous: Option<&CommandPreview>,
-    ) -> Result<CommandPreview, EditorError> {
+    ) -> Result<(CommandPreview, Selection), EditorError> {
         let before = previous.map_or_else(
             || MappedDocument::new(&self.document, &self.replica.ids),
             |preview| MappedDocument::new(&preview.document, &preview.ids),
@@ -322,11 +322,11 @@ impl EditorEngine {
             MappedDocument::new(&step.document, &preview_node_ids),
             step.after,
         );
-        self.record_edit(id, before_anchors, after, step.typing_at);
-        Ok(CommandPreview {
+        let preview = CommandPreview {
             document: step.document,
             ids: preview_node_ids,
-        })
+        };
+        Ok((preview, after))
     }
 
     fn commit_text_splice(

@@ -1,4 +1,6 @@
+mod projection;
 use crate::{Affinity, BlockSpan, Document, NodeId, PositionError, TextBlockPosition};
+pub use projection::ProjectedDocument;
 
 /// A document change within a [`Transaction`]. Coordinates refer to the tree
 /// produced by the preceding edits in that transaction.
@@ -20,7 +22,8 @@ use crate::{Affinity, BlockSpan, Document, NodeId, PositionError, TextBlockPosit
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 pub enum Edit {
-    /// Insert a childless node at a sibling index using a fresh or retired ID.
+    /// Insert a childless node with a fresh ID or move a node removed earlier
+    /// in this transaction. IDs retired by an earlier transaction are rejected.
     /// Subsequent edits can address it as a parent.
     InsertNode {
         id: NodeId,
@@ -248,6 +251,18 @@ impl Transaction {
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     pub fn stage(self, document: &Document) -> Result<(Document, ChangeSet), EditError> {
+        for edit in &self.edits {
+            if let Edit::InsertNode { id, .. } = edit
+                && document.previously_issued(*id)
+                && document.node(*id).is_none()
+            {
+                return Err(crate::DocumentError::NodeUnavailable(*id).into());
+            }
+        }
+        self.stage_checked(document)
+    }
+
+    fn stage_checked(self, document: &Document) -> Result<(Document, ChangeSet), EditError> {
         // Apply to an independent tree so a failed edit leaves the source intact.
         let mut staged = document.clone();
         let mut changes = Vec::new();
@@ -259,7 +274,9 @@ impl Transaction {
                     changes.len(),
                     &mut removed_blocks,
                 ),
-                Edit::InsertNode { .. } => {}
+                // A replacement may target another block or an intermediate
+                // value of the moved block. Map the original to its final text.
+                Edit::InsertNode { .. } | Edit::ReplaceNodeText { .. } => {}
                 _ => staged.finalize_position_changes_for_removed_blocks(
                     &mut removed_blocks,
                     &mut changes,
