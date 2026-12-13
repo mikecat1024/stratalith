@@ -630,11 +630,38 @@ async function tabThroughTable() {
   mounted.destroy();
 }
 
+async function enterAfterTable() {
+  const header = "| a | b |\n| --- | --- |\n";
+  for (const row of ["| first | last |\n", "| first |  |\n", ""]) {
+    const markdown = await loadMarkdown("./stratalith.wasm");
+    const editor = document.createElement("div");
+    document.body.replaceChildren(editor);
+    const mounted = attachEditor(editor, markdown, reportError, renderTable);
+    clipboard(editor, "paste", header + row);
+    const cells = editor.querySelectorAll("table p");
+    document.getSelection()?.selectAllChildren(cells[cells.length - 1]);
+    document.getSelection()?.collapseToEnd();
+
+    input(editor, "insertParagraph");
+    input(editor, "insertText", "After");
+
+    equal(editor.querySelector("table + p")?.textContent, "After");
+    equal(markdown.toMarkdown(), header + row + "\nAfter\n");
+    mounted.destroy();
+  }
+}
+
 async function tableCellEditsPreserveGfm() {
   const header = "| a | b |\n| --- | --- |\n";
   const seed = "| first |  |\n";
   for (const [edit, expected] of [
-    [(editor: HTMLElement) => input(editor, "insertParagraph"), seed],
+    [
+      (editor: HTMLElement) => {
+        document.getSelection()?.collapse(nodeAt(editor, "td:first-child p"), 5);
+        input(editor, "insertParagraph");
+      },
+      seed,
+    ],
     [(editor: HTMLElement) => input(editor, "insertLineBreak"), seed],
     [
       (editor: HTMLElement) => {
@@ -777,6 +804,7 @@ async function tableContracts() {
   await sharedTable();
   await typedTable();
   await tabThroughTable();
+  await enterAfterTable();
   await tableCellEditsPreserveGfm();
   await clearDocumentContainingATable();
   await extensionsAreSelectedByTheWasmApplication();

@@ -120,11 +120,18 @@ impl BlockExtension for Tables {
             && row.children() == [focus.block]
             && doc.node(focus.block)?.children().is_empty()
         {
-            return super::exit_block(doc, table, table.id());
+            return super::exit_block(doc, table, Some(table.id()));
         }
         let length = stratalith_document::TextBlock::new(doc, focus.block)
             .ok()?
             .cursor_len();
+        if action == BlockAction::Enter
+            && focus.offset == length
+            && row.children().last() == Some(&focus.block)
+            && table.children().last() == Some(&row.id())
+        {
+            return super::exit_block(doc, table, None);
+        }
         let action = match action {
             BlockAction::Left if focus.offset == 0 => BlockAction::BackTab,
             BlockAction::Right if focus.offset == length => BlockAction::Right,

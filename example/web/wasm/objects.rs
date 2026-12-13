@@ -92,7 +92,7 @@ impl BlockExtension for SourceBlock {
             return None;
         };
         if matches!(action, BlockAction::Backspace | BlockAction::Delete) && code.code.is_empty() {
-            return super::exit_block(doc, root, root.id());
+            return super::exit_block(doc, root, Some(root.id()));
         }
         None
     }
