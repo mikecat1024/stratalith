@@ -24,12 +24,16 @@ mod frontier;
 mod layout;
 #[cfg(test)]
 mod layout_tests;
+mod materialize;
 mod membership;
 mod operation;
 mod patch;
 mod patch_check;
 mod patch_text;
 mod pending;
+mod plan;
+#[cfg(test)]
+mod plan_tests;
 mod propagate;
 mod rebind;
 mod replica_write;
@@ -528,8 +532,11 @@ impl Replica {
             if let Some(edit) = self.text_replacement_for_patch(doc, op) {
                 target.write(vec![edit], &self.ids)?;
             } else {
-                let (edits, ids) = self.edits_to_match_replica(doc, fresh)?;
-                target.install(&mut self.ids, edits, ids)?;
+                let (sites, kinds, repaired) = self.visible_nodes_from_history();
+                let texts = &self.effects.texts;
+                plan::update(target, &mut self.ids, &sites, kinds, repaired, fresh, &|key| {
+                    texts.get(&key).map(|text| text.text())
+                })?;
             }
             #[cfg(test)]
             self.document_updates.push(op.id);
@@ -552,10 +559,7 @@ impl Replica {
         None
     }
 
-    fn visit_visible_nodes_from_history(
-        &self,
-        mut visit: impl FnMut(OperationId, Option<OperationId>, NodeKind) -> Result<(), EditError>,
-    ) -> Result<(), EditError> {
+    fn visible_nodes_from_history(&self) -> (Vec<walk::Site>, materialize::Kinds, bool) {
         let mut kinds = BTreeMap::from([
             (ROOT_PARAGRAPH, NodeKind::from(kind::Paragraph)),
             (FIRST_TEXT, NodeKind::from(kind::Text(String::new()))),
@@ -615,36 +619,19 @@ impl Replica {
             }
             Some(kind.is_text_block())
         });
-        if repaired {
-            kinds.insert(CARET_PARAGRAPH, NodeKind::from(kind::Paragraph));
-        }
-        for (id, parent) in visible {
-            let mut kind = kinds.remove(&id).ok_or(PositionError::UnrepresentableDocument)?;
-            if let Some(body) = node_text_mut(&mut kind)
-                && let Some(text) = self.effects.texts.get(&id)
-            {
-                *body = text.text();
-            }
-            visit(id, parent, kind)?;
-        }
-        Ok(())
+        (visible, kinds, repaired)
     }
 
-    /// The ID mapping becomes valid once the caller applies the returned edits.
+    #[cfg(test)]
     fn edits_to_match_replica(
         &self,
-        doc: &ProjectedDocument<OperationId>,
-        mut unissued_ids: impl Iterator<Item = NodeId>,
+        doc: &Projection,
+        fresh: impl Iterator<Item = NodeId>,
     ) -> Result<(Vec<Edit>, NodeMap), EditError> {
-        let mut ids = NodeMap::default();
-        let mut diff = diff::Diff::new(doc);
-        self.visit_visible_nodes_from_history(|key, parent, kind| {
-            let parent = rebind::parent_id(&ids, parent)?;
-            let id = rebind::bind_visible(doc, &mut ids, key, &mut unissued_ids)?;
-            diff.visit(doc, id, parent, kind)?;
-            Ok(())
-        })?;
-        Ok((diff.finish(doc), ids))
+        let (sites, kinds, repaired) = self.visible_nodes_from_history();
+        plan::build(doc, &sites, kinds, repaired, fresh, &|key| {
+            self.effects.texts.get(&key).map(|text| text.text())
+        })
     }
 }
 

@@ -1,11 +1,10 @@
 use crate::{
-    DocumentError, Edit, NodeId, NodeKind, NodeMap, diff::Diff,
-    diff_budget::{added, amount, prefixed}, diff_members, numbering::{bind, cursor, number, prefix, resolve_parent},
-    projection_trace::{consistent, state}, rebind::parent_id,
-    replay_layout::walk::{Site, keys, ordered}, replica_write::Projection,
-    structural_width::budget, unissued::supply, visible_after::kept, visible_install::retains,
+    Edit, NodeId, NodeKind, NodeMap, diff::Diff,
+    diff_budget::{added, amount, prefixed}, diff_members, numbering::{number, prefix},
+    projection_trace::{consistent, state}, replay_layout::walk::{Site, keys},
+    replica_write::Projection, structural_width::budget, visible_after::kept, visible_install::retains,
 };
-use vstd::{prelude::*, std_specs::iter::IteratorSpec};
+use vstd::prelude::*;
 
 verus! {
 pub(crate) type Sites = Seq<Site>;
@@ -28,7 +27,8 @@ pub(crate) open spec fn decision(
 pub(crate) open spec fn history(
     view: Projection, sites: Sites, kinds: Seq<NodeKind>, h: Seq<Diff>, n: int,
 ) -> bool {
-    &&& 0 <= n <= sites.len() && sites.len() == kinds.len() && h.len() == n+1
+    &&& 0 <= n <= sites.len() && h.len() == n+1
+    &&& kinds.len() == n || kinds.len() == sites.len()
     &&& h[0].empty()
     &&& forall|i: int| 0 <= i <= n ==> (#[trigger] h[i]).valid(view.document)
     &&& forall|i: int| 0 <= i < n ==> #[trigger] decision(view, sites, kinds, h, i)
@@ -43,26 +43,44 @@ pub(crate) open spec fn prepared(
 
 // No parent can have more earlier siblings than the whole visited prefix.
 // The bound on text growth uses all requested kinds, including retained ones.
-spec fn bounded(d: Diff, kinds: Seq<NodeKind>, n: int) -> bool {
+pub(crate) open spec fn bounded(d: Diff, kinds: Seq<NodeKind>, n: int) -> bool {
     &&& forall|p| (#[trigger] d.at(p)).0 <= n
     &&& budget(d.added(), 0) <= amount(kinds, n)
 }
 
-proof fn step(
+proof fn unchanged_amount(kinds: Seq<NodeKind>, kind: NodeKind, n: int)
+    requires 0 <= n <= kinds.len(),
+    ensures amount(kinds.push(kind), n) == amount(kinds, n),
+    decreases n,
+{
+    if n > 0 {
+        unchanged_amount(kinds, kind, n-1);
+        assert(kinds.push(kind)[n-1] == kinds[n-1]);
+    }
+}
+
+pub(crate) proof fn step(
     view: Projection, sites: Sites, kinds: Seq<NodeKind>, h: Seq<Diff>, n: int, d: Diff,
+    kind: NodeKind,
 )
     requires
-        history(view, sites, kinds, h, n), n < sites.len(), bounded(h.last(), kinds, n),
+        history(view, sites, kinds, h, n), n < sites.len(), kinds.len() == n,
+        bounded(h.last(), kinds, n),
         d.valid(view.document), h.last().advanced(d, view.document, number(view, keys(sites), n),
-            parent(view, sites, n), kinds[n]),
-    ensures history(view, sites, kinds, h.push(d), n+1), bounded(d, kinds, n+1),
+            parent(view, sites, n), kind),
+    ensures history(view, sites, kinds.push(kind), h.push(d), n+1),
+        bounded(d, kinds.push(kind), n+1),
 {
     let path = h.push(d);
+    let next = kinds.push(kind);
     let old = h.last();
     let id = number(view, keys(sites), n);
     let p = parent(view, sites, n);
-    if !old.reusable(view.document, id, p, kinds[n]) {
-        added(old.added(), Edit::InsertNode { id, parent: p, index: old.at(p).0, kind: kinds[n] });
+    unchanged_amount(kinds, kind, n);
+    assert(next[n] == kind);
+    assert(amount(next, n+1) == amount(kinds, n) + crate::cursor::node_width(kind));
+    if !old.reusable(view.document, id, p, kind) {
+        added(old.added(), Edit::InsertNode { id, parent: p, index: old.at(p).0, kind });
     }
     assert forall|q| (#[trigger] d.at(q)).0 <= n+1 by {
         assert(old.at(q).0 <= n);
@@ -70,8 +88,14 @@ proof fn step(
     assert forall|i: int| 0 <= i <= n+1 implies (#[trigger] path[i]).valid(view.document) by {
         if i <= n { assert(path[i] == h[i]); }
     }
-    assert forall|i: int| 0 <= i < n+1 implies #[trigger] decision(view, sites, kinds, path, i) by {
-        if i < n { assert(decision(view, sites, kinds, h, i)); }
+    assert forall|i: int| 0 <= i < n+1 implies #[trigger] decision(view, sites, next, path, i) by {
+        if i < n {
+            assert(next[i] == kinds[i]);
+            assert(decision(view, sites, kinds, h, i));
+        } else {
+            assert(path[i] == old);
+            assert(path[i+1] == d);
+        }
     }
 }
 
@@ -98,75 +122,25 @@ pub(crate) proof fn coverage(
     }
 }
 
-// Consume the same parent lookup, binding and diff calls as the production
-// visitor. The input kinds are the concrete values at the callback boundary.
-#[verifier::spinoff_prover]
-#[verifier::rlimit(20)]
-pub(crate) fn build(view: &Projection, sites: &[Site], kinds: Vec<NodeKind>)
-    -> (r: Result<(Vec<Edit>, NodeMap), (usize, DocumentError)>)
+pub(crate) proof fn finish(
+    view: Projection, sites: Sites, kinds: Seq<NodeKind>, h: Seq<Diff>,
+    edits: Seq<Edit>, ids: NodeMap,
+)
     requires
-        view.can_lookup(), consistent(state(*view)), ordered(sites@), kinds.len() == sites.len(),
-    ensures match r {
-        Ok((edits, ids)) => {
-            &&& prepared(*view, sites@, kinds@, edits@)
-            &&& prefix(*view, keys(sites@), sites.len() as int, ids)
-            &&& retains(state(*view), edits@, keys(sites@))
-            &&& budget(edits@, 0) <= amount(kinds@, kinds.len() as int)
-        },
-        Err((i, e)) => {
-            &&& i < sites.len() && e == DocumentError::NodeIdExhausted
-            &&& cursor(*view, keys(sites@), i as int) == u64::MAX
-            &&& view.lookup(sites@[i as int].0).is_none()
-        },
-    },
+        consistent(state(view)), history(view, sites, kinds, h, sites.len() as int),
+        bounded(h.last(), kinds, sites.len() as int),
+        prefix(view, keys(sites), sites.len() as int, ids),
+        h.last().completed(view.document, edits),
+    ensures
+        prepared(view, sites, kinds, edits), retains(state(view), edits, keys(sites)),
+        budget(edits, 0) <= amount(kinds, kinds.len() as int),
 {
-    // Only step needs to expand the retention decision. The loop uses
-    // its prefix contract while advancing the ID and kind iterators.
-    hide(decision);
-    hide(Diff::advanced);
-    let mut ids = NodeMap::default();
-    let mut fresh = view.unissued_node_ids();
-    let mut diff = Diff::new(view);
-    let ghost ks = keys(sites@);
-    let ghost mut h = seq![diff];
-    let mut iter = kinds.into_iter();
-    let mut i = 0;
-    while i < sites.len()
-        invariant
-            i <= sites.len(), view.can_lookup(), consistent(state(*view)), ordered(sites@),
-            ks == keys(sites@), prefix(*view, ks, i as int, ids),
-            supply(fresh, cursor(*view, ks, i as int) as u64),
-            iter.obeys_prophetic_iter_laws(), iter.remaining() == kinds@.skip(i as int),
-            history(*view, sites@, kinds@, h, i as int), diff == h.last(),
-            diff.valid(view.document), bounded(diff, kinds@, i as int),
-        decreases sites.len() - i,
-    {
-        let site = sites[i];
-        let kind = iter.next().unwrap();
-        proof { resolve_parent(*view, ks, sites@, i as int, i as int, ids); }
-        let p = parent_id(&ids, site.1).unwrap();
-        assert(p == parent(*view, sites@, i as int));
-        let id = match bind(view, &mut ids, site.0, &mut fresh, Ghost(ks), i) {
-            Ok(id) => id,
-            Err(e) => return Err((i, e)),
-        };
-        assert(diff.at(p).0 <= i);
-        diff.visit(view, id, p, kind).unwrap();
-        proof {
-            step(*view, sites@, kinds@, h, i as int, diff);
-            h = h.push(diff);
-        }
-        i += 1;
-    }
-    let edits = diff.finish(view);
-    proof {
-        let d = h.last();
-        let cut = choose|xs| #[trigger] crate::cuts::removals(view.document, d.keep(), xs)
-            && edits@ == xs + d.added();
-        prefixed(view.document, d.keep(), cut, d.added());
-        assert(prepared(*view, sites@, kinds@, edits@));
-        coverage(*view, sites@, kinds@, edits@, ids);
-    }
-    Ok((edits, ids))
+    let d = h.last();
+    let cut = choose|xs: Seq<Edit>| #[trigger] crate::cuts::removals(view.document, d.keep(), xs)
+        && edits == xs + d.added();
+    prefixed(view.document, d.keep(), cut, d.added());
+    assert(kinds.len() == sites.len());
+    assert(prepared(view, sites, kinds, edits));
+    coverage(view, sites, kinds, edits, ids);
 }
 }

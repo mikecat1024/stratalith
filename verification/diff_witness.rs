@@ -1,14 +1,17 @@
 use crate::{
-    Edit, EditError, NodeId, NodeKind, NodeMap, OperationId, cuts::removals, diff::Diff,
+    Edit, EditError, NodeId, NodeKind, NodeMap, OperationId, builtin::CARET_PARAGRAPH,
+    cuts::removals, diff::Diff,
     diff_budget::amount, dispatch::ChangeSet, forest::forest, kind, mutation::{changed, permitted},
-    numbering::{cursor, number, prefix}, offset::insertion_log,
+    materialize::Kinds, numbering::{cursor, number, prefix}, offset::insertion_log, plan::update,
     projection_trace::{consistent, effect, state}, propose::{Sites, decision, history, prepared},
-    reconstruct::{rebuilt, update}, registry::approved, remap::Change,
-    replay_layout::walk::{keys, ordered}, replica_write::{Destination, Projection},
-    reservations::plan, structural_batch::{outcome, trace}, structural_width::fits,
+    reconstruct::{rebuilt, reconstruct, updated}, registry::approved, remap::Change,
+    replay_layout::{Move, accepted_sites, generated as replayed, walk::{Site, keys, ordered}},
+    replica_write::{Destination, Projection},
+    reservations::plan, stream::{Source, materialized, rejected, source, stopped, value},
+    structural_batch::{outcome, trace}, structural_width::fits,
     trace::single_replace, tree::{Staged, empty}, visible_install::aligned,
 };
-use vstd::prelude::*;
+use vstd::{prelude::*, std_specs::btree::lemma_btree_map_insert_ensures_if_obeys_cmp_concrete_eq};
 
 verus! {
 type Answer = Result<Option<ChangeSet>, EditError>;
@@ -115,9 +118,6 @@ proof fn success(
     let a = state(before);
     let b = state(after);
     let ks = keys(sites);
-    assert forall|i: int| 0 <= i < sites.len() implies #[trigger] cursor(before, ks, i) == 0 by {
-        assert(i == 0);
-    }
     let (xs, proposed) = choose|xs: Seq<Edit>, proposed: NodeMap| {
         &&& #[trigger] prepared(before, sites, kinds, xs)
         &&& #[trigger] prefix(before, ks, sites.len() as int, proposed)
@@ -137,6 +137,41 @@ proof fn success(
     applied(before, after, key, proposed, xs, reply);
 }
 
+proof fn paragraph<F: Fn(OperationId) -> Option<String>>(
+    read: F, key: OperationId, sites: Sites, src: Source, values: Seq<NodeKind>,
+)
+    requires sites == seq![(key, None)], src.contains_key(key),
+        src[key] == NodeKind::Paragraph(kind::Paragraph), materialized(read, sites, src, values),
+    ensures values == seq![NodeKind::Paragraph(kind::Paragraph)],
+{
+    assert(value(read, sites, src, values, 0));
+    assert(values =~= seq![NodeKind::Paragraph(kind::Paragraph)]);
+}
+
+// A missing kind or an exhausted ID supply could stop planning before
+// the write. The first paragraph has a kind and ID zero is available.
+proof fn streamed<F: Fn(OperationId) -> Option<String>>(
+    before: Projection, after: Projection, seed: NodeMap, ids: NodeMap, key: OperationId,
+    sites: Sites, src: Source, read: F, result: Answer,
+)
+    requires blank(before), sites == seq![(key, None)], src.contains_key(key),
+        src[key] == NodeKind::Paragraph(kind::Paragraph),
+        updated(before, after, seed, ids, sites, src, read, result),
+    ensures rebuilt(before, after, seed, ids, sites, seq![NodeKind::Paragraph(kind::Paragraph)], result),
+{
+    if let Err(e) = result {
+        if stopped(before, sites, src, e) {
+            let i = choose|i: int| 0 <= i < sites.len() && #[trigger] rejected(before, sites, src, i, e);
+            assert(i == 0);
+            assert(cursor(before, keys(sites), i) == 0);
+            assert(false);
+        }
+    }
+    let values = choose|values: Seq<NodeKind>| #[trigger] materialized(read, sites, src, values)
+        && rebuilt(before, after, seed, ids, sites, values, result);
+    paragraph(read, key, sites, src, values);
+}
+
 pub(crate) fn first(key: OperationId) -> (out: (Projection, NodeMap, Answer, Option<NodeId>))
     ensures
         out.2 matches Ok(Some(cs)) && cs.0@.len() == 0,
@@ -152,27 +187,88 @@ pub(crate) fn first(key: OperationId) -> (out: (Projection, NodeMap, Answer, Opt
     let ghost before = view;
     let ghost seed = active;
     let sites = [(key, None)];
-    let kinds = vec![NodeKind::Paragraph(kind::Paragraph)];
-    let ghost values = kinds@;
+    let mut kinds = Kinds::new();
+    let ghost empty_kinds = kinds;
+    let prior = kinds.insert(key, NodeKind::Paragraph(kind::Paragraph));
+    let ghost src = source(kinds@, false);
+    let read = |_id: OperationId| None::<String>;
+    let fresh = view.unissued_node_ids();
     proof {
+        crate::operation_order::order_laws();
+        lemma_btree_map_insert_ensures_if_obeys_cmp_concrete_eq(
+            &empty_kinds, &kinds, key, NodeKind::Paragraph(kind::Paragraph), prior);
+        assert(src == kinds@);
         assert(consistent(state(view)));
         assert(view.known@ =~= Map::empty());
         assert(blank(view));
         assert(aligned(state(view), active));
         assert(sites@ =~= seq![(key, None)]);
-        assert(values =~= seq![NodeKind::Paragraph(kind::Paragraph)]);
         assert(ordered(sites@));
-        reveal_with_fuel(amount, 2);
-        assert(amount(values, 1) == 0);
         assert(fits(view.document, 0));
+        assert forall|values: Seq<NodeKind>| #[trigger] materialized(read, sites@, src, values)
+            implies fits(view.document, amount(values, values.len() as int)) by {
+            paragraph(read, key, sites@, src, values);
+            reveal_with_fuel(amount, 2);
+            assert(amount(values, 1) == 0);
+        }
     }
     let mut target = Destination::begin(&mut view, false);
-    let result = update(&mut target, &mut active, &sites, kinds);
+    let result = update(&mut target, &mut active, &sites, kinds, false, fresh, &read);
     target.finish(result.is_ok());
     proof {
-        success(before, view, seed, active, key, sites@, values, result);
+        streamed(before, view, seed, active, key, sites@, src, read, result);
+        success(before, view, seed, active, key, sites@, seq![NodeKind::Paragraph(kind::Paragraph)], result);
     }
     let assigned = view.assigned(&key);
+    (view, active, result, assigned)
+}
+
+// No recorded kind is available. Even if the history moved the reserved
+// caret, the repaired traversal must supply a single empty root paragraph.
+pub(crate) fn fallback(ops: &[Move]) -> (out: (Projection, NodeMap, Answer, Option<NodeId>))
+    ensures
+        out.2 matches Ok(Some(cs)) && cs.0@.len() == 0,
+        consistent(state(out.0)), aligned(state(out.0), out.1), published(out.0, CARET_PARAGRAPH),
+        out.1.key(NodeId(0)) == Some(CARET_PARAGRAPH), out.1.back(CARET_PARAGRAPH) == Some(NodeId(0)),
+        out.3 == Some(NodeId(0)),
+{
+    let doc = empty();
+    let mut active = NodeMap::default();
+    assert(forest(doc.arena.nodes@, Map::empty()));
+    assert(active.covers(doc));
+    let mut view = active.project(doc).unwrap();
+    let ghost before = view;
+    let ghost seed = active;
+    let kinds = Kinds::new();
+    let accept = |_: Site| -> (r: Option<bool>) ensures r == None, { None };
+    let read = |_: OperationId| None::<String>;
+    proof {
+        assert(consistent(state(view)));
+        assert(view.known@ =~= Map::empty());
+        assert(blank(view));
+        assert(aligned(state(view), active));
+        assert(fits(view.document, 0));
+        assert forall|s: Site, b: bool| !#[trigger] accept.ensures((s,), Some(b)) by {}
+        assert forall|sites: Sites, flag: bool, values: Seq<NodeKind>|
+            replayed(ops@, accept, sites, flag)
+            && #[trigger] materialized(read, sites, source(kinds@, flag), values)
+            implies fits(view.document, amount(values, values.len() as int)) by {
+            accepted_sites::none(ops@, accept, sites, flag);
+            paragraph(read, CARET_PARAGRAPH, sites, source(kinds@, flag), values);
+            reveal_with_fuel(amount, 2);
+            assert(amount(values, 1) == 0);
+        }
+    }
+    let mut target = Destination::begin(&mut view, false);
+    let (sites, repaired, result) = reconstruct(&mut target, &mut active, ops, accept, kinds, read);
+    target.finish(result.is_ok());
+    proof {
+        accepted_sites::none(ops@, accept, sites@, repaired);
+        streamed(before, view, seed, active, CARET_PARAGRAPH, sites@, source(kinds@, repaired), read, result);
+        success(before, view, seed, active, CARET_PARAGRAPH, sites@,
+            seq![NodeKind::Paragraph(kind::Paragraph)], result);
+    }
+    let assigned = view.assigned(&CARET_PARAGRAPH);
     (view, active, result, assigned)
 }
 }

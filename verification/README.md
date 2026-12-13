@@ -535,27 +535,41 @@ the nodes, root order, allocator and permanent assignments. If the
 iterator is exhausted during numbering, the write never starts.
 The proof uses the [batch width bound](#structural-changes-and-publication)
 and a fresh iterator from the current revision. The full editor must
-still justify the ordered
-patch stream, undo flags and the callback for kind constraints, removals
-and live text. It must also establish the allocator state across dependent
+still justify the ordered patch stream, undo flags and the callback for
+kind constraints, removals and live text. It must also establish the allocator state across dependent
 steps.
 
 ### Reconstructing the visible tree
 
-[Reconstruction](reconstruct.rs) connects the placement replay to the
-[production diff](../crates/stratalith-core/src/collaboration/tree/diff.rs).
-It takes a consistent projection with a well-formed assignment map, an
-agreeing live map, the ordered placements and two callbacks. The visibility
-callback must accept any site as input. The value callback must accept
-any site and either repair flag. It supplies the kind of each emitted
-site, including the reserved root added by repair. Proving that the
-real callback supplies a paragraph for that root remains open.
+[Reconstruction](reconstruct.rs) connects the placement replay to
+[the production loop and write](../crates/stratalith-core/src/collaboration/tree/plan.rs).
+The structural branch of `Replica::apply_to` calls `plan::update` with
+the visible sites, a table of recorded kinds, the caret repair flag, an
+iterator of fresh IDs and a callback for current text. The proof starts
+with a consistent projection, well-formed assignment and kind tables,
+an agreeing live map and an allocator from the current revision. The
+visibility callback must accept any site as input. The text callback
+must accept any shared key.
 
-The proof driver records these values in a sequence. Production passes
-them directly to the visitor. Both use the same Rust parent lookup,
-allocator, binding, diff and installation functions. The driver proves
-their composition under these contracts. The calling loop in
-`Replica::edits_to_match_replica` still needs verification.
+[The traversal proof](accepted_sites.rs) shows that the visibility
+contract permits acceptance of each emitted site with its actual parent.
+The only exception is the final reserved root when repair is needed.
+In this case [materialization](../crates/stratalith-core/src/collaboration/tree/materialize.rs)
+sets the reserved key to a paragraph, replacing any prior kind.
+Each visit consumes its entry from the table. Only text, inline code and
+code blocks read the current body. A missing text result leaves the
+recorded body intact. An empty string replaces it. All other fields,
+including the code block language, stay fixed. The sequence of values
+in the [proof](stream.rs) is ghost state. The runtime processes one
+value at a time.
+
+Under the stated preconditions, `plan::build` succeeds exactly when
+[all kinds and IDs are available](availability.rs). After repair, every
+visited key must have a kind and the initial next ID plus the number
+of first-time assignments must fit in `u64`. If the visibility callback
+only accepts keys with a recorded kind, the traversal proves the first
+condition. Repair supplies its own kind. The proof distinguishes planning
+success from successful application of the generated transaction.
 
 1. [Sibling indices](../crates/stratalith-document/src/document/sibling_positions.rs)
    cover exactly the original live IDs. Each gives the position within
@@ -597,24 +611,36 @@ the paragraph at local ID zero and advances the allocator to one. A
 lookup through the public projection returns that ID. The empty paragraph
 changes the tree without inserting any text.
 
+A second witness, `fallback`, starts with an empty projection and kind
+table. For any finite sequence of placements and a callback that rejects
+every site, replay and repair produce just the reserved root. Applying
+and publishing the generated edit succeeds and assigns local ID zero
+to that empty paragraph. This exercises the width precondition and the
+production write starting from replay.
+
 The [width bound](diff_budget.rs) reserves the sum of the cursor widths
-of all supplied kinds, including those that stay in place. It must fit
-in `usize` alone and when added to each initial text block's width.
+of the emitted sites after applying current text, including nodes that
+stay in place. Hidden entries cost nothing. The sum must fit in
+`usize` alone and when added to each initial text block's width.
 The bound must hold for every traversal and sequence of values allowed
 by the callback contracts. Removal costs zero. The caller need not supply
 a diff, a post-edit coverage condition or a bound on the generated batch
 itself.
 
 On an error returned by `update`, the current projection's nodes, roots,
-next ID, permanent assignments and the active map are unchanged. Number
-exhaustion can occur before a write. Production can also fail to find
-a kind before calling the visitor. That path is outside this proof.
-For a compound write, publication still depends on finishing the batch.
-The success theorem specifies the resulting tree and change records.
-It leaves open which combinations of valid upstream updates always
-succeed. The callback contracts, ordering and activity of logged
-placements, width bound, and recovery of the rest of the editor are
-still obligations for full history replay.
+next ID, permanent assignments and the active map are unchanged. Planning
+stops at the first missing kind or unavailable fresh number. A missing
+kind returns `UnrepresentableDocument` before allocation at that site.
+A new key with no number left returns `NodeIdExhausted`. Neither error
+starts a write. After planning, even a rejected batch has a complete
+sequence of materialized values and proposed edits. For a compound
+write, publication still depends on finishing the batch.
+
+Open obligations include deriving the placement order, activity flags,
+kind table and visibility decisions from the log, proving the actual
+text lookup, establishing the allocator position and width bound across
+dependent writes, showing when the generated transaction must succeed,
+and recovering the rest of the editor on failure.
 
 ### Structural changes and publication
 

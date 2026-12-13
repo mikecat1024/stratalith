@@ -85,7 +85,7 @@ proof fn agreement(
     }
 }
 
-proof fn installed(
+pub(crate) proof fn installed(
     view: Projection, b: State, xs: Seq<Edit>, keys: Seq<OperationId>,
     ids: NodeMap, changes: Option<Seq<Change>>,
 )

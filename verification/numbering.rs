@@ -1,6 +1,6 @@
 use crate::{
     DocumentError, NodeId, NodeMap, OperationId, ProjectedDocument,
-    rebind::{bind_visible, parent_id, parent_result},
+    rebind::{bind_visible, expected, parent_id, parent_result},
     replay_layout::walk::{self, Site, ordered}, reserved_ids::valid, unissued::supply,
 };
 use vstd::{prelude::*, std_specs::iter::IteratorSpec};
@@ -141,7 +141,57 @@ pub(crate) proof fn resolve_parent(
     }
 }
 
-// One call from either the key-only walk or the structural diff.
+// Lift the result of a single visible binding to the traversal prefix.
+pub(crate) proof fn bound<I: Iterator<Item = NodeId>>(
+    view: Projection, before: NodeMap, ids: NodeMap, key: OperationId, initial: I, fresh: I,
+    keys: Seq<OperationId>, i: int, result: Result<NodeId, DocumentError>,
+)
+    requires
+        view.can_lookup(), valid(view.document.arena.next_id, view.known@),
+        keys.no_duplicates(), 0 <= i < keys.len(), key == keys[i],
+        prefix(view, keys, i, before), supply(initial, cursor(view, keys, i) as u64),
+        result == expected(view, before, key, initial.remaining()),
+        ids.valid(),
+        result.is_err() ==> ids == before,
+        result matches Ok(id) ==> before.bound(ids, id, key)
+            && (view.lookup(key) == Some(id)
+                || (view.lookup(key).is_none() && id.0 >= view.document.arena.next_id)),
+        view.lookup(key).is_some() ==> fresh == initial,
+        view.lookup(key).is_none() ==> {
+            let xs = initial.remaining();
+            let made = initial.produces();
+            &&& fresh.obeys_prophetic_iter_laws()
+            &&& made.len() == xs.len()
+            &&& xs.len() > 0 ==> made[0]
+            &&& fresh.produces() == if xs.len() > 0 { made.skip(1) } else { made }
+            &&& fresh.remaining() == if xs.len() > 0 { xs.skip(1) } else { seq![] }
+        },
+    ensures match result {
+        Ok(id) => {
+            &&& id == number(view, keys, i)
+            &&& prefix(view, keys, i+1, ids)
+            &&& supply(fresh, cursor(view, keys, i+1) as u64)
+        },
+        Err(e) => {
+            &&& e == DocumentError::NodeIdExhausted && ids == before
+            &&& cursor(view, keys, i) == u64::MAX
+            &&& view.lookup(key).is_none()
+        },
+    },
+{
+    let next = cursor(view, keys, i);
+    if view.lookup(key).is_some() || next < u64::MAX {
+        available(view, keys, i, before);
+        if view.lookup(key).is_none() {
+            assert(initial.produces()[0]);
+            assert(initial.remaining()[0].0 == next);
+            tail(initial, fresh, next as u64);
+        }
+        assert(result == Ok(number(view, keys, i)));
+        extend(view, keys, i, before, ids);
+    }
+}
+
 pub(crate) fn bind<I: Iterator<Item = NodeId>>(
     view: &Projection, ids: &mut NodeMap, key: OperationId, fresh: &mut I,
     Ghost(keys): Ghost<Seq<OperationId>>, i: usize,
@@ -164,19 +214,9 @@ pub(crate) fn bind<I: Iterator<Item = NodeId>>(
         },
     },
 {
-    let ghost next = cursor(*view, keys, i as int);
     let result = bind_visible(view, ids, key, fresh);
     proof {
-        if view.lookup(key).is_some() || next < u64::MAX {
-            available(*view, keys, i as int, *old(ids));
-            if view.lookup(key).is_none() {
-                assert((*old(fresh)).produces()[0]);
-                assert((*old(fresh)).remaining()[0].0 == next);
-                tail(*old(fresh), *fresh, next as u64);
-            }
-            assert(result == Ok(number(*view, keys, i as int)));
-            extend(*view, keys, i as int, *old(ids), *ids);
-        }
+        bound(*view, *old(ids), *ids, key, *old(fresh), *fresh, keys, i as int, result);
     }
     result
 }

@@ -15,6 +15,8 @@ mod caret_repair;
 pub(crate) mod walk;
 #[path = "walk_unique.rs"]
 mod walk_unique;
+#[path = "accepted_sites.rs"]
+pub(crate) mod accepted_sites;
 
 use crate::builtin::{FIRST_TEXT, ROOT_PARAGRAPH};
 use layout::Layout;

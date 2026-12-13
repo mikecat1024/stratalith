@@ -148,15 +148,9 @@ fn replay_keeps_a_removed_sibling_as_an_insertion_anchor() {
         );
         replica.apply_to_replica_state(&op).unwrap();
     }
-    let mut roots = Vec::new();
-    replica
-        .visit_visible_nodes_from_history(|key, parent, _| {
-            assert_eq!(parent, None);
-            roots.push(key);
-            Ok(())
-        })
-        .unwrap();
-    assert_eq!(roots, [ROOT_PARAGRAPH, inserted, right]);
+    let (sites, _, repaired) = replica.visible_nodes_from_history();
+    assert!(!repaired);
+    assert_eq!(sites, [(ROOT_PARAGRAPH, None), (inserted, None), (right, None)]);
 }
 
 #[test]

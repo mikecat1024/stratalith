@@ -481,6 +481,12 @@ mod diff;
 mod diff_budget;
 mod kind_comparison;
 mod propose;
+#[path = "../crates/stratalith-core/src/collaboration/tree/materialize.rs"]
+mod materialize;
+mod stream;
+mod availability;
+#[path = "../crates/stratalith-core/src/collaboration/tree/plan.rs"]
+mod plan;
 mod diff_members;
 mod diff_live;
 mod diff_result;
