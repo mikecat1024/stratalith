@@ -129,15 +129,25 @@ impl<K: Ord + Copy> ProjectedDocument<K> {
 
     #[verifier::prophetic]
     pub open(crate) spec fn can_apply<F: Fn(NodeId) -> Option<K>>(&self, xs: Seq<Edit>, key: F) -> bool {
+        stable(key) && self.allowed(xs, mapping(key))
+    }
+
+    pub open(crate) spec fn allowed(&self, xs: Seq<Edit>, keys: spec_fn(NodeId) -> Option<K>) -> bool {
         let next = self.document.arena.next_id;
-        &&& self.can_lookup() && stable(key) && valid(next, self.known@)
-        &&& plan(next, self.known@, mapping(key), xs, xs.len() as int).is_ok()
+        &&& self.can_lookup() && valid(next, self.known@)
+        &&& plan(next, self.known@, keys, xs, xs.len() as int).is_ok()
             ==> supported(self.document, xs)
     }
 
     #[verifier::prophetic]
     pub open(crate) spec fn applied<F: Fn(NodeId) -> Option<K>>(
         &self, after: Self, xs: Seq<Edit>, key: F, r: Result<ChangeSet, EditError>,
+    ) -> bool {
+        self.transition(after, xs, mapping(key), r)
+    }
+
+    pub open(crate) spec fn transition(
+        &self, after: Self, xs: Seq<Edit>, keys: spec_fn(NodeId) -> Option<K>, r: Result<ChangeSet, EditError>,
     ) -> bool {
         let a = self.document;
         let b = after.document;
@@ -148,14 +158,14 @@ impl<K: Ord + Copy> ProjectedDocument<K> {
         &&& single_replace(xs) ==> after.known@ == known
         &&& valid(b.arena.next_id, after.known@)
         &&& bound(a, known) ==> bound(b, after.known@)
-        &&& match plan(a.arena.next_id, known, mapping(key), xs, n) {
+        &&& match plan(a.arena.next_id, known, keys, xs, n) {
             Err(e) => after == *self && r == Err(binding_error(e)),
             Ok(fresh) => {
                 &&& written(a, b, xs, match r { Ok(cs) => Ok(cs.0), Err(e) => Err(e) })
                 &&& r.is_ok() ==> {
                     &&& after.known@ == known.union_prefer_right(fresh)
                     &&& b.arena.next_id == a.arena.next_id + fresh.len()
-                    &&& covers(known, fresh, mapping(key), xs, n)
+                    &&& covers(known, fresh, keys, xs, n)
                 }
             },
         }

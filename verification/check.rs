@@ -508,6 +508,12 @@ mod bindings;
 use bindings::NodeMap;
 #[path = "../crates/stratalith-core/src/collaboration/tree/binding_projection.rs"]
 mod binding_projection;
+#[path = "../crates/stratalith-core/src/collaboration/tree/replica_write.rs"]
+mod replica_write;
+mod write_trace;
+mod compound_write;
+mod visible_after;
+mod visible_install;
 mod binding_trace;
 mod binding_input;
 #[path = "../crates/stratalith-core/src/collaboration/tree/rebind.rs"]

@@ -45,7 +45,19 @@ impl vstd::std_specs::cmp::PartialOrdSpecImpl for OperationId {
 #[cfg_attr(verus_keep_ghost, vstd::prelude::verus_verify)]
 impl Ord for OperationId {
     fn cmp(&self, other: &Self) -> Ordering {
-        let mut i = 0;
+        // Most keys in a local update have the same writer. Compare the
+        // whole UUID once before falling back to byte order for peers.
+        let mut i = if self.writer == other.writer {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert(self.writer =~= other.writer);
+                reveal_with_fuel(compare, 17);
+                assert(compare(*self, *other, 0) == compare(*self, *other, 16));
+            }
+            16
+        } else {
+            0
+        };
         #[cfg_attr(verus_keep_ghost, verus_spec(
             invariant i <= 16, compare(*self, *other, 0) == compare(*self, *other, i as int),
             decreases 16 - i,

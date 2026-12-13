@@ -9,7 +9,7 @@ type Projection = ProjectedDocument<OperationId>;
 
 // The rank of a new node counts only first-time assignments in the
 // preceding prefix. Historical keys cost nothing, even when hidden.
-spec fn cursor(view: Projection, keys: Seq<OperationId>, n: int) -> nat
+pub(crate) open spec fn cursor(view: Projection, keys: Seq<OperationId>, n: int) -> nat
     decreases n,
 {
     if n <= 0 { view.document.arena.next_id as nat }
@@ -18,12 +18,12 @@ spec fn cursor(view: Projection, keys: Seq<OperationId>, n: int) -> nat
     }
 }
 
-spec fn number(view: Projection, keys: Seq<OperationId>, i: int) -> NodeId {
+pub(crate) open spec fn number(view: Projection, keys: Seq<OperationId>, i: int) -> NodeId {
     if view.known@.contains_key(keys[i]) { view.known@[keys[i]] }
     else { NodeId(cursor(view, keys, i) as u64) }
 }
 
-spec fn prefix(view: Projection, keys: Seq<OperationId>, n: int, ids: NodeMap) -> bool {
+pub(crate) open spec fn prefix(view: Projection, keys: Seq<OperationId>, n: int, ids: NodeMap) -> bool {
     let start = view.document.arena.next_id;
     let next = cursor(view, keys, n);
     &&& ids.valid() && 0 <= n <= keys.len() && start <= next <= u64::MAX
@@ -107,7 +107,7 @@ proof fn tail<I: Iterator<Item = NodeId>>(a: I, b: I, next: u64)
 
 // Consume a traversal once, with the actual projection and allocator.
 // An error identifies the first key that would need an unavailable ID.
-fn assign(view: &Projection, keys: &[OperationId])
+pub(crate) fn assign(view: &Projection, keys: &[OperationId])
     -> (r: (NodeMap, Result<(), (usize, DocumentError)>))
     requires view.can_lookup(), valid(view.document.arena.next_id, view.known@),
         keys@.no_duplicates(),

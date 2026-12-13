@@ -18,9 +18,9 @@ type Trace = (Seq<State>, Seq<Reply>);
 type Batch<F> = (Vec<Edit>, F);
 type Projection = ProjectedDocument<OperationId>;
 
-spec fn state(view: Projection) -> State { (view.document, view.known@) }
+pub(crate) open spec fn state(view: Projection) -> State { (view.document, view.known@) }
 
-spec fn reply(answer: Result<ChangeSet, EditError>) -> Reply {
+pub(crate) open spec fn reply(answer: Result<ChangeSet, EditError>) -> Reply {
     match answer { Ok(cs) => Ok(cs.0@), Err(e) => Err(e) }
 }
 
@@ -62,8 +62,12 @@ proof fn admitted(
 pub(crate) open spec fn step<F: Fn(NodeId) -> Option<OperationId>>(
     a: State, b: State, request: Batch<F>, answer: Reply,
 ) -> bool {
-    let xs = request.0@;
-    let keys = mapping(request.1);
+    effect(a, b, request.0@, mapping(request.1), answer)
+}
+
+pub(crate) open spec fn effect(
+    a: State, b: State, xs: Seq<Edit>, keys: spec_fn(NodeId) -> Option<OperationId>, answer: Reply,
+) -> bool {
     let next = a.0.arena.next_id;
     let log = match answer { Ok(cs) => Some(cs), Err(_) => None };
     &&& a.1.submap_of(b.1)
@@ -133,9 +137,17 @@ proof fn prepare<F: Fn(NodeId) -> Option<OperationId>>(
         fits(view.document, budget(request.0@, 0) + rest),
     ensures view.can_apply(request.0@, request.1),
 {
+    prepare_effect(view, request.0@, mapping(request.1), rest);
+}
+
+pub(crate) proof fn prepare_effect(
+    view: Projection, xs: Seq<Edit>, keys: spec_fn(NodeId) -> Option<OperationId>, rest: nat,
+)
+    requires consistent(state(view)), btree_map_wf(&view.known),
+        fits(view.document, budget(xs, 0) + rest),
+    ensures view.allowed(xs, keys),
+{
     operation_order::order_laws();
-    let xs = request.0@;
-    let keys = mapping(request.1);
     let doc = view.document;
     narrow(doc, budget(xs, 0) + rest, budget(xs, 0));
     if single_replace(xs) {
@@ -158,10 +170,20 @@ proof fn record<F: Fn(NodeId) -> Option<OperationId>>(
     ensures step(state(before), state(after), request, reply(answer)),
         consistent(state(after)), btree_map_wf(&after.known), fits(after.document, rest),
 {
+    record_effect(before, after, request.0@, mapping(request.1), answer, rest);
+}
+
+pub(crate) proof fn record_effect(
+    before: Projection, after: Projection, xs: Seq<Edit>, keys: spec_fn(NodeId) -> Option<OperationId>,
+    answer: Result<ChangeSet, EditError>, rest: nat,
+)
+    requires consistent(state(before)), fits(before.document, budget(xs, 0) + rest),
+        before.transition(after, xs, keys, answer),
+    ensures effect(state(before), state(after), xs, keys, reply(answer)),
+        consistent(state(after)), btree_map_wf(&after.known), fits(after.document, rest),
+{
     let a = state(before);
     let b = state(after);
-    let xs = request.0@;
-    let keys = mapping(request.1);
     let r = reply(answer);
     if single_replace(xs) {
         reveal_with_fuel(plan, 2);
@@ -171,7 +193,7 @@ proof fn record<F: Fn(NodeId) -> Option<OperationId>>(
         admitted(a.0.arena.next_id, a.1, keys, xs, xs.len() as int);
         assert(shape(xs));
     }
-    assert(step(a, b, request, r));
+    assert(effect(a, b, xs, keys, r));
     assert(consistent(b));
     if r.is_ok() && single_replace(xs) {
         assert(budget(xs, 1) == 0);

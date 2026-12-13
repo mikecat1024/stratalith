@@ -2,7 +2,7 @@
 //! Structural writes are replayed in Lamport order; child lists retain hidden
 //! siblings as insertion anchors. Each editable leaf has its own text CRDT.
 use super::{ApplyError, ApplyOutcome, OperationId, TextEdit};
-use stratalith_document::{DocumentError, ProjectedDocument, ProjectionStage, kind};
+use stratalith_document::{DocumentError, ProjectedDocument, kind};
 use crate::{EditError, EditorError};
 use stratalith_replica::text::{TextOperation, TextReplica, TextSplice};
 mod anchors;
@@ -12,6 +12,8 @@ mod bindings;
 mod bindings_tests;
 mod builtin;
 mod dependencies;
+#[cfg(test)]
+mod destination_tests;
 mod membership;
 mod operation;
 mod patch;
@@ -19,6 +21,7 @@ mod patch_check;
 mod patch_text;
 mod propagate;
 mod rebind;
+mod replica_write;
 mod selective;
 mod splice_patch;
 mod targets;
@@ -28,7 +31,7 @@ mod undo_tests;
 mod first_tests;
 pub use operation::DocumentOperation;
 pub(crate) use operation::{DocumentEdit, NodeEdit};
-use crate::{Document, Edit, NodeId, NodeKind, PositionError, TextBlockPosition, Transaction};
+use crate::{Document, Edit, NodeId, NodeKind, PositionError, TextBlockPosition};
 pub(crate) use anchors::{Anchor, Endpoint, SessionId};
 use anchors::{CopiedSuffix, Relocations};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -36,6 +39,8 @@ use stratalith_history::{OperationLog, RecordError};
 
 use bindings::NodeMap;
 use membership as document_membership;
+pub(crate) use replica_write::Destination;
+use replica_write::Projection;
 pub(crate) use builtin::ROOT_PARAGRAPH;
 use builtin::{CARET_PARAGRAPH, FIRST_TEXT};
 
@@ -117,32 +122,6 @@ pub(crate) struct Replica {
     pub(crate) ids: NodeMap,
     #[cfg(test)]
     pub(crate) document_updates: Vec<OperationId>,
-}
-
-type Projection = ProjectedDocument<OperationId>;
-
-pub(crate) enum Destination<'a> {
-    Single(&'a mut Projection),
-    Compound(ProjectionStage<'a, OperationId>),
-}
-
-impl Destination<'_> {
-    pub(crate) fn view(&self) -> &Projection {
-        match self {
-            Self::Single(doc) => doc,
-            Self::Compound(stage) => stage.view(),
-        }
-    }
-
-    fn write(&mut self, edits: Vec<Edit>, ids: &NodeMap) -> Result<(), EditError> {
-        let key = |id| ids.shared_id(id);
-        let tx = Transaction::new(edits);
-        match self {
-            Self::Single(doc) => doc.apply(tx, key)?,
-            Self::Compound(stage) => stage.apply(tx, key)?,
-        };
-        Ok(())
-    }
 }
 
 fn created_nodes(
@@ -500,22 +479,9 @@ impl Replica {
         let original = compound.then(|| self.ids.clone());
         #[cfg(test)]
         let updates = self.document_updates.len();
-        let mut target = if compound {
-            Destination::Compound(doc.stage())
-        } else {
-            Destination::Single(doc)
-        };
-        match write(self, &mut target) {
-            Ok(value) => {
-                if let Destination::Compound(stage) = target {
-                    stage.commit();
-                }
-                Ok(value)
-            }
+        match replica_write::publish(doc, compound, |target| write(self, target)) {
+            Ok(value) => Ok(value),
             Err(error) => {
-                if let Destination::Compound(stage) = target {
-                    stage.discard();
-                }
                 if self.operations().len() != prefix {
                     // Only a failed projection or a later failed step needs
                     // recovery. Replay the admitted prefix in its original
@@ -550,10 +516,7 @@ impl Replica {
                 target.write(vec![edit], &self.ids)?;
             } else {
                 let (edits, ids) = self.edits_to_match_replica(doc, fresh)?;
-                if !edits.is_empty() {
-                    target.write(edits, &ids)?;
-                }
-                self.ids = ids;
+                target.install(&mut self.ids, edits, ids)?;
             }
             #[cfg(test)]
             self.document_updates.push(op.id);

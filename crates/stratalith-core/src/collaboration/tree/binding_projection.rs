@@ -10,6 +10,10 @@ use vstd::prelude::*;
 #[cfg(verus_keep_ghost)]
 verus! {
 impl NodeMap {
+    pub(crate) open spec fn keys(&self) -> spec_fn(NodeId) -> Option<OperationId> {
+        |id: NodeId| self.key(id)
+    }
+
     pub(crate) open spec fn covers(&self, doc: Document) -> bool {
         forall|id: NodeId| #[trigger] doc.arena.nodes@.contains_key(id.0) ==> self.key(id).is_some()
     }
@@ -18,7 +22,7 @@ impl NodeMap {
         &&& view.document == doc && view.can_stage()
         &&& reserved_ids::valid(doc.arena.next_id, view.known@) && bound(doc, view.known@)
         &&& view.known@.len() == doc.arena.nodes@.dom().len()
-        &&& bindings(doc, |id: NodeId| self.key(id), view.known@)
+        &&& bindings(doc, self.keys(), view.known@)
         &&& forall|k: OperationId| #[trigger] view.lookup(k) == match self.back(k) {
             Some(id) if doc.arena.nodes@.contains_key(id.0) => Some(id),
             _ => None,
@@ -27,7 +31,7 @@ impl NodeMap {
 
     proof fn unique_keys(&self, doc: Document)
         requires self.valid(),
-        ensures distinct(doc, |id: NodeId| self.key(id)) == self.covers(doc),
+        ensures distinct(doc, self.keys()) == self.covers(doc),
     {
         if self.covers(doc) {
             let live = doc.arena.nodes@;
@@ -44,6 +48,33 @@ impl NodeMap {
 
 impl NodeMap {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires self.valid(),
+        ensures stable(r), mapping(r) == self.keys(),
+    ))]
+    pub(super) fn mapper(&self) -> impl Fn(NodeId) -> Option<OperationId> + '_ {
+        let key = {
+            #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+                requires self.valid(),
+                ensures r == self.key(id),
+            ))]
+            |id: NodeId| -> Option<OperationId> { self.shared_id(id) }
+        };
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert forall|id: NodeId| {
+                &&& #[trigger] key.requires((id,))
+                &&& mapping(key)(id) == self.key(id)
+                &&& forall|k: Option<OperationId>| key.ensures((id,), k) ==> mapping(key)(id) == k
+            } by {
+                assert(key.ensures((id,), self.key(id)));
+            }
+            assert(stable(key));
+            assert(mapping(key) =~= self.keys());
+        }
+        key
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires self.valid(), sound(document),
         ensures
             r.is_ok() == self.covers(document),
@@ -54,26 +85,11 @@ impl NodeMap {
         &self,
         document: Document,
     ) -> Result<ProjectedDocument<OperationId>, PositionError> {
-        let key = {
-            #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-                requires self.valid(),
-                ensures r == self.key(id),
-            ))]
-            |id: NodeId| -> Option<OperationId> { self.shared_id(id) }
-        };
+        let key = self.mapper();
         #[cfg(verus_keep_ghost)]
         proof! {
             operation_order::order_laws();
             self.unique_keys(document);
-            assert forall|id: NodeId| {
-                &&& #[trigger] key.requires((id,))
-                &&& mapping(key)(id) == self.key(id)
-                &&& forall|k: Option<OperationId>| key.ensures((id,), k) ==> mapping(key)(id) == k
-            } by {
-                assert(key.ensures((id,), self.key(id)));
-            }
-            assert(stable(key));
-            assert(mapping(key) =~= (|id: NodeId| self.key(id)));
         }
         match ProjectedDocument::new(document, key) {
             Ok(view) => {

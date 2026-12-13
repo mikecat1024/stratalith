@@ -457,10 +457,40 @@ and considers any query sequence after the last batch. It calls
 unknown keys. A key assigned at any intermediate revision and queried
 at the end is recovered in both directions. An unknown key is rejected.
 
-It remains to derive the traversal and its uniqueness from replica
-history, prove agreement between the chosen assignments and the
-structural edits, and carry that agreement through publication and
-rollback of the replica, selection and history together.
+### Updating the live map
+
+The [structural refresh proof](visible_install.rs) starts with a sound
+tree, a consistent projection and a valid live map. Agreement means
+that each live node has a key in the map, the reverse lookup returns
+that node and the permanent table gives the same answer. The initial
+projection establishes agreement directly. The proof allows extra
+keys in the proposed map. Showing that traversal visits exactly the
+live nodes remains a separate obligation.
+
+The inputs are a distinct sequence of keys and the edits to apply.
+The sequence must include the original key of every initial node
+whose path to the root, including the node itself, avoids all
+`RemoveNode` targets. This premise refers to the initial tree and
+the requests alone. No post-edit coverage premise is required.
+
+The [coverage proof](visible_after.rs) reasons backwards about each
+final node. If it has no insertion, it must have been present at every
+intermediate revision. While that node survives, its original parent
+also survives and still lists the node. Induction on ancestor distance
+rules out a cut of any ancestor. For an inserted or reinserted node,
+the reservation records establish coverage. Combining coverage with
+the [numbering proof](numbering.rs) and the injectivity of permanent
+assignments gives agreement on the resulting live tree.
+
+The proof calls the replica's `Destination::install`. With no edits,
+it replaces just the visible map. Otherwise it writes the batch before
+installing that map. Failure leaves the map unchanged and preserves
+the nodes, root order, allocator and permanent assignments. If the
+iterator is exhausted during numbering, the write never starts.
+The proof uses the width hypothesis below and a fresh iterator from
+the current revision. The full editor must still derive the traversal,
+its uniqueness, the retained keys, the allocator state across dependent
+steps and the proposed edits from replica history.
 
 ### Structural changes and publication
 
@@ -549,6 +579,40 @@ application keeps earlier edits in that candidate. The caller passes
 the first error back and invokes `discard`, leaving the owner exactly
 unchanged. If every call succeeds, `commit` publishes the last candidate,
 including all newly assigned keys. The proof covers an empty sequence too.
+
+### Replica write path
+
+The [production destination](../crates/stratalith-core/src/collaboration/tree/replica_write.rs)
+chooses between a direct write and a private stage. `view` returns
+the working projection. `write` constructs a transaction from the
+actual edit vector and returns the projection's `ChangeSet` or error.
+The [lookup closure](../crates/stratalith-core/src/collaboration/tree/binding_projection.rs)
+is shared with initial seeding. Its stability and its exact mapping
+follow from the valid bidirectional map.
+
+`publish` opens the destination, invokes the callback once and uses
+its result to commit or discard the candidate. A callback must accept
+the opened destination and preserve its mode, the borrow of the owner
+and, in compound mode, the original owner. The [single](write_trace.rs)
+and [compound](compound_write.rs) traces discharge these obligations
+for their respective callbacks. Both reuse the width budget, reservation
+semantics and change records of the [public API trace](projection_trace.rs).
+
+* Each independent request starts at the last published state and
+  returns the actual result of one write. The trace starts with
+  `NodeMap::project` and permits rejection followed by another request.
+  After every prefix the tree and permanent assignments are consistent.
+  A final lookup recovers every earlier assignment of the queried key.
+* A dependent sequence starts from a consistent projection that can
+  include hidden nodes. Each successful intermediate result is visible
+  only to subsequent writes in the same private stage. The trace records
+  the first failing step and stops there. Failure leaves the original
+  projection exactly unchanged. Success publishes the final state once.
+  The original assignments survive either outcome.
+
+The traces accept well-formed proposed maps. They allow missing keys
+and incompatible assignments and check reservation failures. Their
+callbacks do not include replica log admission or log recovery.
 
 The [editor](../crates/stratalith-core/src/engine/command.rs) uses a stage
 for commands with multiple dependent patches, such as typing a list
@@ -658,8 +722,9 @@ variants in the same batch remains open.
 The [replica](../crates/stratalith-core/src/collaboration/tree.rs) must
 establish that its initial registration requests are consistent, cover
 the tree and identify the intended nodes. At subsequent writes it must
-derive the width bounds, stable key lookup and provenance of restored
-keys, and maintain agreement between the live maps and published tree.
+derive the width bounds and provenance of restored keys. It must
+connect the input assumptions of the [live map proof](#updating-the-live-map)
+to the history traversal and rollback of all editor state.
 Seeding and reconstruction errors, resource limits in full commands
 and atomicity from log admission through recovery or tree publication
 remain open. The [public transaction tests](../crates/stratalith-document/tests/retired.rs)
@@ -2119,8 +2184,11 @@ Each accepted ID maps back to its unique record position. Consequently
 `replay_insertions` can invoke `chunk_sequence` without a distinct-ID
 premise on the attempts. The [operation order proof](operation_order.rs)
 establishes the BTreeMap comparison laws for `OperationId`. The production
-comparator looks for the first differing writer byte, then compares the
-sequence and operation numbers. Induction over the remaining writer bytes
+comparator checks writer equality first. Equal writers allow it to
+skip all 16 byte comparisons and compare sequence and operation numbers
+directly. For different writers the first differing byte determines
+the order. Both paths implement the same lexicographic specification.
+Induction over the remaining writer bytes
 establishes transitivity, reversal and agreement with equality. A Rust
 test compares this order to the original tuple of fields across all 16
 byte positions. This harness borrows the input records. For owned
