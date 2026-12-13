@@ -220,6 +220,8 @@ use splice::TextSplice;
 mod splice_patch;
 #[path = "../crates/stratalith-replica/src/text/visible.rs"]
 mod visible;
+#[path = "../crates/stratalith-replica/src/text/range_lookup.rs"]
+mod range_lookup;
 #[path = "../crates/stratalith-replica/src/text/visibility.rs"]
 mod visibility;
 #[path = "../crates/stratalith-crdt/src/lww_register.rs"]
@@ -374,6 +376,8 @@ mod resolve_lookup;
 mod resolve_scan;
 #[path = "../crates/stratalith-document/src/document/resolve.rs"]
 mod resolve;
+#[path = "../crates/stratalith-document/src/document/text_block.rs"]
+mod text_block;
 use resolve::NodePosition;
 mod restore_sites;
 mod resolve_correspond;
@@ -395,6 +399,10 @@ use element::{ElementId, OperationId};
 use anchor_side as side;
 #[path = "../crates/stratalith-core/src/collaboration/tree/anchors/endpoint.rs"]
 mod endpoint;
+#[path = "../crates/stratalith-core/src/collaboration/tree/anchors/capture.rs"]
+mod anchor_capture;
+#[path = "../crates/stratalith-core/src/collaboration/tree/anchors/direct.rs"]
+mod anchor_direct;
 mod collaboration {
     pub(crate) use crate::element::ElementSpan;
     pub(crate) mod tree {
@@ -528,6 +536,10 @@ mod first_diff;
 mod first_cut;
 mod first_steps;
 mod first_chain;
+mod first_local_log;
+mod first_group;
+mod first_handles;
+mod first_local;
 mod first_position;
 mod first_map;
 mod first_saved;

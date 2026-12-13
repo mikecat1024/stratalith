@@ -1,4 +1,6 @@
 //! Node-scoped character identities and boundaries for live and saved selections.
+mod capture;
+mod direct;
 mod endpoint;
 mod side;
 
@@ -149,68 +151,31 @@ impl Replica {
         mapped: MappedDocument<'_>,
         pos: TextBlockPosition,
     ) -> Anchor {
-        let MappedDocument { document: doc, ids } = mapped;
-        let point = pos.to_node_position(doc).expect("valid selection");
-        let local = point.node();
-        let (block, node) = ids.anchor_keys(pos.block, local);
-        let text = self.effects.texts.get(&node);
-        let len = text.map_or(0, |text| text.visible_len());
-        let kind = doc.node(local).unwrap().kind();
-        let address = side::address(pos, local, kind, point.node_offset(), len);
-        Anchor::bind(block, node, address, |index| {
-            text.and_then(|text| text.element_at(index))
-        })
+        capture::capture(mapped.document, mapped.ids, &self.effects.texts, pos)
     }
 
     pub(crate) fn resolve_endpoint(&self, doc: &Document, endpoint: Endpoint) -> (NodeId, usize) {
-        match endpoint.anchor.target {
-            Target::Character {
-                node,
-                id,
-                side,
-                at_edge,
-            } => {
+        let target = match endpoint.anchor.target {
+            Target::Character { node, id, side, at_edge } => {
                 let (key, id) = self.relocations.resolve_character((node, id), &self.effects.undone);
-                if let Some(leaf) = self.ids.local_id(key)
-                    && supports_replicated_text(doc.node(leaf).unwrap().kind())
-                    && let Ok(location) = doc.offset_in_text_block(leaf)
-                {
-                    let text = &self.effects.texts[&key];
-                    let offset = if at_edge && key == node {
-                        side::pick(side, 0, text.visible_len())
-                    } else {
-                        let range = text
-                            .visible_range_of(id)
-                            .expect("anchor refers to an observed scalar");
-                        side::pick(side, range.start, range.end)
-                    };
-                    return side::compose(location, offset);
-                }
+                Target::Character { node: key, id, side, at_edge: at_edge && key == node }
             }
-            Target::Boundary { node, side } => {
-                if let Some(id) = self.ids.local_id(node) {
-                    if let Ok(block) = TextBlock::new(doc, id) {
-                        return (
-                            id,
-                            if side == Side::After {
-                                block.cursor_len()
-                            } else {
-                                0
-                            },
-                        );
-                    }
-                    if let Some(node) = doc.node(id)
-                        && let Ok(kind) = CursorKind::try_from(node.kind())
-                        && let Ok(location) = doc.offset_in_text_block(id)
-                    {
-                        let offset = match side {
-                            Side::Before => 0,
-                            Side::After => usize::from(kind.cursor_len()),
-                        };
-                        return side::compose(location, offset);
-                    }
-                }
-            }
+            boundary => boundary,
+        };
+        if let Some(location) = direct::read(doc, &self.ids, &self.effects.texts, target) {
+            return location;
+        }
+        if let Target::Boundary { node, side } = target
+            && let Some(id) = self.ids.local_id(node)
+            && let Some(node) = doc.node(id)
+            && let Ok(kind) = CursorKind::try_from(node.kind())
+            && let Ok(location) = doc.offset_in_text_block(id)
+        {
+            let offset = match side {
+                Side::Before => 0,
+                Side::After => usize::from(kind.cursor_len()),
+            };
+            return side::compose(location, offset);
         }
         // A deleted target collapses to the corresponding edge of its old
         // block. If the entire block disappeared, use the first editable one.

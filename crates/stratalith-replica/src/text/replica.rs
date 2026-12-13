@@ -39,6 +39,14 @@ impl TextReplica {
         let u = &self.state.union;
         crate::scalar_index::visible(u.runs@, u.roots@, &self.state.undone_groups)
     }
+
+    pub closed spec fn observed(&self, id: ElementId) -> bool {
+        crate::registration::covered(self.state.union.runs@, id)
+    }
+
+    pub closed spec fn hidden_at(&self, id: ElementId, offset: usize) -> bool {
+        crate::first_view::hidden_at(self, id, offset)
+    }
 }
 
 pub closed spec fn spans_cover(spans: Seq<ElementSpan>, ids: Seq<ElementId>) -> bool {
@@ -194,6 +202,53 @@ impl TextReplica {
                 crate::first_view::lookup(self, offset as int, id);
             }
         }
+        result
+    }
+
+    /// A visible scalar occupies one offset. A hidden scalar occupies an
+    /// empty range at its current position. An unknown ID returns `None`.
+    ///
+    /// ```
+    /// use stratalith_replica::text::{ElementId, OperationId, TextOperation, TextReplica};
+    /// let mut text = TextReplica::default();
+    /// let id = OperationId { writer: [1; 16], sequence: 1, operation: 0 };
+    ///
+    /// let unknown = text.visible_range_of(ElementId { insertion: id, character: 0 });
+    /// text.apply(&TextOperation { id, timestamp: 1,
+    ///     edit: text.prepare_replace(0..0, "猫🌱".into()).unwrap() }).unwrap();
+    /// let plant = text.element_at(1).unwrap();
+    /// let visible = text.visible_range_of(plant);
+    /// text.apply(&TextOperation { id: OperationId { sequence: 2, ..id }, timestamp: 2,
+    ///     edit: text.prepare_replace(1..2, String::new()).unwrap() }).unwrap();
+    /// let deleted = text.visible_range_of(plant);
+    ///
+    /// assert_eq!(unknown, None);
+    /// assert_eq!(visible, Some(1..2));
+    /// assert_eq!(deleted, Some(1..1));
+    /// ```
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires self.ready(),
+        ensures
+            r.is_some() == self.observed(id),
+            forall|i: int| 0 <= i < self.visible_ids().len() && #[trigger] self.visible_ids()[i] == id
+                ==> r.is_some() && r.unwrap().start == i && r.unwrap().end == i + 1,
+            r matches Some(range) ==> {
+                let xs = self.visible_ids();
+                &&& range.start <= range.end <= xs.len()
+                &&& if xs.contains(id) {
+                    range.end == range.start + 1 && xs[range.start as int] == id
+                } else {
+                    range.start == range.end && self.hidden_at(id, range.start)
+                }
+            },
+    ))]
+    pub fn visible_range_of(&self, id: ElementId) -> Option<Range<usize>> {
+        let u = &self.state.union;
+        #[cfg(verus_keep_ghost)]
+        proof! { crate::anchor_visible::valid(u.runs@, u.roots@, &self.state.undone_groups, u.order@); }
+        let result = super::range_lookup::find(&u.runs, &u.order, id);
+        #[cfg(verus_keep_ghost)]
+        proof! { crate::first_view::range(self, id, result); }
         result
     }
 

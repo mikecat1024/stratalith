@@ -85,6 +85,62 @@ fn first_unicode_patch_and_history_keep_the_original_text_ids() {
     erase_and_check_ids(&mut editor, tracked, insertion, 1023, 1024);
 }
 
+#[test]
+fn repeated_first_undo_redo_restores_saved_selections_after_user_moves() {
+    use Affinity::{Downstream, Upstream};
+
+    let (mut editor, start) = empty_editor();
+    let at = |offset, affinity| TextBlockPosition {
+        offset,
+        affinity,
+        ..start
+    };
+    let empty = BlockSpan::new(at(0, Upstream), at(0, Downstream));
+    let before = editor.view().track_selection(empty).unwrap();
+    editor.set_selection(before).unwrap();
+
+    // The base letter and combining mark fall in different 1024-scalar runs.
+    let body = "猫".repeat(1023) + "e\u{301}🌱";
+    let end = body.chars().count();
+    editor
+        .execute(Command::InsertText(body), before, None)
+        .unwrap();
+    let after = editor.selection();
+    let caret = BlockSpan::caret(at(end, Upstream));
+    let expanded = BlockSpan::new(at(0, Upstream), at(end, Downstream));
+    assert_eq!(editor.view().selection_positions(), caret);
+    assert_eq!(editor.view().resolve_selection(before).unwrap(), expanded);
+
+    let saved = [
+        BlockSpan::new(at(end, Downstream), at(0, Upstream)),
+        BlockSpan::new(at(1025, Upstream), at(1023, Downstream)),
+        BlockSpan::new(at(1024, Downstream), at(1024, Upstream)),
+    ]
+    .map(|span| (span, editor.view().track_selection(span).unwrap()));
+
+    for (span, moved) in saved {
+        editor.set_selection(moved).unwrap();
+        assert_eq!(editor.view().selection_positions(), span);
+        editor.execute(Command::Undo, moved, None).unwrap();
+        assert_eq!(editor.selection(), before);
+        assert_eq!(editor.view().selection_positions(), empty);
+        for (range, handle) in saved {
+            let collapsed =
+                BlockSpan::new(at(0, range.anchor().affinity), at(0, range.focus().affinity));
+            assert_eq!(editor.view().resolve_selection(handle).unwrap(), collapsed);
+        }
+
+        editor.set_selection(moved).unwrap();
+        editor.execute(Command::Redo, moved, None).unwrap();
+        assert_eq!(editor.selection(), after);
+        assert_eq!(editor.view().selection_positions(), caret);
+        assert_eq!(editor.view().resolve_selection(before).unwrap(), expanded);
+        for (range, handle) in saved {
+            assert_eq!(editor.view().resolve_selection(handle).unwrap(), range);
+        }
+    }
+}
+
 // The outgoing deletion exposes both the anchor and the original element IDs.
 fn erase_and_check_ids(
     editor: &mut EditorEngine,

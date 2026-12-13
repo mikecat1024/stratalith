@@ -42,7 +42,9 @@ the annotations or any Verus dependency. Keep executable logic unconditional.
 | [Selection validation](../crates/stratalith-document/src/document/validation.rs) | On a sound document where each referenced text block has a cursor width representable by `usize`, `BlockSpan::validate` succeeds exactly when both endpoints refer to live text blocks and their offsets are within the inclusive bounds. The scan may stop at the requested offset. A failed check reports the first invalid endpoint (anchor before focus), distinguishing a missing node, a non-text block and an excessive offset with the exact block length. |
 | [Selection order](../crates/stratalith-document/src/document/selection.rs) | On the same domain, `ordered_endpoints` rejects exactly the invalid spans. It compares scalar offsets within a block and uses the [unique preorder](preorder.rs) across blocks. Ties keep the anchor first, including opposite affinities. |
 | [Block and node positions](../crates/stratalith-document/src/document/resolve.rs) | Under the same document and width conditions, `to_node_position` accepts exactly the in-bounds positions, with the same errors as validation. The first eligible leaf depends on affinity, including at zero-width sites. [Calling both directions](resolve_pair.rs) recovers the original block and offset by adding the local offset to the node start. |
-| [Local anchor addresses](../crates/stratalith-core/src/collaboration/tree/anchors/side.rs) | Given a valid position, a valid `NodeMap` covering the tree and an unchanged, correctly indexed replica of matching visible width, the [address and lookup composition](anchor_pair.rs) recovers both local IDs and the original position and affinity. Scalar ID lookup requires the predecessor contract. The [endpoint constructor](../crates/stratalith-core/src/collaboration/tree/anchors/endpoint.rs) binds the actual scalar ID, side and edge flag. Relocations and the surrounding replica calls remain open. |
+| [Borrowed text blocks](../crates/stratalith-document/src/document/text_block.rs) | On an indexed arena, `TextBlock::new` accepts exactly live paragraphs, headings and code blocks. A missing ID gives `NodeNotFound` and any other kind gives `NotTextBlock`. On success, `node()` returns the requested node. On a sound document with subtree width fitting `usize`, `cursor_len` returns that width. |
+| [Scalar ID ranges](../crates/stratalith-replica/src/text/replica.rs) | On a ready replica, `visible_range_of` returns a one-unit range for each visible scalar, the exact empty range for a hidden scalar, and `None` for an unknown ID. The [production scan](../crates/stratalith-replica/src/text/range_lookup.rs) uses the cached traversal and at most two run-map lookups. |
+| [Local anchor addresses](../crates/stratalith-core/src/collaboration/tree/anchors/side.rs) | Given a valid position, a valid `NodeMap` covering the tree and an unchanged, correctly indexed replica of matching visible width, the [local composition](anchor_pair.rs) recovers both local IDs and the original position and affinity. [Capture](../crates/stratalith-core/src/collaboration/tree/anchors/capture.rs) identifies the shared keys and target. [Direct resolution](../crates/stratalith-core/src/collaboration/tree/anchors/direct.rs) returns the specified block and offset for a target satisfying `located`. See [conditions and limits](#from-block-positions-to-local-anchors). |
 | [Code block deletion](../crates/stratalith-document/src/document/typing.rs) | On a sound document, `delete_code` validates the anchor before the focus and orders same-block endpoints by scalar offset. A nonempty deletion preserves the prefix and suffix, language, tree and next ID, and appends one matching `Change::Delete`. All valid cursors map to valid positions with the same block and affinity. Equal offsets and invalid ranges leave the document and log unchanged. Cross-block and non-code cases fall back unchanged. The production `Staged::apply` calls the helper for `Delete`. The width and success predictions include deletions. For code batches including whole-field replacement, the predictions also cover exact text and ordered logs across transactions. |
 | [Direct text insertion](../crates/stratalith-document/src/document/typing.rs) | On a sound document, `insert_direct` splices the input at the Unicode scalar offset, preserves the language and tree, and appends exactly one matching insert record for nonempty input. Empty input at a valid offset is a no-op. Invalid offsets fail without mutation. The resulting scalar width fits in `usize` because it is bounded by the UTF-8 byte length. The new records map every valid cursor to a valid cursor in the same block with the same affinity. The verified dispatch accepts `InsertText` in code blocks and in paragraphs or headings with exactly one direct `Text` or inline `Code` child. At the downstream end of inline code the helper returns control without mutation so the existing handler can create a plain text sibling. The child starts at offset zero and accounts for the full block width. The edit retains the child ID and the complete parent node, including the heading level. Only code blocks accept `InsertHardBreak` here, inserting one LF. Other cases leave the document and log untouched for fallback handling. |
 | [Plain text batches](plain.rs) | For insertions into code blocks or paragraphs and headings with a single text or inline code child, including hard breaks in code blocks, the initial tree and inputs determine the exact final Unicode scalar sequence for every such block. Successful batches preserve the heading level, code language and text node ID. |
@@ -1081,10 +1083,13 @@ coordinate. The inverse recovers its scalar offset even at a shared
 boundary. A hidden image descendant has no node start in this walk.
 
 The [shape lemma](resolve_kind.rs) limits a non-leaf result to its own
-zero-width block. For text, [visible lookup](anchor_visible.rs) maps any
-in-range index to a scalar ID and back to the one-unit range starting
-there. Its `by_id` proof uses the run forest, current cached order and
-the predecessor search contract to identify the owner from the ID.
+zero-width block. For text, [visible lookup](anchor_visible.rs) derives
+unique run keys and the width of every cached row from the run forest and
+the current index invariant. The width is zero for a hidden run and its
+full scalar length otherwise. Given an in-range index, `roundtrip` calls
+`visible_at` and `by_id`. The latter passes the ID directly to
+[`range_lookup::find`](../crates/stratalith-replica/src/text/range_lookup.rs)
+and recovers the one-unit range beginning at that index.
 
 The [local composition](anchor_pair.rs) starts with a sound document and
 an in-bounds position. Given a valid `NodeMap` covering that document,
@@ -1099,6 +1104,27 @@ affinity. The `projected` harness first calls `NodeMap::project` to
 establish coverage or return `UnrepresentableDocument`. The supplied run
 forest and cached order must be valid, with matching visible width for
 the selected replicated field.
+
+The production [capture helper](../crates/stratalith-core/src/collaboration/tree/anchors/capture.rs)
+resolves the block position and looks up the replica by the selected
+node's shared key. It requires a sound document, an in-bounds position,
+a valid covering ID map and a valid table of ready text replicas. For
+text, inline code and code blocks, the selected field's scalar width must
+agree with the visible ID count, treating an absent replica as width zero.
+The [constructor](../crates/stratalith-core/src/collaboration/tree/anchors/endpoint.rs)
+binds the shared block and node keys. For nonempty replicated text the
+proof identifies the scalar returned by `element_at`, its side and the
+outer-edge flag. Other targets carry a boundary side.
+
+The production [direct reader](../crates/stratalith-core/src/collaboration/tree/anchors/direct.rs)
+requires a sound tree, a valid ID map, ready text replicas and a witness
+for `located`. A live text block boundary resolves to zero or the
+[block width](../crates/stratalith-document/src/document/text_block.rs).
+A character target must name a visible scalar in a mapped text field with
+a measurable start in the document. The reader adds the field's start to
+the appropriate end of the scalar range, or to zero or the visible length
+for an edge target. The resulting block and offset agree with every such
+witness. This contract leaves misses and general fallback behavior open.
 
 ## Session selection and local history
 
@@ -1395,10 +1421,47 @@ storage and span bounds from the actual published tree. It obtains
 content, structure and directional selection preservation on success,
 or the capacity error. The checkpoint does not save the operation log.
 
-The harness checks the production functions in sequence. It does not
-establish all dispatch decisions of the surrounding editor, session
-handle resolution, saved local selections or whole-command atomicity
-across mixed edits.
+#### Saved selections for the first local group
+
+[Local history](first_local.rs) uses a different input sequence. It
+starts with a nonempty insertion into the initial empty paragraph,
+one history group, and any two valid spans on the before and after
+trees. For a sequence of Undo and Redo commands, the text is visible
+at prefix zero and exactly when the most recent command is Redo at
+a later prefix. This prediction uses only the commands. Each prefix
+has the corresponding tree, live and permanent IDs, exact insertion,
+deletion or empty change, and the original after or before span
+respectively. Span equality includes both offsets, direction and both
+affinities. The final span and tree can use the same checkpoint as
+above.
+
+* [Capture and resolution](first_handles.rs) use the session's
+  `Selection::capture` and `Selection::resolve` with the production
+  anchor functions. The empty paragraph keeps its boundary key.
+  The visible text uses the insertion ID and scalar indices. A saved
+  endpoint describes its original position independently of the
+  current live map. The proof derives the capture width and the
+  direct lookup witness from each pertinent revision.
+* [Group replay](first_group.rs) records both handles. If a command
+  can move the history boundary, it reinstates the corresponding
+  handle and issues one later operation depending on the previous
+  local operation. Otherwise the history, selection, clock, replica,
+  tree and bindings stay unchanged. Repeating a request is allowed.
+* [Log preservation](first_local_log.rs) uses the applied reversal,
+  the insertion's origins and the unchanged structural index to
+  establish the exact visible IDs and the inputs to the next
+  structural refresh. The harness skips refresh for an unavailable
+  request. Every actual refresh changes visibility, so this proof
+  only needs the scalar count to fit `usize` and at most `2^32`
+  scalars for the character IDs. The number of requests must be
+  below `u64::MAX` to leave room for the first timestamp.
+
+These harnesses compose production functions. They supply the initial
+patch shape, session, recorded positions and single-writer heads.
+The surrounding command dispatch, the choice of the two recorded
+spans, relocation lookup, arbitrary changes to the selection between
+requests, multiple groups, and whole-command atomicity across mixed
+edits remain separate obligations.
 
 The [editor regression](../crates/stratalith-core/src/collaboration/tree/first_tests.rs)
 checks that the public command on an empty paragraph actually generates
@@ -1408,6 +1471,11 @@ chunk boundary after Redo. Another case delivers concurrent history
 updates to two editors in different orders with duplicates and a
 missing dependency followed by a retry. Both editors restore the same
 draft, a backward selection and the original character targets.
+A further regression moves the selection between requests and checks
+restoration on both sides of a run boundary splitting a combining
+sequence. [Replica tests](../crates/stratalith-replica/tests/first.rs)
+compare visible, hidden and unknown IDs under concurrent insertions,
+overlapping deletions and repeated history changes.
 The [WASM test](wasm.mjs) checks the full draft bytes and selection after
 the first insertion and both history commands. The [multi-node tests](../crates/stratalith-core/src/collaboration/tree/undo_tests.rs)
 exercise duplicate deliveries, conflicting records and rejection of a
@@ -1445,12 +1513,14 @@ The WASM fixtures include adjacent empty paragraphs, an empty heading,
 and malformed UTF-8 at word boundaries, constructed without Markdown.
 
 The [session anchor methods](../crates/stratalith-core/src/collaboration/tree/anchors.rs)
-must still supply a valid map covering the same revision as the position,
-select the cached runs belonging to the resolved key, and prove that the
-visible text matches each document field. The local composition uses
-width agreement for the selected field. The standard library predecessor search in
-[the union string](../crates/stratalith-replica/src/text/union.rs)
-still needs a proof of [its contract](mark_bounds.rs). Global session
+must still establish that the document, ID map and text replicas describe
+the same revision across general edits. Capture uses width agreement for
+the selected field. Agreement of the full text, the direct reader's
+`located` condition, inline boundary handling and fallback after a target
+disappears need proofs from the surrounding editor paths. The separate
+[predecessor contract](mark_bounds.rs) remains open for membership,
+anchored insertion and deletion in the
+[union string](../crates/stratalith-replica/src/text/union.rs). Global session
 allocation uses a checked successor and returns `SessionExhausted` at
 `usize::MAX`. The successor is verified. Atomic allocation, uniqueness
 across concurrent calls, retry progress, character relocation and missing
@@ -2331,7 +2401,7 @@ This comparison covers a single text write. It excludes link conversion,
 multiple-step shortcuts and the full `EditorEngine::execute` commit path.
 
 The replica uses [visible run lookup](../crates/stratalith-replica/src/text/visible.rs)
-in both `UnionString::visible_at` and `head_spans`. Given nondecreasing
+in both `TextReplica::element_at` and `head_spans`. Given nondecreasing
 cumulative visible scalar counts, `locate` succeeds exactly below the
 total length and returns the first run ending strictly after the offset,
 together with its visible start. Repeated ends from hidden runs are
@@ -2868,12 +2938,25 @@ within that length. Its expanded deletion IDs occur in visible order
 without duplicates. The preceding anchor, when present, is outside
 that sequence. The inserted text is unchanged.
 
-In the reverse direction, `inverse` uses the predecessor contract above
-and calls the run containment and range helpers used by
-`UnionString::visible_range_of`. An uncovered ID yields `None`.
-A hidden ID yields an empty range at the run's traversal position.
-A visible ID yields a one-scalar range whose start resolves back to
-that ID. A Rust regression test checks the concrete search and index
+In the reverse direction, [`inverse`](replica_queries.rs) rebuilds the
+index and calls the same [range scan](../crates/stratalith-replica/src/text/range_lookup.rs)
+as `TextReplica::visible_range_of`. The scan checks the visible rows using
+their cumulative lengths. Among hidden rows from the queried insertion,
+it checks the first eligible candidate immediately. If that misses,
+it remembers the greatest starting scalar index at or below the query.
+When the scan finishes without a match, it checks that candidate's
+stored length if present. Disjoint intervals rule out any other owner.
+This takes one pass over the cached rows and at most two keyed reads
+from the run map. An unknown ID now requires scanning all rows, even
+when its insertion is absent. The previous predecessor lookup could
+reject such an ID in logarithmic time.
+The proof needs no assumption about a predecessor iterator.
+
+The `from_rows` lemma relates the result to the scalar count preceding
+the owning run in traversal order. An uncovered ID yields `None`.
+A hidden ID yields an empty range at that count. A visible ID yields
+a one-scalar range whose start resolves back to that ID.
+A Rust regression test checks the concrete search and index
 through seven states with overlapping deletions, undo and redo, including
 visible children of a hidden parent and a fully hidden document.
 
@@ -2912,7 +2995,10 @@ expanded from `element_spans` or `prepare_replace`. An offset at the end
 has no element. A range ending there is valid if ordered. Either range
 method returns `None` exactly for a reversed or out-of-bounds range.
 The prepared anchor is absent at zero and otherwise equals the preceding
-visible ID. The reverse lookup by ID still needs the predecessor contract.
+visible ID. The same invariant supplies the cached row conditions for
+`visible_range_of`. The [reverse lookup proof](first_view.rs) uses
+`from_rows` to show that every visible ID at offset `i` maps to
+`i..i+1` and every observed hidden ID maps to its exact empty range.
 
 The current-revision branch of `TextRevision::prepare_replace` calls
 `visible::head_replace`. It returns a `TextEdit::Replace` with the input

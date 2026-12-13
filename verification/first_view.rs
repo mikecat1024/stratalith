@@ -1,11 +1,17 @@
 use crate::TextReplica;
 use crate::element::{ElementId, ElementSpan, expand, ids, valid};
+use crate::range_lookup::result;
+use crate::registration::covered;
 use crate::reindex::current;
 use crate::replica_lookup::{at, resolve, single};
+use crate::replica_offsets::count;
+use crate::replica_queries::from_rows;
 use crate::replica_walk::{complete, keys};
+use crate::run_map::{owner, unique_owner};
 use crate::scalar_index::{exact, visible};
 use crate::undo_live::ready;
 use crate::visible::{length, represents, slice};
+use std::ops::Range;
 use vstd::prelude::*;
 
 verus! {
@@ -33,6 +39,87 @@ pub(crate) proof fn lookup(replica: &TextReplica, pos: int, id: ElementId)
     resolve(m, all, show, u.order@, pos, id);
     assert(at(m, all, show, pos, xs[pos]));
     single(m, all, show, pos, id, xs[pos]);
+}
+
+// Hidden scalars in a run all sit immediately after the visible scalars
+// preceding that run in the insertion tree.
+pub(crate) open spec fn hidden_at(replica: &TextReplica, id: ElementId, offset: usize) -> bool {
+    let u = &replica.state.union;
+    let m = u.runs@;
+    let all = keys(m, u.roots@);
+    let show = current(m, &replica.state.undone_groups);
+    exists|i: int| 0 <= i < all.len() && #[trigger] owner(m, all[i], id)
+        && !show(all[i]) && offset == count(m, all, show, i)
+}
+
+pub(crate) proof fn range(replica: &TextReplica, id: ElementId, r: Option<Range<usize>>)
+    requires
+        ready(&replica.history, &replica.state),
+        result(replica.state.union.runs@, replica.state.union.order@, id, r),
+    ensures ({
+        let u = &replica.state.union;
+        let xs = visible(u.runs@, u.roots@, &replica.state.undone_groups);
+        &&& r.is_some() == covered(u.runs@, id)
+        &&& forall|p: int| 0 <= p < xs.len() && #[trigger] xs[p] == id
+            ==> r.is_some() && r.unwrap().start == p && r.unwrap().end == p + 1
+        &&& r matches Some(span) ==> {
+            &&& span.start <= span.end <= xs.len()
+            &&& if xs.contains(id) {
+                span.end == span.start + 1 && xs[span.start as int] == id
+            } else {
+                span.start == span.end && hidden_at(replica, id, span.start)
+            }
+        }
+    }),
+{
+    let u = &replica.state.union;
+    let m = u.runs@;
+    let order = u.order@;
+    let groups = &replica.state.undone_groups;
+    let all = keys(m, u.roots@);
+    let show = current(m, groups);
+    let xs = visible(m, u.roots@, groups);
+    from_rows(m, u.roots@, groups, order, id, r);
+    exact(m, u.roots@, groups);
+    assert(xs.len() == length(order));
+    if xs.contains(id) {
+        let p = xs.index_of(id);
+        assert(xs[p] == id);
+        assert(at(m, all, show, p, id));
+        let i = choose|i: int| 0 <= i < all.len() && show(all[i]) && #[trigger] owner(m, all[i], id)
+            && p == count(m, all, show, i) + id.character - all[i].character;
+        unique_owner(m, all[i], id);
+        assert(covered(m, id));
+        assert forall|k: ElementId| #[trigger] owner(m, k, id) implies show(k) by {
+            assert(k == all[i]);
+        }
+    }
+    if let Some(span) = r {
+        let i = choose|i: int| 0 <= i < all.len() && #[trigger] owner(m, all[i], id) && {
+            let start = count(m, all, show, i);
+            if show(all[i]) {
+                span.start == start + id.character - all[i].character && span.end == span.start + 1
+            } else {
+                span.start == start && span.end == start
+            }
+        };
+        if show(all[i]) {
+            let p = span.start as int;
+            assert(at(m, all, show, p, id));
+            assert(at(m, all, show, p, xs[p]));
+            single(m, all, show, p, id, xs[p]);
+            assert(xs.contains(id));
+        } else {
+            assert(!xs.contains(id));
+            assert(hidden_at(replica, id, span.start));
+        }
+    }
+    assert forall|p: int| 0 <= p < xs.len() && #[trigger] xs[p] == id
+        implies r.is_some() && r.unwrap().start == p && r.unwrap().end == p + 1 by {
+        assert(xs.contains(id));
+        assert(xs[r.unwrap().start as int] == id);
+        assert(p == r.unwrap().start);
+    }
 }
 
 pub(crate) proof fn spans(replica: &TextReplica, start: int, end: int, spans: Seq<ElementSpan>)

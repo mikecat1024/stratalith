@@ -35,6 +35,7 @@ pub use placement::DocumentError;
 use placement::validate_insertion_index;
 mod extract;
 mod navigation;
+mod text_block;
 mod selection;
 mod resolve;
 pub use resolve::NodePosition;

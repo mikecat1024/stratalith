@@ -1,7 +1,8 @@
 use super::cursor::{self, CursorNode, Walk};
+pub use super::text_block::TextBlock;
 use super::{Document, DocumentError, Node, NodeId, WalkStep};
 use crate::kind;
-use crate::{CursorKind, CursorLen, NodeKind, PositionError};
+use crate::{CursorKind, CursorLen, NodeKind};
 
 impl<'doc> CursorNode<'doc> {
     /// ```
@@ -50,16 +51,12 @@ impl<'doc> CursorNode<'doc> {
     }
 }
 
-/// A paragraph, heading, or code block borrowed from its document.
-pub struct TextBlock<'doc> {
-    document: &'doc Document,
-    node: &'doc Node,
-}
-
 impl Document {
+    #[cfg(test)]
     pub(super) fn subtree_cursor_len(&self, root: NodeId) -> usize {
         cursor::length(&self.arena, root)
     }
+
     /// Concatenate text and code in document order, including link labels and
     /// image descriptions. Explicit inline breaks yield newlines. Block boundaries,
     /// thematic breaks and raw HTML nodes contribute no characters.
@@ -122,39 +119,6 @@ impl Document {
 }
 
 impl<'doc> TextBlock<'doc> {
-    /// Returns [`PositionError::NodeNotFound`] for a missing node, or
-    /// [`PositionError::NotTextBlock`] for a node other than a paragraph, heading, or code block.
-    ///
-    /// ```
-    /// use stratalith_document::{PositionError, builder::{document, paragraph, text}};
-    /// let mut leaf = None;
-    /// let doc = document([paragraph([text("abc").capture(&mut leaf)])])?;
-    /// let id = leaf.unwrap();
-    ///
-    /// let result = stratalith_document::TextBlock::new(&doc, id);
-    ///
-    /// assert!(matches!(result, Err(PositionError::NotTextBlock(node)) if node == id));
-    /// # Ok::<(), Box<dyn std::error::Error>>(())
-    /// ```
-    pub fn new(document: &'doc Document, id: NodeId) -> Result<Self, PositionError> {
-        let node = super::resolve::text_block(document, id)?;
-        Ok(Self { document, node })
-    }
-
-    /// ```
-    /// use stratalith_document::{builder::{document, paragraph}, kind};
-    /// let doc = document([paragraph([])])?;
-    /// let block = stratalith_document::TextBlock::new(&doc, doc.blocks()[0])?;
-    ///
-    /// let node = block.node();
-    ///
-    /// assert!(node.is_kind(kind::Paragraph));
-    /// # Ok::<(), Box<dyn std::error::Error>>(())
-    /// ```
-    pub fn node(&self) -> &'doc Node {
-        self.node
-    }
-
     /// Yields nodes with a cursor length in document order. An image counts as one unit
     /// and its description is skipped. A code block yields itself.
     ///
@@ -189,24 +153,6 @@ impl<'doc> TextBlock<'doc> {
                 Walk::Node(node) => Some(node),
                 Walk::EnterContainer(_) => None,
             })
-    }
-
-    /// Find the offset for a caret at the end of a live paragraph, heading,
-    /// or code block. Use this length for an End-key command even when the
-    /// block contains multibyte text or images.
-    ///
-    /// ```
-    /// use stratalith_document::{builder};
-    /// let doc = builder::document([builder::paragraph([builder::text("abc")])])?;
-    /// let block = stratalith_document::TextBlock::new(&doc, doc.blocks()[0])?;
-    ///
-    /// let length = block.cursor_len();
-    ///
-    /// assert_eq!(length, 3);
-    /// # Ok::<(), Box<dyn std::error::Error>>(())
-    /// ```
-    pub fn cursor_len(&self) -> usize {
-        self.document.subtree_cursor_len(self.node.id())
     }
 }
 

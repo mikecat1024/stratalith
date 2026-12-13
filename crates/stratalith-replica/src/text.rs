@@ -23,6 +23,7 @@ mod tail;
 mod union;
 mod validation;
 mod visible;
+mod range_lookup;
 mod visibility;
 pub use admission::ApplyError;
 pub use element::{ElementId, ElementSpan, OperationId, TextEdit, TextOperation};
@@ -31,7 +32,6 @@ pub use revision::TextRevision;
 pub use splice::TextSplice;
 
 use std::fmt;
-use std::ops::Range;
 
 use state::TextState;
 use stratalith_history::{ApplyOutcome, OperationLog, RecordError, RevisionId};
@@ -50,31 +50,6 @@ impl fmt::Display for ApplyError {
 impl std::error::Error for ApplyError {}
 
 impl TextReplica {
-    /// A visible scalar occupies one offset. A hidden scalar occupies an
-    /// empty range at its current position. An unknown ID returns `None`.
-    ///
-    /// ```
-    /// use stratalith_replica::text::{ElementId, OperationId, TextOperation, TextReplica};
-    /// let mut text = TextReplica::default();
-    /// let id = OperationId { writer: [1; 16], sequence: 1, operation: 0 };
-    ///
-    /// let unknown = text.visible_range_of(ElementId { insertion: id, character: 0 });
-    /// text.apply(&TextOperation { id, timestamp: 1,
-    ///     edit: text.prepare_replace(0..0, "猫🌱".into()).unwrap() }).unwrap();
-    /// let plant = text.element_at(1).unwrap();
-    /// let visible = text.visible_range_of(plant);
-    /// text.apply(&TextOperation { id: OperationId { sequence: 2, ..id }, timestamp: 2,
-    ///     edit: text.prepare_replace(1..2, String::new()).unwrap() }).unwrap();
-    /// let deleted = text.visible_range_of(plant);
-    ///
-    /// assert_eq!(unknown, None);
-    /// assert_eq!(visible, Some(1..2));
-    /// assert_eq!(deleted, Some(1..1));
-    /// ```
-    pub fn visible_range_of(&self, id: ElementId) -> Option<Range<usize>> {
-        self.state.union.visible_range_of(id)
-    }
-
     /// Checks a replacement's references without applying or recording it.
     /// Undo updates are rejected here.
     ///
@@ -228,6 +203,7 @@ impl TextState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::ops::Range;
 
     fn op(writer: u8, sequence: u64, timestamp: u64, edit: TextEdit) -> TextOperation {
         TextOperation {

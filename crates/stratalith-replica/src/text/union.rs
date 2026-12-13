@@ -21,6 +21,7 @@ fn predecessor(runs: &BTreeMap<ElementId, Run>, id: ElementId) -> Option<(Elemen
 }
 
 impl UnionString {
+    #[cfg(test)]
     fn containing(&self, id: ElementId) -> Option<ElementId> {
         run::containing(predecessor(&self.runs, id), id)
     }
@@ -96,9 +97,9 @@ impl UnionString {
         visible::head_replace(&self.order, range, text)
     }
 
+    #[cfg(test)]
     pub(super) fn visible_range_of(&self, id: ElementId) -> Option<std::ops::Range<usize>> {
-        let key = self.containing(id)?;
-        Some(visible::range_of(&self.order, key, id))
+        super::range_lookup::find(&self.runs, &self.order, id)
     }
 }
 

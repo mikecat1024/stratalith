@@ -3,7 +3,7 @@ use crate::element::{self, ElementId, OperationId, TextEdit};
 use crate::reindex::{self, current};
 use crate::replica_lookup::{at, resolve, unique};
 use crate::replica_offsets::{Show, correct, count};
-use crate::replica_walk::keys;
+use crate::replica_walk::{complete, keys};
 use crate::run::Run;
 use crate::run_map::{Runs, layout};
 use crate::undo::UndoneGroups;
@@ -96,12 +96,15 @@ pub(crate) fn query(
 }
 }
 
-use crate::attachment::{candidate, locate};
+use crate::range_lookup::{exact, find, result};
 use crate::registration::covered;
 use crate::run_map::owner;
+use crate::tail_index::cached;
+use crate::tail_record::Order;
+use crate::undo_update::Groups;
 
 verus! {
-spec fn interval(
+pub(crate) open spec fn interval(
     m: Runs, all: Seq<ElementId>, show: Show, id: ElementId, result: Range<usize>,
 ) -> bool {
     exists|i: int| 0 <= i < all.len() && #[trigger] owner(m, all[i], id) && {
@@ -114,66 +117,75 @@ spec fn interval(
     }
 }
 
-// Reuse the same predecessor assumption as insertion. Hidden IDs retain
-// their position in the traversal even when the visible text is empty.
+// A hidden scalar still belongs to a run. Its empty range is at the
+// number of visible scalars preceding that run in traversal order.
+pub(crate) proof fn from_rows(
+    m: Runs, roots: Seq<ElementId>, groups: &Groups, order: Order,
+    id: ElementId, r: Option<Range<usize>>,
+)
+    requires forest(m, roots), cached(m, roots, groups, order), result(m, order, id, r),
+    ensures
+        r.is_some() == covered(m, id),
+        r.is_some() ==> {
+            let all = keys(m, roots);
+            let show = current(m, groups);
+            let span = r.unwrap();
+            &&& interval(m, all, show, id, span)
+            &&& span.start <= span.end <= visible::length(order)
+            &&& span.start < span.end ==> at(m, all, show, span.start as int, id)
+        },
+{
+    complete(m, roots);
+    let all = keys(m, roots);
+    let show = current(m, groups);
+    if let Some(span) = r {
+        let i = choose|i: int| 0 <= i < order.len() && owner(m, (#[trigger] order[i]).0, id);
+        let key = order[i].0;
+        assert(owner(m, key, id));
+        assert(covered(m, id));
+        assert(owner(m, all[i], id));
+        assert(exact(order, i, id, r));
+        crate::tail_rows::extract(m, all, order, show, i);
+        assert(crate::run::valid(key, m[key]));
+        if i > 0 { assert(order[i-1].1 == count(m, all, show, i)); }
+        assert(visible::begin(order, i) == count(m, all, show, i));
+        assert(show(key) == (span.start < span.end));
+        assert(interval(m, all, show, id, span));
+        assert(span.end <= order[i].1);
+        assert(order[i].1 <= order.last().1);
+        if span.start < span.end { assert(at(m, all, show, span.start as int, id)); }
+    } else if covered(m, id) {
+        let k = choose|k: ElementId| #[trigger] owner(m, k, id);
+        assert(all.to_set().contains(k));
+        assert(all.contains(k));
+        let i = all.index_of(k);
+        assert(all[i] == k && order[i].0 == k);
+        assert(exact(order, i, id, r));
+        assert(false);
+    }
+}
+
 fn inverse(
-    runs: &BTreeMap<ElementId, Run>, roots: &[ElementId],
-    groups: &UndoneGroups<OperationId, (u64, OperationId)>,
-    id: ElementId, entry: Option<(ElementId, usize)>,
+    runs: &BTreeMap<ElementId, Run>, roots: &[ElementId], groups: &Groups, id: ElementId,
 ) -> (out: Option<Range<usize>>)
     requires btree_map_wf(runs), forest(runs@, roots@), groups.well_formed(),
-        reindex::representable(runs@, roots@, groups), candidate(runs@, id, entry),
+        reindex::representable(runs@, roots@, groups),
     ensures out.is_some() == covered(runs@, id),
         out.is_some() ==> interval(runs@, keys(runs@, roots@), current(runs@, groups), id, out.unwrap()),
 {
     let mut order = Vec::new();
     reindex::head(runs, roots, &mut order, groups);
-    let found = crate::run::containing(entry, id);
-    let ghost m = runs@;
-    let ghost all = keys(m, roots@);
-    let ghost show = current(m, groups);
-    proof {
-        if covered(m, id) { locate(m, id, entry); }
-        if let Some(k) = found { assert(owner(m, k, id)); }
-    }
-    let key = found?;
-    proof {
-        assert(owner(m, key, id));
-        assert(all.to_set().contains(key));
-        let j = all.index_of(key);
-        assert(order@[j].0 == key);
-        assert forall|i: int| 0 <= i < order.len() && (#[trigger] order@[i]).0 == key
-            && order@[i].1 != visible::begin(order@, i)
-            implies id.character - key.character < order@[i].1 - visible::begin(order@, i) by {
-            if i > 0 { assert(order@[i-1].1 == count(m, all, show, i)); }
-            assert(visible::begin(order@, i) == count(m, all, show, i));
-            assert(show(key));
-        }
-    }
-    let range = visible::range_of(&order, key, id);
-    proof {
-        let i = choose|i: int| 0 <= i < order.len() && (#[trigger] order@[i]).0 == key && {
-            let start = visible::begin(order@, i);
-            if order@[i].1 == start { range.start == start && range.end == start }
-            else { range.start == start + id.character - key.character && range.end == range.start + 1 }
-        };
-        assert(owner(m, all[i], id));
-        assert(crate::run::valid(key, m[key]));
-        if i > 0 { assert(order@[i-1].1 == count(m, all, show, i)); }
-        assert(visible::begin(order@, i) == count(m, all, show, i));
-        assert(show(key) == (range.start < range.end));
-        assert(interval(m, all, show, id, range));
-        if range.start < range.end {
-            assert(at(m, all, show, range.start as int, id));
-            assert(range.end <= order@[i].1);
-            assert(order@[i].1 <= order@.last().1);
-        }
-    }
+    proof { crate::anchor_visible::valid(runs@, roots@, groups, order@); }
+    let found = find(runs, &order, id);
+    proof { from_rows(runs@, roots@, groups, order@, id, found); }
+    let range = found?;
     if range.start < range.end {
         let point = visible::visible_at(&order, range.start).unwrap();
         proof {
-            resolve(m, all, show, order@, range.start as int, point);
-            crate::replica_lookup::single(m, all, show, range.start as int, point, id);
+            let all = keys(runs@, roots@);
+            let show = current(runs@, groups);
+            resolve(runs@, all, show, order@, range.start as int, point);
+            crate::replica_lookup::single(runs@, all, show, range.start as int, point, id);
             assert(point == id);
         }
     }

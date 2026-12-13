@@ -2,7 +2,8 @@ use crate::{
     Document, NodeMap, PositionError, ProjectedDocument, TextBlockPosition,
     anchor_side::{self as side, Address, Side, replicated},
     anchor_visible, attachment::forest, cursor::{self, atomic, node_width, subtree_width},
-    element::{ElementId, OperationId}, endpoint::{Anchor, Endpoint, SessionId, Target}, kind, mark_bounds::search, resolve::point, resolve_choice::Point,
+    element::{ElementId, OperationId}, endpoint::{Anchor, Endpoint, SessionId, Target}, kind,
+    resolve::point, resolve_choice::Point,
     resolve_kind, resolve_pair, resolve_scan::correct, run::Run, tail_index::cached,
     undo_update::Groups, visible, wrap::sound, wrapping::in_bounds,
 };
@@ -35,14 +36,14 @@ proof fn block_boundary(doc: Document, p: TextBlockPosition, x: Point)
 
 // Compose the local functions used to create and immediately resolve an
 // anchor. Both lookups use the same node, visible index and character ID.
-fn unchanged<F: Fn(&BTreeMap<ElementId, Run>, ElementId) -> Option<(ElementId, usize)>>(
+fn unchanged(
     doc: &Document, p: TextBlockPosition, runs: &BTreeMap<ElementId, Run>, roots: &[ElementId],
-    groups: &Groups, order: &[(ElementId, usize)], read: F,
+    groups: &Groups, order: &[(ElementId, usize)],
     session: SessionId, ids: &NodeMap,
 ) -> (r: TextBlockPosition)
     requires sound(*doc), in_bounds(*doc, p), matches_width(*doc, p, visible::length(order@)),
         ids.valid(), ids.covers(*doc),
-        btree_map_wf(runs), forest(runs@, roots@), cached(runs@, roots@, groups, order@), search(read),
+        btree_map_wf(runs), forest(runs@, roots@), cached(runs@, roots@, groups, order@),
     ensures r == p,
 {
     let (q, start) = resolve_pair::roundtrip(doc, p).unwrap();
@@ -81,7 +82,7 @@ fn unchanged<F: Fn(&BTreeMap<ElementId, Run>, ElementId) -> Option<(ElementId, u
             let leaf = ids.local_id(n).unwrap();
             assert(leaf == id);
             assert(at.ensures((index,), Some(scalar)));
-            let range = anchor_visible::by_id(runs, roots, groups, order, scalar, Ghost(index), read);
+            let range = anchor_visible::by_id(runs, order, scalar, Ghost(index));
             let local = if edge {
                 side::pick(side, 0, len)
             } else {
@@ -113,20 +114,20 @@ fn unchanged<F: Fn(&BTreeMap<ElementId, Run>, ElementId) -> Option<(ElementId, u
 }
 
 // Projection checks bindings for every live node before anchoring.
-fn projected<F: Fn(&BTreeMap<ElementId, Run>, ElementId) -> Option<(ElementId, usize)>>(
+fn projected(
     doc: Document, p: TextBlockPosition, runs: &BTreeMap<ElementId, Run>, roots: &[ElementId],
-    groups: &Groups, order: &[(ElementId, usize)], read: F,
+    groups: &Groups, order: &[(ElementId, usize)],
     session: SessionId, ids: &NodeMap,
 ) -> (r: Result<(ProjectedDocument<OperationId>, TextBlockPosition), PositionError>)
     requires sound(doc), in_bounds(doc, p), matches_width(doc, p, visible::length(order@)),
         ids.valid(), btree_map_wf(runs), forest(runs@, roots@),
-        cached(runs@, roots@, groups, order@), search(read),
+        cached(runs@, roots@, groups, order@),
     ensures r.is_ok() == ids.covers(doc),
         r matches Ok((view, position)) ==> ids.projected(doc, view) && position == p,
         r.is_err() ==> r == Err(PositionError::UnrepresentableDocument),
 {
     let view = ids.project(doc)?;
-    let position = unchanged(&view, p, runs, roots, groups, order, read, session, ids);
+    let position = unchanged(&view, p, runs, roots, groups, order, session, ids);
     Ok((view, position))
 }
 }

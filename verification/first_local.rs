@@ -1,0 +1,271 @@
+//! A single local insertion followed by any mix of undo and redo requests.
+//! The inputs are the two selections recorded by the command, including
+//! their directions. The record is built from the two actual projections.
+use crate::{
+    ApplyError, ApplyOutcome, BlockSpan, HistoryCommand, LamportClock, NodeEdit, NodeMap,
+    OperationId, Selection, TextEdit, TextOperation, TextReplica, document_cycle::delivered,
+    document_log::Log, document_trace::State, endpoint::SessionId,
+    first_group::{self, Groups}, first_handles::{self, saved}, first_insert::{write, written},
+    first_local_log as log, first_saved::fits_text, first_steps::{self, Answer, change, refresh},
+    first_tracked::{Saved, observe, stored, within}, rebuild::History, rebuild_initial,
+    replay::issued, replica_write::Projection, selective, text_reads, undo_update::Stamp,
+};
+use std::collections::BTreeSet;
+use vstd::{prelude::*, std_specs::btree::btree_set_wf};
+
+verus! {
+struct Input {
+    session: SessionId,
+    id: OperationId,
+    before: BlockSpan,
+    after: BlockSpan,
+}
+
+struct Revision {
+    state: State,
+    groups: Groups,
+    current: Selection,
+    clock: LamportClock,
+    view: Projection,
+    ids: NodeMap,
+    answer: Answer,
+    span: BlockSpan,
+}
+
+spec fn valid_input(p: Input, text: Seq<char>) -> bool {
+    &&& 0 < text.len() <= usize::MAX
+    &&& within(p.before, text, false) && within(p.after, text, true)
+}
+
+spec fn visible(commands: Seq<HistoryCommand>, i: int) -> bool {
+    i == 0 || commands[i - 1] is Redo
+}
+
+spec fn coherent(r: Revision, p: Input, text: Seq<char>, show: bool) -> bool {
+    let g = r.groups.entries()[0];
+    &&& first_group::synced(r.groups, r.current, r.clock, r.state, p.id, g.before, g.after, show)
+    &&& saved(g.before, p.session, p.before, p.id, text, false)
+    &&& saved(g.after, p.session, p.after, p.id, text, true)
+    &&& log::ready(r.state, p.id, text, show)
+    &&& first_steps::valid(r.view, r.ids, text, true, show)
+    &&& r.span == if show { p.after } else { p.before }
+}
+
+spec fn transition(a: Revision, b: Revision, id: OperationId, prior: bool, show: bool) -> bool {
+    &&& b.groups.entries() == a.groups.entries()
+    &&& if prior == show {
+        &&& b.state == a.state && b.clock == a.clock && b.groups == a.groups
+        &&& b.view == a.view && b.ids == a.ids && b.current == a.current && b.span == a.span
+    } else {
+        &&& b.clock.time() == a.clock.time() + 1
+        &&& delivered(a.state, b.state, seq![id], issued(id.writer, a.clock.time() + 1),
+            prior, seq![issued(id.writer, a.clock.time() as int)])
+    }
+}
+
+spec fn prefix(
+    commands: Seq<HistoryCommand>, p: Input, text: Seq<char>, rs: Seq<Revision>, i: int,
+) -> bool {
+    let prior = i > 0 && visible(commands, i - 1);
+    let show = visible(commands, i);
+    let r = rs[i];
+    &&& coherent(r, p, text, show)
+    &&& change(r.answer, text, prior, show)
+    &&& if i == 0 { written(r.state, p.id, text) && r.clock.time() == 1 }
+        else { transition(rs[i-1], r, p.id, prior, show) }
+}
+
+#[verifier::opaque]
+spec fn recorded(commands: Seq<HistoryCommand>, p: Input, text: Seq<char>, rs: Seq<Revision>) -> bool {
+    &&& 0 < rs.len() <= commands.len() + 1
+    &&& forall|i: int| 0 <= i < rs.len() ==> #[trigger] prefix(commands, p, text, rs, i)
+}
+
+proof fn start(commands: Seq<HistoryCommand>, p: Input, text: Seq<char>, r: Revision)
+    requires
+        coherent(r, p, text, true), written(r.state, p.id, text),
+        r.clock.time() == 1, change(r.answer, text, false, true),
+    ensures recorded(commands, p, text, seq![r]),
+{
+    hide(coherent);
+    hide(written);
+    reveal(recorded);
+    assert(seq![r][0] == r);
+    assert(prefix(commands, p, text, seq![r], 0));
+}
+
+proof fn extend(
+    commands: Seq<HistoryCommand>, p: Input, text: Seq<char>, rs: Seq<Revision>, r: Revision,
+)
+    requires
+        recorded(commands, p, text, rs), 0 < rs.len() <= commands.len(),
+        coherent(r, p, text, visible(commands, rs.len() as int)),
+        change(r.answer, text, visible(commands, rs.len()-1), visible(commands, rs.len() as int)),
+        transition(rs.last(), r, p.id, visible(commands, rs.len()-1), visible(commands, rs.len() as int)),
+    ensures recorded(commands, p, text, rs.push(r)),
+{
+    hide(coherent);
+    hide(transition);
+    hide(written);
+    hide(change);
+    reveal(recorded);
+    let next = rs.push(r);
+    assert forall|i: int| 0 <= i < next.len() implies #[trigger] prefix(commands, p, text, next, i) by {
+        if i < rs.len() {
+            assert(prefix(commands, p, text, rs, i));
+            assert(next[i] == rs[i]);
+            if i > 0 { assert(next[i-1] == rs[i-1]); }
+        } else {
+            assert(i == rs.len() && next[i] == r && next[i-1] == rs.last());
+        }
+    }
+}
+
+fn begin(
+    s: State, id: OperationId, session: SessionId, before: BlockSpan, after: BlockSpan,
+    index: &BTreeSet<Stamp>, Ghost(text): Ghost<Seq<char>>, Ghost(p): Ghost<Input>,
+) -> (r: Revision)
+    requires
+        p == (Input { session, id, before, after }), valid_input(p, text),
+        id.operation == 0, id.sequence == 1, written(s, id, text),
+        crate::document_patch::initial(s.0.entries()[0], text),
+        btree_set_wf(index), index@ == set![(id.sequence, id)],
+    ensures
+        coherent(r, p, text, true), r.state == s, r.clock.time() == 1,
+        change(r.answer, text, false, true),
+{
+    let (mut view, mut ids, _, _) = rebuild_initial::initial();
+    let empty = selective::empty();
+    proof { text_reads::from_effects(&empty.0, &empty.1); }
+    let a = first_handles::capture(&view, &ids, &empty.1.texts, session, before,
+        Ghost(id), Ghost(text), Ghost(false));
+    proof {
+        log::begin(s, id, text);
+        log::project(s, index, id, text, true);
+    }
+    let history = History { log: &s.0, effects: &s.1, index };
+    let answer = refresh(&history, id, &mut view, &mut ids,
+        Ghost(text), Ghost(false), Ghost(false), Ghost(true));
+    let b = first_handles::capture(&view, &ids, &s.1.texts, session, after,
+        Ghost(id), Ghost(text), Ghost(true));
+    let (groups, current, clock) = first_group::begin(&s, id, a, b);
+    let span = first_handles::resolve(&view, &ids, &s.1.texts, session, current,
+        Ghost(after), Ghost(id), Ghost(text), Ghost(true));
+    Revision { state: s, groups, current, clock, view, ids, answer, span }
+}
+
+fn step(
+    r: &mut Revision, id: OperationId, session: SessionId, index: &BTreeSet<Stamp>,
+    command: HistoryCommand, Ghost(text): Ghost<Seq<char>>, Ghost(p): Ghost<Input>, Ghost(prior): Ghost<bool>,
+)
+    requires
+        valid_input(p, text), p.id == id, p.session == session,
+        btree_set_wf(index), index@ == set![(id.sequence, id)],
+        coherent(*old(r), p, text, prior), old(r).clock.time() < u64::MAX,
+    ensures
+        coherent(*final(r), p, text, command is Redo),
+        transition(*old(r), *final(r), id, prior, command is Redo),
+        change(final(r).answer, text, prior, command is Redo),
+        final(r).clock.time() <= old(r).clock.time() + 1,
+{
+    let ghost g = r.groups.entries()[0];
+    let ghost time = r.clock.time();
+    let ghost show = command is Redo;
+    let changed = first_group::request(&mut r.groups, &mut r.current, &mut r.clock, &mut r.state,
+        id, command, Ghost(g.before), Ghost(g.after), Ghost(prior));
+    if !changed {
+        r.answer = Ok(None);
+        return;
+    }
+    proof {
+        log::next(old(r).state, r.state, id, text, prior, issued(id.writer, time + 1),
+            seq![issued(id.writer, time as int)]);
+        log::project(r.state, index, id, text, show);
+    }
+    let history = History { log: &r.state.0, effects: &r.state.1, index };
+    r.answer = refresh(&history, id, &mut r.view, &mut r.ids, Ghost(text), Ghost(true),
+        Ghost(prior), Ghost(show));
+    let ghost expected = if show { p.after } else { p.before };
+    assert(saved(r.current, session, expected, id, text, show));
+    r.span = first_handles::resolve(&r.view, &r.ids, &r.state.1.texts, session, r.current,
+        Ghost(expected), Ghost(id), Ghost(text), Ghost(show));
+}
+type ResultTrace = (Ghost<Seq<Revision>>, BlockSpan, Option<Saved>);
+
+spec fn complete(
+    commands: Seq<HistoryCommand>, p: Input, text: Seq<char>, save: bool, out: ResultTrace,
+) -> bool {
+    let rs = out.0@;
+    &&& rs.len() == commands.len() + 1
+    &&& forall|i: int| 0 <= i <= commands.len() ==> #[trigger] prefix(commands, p, text, rs, i)
+    &&& out.1 == rs.last().span
+    &&& out.1 == if visible(commands, commands.len() as int) { p.after } else { p.before }
+    &&& stored(rs.last().view.document, out.1, save, out.2)
+}
+
+fn run(
+    mut r: Revision, commands: &[HistoryCommand], session: SessionId, id: OperationId,
+    index: &BTreeSet<Stamp>, save: bool, Ghost(text): Ghost<Seq<char>>, Ghost(p): Ghost<Input>,
+) -> (out: ResultTrace)
+    requires
+        valid_input(p, text), p.id == id, p.session == session, commands.len() < u64::MAX,
+        btree_set_wf(index), index@ == set![(id.sequence, id)], save ==> fits_text(text),
+        coherent(r, p, text, true), written(r.state, id, text),
+        r.clock.time() == 1, change(r.answer, text, false, true),
+    ensures complete(commands@, p, text, save, out),
+{
+    let ghost mut rs = seq![r];
+    proof {
+        start(commands@, p, text, r);
+        assert(rs.last() == r);
+    }
+    let mut i = 0;
+    while i < commands.len()
+        invariant
+            i <= commands.len() < u64::MAX, r.clock.time() <= i + 1,
+            valid_input(p, text), p.id == id, p.session == session,
+            btree_set_wf(index), index@ == set![(id.sequence, id)], save ==> fits_text(text),
+            coherent(r, p, text, visible(commands@, i as int)),
+            rs.len() == i + 1, rs.last() == r, recorded(commands@, p, text, rs),
+        decreases commands.len() - i,
+    {
+        step(&mut r, id, session, index, commands[i], Ghost(text), Ghost(p),
+            Ghost(visible(commands@, i as int)));
+        proof {
+            assert(visible(commands@, i + 1) == (commands@[i as int] is Redo));
+            extend(commands@, p, text, rs, r);
+            rs = rs.push(r);
+        }
+        i += 1;
+    }
+    let ghost show = visible(commands@, i as int);
+    let saved = observe(&r.view, &r.ids, Ghost(text), Ghost(show), r.span, save);
+    proof { reveal(recorded); }
+    (Ghost(rs), r.span, saved)
+}
+
+// Initial patch admission needs no contracts on the callbacks for existing
+// runs. There is no restriction on the order or repetition of requests.
+fn execute<
+    R: Fn(&Log, OperationId) -> Result<(), ApplyError> + Copy,
+    V: Fn(&TextReplica, OperationId, &TextEdit) -> Result<(), ApplyError>,
+    M: Fn(&NodeEdit) -> Result<(), ApplyError>,
+    A: Fn(&mut TextReplica, &TextOperation) -> Result<ApplyOutcome, ApplyError>,
+>(
+    writer: [u8; 16], body: String, commands: &[HistoryCommand], session: SessionId,
+    before: BlockSpan, after: BlockSpan, save: bool,
+    reference: R, validate_existing: V, relocate: M, apply_existing: A,
+) -> (out: ResultTrace)
+    requires
+        0 < body@.len() <= u32::MAX as int + 1, body@.len() <= usize::MAX,
+        within(before, body@, false), within(after, body@, true),
+        commands.len() < u64::MAX, save ==> fits_text(body@),
+    ensures complete(commands@, Input { id: issued(writer, 1), session, before, after }, body@, save, out),
+{
+    let s = write(writer, body, reference, validate_existing, relocate, apply_existing);
+    let (id, index) = crate::first_delivery::recorded(&s, Ghost(body@));
+    let ghost p = Input { id, session, before, after };
+    let r = begin(s, id, session, before, after, &index, Ghost(body@), Ghost(p));
+    run(r, commands, session, id, &index, save, Ghost(body@), Ghost(p))
+}
+}

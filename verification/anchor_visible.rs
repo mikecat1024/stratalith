@@ -1,9 +1,10 @@
-use crate::attachment::{candidate, forest, locate};
+use crate::attachment::forest;
+use crate::range_lookup::{exact, find, valid_rows};
 use crate::element::ElementId;
 use crate::reindex::current;
 use crate::replica_walk::{complete, keys};
-use crate::run::{Run, containing};
-use crate::run_map::{Runs, owner, unique_owner};
+use crate::run::Run;
+use crate::run_map::{Runs, layout, owner};
 use crate::tail_index::{cached, entries};
 use crate::tail_record::Order;
 use crate::undo_update::Groups;
@@ -20,102 +21,54 @@ pub(crate) open spec fn unique_keys(order: Order) -> bool {
 
 pub(crate) proof fn valid(m: Runs, roots: Seq<ElementId>, groups: &Groups, order: Order)
     requires forest(m, roots), cached(m, roots, groups, order),
-    ensures indexed(order), unique_keys(order),
+    ensures indexed(order), unique_keys(order), valid_rows(m, order),
 {
     complete(m, roots);
+    entries(m, roots, groups, order);
     let all = keys(m, roots);
+    assert forall|i: int| 0 <= i < order.len() implies {
+        let (k, end) = #[trigger] order[i];
+        m.contains_key(k) && (end == begin(order, i) || end - begin(order, i) == m[k].len)
+    } by {
+        crate::tail_rows::extract(m, all, order, current(m, groups), i);
+    }
     assert forall|i: int, j: int| 0 <= i < order.len() && 0 <= j < order.len() &&
         (#[trigger] order[i]).0 == (#[trigger] order[j]).0 implies i == j by {
         assert(all[i] == all[j]);
     }
 }
 
-spec fn row(order: Order, index: int, id: ElementId, i: int) -> bool {
-    &&& 0 <= i < order.len()
-    &&& begin(order, i) <= index < order[i].1
-    &&& id.insertion == order[i].0.insertion
-    &&& id.character == order[i].0.character + index - begin(order, i)
-}
-
-proof fn witness(order: Order, index: int, id: ElementId) -> (i: int)
-    requires represents(order, index, id),
-    ensures row(order, index, id, i),
-{
-    choose|i: int| 0 <= i < order.len() && begin(order, i) <= index < (#[trigger] order[i]).1
-        && id.insertion == order[i].0.insertion
-        && id.character == order[i].0.character + (index - begin(order, i))
-}
-
-// A nonempty row is selected even when adjacent hidden runs repeat an end.
-fn span(order: &[(ElementId, usize)], index: Ghost<usize>, id: ElementId, key: ElementId, i: Ghost<int>)
-    -> (r: Range<usize>)
-    requires indexed(order@), unique_keys(order@), row(order@, index@ as int, id, i@),
-        order@[i@].0 == key,
+// The ID itself selects the nonempty run, even beside hidden runs that
+// share its start or end. No predecessor or row number is supplied.
+pub(crate) fn by_id(
+    runs: &BTreeMap<ElementId, Run>, order: &[(ElementId, usize)], id: ElementId, index: Ghost<usize>,
+) -> (r: Range<usize>)
+    requires btree_map_wf(runs), layout(runs@), indexed(order@), unique_keys(order@),
+        valid_rows(runs@, order@), represents(order@, index@ as int, id),
     ensures r.start == index@, r.end == index@ + 1,
 {
+    let found = find(runs, order, id);
     proof {
-        assert forall|j: int| 0 <= j < order.len() && (#[trigger] order@[j]).0 == key
-            && order@[j].1 != begin(order@, j)
-            implies id.character - key.character < order@[j].1 - begin(order@, j) by {
-            assert(j == i@);
-        }
+        let pos = index@ as int;
+        let i = choose|i: int| 0 <= i < order.len() && begin(order@, i) <= pos < (#[trigger] order@[i]).1
+            && id.insertion == order@[i].0.insertion
+            && id.character == order@[i].0.character + (pos - begin(order@, i));
+        let k = order@[i].0;
+        assert(order@[i].1 - begin(order@, i) == runs@[k].len);
+        assert(owner(runs@, k, id));
+        assert(exact(order@, i, id, found));
     }
-    let range = visible::range_of(order, key, id);
-    proof {
-        let j = choose|j: int| 0 <= j < order.len() && (#[trigger] order@[j]).0 == key && {
-            let start = begin(order@, j);
-            if order@[j].1 == start { range.start == start && range.end == start }
-            else { range.start == start + id.character - key.character && range.end == range.start + 1 }
-        };
-        assert(j == i@);
-    }
-    range
+    found.unwrap()
 }
 
-pub(crate) fn roundtrip(order: &[(ElementId, usize)], index: usize) -> (r: (ElementId, Range<usize>))
-    requires indexed(order@), unique_keys(order@), index < length(order@),
+pub(crate) fn roundtrip(
+    runs: &BTreeMap<ElementId, Run>, order: &[(ElementId, usize)], index: usize,
+) -> (r: (ElementId, Range<usize>))
+    requires btree_map_wf(runs), layout(runs@), indexed(order@), unique_keys(order@),
+        valid_rows(runs@, order@), index < length(order@),
     ensures represents(order@, index as int, r.0), r.1.start == index, r.1.end == index + 1,
 {
     let id = visible::visible_at(order, index).unwrap();
-    let (i, _) = visible::locate(order, index).unwrap();
-    proof {
-        let j = witness(order@, index as int, id);
-        assert(order@[j].1 > index);
-        if j > 0 { assert(order@[j-1].1 <= index); }
-        assert(j == i);
-    }
-    (id, span(order, Ghost(index), id, order[i].0, Ghost(i as int)))
-}
-
-// UnionString recovers the run from the ID alone. A valid predecessor
-// must identify the very same row as the forward visible lookup.
-pub(crate) fn by_id<F: Fn(&BTreeMap<ElementId, Run>, ElementId) -> Option<(ElementId, usize)>>(
-    runs: &BTreeMap<ElementId, Run>, roots: &[ElementId], groups: &Groups,
-    order: &[(ElementId, usize)], id: ElementId, index: Ghost<usize>, read: F,
-) -> (r: Range<usize>)
-    requires btree_map_wf(runs), forest(runs@, roots@), cached(runs@, roots@, groups, order@),
-        crate::mark_bounds::search(read), represents(order@, index@ as int, id),
-    ensures r.start == index@, r.end == index@ + 1,
-{
-    let entry = read(runs, id);
-    let found = containing(entry, id);
-    let ghost i = witness(order@, index@ as int, id);
-    proof {
-        let m = runs@;
-        valid(m, roots@, groups, order@);
-        entries(m, roots@, groups, order@);
-        let k = order@[i].0;
-        crate::tail_rows::extract(m, keys(m, roots@), order@, current(m, groups), i);
-        assert(current(m, groups)(k));
-        assert(owner(m, k, id));
-        unique_owner(m, k, id);
-        assert(read.requires((runs, id)));
-        assert(read.ensures((runs, id), entry));
-        assert(candidate(m, id, entry));
-        locate(m, id, entry);
-        assert(entry.unwrap().0 == k);
-        assert(found == Some(k));
-    }
-    span(order, index, id, found.unwrap(), Ghost(i))
+    (id, by_id(runs, order, id, Ghost(index)))
 }
 }

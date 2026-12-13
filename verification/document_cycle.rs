@@ -5,7 +5,7 @@ use crate::document_render::{origins, restored, same_text, updated_step};
 use vstd::prelude::*;
 
 verus! {
-type Groups = UndoHistory<EditGroup>;
+pub(crate) type Groups = UndoHistory<EditGroup>;
 
 pub(crate) open spec fn delivered(
     a: State, b: State, ids: Seq<OperationId>, id: OperationId, undo: bool, deps: Seq<OperationId>,
@@ -22,9 +22,9 @@ pub(crate) open spec fn delivered(
 
 // The history layer only observes success or failure. Retain the exact
 // replica result, including duplicate delivery and the first invalid ID.
-type Failure = Option<crate::ApplyError>;
+pub(crate) type Failure = Option<crate::ApplyError>;
 
-spec fn sent(
+pub(crate) open spec fn sent(
     a: State, b: State, ids: Seq<OperationId>, id: OperationId, undo: bool,
     deps: Seq<OperationId>, reply: Result<(), Failure>,
 ) -> bool {
@@ -38,7 +38,7 @@ spec fn sent(
 
 // Use the production replay and the document log transition. The caller
 // supplies the heads. Projection and handle resolution are separate.
-fn attempt(
+pub(crate) fn attempt(
     h: &mut Groups, selection: &mut Selection, clock: &mut LamportClock, state: &mut State,
     writer: [u8; 16], command: HistoryCommand, deps: Vec<OperationId>,
 ) -> (r: Result<bool, Failure>)
@@ -96,7 +96,7 @@ proof fn accepted(
     assert(result(&a.0, &a.1, &b.0, &b.1, op, Ok(ApplyOutcome::Applied)));
 }
 
-fn replay_group(
+pub(crate) fn replay_group(
     h: &mut Groups, selection: &mut Selection, clock: &mut LamportClock, state: &mut State,
     writer: [u8; 16], command: HistoryCommand, deps: Vec<OperationId>,
     at: Ghost<(usize, usize)>,

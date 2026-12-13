@@ -10,7 +10,7 @@ use vstd::prelude::*;
 verus! {
 // The first insertion includes a placement. Later undo records can hide
 // that patch but cannot add structural work to the replay.
-proof fn singleton(log: &Log, id: OperationId, body: Seq<char>)
+pub(crate) proof fn singleton(log: &Log, id: OperationId, body: Seq<char>)
     requires
         indexed(log), log.entries().len() > 0, log.entries()[0].id == id,
         initial(log.entries()[0], body),

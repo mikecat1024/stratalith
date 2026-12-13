@@ -26,10 +26,23 @@ pub(crate) open spec fn checked(
     }
 }
 
+// Before the first insertion the projection has no key for a text leaf.
+// The paragraph and its coordinate system are already available.
+pub(crate) open spec fn available(view: Projection, ids: NodeMap, text: Seq<char>, show: bool) -> bool {
+    let state = crate::projection_trace::state(view);
+    valid(view, ids, text, true, show) || {
+        &&& !show && crate::diff_witness::published(view, crate::ROOT_PARAGRAPH)
+        &&& view.can_stage() && crate::projection_trace::consistent(state)
+        &&& crate::visible_install::aligned(state, ids)
+        &&& ids.key(NodeId(0)) == Some(crate::ROOT_PARAGRAPH)
+        &&& ids.back(crate::ROOT_PARAGRAPH) == Some(NodeId(0))
+    }
+}
+
 pub(crate) proof fn bounds(
     view: Projection, ids: NodeMap, text: Seq<char>, show: bool, p: TextBlockPosition,
 )
-    requires valid(view, ids, text, true, show), 0 < text.len() <= usize::MAX,
+    requires available(view, ids, text, show), 0 < text.len() <= usize::MAX,
     ensures
         sound(view.document), measurable(view.document, p),
         in_bounds(view.document, p) == inside(p, text, show),
@@ -65,7 +78,7 @@ pub(crate) proof fn bounds(
     }
 }
 
-proof fn target(
+pub(crate) proof fn target(
     p: TextBlockPosition, text: Seq<char>, show: bool, xs: Seq<Site>, q: Point,
 )
     requires

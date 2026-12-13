@@ -1,0 +1,118 @@
+pub(crate) use crate::document_cycle::Groups;
+use crate::{
+    HistoryCommand, LamportClock, OperationId, Selection, UndoHistory,
+    document_cycle::{applied, attempt, delivered, replay_group}, document_local::{known, linked},
+    document_trace::State, edit_group, replay::issued,
+};
+use vstd::prelude::*;
+
+verus! {
+// Undo and redo move the boundary of the same group. Each command adds
+// one log entry, with the preceding local operation as its only dependency.
+pub(crate) open spec fn synced(
+    h: Groups, sel: Selection, clock: LamportClock, s: State, id: OperationId,
+    before: Selection, after: Selection, show: bool,
+) -> bool {
+    &&& id.operation == 0 && id.sequence == 1
+    &&& h.valid() && h.entries().len() == 1
+    &&& h.entries()[0].operations@ == seq![id] && h.entries()[0].last_typing_at == None
+    &&& h.entries()[0].before == before && h.entries()[0].after == after
+    &&& h.boundary() == if show { 1usize } else { 0usize }
+    &&& sel == if show { after } else { before }
+    &&& show == !s.1.undone.inactive(id)
+    &&& 1 <= clock.time() && clock.time() == s.0.entries().len()
+    &&& linked(s, seq![id], clock.time())
+    &&& s.0.index().contains_key(issued(id.writer, clock.time() as int))
+}
+
+pub(crate) fn begin(
+    s: &State, id: OperationId, before: Selection, after: Selection,
+) -> (out: (Groups, Selection, LamportClock))
+    requires
+        id.operation == 0, id.sequence == 1, linked(*s, seq![id], id.sequence),
+        s.0.entries().len() == 1, !s.1.undone.inactive(id),
+    ensures
+        synced(out.0, out.1, out.2, *s, id, before, after, true),
+        out.1 == after, out.2.time() == 1,
+{
+    let mut h = UndoHistory::default();
+    let mut sel = before;
+    let mut clock = LamportClock::default();
+    edit_group::record(&mut h, &mut sel, &mut clock, id, before, after, None);
+    assert(h.entries()[0] == h.entries().last());
+    assert(seq![id][0] == id);
+    assert(issued(id.writer, clock.time() as int) == id);
+    (h, sel, clock)
+}
+
+pub(crate) fn toggle(
+    h: &mut Groups, sel: &mut Selection, clock: &mut LamportClock, s: &mut State,
+    id: OperationId, command: HistoryCommand, Ghost(before): Ghost<Selection>, Ghost(after): Ghost<Selection>,
+)
+    requires
+        synced(*old(h), *old(sel), *old(clock), *old(s), id, before, after, command is Undo),
+        old(clock).time() < u64::MAX,
+    ensures
+        synced(*final(h), *final(sel), *final(clock), *final(s), id, before, after, command is Redo),
+        final(h).entries() == old(h).entries(),
+        *final(sel) == if command is Undo { before } else { after },
+        final(clock).time() == old(clock).time()+1,
+        delivered(*old(s), *final(s), seq![id], issued(id.writer, old(clock).time()+1),
+            command is Undo, seq![issued(id.writer, old(clock).time() as int)]),
+{
+    let ghost time = clock.time();
+    let ghost prev = issued(id.writer, time as int);
+    let ghost next = issued(id.writer, time+1);
+    let ghost undo = command is Undo;
+    let ghost at = (0usize, if undo { 0usize } else { 1usize });
+    let sequence = clock.next_timestamp().unwrap() - 1;
+    let deps = vec![OperationId { sequence, ..id }];
+    proof {
+        assert(h.target(command) == Some(at));
+        assert(deps@ =~= seq![prev]);
+        assert(known(*s, deps@));
+    }
+    replay_group(h, sel, clock, s, id.writer, command, deps, Ghost(at));
+    proof {
+        applied(*old(s), *s, seq![id], next, undo, seq![prev]);
+        assert(seq![id][0] == id);
+        assert(seq![id].contains(id));
+        assert(s.1.undone.inactive(id) == undo);
+        assert(s.0.index().contains_key(next));
+        assert(next == issued(id.writer, clock.time() as int));
+    }
+}
+
+// A repeated request still enters replay. With no target group, replay
+// returns before issuing a timestamp or invoking the delivery callback.
+pub(crate) fn request(
+    h: &mut Groups, sel: &mut Selection, clock: &mut LamportClock, s: &mut State,
+    id: OperationId, command: HistoryCommand, Ghost(before): Ghost<Selection>,
+    Ghost(after): Ghost<Selection>, Ghost(show): Ghost<bool>,
+) -> (changed: bool)
+    requires
+        synced(*old(h), *old(sel), *old(clock), *old(s), id, before, after, show),
+        old(clock).time() < u64::MAX,
+    ensures
+        changed == ((command is Undo) == show),
+        synced(*final(h), *final(sel), *final(clock), *final(s), id, before, after, command is Redo),
+        final(h).entries() == old(h).entries(),
+        changed ==> final(clock).time() == old(clock).time()+1,
+        changed ==> delivered(*old(s), *final(s), seq![id], issued(id.writer, old(clock).time()+1),
+            command is Undo, seq![issued(id.writer, old(clock).time() as int)]),
+        !changed ==> *final(h) == *old(h) && *final(sel) == *old(sel)
+            && *final(clock) == *old(clock) && *final(s) == *old(s),
+{
+    if h.target_group(command).is_some() {
+        assert((command is Undo) == show);
+        toggle(h, sel, clock, s, id, command, Ghost(before), Ghost(after));
+        true
+    } else {
+        assert(h.target(command).is_none());
+        assert((command is Redo) == show);
+        let reply = attempt(h, sel, clock, s, id.writer, command, Vec::new());
+        assert(reply == Ok(false));
+        reply.unwrap()
+    }
+}
+}
