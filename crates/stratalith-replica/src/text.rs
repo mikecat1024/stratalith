@@ -8,6 +8,7 @@ mod attach;
 mod cut;
 mod deletion;
 mod element;
+mod first;
 mod historical;
 mod membership;
 mod past_text;
@@ -20,6 +21,7 @@ mod splice;
 mod state;
 mod tail;
 mod union;
+mod validation;
 mod visible;
 mod visibility;
 pub use admission::ApplyError;
@@ -48,34 +50,6 @@ impl fmt::Display for ApplyError {
 impl std::error::Error for ApplyError {}
 
 impl TextReplica {
-    /// Counts visible Unicode scalars in the current revision.
-    ///
-    /// ```
-    /// use stratalith_replica::text::TextReplica;
-    /// let replica = TextReplica::default();
-    ///
-    /// let result = replica.visible_len();
-    ///
-    /// assert_eq!(result, 0);
-    /// ```
-    pub fn visible_len(&self) -> usize {
-        self.state.union.visible_len()
-    }
-
-    /// Looks up the scalar at a zero-based visible offset. The end has no scalar.
-    ///
-    /// ```
-    /// use stratalith_replica::text::TextReplica;
-    /// let replica = TextReplica::default();
-    ///
-    /// let result = replica.element_at(0);
-    ///
-    /// assert_eq!(result, None);
-    /// ```
-    pub fn element_at(&self, offset: usize) -> Option<ElementId> {
-        self.state.union.visible_at(offset)
-    }
-
     /// A visible scalar occupies one offset. A hidden scalar occupies an
     /// empty range at its current position. An unknown ID returns `None`.
     ///
@@ -99,23 +73,6 @@ impl TextReplica {
     /// ```
     pub fn visible_range_of(&self, id: ElementId) -> Option<Range<usize>> {
         self.state.union.visible_range_of(id)
-    }
-
-    /// Groups the visible scalars in a half-open range into insertion spans
-    /// in document order. Reversed or out-of-bounds ranges return `None`.
-    ///
-    /// ```
-    /// use stratalith_replica::text::TextReplica;
-    /// let text = TextReplica::default();
-    /// for (range, expected) in [(0..0, Some(vec![])), (0..1, None)] {
-    ///
-    ///     let spans = text.element_spans(range);
-    ///
-    ///     assert_eq!(spans, expected);
-    /// }
-    /// ```
-    pub fn element_spans(&self, range: Range<usize>) -> Option<Vec<ElementSpan>> {
-        self.state.union.head_spans(range)
     }
 
     /// Checks a replacement's references without applying or recording it.
@@ -144,20 +101,6 @@ impl TextReplica {
         self.state
             .validate_replace(id, *insert_after, deletes, text, &self.history)
             .map(|_| ())
-    }
-    /// Resolves a half-open range of currently visible Unicode scalars.
-    /// Returns `None` for a reversed or out-of-bounds range.
-    ///
-    /// ```
-    /// use stratalith_replica::text::{TextReplica, TextEdit};
-    /// let replica = TextReplica::default();
-    ///
-    /// let edit = replica.prepare_replace(0..0, "hello".into()).unwrap();
-    ///
-    /// assert!(matches!(edit, TextEdit::Replace { deletes, .. } if deletes.is_empty()));
-    /// ```
-    pub fn prepare_replace(&self, range: Range<usize>, text: String) -> Option<TextEdit> {
-        TextRevision::head(&self.state).prepare_replace(range, text)
     }
 
     /// Saves the local version observed by a reader.
@@ -192,19 +135,6 @@ impl TextReplica {
             return Some(TextRevision::head(&self.state));
         }
         Some(TextRevision::at(&self.state, records))
-    }
-
-    /// ```
-    /// use stratalith_replica::text::TextReplica;
-    ///
-    /// let replica = TextReplica::default();
-    ///
-    /// let visible = replica.text();
-    ///
-    /// assert_eq!(visible, "");
-    /// ```
-    pub fn text(&self) -> String {
-        TextRevision::head(&self.state).text()
     }
 
     /// All accepted operations, including undo and redo, in local application
@@ -250,6 +180,9 @@ impl TextReplica {
     /// assert_eq!(bob.text(), "猫🌱");
     /// ```
     pub fn apply(&mut self, operation: &TextOperation) -> Result<ApplyOutcome, ApplyError> {
+        if self.history.records().is_empty() {
+            return first::record(self, operation);
+        }
         let TextEdit::Replace { insert_after, deletes, text } = &operation.edit else {
             return state::apply_undo(&mut self.history, &mut self.state, operation);
         };

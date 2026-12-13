@@ -38,7 +38,7 @@ pub(crate) proof fn empty(log: &Log, groups: &UndoState)
     }
 }
 
-proof fn source(log: &Log, target: OperationId, w: Write)
+pub(crate) proof fn source(log: &Log, target: OperationId, w: Write)
     requires indexed(log), issued(log, target, w),
     ensures log.index().contains_key(w.0.1),
         records(log.entries()[log.index()[w.0.1] as int], target, w),

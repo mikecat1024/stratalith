@@ -82,10 +82,12 @@ impl UnionString {
         super::past_text::render(&self.runs, &self.order, active)
     }
 
+    #[cfg(test)]
     pub(super) fn visible_len(&self) -> usize {
         visible::total(&self.order)
     }
 
+    #[cfg(test)]
     pub(super) fn visible_at(&self, offset: usize) -> Option<ElementId> {
         visible::visible_at(&self.order, offset)
     }
@@ -97,10 +99,6 @@ impl UnionString {
     pub(super) fn visible_range_of(&self, id: ElementId) -> Option<std::ops::Range<usize>> {
         let key = self.containing(id)?;
         Some(visible::range_of(&self.order, key, id))
-    }
-
-    pub(super) fn head_spans(&self, range: std::ops::Range<usize>) -> Option<Vec<ElementSpan>> {
-        visible::head_spans(&self.order, range)
     }
 }
 

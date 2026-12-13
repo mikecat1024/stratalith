@@ -128,7 +128,7 @@ fn replay_group(
     }
 }
 
-proof fn applied(a: State, b: State, ids: Seq<OperationId>, id: OperationId, flag: bool, deps: Seq<OperationId>)
+pub(crate) proof fn applied(a: State, b: State, ids: Seq<OperationId>, id: OperationId, flag: bool, deps: Seq<OperationId>)
     requires delivered(a, b, ids, id, flag, deps),
     ensures updated_step(a, b), b.0.entries().len() == a.0.entries().len()+1,
 {

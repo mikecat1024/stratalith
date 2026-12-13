@@ -57,6 +57,91 @@ fn blocks(doc: &Document) -> Vec<String> {
         .collect()
 }
 
+fn state(r: &Replica, d: &Document) -> impl std::fmt::Debug + PartialEq + use<> {
+    let texts: Vec<_> = r
+        .effects.texts
+        .iter()
+        .map(|(&id, text)| (id, text.text(), text.operations().to_vec()))
+        .collect();
+    (
+        d.walk()
+            .map(|n| (n.id(), n.parent(), n.kind().clone()))
+            .collect::<Vec<_>>(),
+        r.operations().to_vec(),
+        r.heads.clone(),
+        r.document_updates.clone(),
+        r.known_nodes.clone(),
+        r.structural_ops.clone(),
+        r.ids.shared.clone(),
+        r.ids.local.clone(),
+        r.removed_ids.clone(),
+        texts,
+        r.effects.undone.is_undone(&PATCH),
+        r.effects.undone.is_undone(&SPLICE),
+    )
+}
+
+#[test]
+fn a_rejected_patch_preserves_all_texts_and_allows_a_corrected_retry() {
+    use crate::collaboration::ElementId;
+    use ApplyError::{ConflictingOperation, MissingDependency};
+
+    let (mut replica, mut doc) = edited();
+    let before = state(&replica, &doc);
+    let candidate = id(2, 3);
+    let second_leaf = doc.node(doc.blocks()[1]).unwrap().children()[0];
+    let new = OperationId { operation: 1, ..candidate };
+    let replace = |node, value: &str| NodeEdit::Text {
+        node,
+        edit: replica.effects.texts[&node]
+            .prepare_replace(0..1, value.into())
+            .unwrap(),
+    };
+    let first = replace(FIRST_TEXT, "狐");
+    let second = replace(replica.ids.shared[&second_leaf], "🌳");
+    let patch = |last| DocumentOperation {
+        id: candidate,
+        dependencies: vec![SPLICE],
+        edit: DocumentEdit::Patch(vec![
+            first.clone(),
+            second.clone(),
+            NodeEdit::Place { node: new, parent: Some(ROOT_PARAGRAPH), after: Some(FIRST_TEXT) },
+            NodeEdit::Kind { node: new, kind: kind::Text(String::new()).into() },
+            last,
+        ]),
+    };
+    let insert = |node, insert_after| NodeEdit::Text {
+        node,
+        edit: TextEdit::Replace { insert_after, deletes: vec![], text: "🦋".into() },
+    };
+    let missing = id(3, 2);
+    let unknown = OperationId { operation: 1, ..missing };
+    let anchor = Some(ElementId { insertion: missing, character: 0 });
+    // Duplicate text nodes must be rejected before checking the invalid anchor.
+    for (last, expected) in [
+        (insert(FIRST_TEXT, anchor), ConflictingOperation(candidate)),
+        (insert(new, anchor), MissingDependency(missing)),
+        (insert(unknown, None), MissingDependency(missing)),
+    ] {
+        assert_eq!(replica.apply(&mut doc, &patch(last)), Err(expected));
+        assert_eq!(state(&replica, &doc), before);
+    }
+
+    let retry = patch(insert(new, None));
+    assert_eq!(replica.apply(&mut doc, &retry), Ok(ApplyOutcome::Applied));
+    assert_eq!(blocks(&doc), ["狐🦋", "🌳"]);
+    assert_eq!(replica.operations().last(), Some(&retry));
+    assert!(replica.known_nodes.contains(&new));
+    assert_eq!(replica.document_updates, [PATCH, SPLICE, candidate]);
+    assert_eq!(replica.effects.texts.len(), 3);
+    for text in replica.effects.texts.values() {
+        assert_eq!(text.operations().last().unwrap().id, candidate);
+    }
+    let committed = state(&replica, &doc);
+    assert_eq!(replica.apply(&mut doc, &retry), Ok(ApplyOutcome::Duplicate));
+    assert_eq!(state(&replica, &doc), committed);
+}
+
 #[test]
 fn grouped_undo_and_concurrent_redo_order_structure_and_text_together() {
     let (mut replica, mut doc) = edited();
@@ -102,24 +187,6 @@ fn rejected_undo_never_commits_a_valid_prefix_or_consumes_the_id() {
     let (mut replica, mut doc) = edited();
     let prior = set(id(2, 3), &[SPLICE], false);
     replica.apply(&mut doc, &prior).unwrap();
-    let state = |r: &Replica, d: &Document| {
-        let texts: Vec<_> = r
-            .effects.texts
-            .iter()
-            .map(|(&id, text)| (id, text.text(), text.operations().to_vec()))
-            .collect();
-        (
-            d.walk()
-                .map(|n| (n.id(), n.parent(), n.kind().clone()))
-                .collect::<Vec<_>>(),
-            r.operations().to_vec(),
-            r.heads.clone(),
-            r.document_updates.clone(),
-            texts,
-            r.effects.undone.is_undone(&PATCH),
-            r.effects.undone.is_undone(&SPLICE),
-        )
-    };
     let before = state(&replica, &doc);
     let candidate = id(3, 5);
     let missing = id(4, 4);

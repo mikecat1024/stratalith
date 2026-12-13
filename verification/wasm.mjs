@@ -123,6 +123,26 @@ function state() {
   return Buffer.from(output());
 }
 
+// Match the native first patch across the 1024-scalar boundary. The caret
+// counts the combining mark separately and the supplementary scalar once.
+{
+  const empty = draft([0, 0, 0, 0, 0], Buffer.of(1, 0, 0, 0, 0, 0, 0, 0, 0));
+  const body = Buffer.from('あ'.repeat(1023) + '猫🌱e\u0301');
+  const length = Buffer.alloc(4);
+  length.writeUInt32LE(body.length);
+  const filled = draft([0, 1027, 0, 1027, 3], Buffer.concat([
+    Buffer.of(1, 0, 0, 0, 0, 1, 0, 0, 0, 9), length, body, Buffer.alloc(4),
+  ]));
+  assert.deepEqual(state(), empty);
+  input(wasm.prepare_markdown_input, body);
+  for (const [command, expected] of [[0, filled], [4, empty], [5, filled]]) {
+    assert.equal(wasm.edit_rich_text(command, 0, 0, 0, 0, 0), 1);
+    // Sync builds append the log offset and operation count to the snapshot.
+    assert.deepEqual(wasm.document_operation ? output().subarray(0, -8) : output(), expected);
+    assert.deepEqual(state(), expected);
+  }
+}
+
 // Two empty paragraphs, an empty H2 and a text paragraph. Construct the
 // snapshot directly so the test covers states outside Markdown round trips.
 function literalDraft(text) {

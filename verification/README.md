@@ -301,6 +301,35 @@ this result for synchronization, replicas need common patches, consistent
 IDs and eventual delivery of the same accepted writes. A failed early
 delivery may require a retry after its dependencies arrive.
 
+The [delivery proof](document_delivery.rs) characterizes the writes in
+each log prefix by its starting log and precisely the requests that
+returned `Applied`. It excludes errors and duplicates. The
+[convergence proof](document_convergence.rs) uses a common starting
+state with the relation above and provenance of every inserted run and
+deletion mark. All prefixes retain the same run forests and provenance.
+Equality of the accepted writes implies equal register winners, visible
+scalar IDs, Unicode strings and cached renderings for every text node.
+
+[Ordered delivery](document_causal.rs) and [agreement](document_network.rs)
+derive this result from the input sequences. Both replicas start from the
+same state and receive the same set of selective undo and redo records,
+possibly with different orders and repetition counts. The conditions are
+as follows.
+
+* Every new ID has operation number zero, a positive sequence and no
+  entry in the starting log. Repeated IDs must have identical payloads,
+  including the order of dependencies and targets.
+* Targets are patches present at the start with strictly smaller sequences.
+  Each dependency has a strictly smaller sequence and belongs to the
+  starting log or an earlier delivery in the same sequence.
+* Each sequence is consumed in full. Under these conditions the first
+  occurrence of each ID returns `Applied` and every repeat returns
+  `Duplicate`. Equal input sets suffice for equal final observations.
+
+These statements concern selective updates to existing patches. New
+insertions, structural changes and reconstruction of the shared tree
+during delivery are still open.
+
 The [replay attempt](document_cycle.rs) instantiates the mutable history
 callback with the document log and per-node effects. It uses the production
 operation constructor and log transition with the supplied dependencies.
@@ -327,11 +356,69 @@ visible character IDs, Unicode scalars and cached rendering agree after
 the cycle. A [witness](document_seed.rs) starts with empty logs and history,
 records a placement, and exercises the two commands with distinct saved
 affinities. It verifies admission of the header and log record directly.
-This witness has an empty text map. Establishing a nonempty witness from
-a public edit still requires the text replacement path and structural
-patch validation. The [runtime regressions](../crates/stratalith-core/src/collaboration/tree/undo_tests.rs)
-exercise two Unicode text nodes, duplicate deliveries, conflicting records
-and retry after a rejected target list. The [native draft test](../crates/stratalith-core/tests/snapshot.rs)
+
+### First insertion, Undo and Redo
+
+A [second witness](first_insert.rs) starts with the production empty
+document log, empty text replicas, no undo writes and a fresh clock.
+It uses the first issued ID of any writer and a Rust string of 1 to 2^32
+Unicode scalars. The existing string bounds its scalar count by the
+target's `usize`. The witness calls `TextReplica::prepare_replace(0..0, body)`
+and supplies the corresponding three-edit patch as input to the
+[production transition](../crates/stratalith-core/src/collaboration/tree/patch.rs).
+The concrete instance `猫🌱` discharges the length condition without an
+input premise. The patch places the first text node in the built-in
+paragraph, assigns the empty text kind and supplies the replacement.
+
+* [Patch validation](../crates/stratalith-core/src/collaboration/tree/patch_check.rs)
+  follows header validation and checks built-in references, placement,
+  kind and text payload. A `BTreeSet` tracks duplicate text
+  edits in logarithmic time per distinct node. The proof shows that
+  lookup of other identities, relocation checks and existing-text
+  callbacks cannot be reached for this input. It imposes no contract
+  on their results.
+* [Text publication](../crates/stratalith-core/src/collaboration/tree/patch_text.rs)
+  permits one nonempty insertion anywhere among structural edits into
+  an initially empty text map. It publishes a new replica after the
+  first operation succeeds. The [first record](../crates/stratalith-replica/src/text/first.rs)
+  starts from the actual default constructor and uses the production
+  validation, incremental append, clone and [log commit](first_history.rs).
+  A [chain of runs](first_run.rs) contains exactly the input, in chunks
+  of at most 1,024 scalars. Scalar `i` has the insertion's ID and index
+  `i` across all chunk boundaries.
+* The [logged patch](first_patch.rs) and [node record](first_publish.rs)
+  establish index agreement, the origin of every scalar, alignment of
+  the registers, freshness for subsequent replay and the active flag.
+  [Recording and replaying](first_replay.rs) the single group uses the
+  preceding operation as the only dependency each time. Undo restores
+  the supplied initial selection and hides every inserted scalar.
+  Redo restores the supplied final selection and the original ordered
+  IDs and scalars. The public text reader, cached rendering and the
+  [forest observation](first_cycle.rs) agree. The log grows from one
+  record to two and then three.
+
+[Arbitrary selective deliveries](first_delivery.rs) start with that
+same first patch. At every prefix the input and the replies determine
+the display. Find the greatest timestamp and operation ID among applied
+writes to the insertion. An undo winner yields empty text and no visible
+IDs. A redo winner or no winner yields the original scalars with their
+original IDs. This also covers conflicts, retries and missing dependencies
+without requiring the ordered delivery conditions. The production public
+text reader returns that result at the end of the sequence.
+
+The [editor regression](../crates/stratalith-core/src/collaboration/tree/first_tests.rs)
+checks that the public command on an empty paragraph actually generates
+this patch for a 1,027-scalar string. It checks snapshots, node identity
+and selection, then targets the original scalar IDs on either side of a
+chunk boundary after Redo. Another case delivers concurrent history
+updates to two editors in different orders with duplicates and a
+missing dependency followed by a retry. Both editors restore the same
+draft, a backward selection and the original character targets.
+The [WASM test](wasm.mjs) checks the full draft bytes and selection after
+the first insertion and both history commands. The [multi-node tests](../crates/stratalith-core/src/collaboration/tree/undo_tests.rs)
+exercise duplicate deliveries, conflicting records and rejection of a
+late invalid edit followed by a corrected retry under the same ID.
+The [native draft test](../crates/stratalith-core/tests/snapshot.rs)
 and [WASM host test](wasm.mjs) replace a backward selection across
 two empty paragraphs, an empty heading and a Unicode paragraph. They
 check the saved bytes after replacement and two undo and redo cycles.
@@ -339,12 +426,17 @@ The native test also checks restoration of the original block IDs.
 These checks provide examples for the still-open projection obligations.
 
 Open obligations include deriving the starting relation and mark origins
-from all patch paths, computing writer heads, converting typing times,
-projecting structural edits, restoring local IDs safely and resolving
+from all patch paths, computing the tree diff and writer heads, converting
+typing times, projecting structural edits, restoring local IDs safely and resolving
 the saved handles in the changed tree. The proof composes the log and
 history functions directly. It does not cover the surrounding
 `EditorEngine::execute` closure, interleaved new patches, whole-command
-atomicity or allocator exhaustion.
+atomicity or allocator exhaustion. In particular, general multi-node
+patches preflight the complete list. A proof must still show that each
+subsequent existing-text update succeeds, so a later failure cannot
+leave an earlier update committed. The existing-text callbacks, identity
+and relocation metadata and the public `TextReplica::apply` dispatch
+remain outside the first-patch result.
 
 ## Remaining trust boundaries
 
@@ -1586,6 +1678,18 @@ An absent ID from the operation itself or a known operation is invalid.
 An absent ID from any other insertion is a missing dependency. Presence
 includes hidden IDs.
 
+For a vacant node, [`TextReplica::validate_initial`](../crates/stratalith-replica/src/text/validation.rs)
+rejects undo records in a document text edit. It accepts a replacement
+exactly when there are no deletions, there are at most 2^32 scalars and
+either the anchor is absent or the inserted string is empty. The
+standalone text replica also permits an undo record before its target.
+[`TextReplica::from_first`](../crates/stratalith-replica/src/text/first.rs)
+and the first-record branch of `apply` share the same recording function.
+It preserves a pristine replica on validation error and records exactly
+the supplied operation on success, including an ignored anchor.
+[Replica regressions](../crates/stratalith-replica/tests/first.rs) check
+error precedence, retries and out-of-order undo.
+
 The [validation harness](admission_check.rs) supplies the production
 `run::covers` and `record_index::lookup` calls to the validator. It
 requires a well-formed run map with a valid layout, a valid history
@@ -1687,6 +1791,16 @@ hidden runs. The `deletion` harness builds the index from bounded runs
 whose visible total fits in `usize`, discharges the loop preconditions
 and compares any selected offset or the preceding anchor with independent
 point lookup. This uses the index key as the first ID of each run.
+
+Given the [live invariant](undo_live.rs), the [public replica methods](../crates/stratalith-replica/src/text/replica.rs)
+return the text and length of the visible scalar sequence. The
+[index correspondence](first_view.rs) identifies the element returned by
+`element_at` at every in-range offset, and the exact ordered ID subsequence
+expanded from `element_spans` or `prepare_replace`. An offset at the end
+has no element. A range ending there is valid if ordered. Either range
+method returns `None` exactly for a reversed or out-of-bounds range.
+The prepared anchor is absent at zero and otherwise equals the preceding
+visible ID. The reverse lookup by ID still needs the predecessor contract.
 
 The current-revision branch of `TextRevision::prepare_replace` calls
 `visible::head_replace`. It returns a `TextEdit::Replace` with the input

@@ -96,6 +96,7 @@ fn check<C: Fn(ElementId) -> bool, K: Fn(OperationId) -> bool>(
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires stable(has), stable(known),
     ensures r == decision(op, after, deletes@, text@.len(), reads(has), reads(known)),
+        text@.len() <= usize::MAX,
 ))]
 pub(super) fn replace<C: Fn(ElementId) -> bool + Copy, K: Fn(OperationId) -> bool + Copy>(
     op: OperationId, after: Option<ElementId>, deletes: &[ElementSpan], text: &str, has: C, known: K,
@@ -111,7 +112,7 @@ pub(super) fn replace<C: Fn(ElementId) -> bool + Copy, K: Fn(OperationId) -> boo
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
             i <= deletes.len(), stable(has), stable(known),
-            text@.len() <= u32::MAX as int + 1,
+            text@.len() <= u32::MAX as int + 1, text@.len() <= usize::MAX,
             anchor == (if text@.len() == 0 { None } else { after }),
             anchor.is_some() ==> reference(op, anchor.unwrap(), reads(has), reads(known)).is_ok(),
             remaining(op, deletes@, 0, reads(has), reads(known)) ==
@@ -128,4 +129,45 @@ pub(super) fn replace<C: Fn(ElementId) -> bool + Copy, K: Fn(OperationId) -> boo
         i += 1;
     }
     Ok(anchor)
+}
+
+// An empty replica has no elements or prior operations. Use the same
+// validation order and ignore the anchor when no text is inserted.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures
+        r == match decision(op, after, deletes@, text@.len(), |_| false, |_| false) {
+            Ok(_) => Ok(()),
+            Err(e) => Err(e),
+        },
+        text@.len() <= usize::MAX,
+        if text@.len() > u32::MAX as int + 1 {
+            r == Err(ApplyError::TooManyCharacters)
+        } else {
+            r.is_ok() == (deletes@.len() == 0 && (text@.len() == 0 || after.is_none()))
+        },
+))]
+pub(super) fn initial(
+    op: OperationId, after: Option<ElementId>, deletes: &[ElementSpan], text: &str,
+) -> Result<(), ApplyError> {
+    let has = {
+        #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures !r))]
+        |_: ElementId| -> bool { false }
+    };
+    let known = {
+        #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures !r))]
+        |_: OperationId| -> bool { false }
+    };
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert forall|id: ElementId| !#[trigger] reads(has)(id) by {
+            assert(has.ensures((id,), false));
+        }
+        assert forall|id: OperationId| !#[trigger] reads(known)(id) by {
+            assert(known.ensures((id,), false));
+        }
+        assert(reads(has) =~= (|_: ElementId| false));
+        assert(reads(known) =~= (|_: OperationId| false));
+    }
+    replace(op, after, deletes, text, has, known)?;
+    Ok(())
 }

@@ -18,7 +18,6 @@ use vstd::prelude::*;
 type Log = OperationLog<OperationId, TextOperation>;
 
 #[cfg_attr(verus_keep_ghost, vstd::prelude::verus_verify)]
-#[derive(Default)]
 pub(super) struct UnionString {
     pub(super) runs: BTreeMap<ElementId, Run>,
     pub(super) roots: Vec<ElementId>,
@@ -27,11 +26,59 @@ pub(super) struct UnionString {
 }
 
 #[cfg_attr(verus_keep_ghost, vstd::prelude::verus_verify)]
-#[derive(Default)]
 pub(super) struct TextState {
     pub(super) union: UnionString,
     // Both sides of a selection replacement share one undo group.
     pub(super) undone_groups: UndoneGroups<OperationId, (u64, OperationId)>,
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+impl UnionString {
+    pub closed spec fn pristine(&self) -> bool {
+        &&& vstd::std_specs::btree::btree_map_wf(&self.runs)
+        &&& self.runs@ == Map::empty() && self.roots@ == seq![] && self.order@ == seq![]
+    }
+}
+
+impl TextState {
+    pub closed spec fn pristine(&self) -> bool {
+        &&& self.union.pristine()
+        &&& self.undone_groups.well_formed()
+        &&& forall|id: OperationId| #[trigger] self.undone_groups.latest(id) == None
+    }
+}
+
+pub(super) proof fn initial(s: &TextState)
+    requires s.pristine(),
+    ensures vstd::std_specs::btree::btree_map_wf(&s.union.runs),
+        s.union.runs@ == Map::empty(), s.union.roots@ == seq![], s.union.order@ == seq![],
+        s.undone_groups.well_formed(),
+        forall|id: OperationId| #[trigger] s.undone_groups.latest(id) == None,
+{}
+}
+
+#[cfg_attr(verus_keep_ghost, vstd::prelude::verus_verify)]
+impl Default for UnionString {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r.pristine()))]
+    fn default() -> Self {
+        Self {
+            runs: BTreeMap::new(),
+            roots: Vec::new(),
+            order: Vec::new(),
+        }
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, vstd::prelude::verus_verify)]
+impl Default for TextState {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r.pristine()))]
+    fn default() -> Self {
+        Self {
+            union: UnionString::default(),
+            undone_groups: UndoneGroups::default(),
+        }
+    }
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>

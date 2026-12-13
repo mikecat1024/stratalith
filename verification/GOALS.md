@@ -141,7 +141,12 @@ the retained operation times increase strictly, including on the redo side.
 the clock on each successful replay. The [replica cycle](document_cycle.rs)
 adds document-level flag updates and [per-node text restoration](document_render.rs)
 for a linked group with known dependencies and insertion and deletion
-provenance. Establishing `≡edit` still requires structural projection,
+provenance. A [first text insertion](first_insert.rs) now establishes
+these premises for the initial three-edit patch on the built-in paragraph.
+[Replay](first_replay.rs) hides and restores every inserted scalar and
+its ID, including across run boundaries. It uses supplied selection
+handles and starts at patch admission. Establishing `≡edit` still requires
+the tree diff from command execution, structural projection,
 identity safety and resolution of the saved handles in the resulting tree.
 
 ### Snapshot
@@ -174,6 +179,15 @@ dependencies are present. Buffer or retry missing dependencies. Delivery
 may reorder independent updates and repeat any update. Loss without retry,
 conflicting ID reuse and permanently missing dependencies are outside the
 convergence hypothesis and still require safe handling.
+
+For [selective deliveries](document_network.rs), a common valid replica
+state with patch provenance suffices if all targets are existing patches
+and fresh requests are delivered with [causal dependencies](document_causal.rs)
+already present. Exact retries may repeat. The same input set gives equal
+winning flags, visible IDs and strings for each text node. For the
+[initial insertion](first_delivery.rs) each prefix also has a display
+prediction from the successful writes, even with rejected requests.
+The projection of this state into the authoritative tree is still open.
 
 Prove no effect on reapplication, causal admission, deterministic conflict
 resolution and equivalence of the resulting shared trees for every allowed
@@ -266,13 +280,13 @@ production dispatch proof. The final column identifies remaining work.
 
 | Required connection | Evidence so far | Still to discharge |
 | --- | --- | --- |
-| Constructors → invariant | [Empty forest](../crates/stratalith-document/src/document/tree.rs), [placement](placement.rs), [selection bounds](../crates/stratalith-document/src/document/validation.rs), [empty history and seed clock](history_trace.rs), [empty log and first group](document_seed.rs) | Replica seeding, session allocation, empty-editor policy, owned anchor resolution and all imported states |
+| Constructors → invariant | [Empty forest](../crates/stratalith-document/src/document/tree.rs), [placement](placement.rs), [selection bounds](../crates/stratalith-document/src/document/validation.rs), [empty history and seed clock](history_trace.rs), [empty log and first group](document_seed.rs), [initial text patch](first_insert.rs) | General replica seeding, session allocation, empty-editor policy, owned anchor resolution and all imported states |
 | Block position → node → owned anchor | [Position APIs](resolve_pair.rs), [site selection](resolve_choice.rs), [visible character](anchor_visible.rs), [local composition](anchor_pair.rs), [session handles](../crates/stratalith-core/src/engine/selection.rs), [selection requests](selection_history.rs) | Unique sessions, callback preconditions, shared ID correspondence, visible text agreement, predecessor search, relocation and fallback after changes |
 | Allocation and traversal → valid mutation | [Forest](forest.rs), [order](order.rs), [walk](traversal.rs), [preorder](preorder.rs) | ID exhaustion, provenance of supplied IDs, all move conditions and preservation of untouched content |
 | Mutation → transaction → public command | [Mapping](trace.rs), [mixed stages](mixed.rs), [initial bounds](initial.rs), [plain text](plain.rs), [selection at each supported prefix](transactions.rs) | All handlers, size and placement premises, changes derived for every variant, editor publication and atomic rejection including failures in platform output |
-| Committed command → history → prefixes | [Local prefixes](history_trace.rs), [record and replay](history_cycle.rs), [selective replay](undo_replay.rs), [local issuance](document_local.rs), [group and replica replay](document_cycle.rs) | Connect dispatch, timing, patch provenance, tree reconstruction and selection resolution across every mixed trace from `EditorEngine::execute` |
+| Committed command → history → prefixes | [Local prefixes](history_trace.rs), [record and replay](history_cycle.rs), [selective replay](undo_replay.rs), [local issuance](document_local.rs), [group and replica replay](document_cycle.rs), [first nonempty cycle](first_replay.rs) | Connect dispatch, timing, patch provenance, tree reconstruction and selection resolution across every mixed trace from `EditorEngine::execute` |
 | Ordered tree → bytes → fresh session | [Storage domain](restore_model.rs), [preorder existence](restore_route.rs), [record](snapshot_record.rs), [tree round trip](restore.rs), [directional selection and validation](restore_selection.rs), [ordered ranges](restore_span_order.rs) | Session handle resolution, resource exhaustion, public error paths, fresh replica initialization and atomic host replacement |
-| Delivery and checkpoints → shared tree | [Admission](admission_replay.rs), [undo](undo_saved.rs), [selective delivery prefixes](document_trace.rs), [tail extension](chain_display.rs), [capacity](chain_capacity.rs) | Full operation validation, order independence, checkpoint replay, projection and concurrent undo for arbitrary updates |
+| Delivery and checkpoints → shared tree | [Admission](admission_replay.rs), [undo](undo_saved.rs), [selective delivery prefixes](document_trace.rs), [ordered delivery agreement](document_network.rs), [tail extension](chain_display.rs), [capacity](chain_capacity.rs) | Full operation validation, order independence for mixed updates, checkpoint replay, projection and concurrent undo for arbitrary updates |
 | Core trace → platform observations | [UTF-16](../crates/stratalith-wasm/src/utf16.rs), [patches](../crates/stratalith-wasm/src/patch.rs), [input slices](../crates/stratalith-wasm/src/input.rs) | All host entry points and integer conversions, grapheme rules, end-to-end compilation and resource behavior |
 | Spec → parser → serializer | [Marker rules](../crates/stratalith-markdown/src/parser/blocks/markers.rs), [delimiters](../crates/stratalith-markdown/src/parser/inlines/delimiters.rs), [fences](../crates/stratalith-markdown/src/serialize/fence.rs) | Independent rule formalization, complete parser and serializer, equivalence, representability, explicit rejection and shortcuts |
 

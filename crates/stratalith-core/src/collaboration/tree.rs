@@ -5,15 +5,20 @@ use super::{ApplyError, ApplyOutcome, OperationId, TextEdit};
 use stratalith_document::kind;
 use stratalith_replica::text::{TextOperation, TextReplica, TextSplice};
 mod anchors;
+mod builtin;
 mod dependencies;
 mod membership;
 mod operation;
+mod patch;
+mod patch_check;
+mod patch_text;
 mod propagate;
 mod selective;
-use membership as document_membership;
 mod targets;
 #[cfg(test)]
 mod undo_tests;
+#[cfg(test)]
+mod first_tests;
 pub use operation::DocumentOperation;
 pub(crate) use operation::{DocumentEdit, NodeEdit};
 use crate::{Document, Edit, NodeId, NodeKind, PositionError, TextBlockPosition, Transaction};
@@ -22,19 +27,9 @@ use anchors::{CopiedSuffix, Relocations};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use stratalith_history::{OperationLog, RecordError};
 
-pub(crate) const ROOT_PARAGRAPH: OperationId = OperationId {
-    writer: [0; 16],
-    sequence: 0,
-    operation: 0,
-};
-const CARET_PARAGRAPH: OperationId = OperationId {
-    operation: 2,
-    ..ROOT_PARAGRAPH
-};
-const FIRST_TEXT: OperationId = OperationId {
-    operation: 1,
-    ..ROOT_PARAGRAPH
-};
+use membership as document_membership;
+pub(crate) use builtin::ROOT_PARAGRAPH;
+use builtin::{CARET_PARAGRAPH, FIRST_TEXT};
 
 fn node_text_mut(kind: &mut NodeKind) -> Option<&mut String> {
     match kind {
@@ -135,14 +130,8 @@ pub(crate) struct Replica {
     pub(crate) document_updates: Vec<OperationId>,
 }
 
-fn validate_patch_and_collect_created_node_ids(
-    id: OperationId,
-    edits: &[NodeEdit],
-    log: &OperationLog<OperationId, DocumentOperation>,
-    known: &HashSet<OperationId>,
-    texts: &BTreeMap<OperationId, TextReplica>,
-) -> Result<HashSet<OperationId>, ApplyError> {
-    let created: HashSet<_> = edits
+fn created_nodes(id: OperationId, edits: &[NodeEdit]) -> HashSet<OperationId> {
+    edits
         .iter()
         .filter_map(|edit| match edit {
             NodeEdit::Kind { node, .. }
@@ -154,108 +143,56 @@ fn validate_patch_and_collect_created_node_ids(
             }
             _ => None,
         })
-        .collect();
-    let check_reference = |node: OperationId| {
-        if [ROOT_PARAGRAPH, FIRST_TEXT, CARET_PARAGRAPH].contains(&node)
-            || created.contains(&node)
-            || known.contains(&node)
-        {
-            return Ok(());
-        }
-        let creator = OperationId {
-            operation: 0,
-            ..node
-        };
-        if creator != id && log.get(&creator).is_none() {
-            return Err(ApplyError::MissingDependency(creator));
-        }
-        Err(ApplyError::ConflictingOperation(node))
+        .collect()
+}
+
+fn validate_relocation(
+    id: OperationId,
+    edits: &[NodeEdit],
+    edit: &NodeEdit,
+) -> Result<(), ApplyError> {
+    let NodeEdit::Relocate { from, to, source, offset } = edit else {
+        return Err(ApplyError::ConflictingOperation(id));
     };
-    let mut text_nodes = HashSet::new();
-    let empty = TextReplica::default();
-    for edit in edits {
-        match edit {
-            NodeEdit::Kind { node, kind } => {
-                check_reference(*node)?;
-                if matches!(kind,NodeKind::Code(kind::Code(body))|NodeKind::Text(kind::Text(body))|NodeKind::CodeBlock(kind::CodeBlock{code:body,..}) if !body.is_empty())
-                {
-                    return Err(ApplyError::ConflictingOperation(id));
-                }
-            }
-            NodeEdit::Remove(node) => check_reference(*node)?,
-            NodeEdit::Relocate {
-                from,
-                to,
-                source,
-                offset,
-            } => {
-                check_reference(*from)?;
-                check_reference(*to)?;
-                let destination_last = source
-                    .last
-                    .checked_sub(source.first.character)
-                    .and_then(|length_minus_one| offset.checked_add(length_minus_one));
-                let copied = edits.iter().any(|edit| {
-                    let NodeEdit::Text {
-                        node,
-                        edit: TextEdit::Replace { text, .. },
-                    } = edit
-                    else {
-                        return false;
-                    };
-                    node == to
-                        && destination_last
-                            .is_some_and(|last| (last as usize) < text.chars().count())
-                });
-                let removed = edits.iter().any(|edit| {
-                    let NodeEdit::Text {
-                        node,
-                        edit: TextEdit::Replace { deletes, .. },
-                    } = edit
-                    else {
-                        return false;
-                    };
-                    node == from
-                        && deletes.iter().any(|span| {
-                            span.first.insertion == source.first.insertion
-                                && span.first.character <= source.first.character
-                                && span.last >= source.last
-                        })
-                });
-                if from == to
-                    || source.first.insertion.sequence >= id.sequence
-                    || !copied
-                    || !removed
-                {
-                    return Err(ApplyError::ConflictingOperation(id));
-                }
-            }
-            NodeEdit::Place {
-                node,
-                parent,
-                after,
-            } => {
-                check_reference(*node)?;
-                for reference in parent.iter().chain(after) {
-                    check_reference(*reference)?;
-                    if reference == node {
-                        return Err(ApplyError::ConflictingOperation(id));
-                    }
-                }
-            }
-            NodeEdit::Text { node, edit } => {
-                check_reference(*node)?;
-                if !text_nodes.insert(node) {
-                    return Err(ApplyError::ConflictingOperation(id));
-                }
-                texts
-                    .get(node)
-                    .unwrap_or(&empty)
-                    .validate_replace(id, edit)?;
-            }
-        }
+    let destination_last = source
+        .last
+        .checked_sub(source.first.character)
+        .and_then(|length_minus_one| offset.checked_add(length_minus_one));
+    let copied = edits.iter().any(|edit| {
+        let NodeEdit::Text {
+            node,
+            edit: TextEdit::Replace { text, .. },
+        } = edit
+        else {
+            return false;
+        };
+        node == to
+            && destination_last
+                .is_some_and(|last| (last as usize) < text.chars().count())
+    });
+    let removed = edits.iter().any(|edit| {
+        let NodeEdit::Text {
+            node,
+            edit: TextEdit::Replace { deletes, .. },
+        } = edit
+        else {
+            return false;
+        };
+        node == from
+            && deletes.iter().any(|span| {
+                span.first.insertion == source.first.insertion
+                    && span.first.character <= source.first.character
+                    && span.last >= source.last
+            })
+    });
+    if from == to
+        || source.first.insertion.sequence >= id.sequence
+        || !copied
+        || !removed
+    {
+        return Err(ApplyError::ConflictingOperation(id));
     }
-    Ok(created)
+    Ok(())
 }
 
 impl Replica {
@@ -477,34 +414,35 @@ impl Replica {
     ) -> Result<ApplyOutcome, ApplyError> {
         let outcome = match &op.edit {
             DocumentEdit::SetUndone { .. } => selective::apply(&mut self.log, &mut self.effects, op)?,
-            DocumentEdit::Patch(edits) => self
-                .log
-                .try_record(op.id, op, |log| {
-                    dependencies::validate(log, op)?;
-                    let created = validate_patch_and_collect_created_node_ids(
-                        op.id,
-                        edits,
-                        log,
-                        &self.known_nodes,
-                        &self.effects.texts,
-                    )?;
-                    self.known_nodes.extend(created);
-                    self.relocations.record_patch_relocations(op.id, edits);
-                    for edit in edits {
-                        if let NodeEdit::Text { node, edit } = edit {
-                            self.effects.texts.entry(*node).or_default().apply(&TextOperation {
-                                id: op.id,
-                                timestamp: op.id.sequence,
-                                edit: edit.clone(),
-                            })?;
+            DocumentEdit::Patch(edits) => {
+                // Delay scanning for new identities until a fresh patch needs
+                // them. A retry or a rejected header never reaches the scan.
+                let created = std::cell::OnceCell::new();
+                let collect = || created_nodes(op.id, edits);
+                let result = patch::apply(
+                    &mut self.log,
+                    &mut self.effects,
+                    op,
+                    |log, node| {
+                        if self.known_nodes.contains(&node) || created.get_or_init(collect).contains(&node) {
+                            return Ok(());
                         }
-                    }
-                    Ok(())
-                })
-                .map_err(|e| match e {
-                    RecordError::Apply(e) => e,
-                    RecordError::ConflictingId => ApplyError::ConflictingOperation(op.id),
-                })?,
+                        let creator = OperationId { operation: 0, ..node };
+                        if creator != op.id && log.get(&creator).is_none() {
+                            return Err(ApplyError::MissingDependency(creator));
+                        }
+                        Err(ApplyError::ConflictingOperation(node))
+                    },
+                    TextReplica::validate_replace,
+                    |edit| validate_relocation(op.id, edits, edit),
+                    TextReplica::apply,
+                )?;
+                if result == ApplyOutcome::Applied {
+                    self.known_nodes.extend(created.into_inner().unwrap_or_else(collect));
+                    self.relocations.record_patch_relocations(op.id, edits);
+                }
+                result
+            }
         };
         if outcome == ApplyOutcome::Applied
             && let DocumentEdit::Patch(edits) = &op.edit

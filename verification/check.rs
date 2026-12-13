@@ -420,3 +420,30 @@ mod document_seed;
 mod document_local;
 mod document_render;
 mod document_cycle;
+
+mod first_run;
+mod first_patch;
+mod first_history;
+mod first_cycle;
+#[path = "../crates/stratalith-replica/src/text/first.rs"]
+mod first;
+#[path = "../crates/stratalith-core/src/collaboration/tree/patch_text.rs"]
+mod patch_text;
+mod first_publish;
+#[path = "../crates/stratalith-replica/src/text/validation.rs"]
+mod text_validation;
+#[path = "../crates/stratalith-core/src/collaboration/tree/builtin.rs"]
+mod builtin;
+use builtin::{ROOT_PARAGRAPH, FIRST_TEXT, CARET_PARAGRAPH};
+#[path = "../crates/stratalith-core/src/collaboration/tree/patch_check.rs"]
+mod patch_check;
+mod first_replay;
+#[path = "../crates/stratalith-core/src/collaboration/tree/patch.rs"]
+mod document_patch;
+mod first_view;
+mod first_insert;
+mod document_convergence;
+mod document_delivery;
+mod first_delivery;
+mod document_causal;
+mod document_network;

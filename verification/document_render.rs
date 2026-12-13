@@ -47,11 +47,11 @@ pub(crate) open spec fn same_text(a: State, c: State) -> bool {
         ==> matching(&a.1.texts@[node], &c.1.texts@[node])
 }
 
-spec fn preserved(x: &TextReplica, y: &TextReplica) -> bool {
+pub(crate) open spec fn preserved(x: &TextReplica, y: &TextReplica) -> bool {
     x.state.union.runs == y.state.union.runs && x.state.union.roots == y.state.union.roots
 }
 
-proof fn keep(a: State, b: State)
+pub(crate) proof fn keep(a: State, b: State)
     requires valid(a), updated_step(a, b),
     ensures a.1.texts@.dom() == b.1.texts@.dom(),
         forall|node: OperationId| #[trigger] a.1.texts@.contains_key(node)
@@ -104,7 +104,7 @@ proof fn equal_population(m: Runs, roots: Seq<ElementId>, g: &Groups, h: &Groups
     assert(population(m, g) =~= population(m, h));
 }
 
-proof fn render(x: &TextReplica, y: &TextReplica)
+pub(crate) proof fn render(x: &TextReplica, y: &TextReplica)
     requires
         crate::undo_live::ready(&x.history, &x.state),
         crate::undo_live::ready(&y.history, &y.state),
