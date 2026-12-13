@@ -1,7 +1,8 @@
 use crate::{
     Document, DocumentError, Edit, EditError, NodeId, NodeMap, OperationId, dispatch::ChangeSet,
-    numbering::{assign, cursor, number, prefix},
+    numbering::{assign, cursor, mapped_parent, number, prefix},
     projection_trace::{consistent, effect, prepare_effect, record_effect, reply, state},
+    replay_layout::{Move, generated, replay, walk::{self, Site}},
     remap::Change, replica_write::{Destination, Projection}, reservations::plan,
     structural_width::{budget, fits}, visible_after::{covered, kept, retained}, write_trace::State,
 };
@@ -124,12 +125,14 @@ proof fn installed(
 // with the resulting live tree even for reinsertions and retained nodes.
 pub(crate) fn refresh(
     target: &mut Destination<'_>, active: &mut NodeMap, keys: &[OperationId], edits: Vec<Edit>,
+    sites: Option<&[Site]>,
 ) -> (r: Result<Option<ChangeSet>, EditError>)
     requires
         consistent(state(old(target).current())), btree_map_wf(&old(target).current().known),
         aligned(state(old(target).current()), *old(active)),
         fits(old(target).current().document, budget(edits@, 0)),
         keys@.no_duplicates(), retains(state(old(target).current()), edits@, keys@),
+        sites.is_some() ==> walk::ordered(sites.unwrap()@) && walk::keys(sites.unwrap()@) == keys@,
     ensures
         final(target).compound() == old(target).compound(),
         final(target).published() == old(target).published(),
@@ -138,6 +141,8 @@ pub(crate) fn refresh(
         aligned(state(final(target).current()), *final(active)),
         r.is_err() ==> *final(active) == *old(active),
         r.is_ok() ==> prefix(old(target).current(), keys@, keys@.len() as int, *final(active)),
+        r.is_ok() && sites.is_some() ==> forall|i: int| 0 <= i < keys.len() ==>
+            #[trigger] mapped_parent(old(target).current(), keys@, sites.unwrap()@, i, *final(active)),
         ({
             let a = state(old(target).current());
             let b = state(final(target).current());
@@ -161,7 +166,7 @@ pub(crate) fn refresh(
     let ghost view = target.current();
     let ghost a = state(view);
     proof { crate::operation_order::order_laws(); }
-    let (ids, numbered) = assign(target.view(), keys);
+    let (ids, numbered) = assign(target.view(), keys, sites);
     if let Err((i, error)) = numbered {
         assert(cursor(view, keys@, i as int) == u64::MAX);
         return Err(EditError::Document(error));
@@ -234,8 +239,60 @@ fn first(
     }
     let mut active = seed;
     let mut target = Destination::begin(&mut view, false);
-    let result = refresh(&mut target, &mut active, keys, edits);
+    let result = refresh(&mut target, &mut active, keys, edits, None);
     target.finish(result.is_ok());
     (view, active, result, Ghost(start))
+}
+
+// Connect every placement prefix to the numbering and installation calls.
+// The caller still owes the correspondence between the generated edit
+// batch and the nodes retained by the structural diff.
+fn replay_and_install<F: Fn(Site) -> Option<bool>>(
+    target: &mut Destination<'_>, active: &mut NodeMap,
+    ops: &[Move], accept: F, edits: Vec<Edit>,
+) -> (out: (Vec<Site>, bool, Result<Option<ChangeSet>, EditError>))
+    requires
+        consistent(state(old(target).current())), btree_map_wf(&old(target).current().known),
+        aligned(state(old(target).current()), *old(active)),
+        fits(old(target).current().document, budget(edits@, 0)),
+        forall|s: Site| #[trigger] accept.requires((s,)),
+        forall|xs: Seq<Site>, repaired: bool| #[trigger] generated(ops@, accept, xs, repaired)
+            ==> retains(state(old(target).current()), edits@, walk::keys(xs)),
+    ensures ({
+        let (sites, repaired, result) = out;
+        let keys = walk::keys(sites@);
+        let a = state(old(target).current());
+        let b = state(final(target).current());
+        &&& generated(ops@, accept, sites@, repaired) && walk::ordered(sites@)
+        &&& consistent(b) && aligned(b, *final(active)) && final(target).current().can_stage()
+        &&& final(target).published() == old(target).published()
+        &&& old(target).compound() ==> final(target).owner() == old(target).owner()
+        &&& result.is_ok() ==> prefix(old(target).current(), keys, keys.len() as int, *final(active))
+        &&& result.is_ok() ==> forall|i: int| 0 <= i < sites.len() ==>
+            #[trigger] mapped_parent(old(target).current(), keys, sites@, i, *final(active))
+        &&& result matches Ok(Some(cs)) ==> effect(a, b, edits@, final(active).keys(), Ok(cs.0@))
+        &&& result == Ok(None) ==> edits@.len() == 0 && a == b
+        &&& result.is_err() ==> {
+            &&& *final(active) == *old(active) && a.1 == b.1
+            &&& a.0.blocks@ == b.0.blocks@ && a.0.arena.nodes@ == b.0.arena.nodes@
+            &&& a.0.arena.next_id == b.0.arena.next_id
+        }
+    }),
+{
+    let (sites, repaired) = replay(ops, accept);
+    let mut keys = Vec::new();
+    let mut i = 0;
+    while i < sites.len()
+        invariant
+            i <= sites.len(), keys@ == walk::keys(sites@).take(i as int),
+        decreases sites.len() - i,
+    {
+        keys.push(sites[i].0);
+        assert(keys@ =~= walk::keys(sites@).take(i+1));
+        i += 1;
+    }
+    assert(keys@ =~= walk::keys(sites@));
+    let result = refresh(target, active, keys.as_slice(), edits, Some(sites.as_slice()));
+    (sites, repaired, result)
 }
 }

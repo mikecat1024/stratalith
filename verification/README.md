@@ -457,6 +457,46 @@ and considers any query sequence after the last batch. It calls
 unknown keys. A key assigned at any intermediate revision and queried
 at the end is recovered in both directions. An unknown key is rejected.
 
+### From placements to a visible traversal
+
+[Replay](replay_layout.rs) starts at the actual
+[seed layout](../crates/stratalith-core/src/collaboration/tree/layout.rs).
+Its input is any finite sequence of node, parent, preceding sibling and
+activity flag. Each prefix has an acyclic parent relation. A child occurs
+exactly once in the list for its recorded parent, including the root list
+for nodes without parents. An unplaced key can already have children.
+These disconnected components belong to the placement history. They are
+excluded from the visible traversal until connected to a root.
+
+* [Ancestry](../crates/stratalith-core/src/collaboration/tree/ancestry.rs)
+  characterizes a cycle by reachability from the proposed parent to the
+  moving node, including the zero-length path. A rank decreases towards
+  the parent. Moving a subtree can raise all its ranks together.
+* A cycle or an inactive move of a previously placed key leaves the entire
+  layout unchanged. An accepted move removes the old occurrence first.
+  [Sibling order](../crates/stratalith-core/src/collaboration/tree/child_order.rs)
+  puts the key just after its anchor if still present, otherwise first.
+  The order of every other sibling is preserved. Hidden anchors persist.
+* The [iterative walk](../crates/stratalith-core/src/collaboration/tree/walk.rs)
+  starts with the roots and visits siblings in list order. A rejected
+  site contributes neither a node nor its children. For an accepted
+  site the callback indicates whether it can host the caret. The
+  [frontier](../crates/stratalith-core/src/collaboration/tree/frontier.rs)
+  is disjoint from the output and both have distinct keys. Every
+  non-root on the stack already has its parent in the output. Acceptance
+  decreases the number of unaccepted keys, rejection shortens the stack.
+* With no accepted text block, [repair](../crates/stratalith-core/src/collaboration/tree/caret_repair.rs)
+  removes the reserved paragraph and all its descendants if present.
+  It preserves the order of all other sites and appends the paragraph
+  once as a root. Both paths return distinct keys with parents before
+  their children.
+* For a callback whose contract gives one answer per site, equal input
+  placements give the same decisions and sibling lists at every prefix.
+  [Walk determinism](walk_unique.rs) then gives the same visible sequence
+  and repair flag. This result requires the same ordered placements and
+  activity flags. Deriving those inputs from concurrent deliveries and
+  proving the real visibility predicate are separate obligations.
+
 ### Updating the live map
 
 The [structural refresh proof](visible_install.rs) starts with a sound
@@ -467,8 +507,14 @@ projection establishes agreement directly. The proof allows extra
 keys in the proposed map. Showing that traversal visits exactly the
 live nodes remains a separate obligation.
 
-The inputs are a distinct sequence of keys and the edits to apply.
-The sequence must include the original key of every initial node
+The entry point `replay_and_install` obtains distinct keys from replay.
+Before each binding, [parent lookup](../crates/stratalith-core/src/collaboration/tree/rebind.rs)
+returns the number assigned at the earlier parent index, or no parent
+for a root. Successful installation still resolves each parent to that
+same ID. The simpler `first` entry point accepts distinct keys directly.
+
+Both take the proposed edits as input. The visible sequence must
+include the original key of every initial node
 whose path to the root, including the node itself, avoids all
 `RemoveNode` targets. This premise refers to the initial tree and
 the requests alone. No post-edit coverage premise is required.
@@ -488,9 +534,10 @@ installing that map. Failure leaves the map unchanged and preserves
 the nodes, root order, allocator and permanent assignments. If the
 iterator is exhausted during numbering, the write never starts.
 The proof uses the width hypothesis below and a fresh iterator from
-the current revision. The full editor must still derive the traversal,
-its uniqueness, the retained keys, the allocator state across dependent
-steps and the proposed edits from replica history.
+the current revision. The full editor must still justify the ordered
+patch stream, undo flags and the callback for kind constraints, removals
+and live text. It must derive the retained keys and proposed edits from
+the diff and establish the allocator state across dependent steps.
 
 ### Structural changes and publication
 

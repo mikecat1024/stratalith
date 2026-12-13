@@ -469,6 +469,7 @@ mod first_publish;
 mod text_validation;
 #[path = "../crates/stratalith-core/src/collaboration/tree/builtin.rs"]
 mod builtin;
+mod replay_layout;
 use builtin::{ROOT_PARAGRAPH, FIRST_TEXT, CARET_PARAGRAPH};
 #[path = "../crates/stratalith-core/src/collaboration/tree/patch_check.rs"]
 mod patch_check;

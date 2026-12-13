@@ -1,6 +1,7 @@
 use crate::{
-    DocumentError, NodeId, NodeMap, OperationId, ProjectedDocument, rebind::bind_visible,
-    reserved_ids::valid, unissued::supply,
+    DocumentError, NodeId, NodeMap, OperationId, ProjectedDocument,
+    rebind::{bind_visible, parent_id, parent_result},
+    replay_layout::walk::{self, Site, ordered}, reserved_ids::valid, unissued::supply,
 };
 use vstd::{prelude::*, std_specs::iter::IteratorSpec};
 
@@ -105,14 +106,54 @@ proof fn tail<I: Iterator<Item = NodeId>>(a: I, b: I, next: u64)
     }
 }
 
+pub(crate) open spec fn mapped_parent(
+    view: Projection, keys: Seq<OperationId>, xs: Seq<Site>, i: int, ids: NodeMap,
+) -> bool {
+    let parent = xs[i].1;
+    match parent {
+        None => parent_result(ids, parent) == Ok(None),
+        Some(k) => {
+            let j = keys.index_of(k);
+            let id = number(view, keys, j);
+            &&& keys.contains(k) && 0 <= j < i && xs[j].0 == k
+            &&& ids.back(k) == Some(id) && ids.key(id) == Some(k)
+            &&& parent_result(ids, parent) == Ok(Some(id))
+        },
+    }
+}
+
+// An accepted walk visits the parent before the child. Its number is
+// available even before binding the child and stays fixed in later prefixes.
+proof fn resolve_parent(
+    view: Projection, keys: Seq<OperationId>, xs: Seq<Site>, i: int, n: int, ids: NodeMap,
+)
+    requires ordered(xs), walk::keys(xs) == keys, prefix(view, keys, n, ids),
+        0 <= i <= n, i < xs.len(),
+    ensures mapped_parent(view, keys, xs, i, ids), parent_result(ids, xs[i].1).is_ok(),
+{
+    if let Some(k) = xs[i].1 {
+        let j = choose|j: int| 0 <= j < i && (#[trigger] xs[j]).0 == xs[i].1.unwrap();
+        assert(keys[j] == k);
+        assert(keys.contains(k));
+        assert(keys[keys.index_of(k)] == k);
+        assert(keys.index_of(k) == j);
+        assert(ids.back(k) == Some(number(view, keys, j)));
+    }
+}
+
 // Consume a traversal once, with the actual projection and allocator.
 // An error identifies the first key that would need an unavailable ID.
-pub(crate) fn assign(view: &Projection, keys: &[OperationId])
+pub(crate) fn assign(view: &Projection, keys: &[OperationId], sites: Option<&[Site]>)
     -> (r: (NodeMap, Result<(), (usize, DocumentError)>))
     requires view.can_lookup(), valid(view.document.arena.next_id, view.known@),
         keys@.no_duplicates(),
+        sites.is_some() ==> ordered(sites.unwrap()@) && walk::keys(sites.unwrap()@) == keys@,
     ensures match r.1 {
-        Ok(()) => prefix(*view, keys@, keys@.len() as int, r.0),
+        Ok(()) => {
+            &&& prefix(*view, keys@, keys@.len() as int, r.0)
+            &&& sites.is_some() ==> forall|i: int| 0 <= i < keys.len() ==>
+                #[trigger] mapped_parent(*view, keys@, sites.unwrap()@, i, r.0)
+        },
         Err((i, e)) => {
             &&& prefix(*view, keys@, i as int, r.0)
             &&& i < keys.len() && e == DocumentError::NodeIdExhausted
@@ -128,9 +169,23 @@ pub(crate) fn assign(view: &Projection, keys: &[OperationId])
         invariant
             i <= keys.len(), view.can_lookup(), valid(view.document.arena.next_id, view.known@),
             keys@.no_duplicates(), prefix(*view, keys@, i as int, ids),
+            sites.is_some() ==> ordered(sites.unwrap()@) && walk::keys(sites.unwrap()@) == keys@,
             supply(fresh, cursor(*view, keys@, i as int) as u64),
         decreases keys.len() - i,
     {
+        if let Some(xs) = sites {
+            assert(xs.len() == keys.len());
+            let parent = parent_id(&ids, xs[i].1);
+            proof {
+                resolve_parent(*view, keys@, xs@, i as int, i as int, ids);
+                assert(parent.is_ok());
+                if let Some(k) = xs@[i as int].1 {
+                    assert(parent == Ok(Some(number(*view, keys@, keys@.index_of(k)))));
+                } else {
+                    assert(parent == Ok(None));
+                }
+            }
+        }
         let k = keys[i];
         let ghost a = fresh;
         let ghost before = ids;
@@ -150,6 +205,15 @@ pub(crate) fn assign(view: &Projection, keys: &[OperationId])
         }
         if let Err(error) = result { return (ids, Err((i, error))); }
         i += 1;
+    }
+    proof {
+        if sites.is_some() {
+            let xs = sites.unwrap()@;
+            assert forall|j: int| 0 <= j < keys.len() implies
+                #[trigger] mapped_parent(*view, keys@, xs, j, ids) by {
+                resolve_parent(*view, keys@, xs, j, i as int, ids);
+            }
+        }
     }
     (ids, Ok(()))
 }

@@ -5,26 +5,35 @@ use super::{ApplyError, ApplyOutcome, OperationId, TextEdit};
 use stratalith_document::{DocumentError, ProjectedDocument, kind};
 use crate::{EditError, EditorError};
 use stratalith_replica::text::{TextOperation, TextReplica, TextSplice};
+mod ancestry;
 mod anchors;
 mod binding_projection;
 mod bindings;
 #[cfg(test)]
 mod bindings_tests;
 mod builtin;
+mod caret_repair;
+mod child_order;
 mod dependencies;
 #[cfg(test)]
 mod destination_tests;
+mod frontier;
+mod layout;
+#[cfg(test)]
+mod layout_tests;
 mod membership;
 mod operation;
 mod patch;
 mod patch_check;
 mod patch_text;
+mod pending;
 mod propagate;
 mod rebind;
 mod replica_write;
 mod selective;
 mod splice_patch;
 mod targets;
+mod walk;
 #[cfg(test)]
 mod undo_tests;
 #[cfg(test)]
@@ -547,12 +556,7 @@ impl Replica {
             (ROOT_PARAGRAPH, NodeKind::from(kind::Paragraph)),
             (FIRST_TEXT, NodeKind::from(kind::Text(String::new()))),
         ]);
-        let mut children = BTreeMap::from([
-            (None, vec![ROOT_PARAGRAPH]),
-            (Some(ROOT_PARAGRAPH), vec![FIRST_TEXT]),
-        ]);
-        let mut parents =
-            BTreeMap::from([(ROOT_PARAGRAPH, None), (FIRST_TEXT, Some(ROOT_PARAGRAPH))]);
+        let mut layout = layout::Layout::seeded();
         let mut removed = HashSet::from([FIRST_TEXT]);
         for (_, id) in &self.structural_ops {
             let op = self.log.get(id).expect("committed structural operation");
@@ -576,27 +580,7 @@ impl Replica {
                         parent,
                         after,
                     } => {
-                        if !active && parents.contains_key(node) {
-                            continue;
-                        }
-                        // Concurrent reparenting may make the proposed parent
-                        // a descendant. Keep the preceding acyclic placement.
-                        let ancestors =
-                            std::iter::successors(*parent, |id| parents.get(id).copied().flatten());
-                        if ancestors.into_iter().any(|ancestor| ancestor == *node) {
-                            continue;
-                        }
-                        if let Some(previous) = parents.insert(*node, *parent) {
-                            children
-                                .entry(previous)
-                                .or_default()
-                                .retain(|id| id != node);
-                        }
-                        let list = children.entry(*parent).or_default();
-                        let index = after
-                            .and_then(|id| list.iter().position(|n| *n == id))
-                            .map_or(0, |i| i + 1);
-                        list.insert(index, *node);
+                        layout.place(*node, *parent, *after, active);
                     }
                     NodeEdit::Remove(key) => {
                         if active {
@@ -607,54 +591,37 @@ impl Replica {
                 }
             }
         }
-        let mut has_text_block = false;
-        let mut visible = Vec::new();
-        let mut stack: Vec<_> = children[&None].iter().rev().map(|id| (*id, None)).collect();
-        while let Some((id, parent)) = stack.pop() {
-            let Some(kind) = kinds.get(&id) else {
-                continue;
-            };
-            // Concurrent moves can propose an incompatible parent or a nested link.
-            let ancestors = std::iter::successors(parent, |p| parents[p]).map(|p| &kinds[&p]);
+        let (visible, repaired) = walk::visible(&layout, |(id, parent)| {
+            let kind = kinds.get(&id)?;
+            // Only accepted ancestors are on this path. Their kinds are
+            // stable while we check structural constraints such as nested links.
+            let ancestors = std::iter::successors(parent, |p| layout.parent(*p).flatten())
+                .map_while(|p| kinds.get(&p));
             if !kind.can_be_placed_under(ancestors) {
-                continue;
+                return None;
             }
-            let kind = kinds.get_mut(&id).unwrap();
-            if let Some(body) = node_text_mut(kind)
+            if removed.contains(&id) {
+                // A concurrent insertion can keep a deleted inline leaf alive.
+                let (NodeKind::Text(kind::Text(body)) | NodeKind::Code(kind::Code(body))) = kind else {
+                    return None;
+                };
+                if self.effects.texts.get(&id).map_or(body.is_empty(), |t| t.visible_len() == 0) {
+                    return None;
+                }
+            }
+            Some(kind.is_text_block())
+        });
+        if repaired {
+            kinds.insert(CARET_PARAGRAPH, NodeKind::from(kind::Paragraph));
+        }
+        for (id, parent) in visible {
+            let mut kind = kinds.remove(&id).ok_or(PositionError::UnrepresentableDocument)?;
+            if let Some(body) = node_text_mut(&mut kind)
                 && let Some(text) = self.effects.texts.get(&id)
             {
                 *body = text.text();
             }
-            if removed.contains(&id)
-                && !matches!(kind, NodeKind::Text(kind::Text(t)) | NodeKind::Code(kind::Code(t)) if !t.is_empty())
-            {
-                continue;
-            }
-            has_text_block |= kind.is_text_block();
-            visible.push((id, parent));
-            if let Some(list) = children.get(&Some(id)) {
-                stack.extend(list.iter().rev().map(|child| (*child, Some(id))));
-            }
-        }
-        if !has_text_block {
-            // Rematerialize the reserved paragraph once, even if a peer had
-            // given it another kind. Its old children belong to that layout.
-            let mut replaced = HashSet::from([CARET_PARAGRAPH]);
-            visible.retain(|&(id, parent)| {
-                if parent.is_some_and(|p| replaced.contains(&p)) {
-                    replaced.insert(id);
-                }
-                !replaced.contains(&id)
-            });
-            kinds.insert(CARET_PARAGRAPH, NodeKind::from(kind::Paragraph));
-            visible.push((CARET_PARAGRAPH, None));
-        }
-        for (id, parent) in visible {
-            visit(
-                id,
-                parent,
-                kinds.remove(&id).expect("visible node has a kind"),
-            )?;
+            visit(id, parent, kind)?;
         }
         Ok(())
     }
@@ -674,9 +641,7 @@ impl Replica {
         let mut sibling_indices = HashMap::new();
         let mut insertions = Vec::new();
         self.visit_visible_nodes_from_history(|key, parent, kind| {
-            let parent = parent
-                .map(|p| ids.local_id(p).ok_or(PositionError::UnrepresentableDocument))
-                .transpose()?;
+            let parent = rebind::parent_id(&ids, parent)?;
             let id = rebind::bind_visible(doc, &mut ids, key, &mut unissued_ids)?;
             let (new_index, min_old_index) = sibling_indices.entry(parent).or_insert((0, 0));
             // Keep siblings already in the required relative order. A moved

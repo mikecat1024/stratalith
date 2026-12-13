@@ -1,9 +1,22 @@
 use super::{DocumentError, NodeId, NodeMap, OperationId, ProjectedDocument};
+use crate::PositionError;
 #[cfg(verus_keep_ghost)]
 use vstd::{prelude::*, std_specs::iter::IteratorSpec};
 
 #[cfg(verus_keep_ghost)]
 verus! {
+pub(crate) open spec fn parent_result(
+    ids: NodeMap, parent: Option<OperationId>,
+) -> Result<Option<NodeId>, PositionError> {
+    match parent {
+        None => Ok(None),
+        Some(key) => match ids.back(key) {
+            Some(id) => Ok(Some(id)),
+            None => Err(PositionError::UnrepresentableDocument),
+        },
+    }
+}
+
 pub(crate) open spec fn expected(
     view: ProjectedDocument<OperationId>, ids: NodeMap, key: OperationId, available: Seq<NodeId>,
 ) -> Result<NodeId, DocumentError> {
@@ -21,6 +34,27 @@ pub(crate) open spec fn expected(
         },
     }
 }
+}
+
+// Only a root has no parent. An unresolved key cannot promote a child to a root.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires ids.valid(),
+    ensures r == parent_result(*ids, parent),
+        r matches Ok(Some(id)) ==> ids.key(id) == parent,
+))]
+pub(super) fn parent_id(
+    ids: &NodeMap,
+    parent: Option<OperationId>,
+) -> Result<Option<NodeId>, PositionError> {
+    match parent {
+        None => Ok(None),
+        Some(key) => {
+            let id = ids.local_id(key).ok_or(PositionError::UnrepresentableDocument)?;
+            #[cfg(verus_keep_ghost)]
+            proof! { ids.inverse(id, key); }
+            Ok(Some(id))
+        }
+    }
 }
 
 // A hidden node keeps its original assignment. Only the projection can
