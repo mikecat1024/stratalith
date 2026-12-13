@@ -74,13 +74,17 @@ impl Fragment {
         match self {
             Self::Whole(id) => {
                 let node = source.live(id);
-                let copy = result.append_copy(parent, node.kind.clone());
+                let copy = result
+                    .append_copy(parent, node.kind.clone())
+                    .expect("a fresh fragment contains at most the source nodes");
                 for &child in &node.children {
                     Self::Whole(child).append(source, result, Some(copy));
                 }
             }
             Self::Node(kind, children) => {
-                let copy = result.append_copy(parent, kind);
+                let copy = result
+                    .append_copy(parent, kind)
+                    .expect("a fresh fragment contains at most the source nodes");
                 for child in children {
                     child.append(source, result, Some(copy));
                 }

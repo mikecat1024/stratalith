@@ -72,7 +72,11 @@ impl EditorEngine {
         now: Option<Duration>,
     ) -> Result<&[DocumentOperation], super::EditorError> {
         let start = self.replica.operations().len();
-        self.apply_command(command, dispatch, now)?;
+        let clock = self.clock.clone();
+        if let Err(error) = self.apply_command(command, dispatch, now) {
+            self.clock = clock;
+            return Err(error);
+        }
         Ok(&self.replica.operations()[start..])
     }
 
@@ -178,11 +182,42 @@ impl EditorEngine {
         let ids = (0..steps.len())
             .map(|_| super::issue_operation_id(self.writer, &mut self.clock))
             .collect::<Result<Vec<_>, _>>()?;
-        let mut before = dispatch;
+        // A conversion can run out of IDs after its input step succeeded.
+        // Retain the original tree only for commands with multiple steps.
+        let checkpoint = (steps.len() > 1).then(|| {
+            (
+                self.document.clone(),
+                self.replica.ids.clone(),
+                self.replica.operations().len(),
+            )
+        });
+        let mut records = Vec::new();
         let mut previous = None;
         for (step, id) in steps.into_iter().zip(ids) {
-            previous = Some(self.commit_edit_step(id, before, step, previous.as_ref())?);
-            before = self.selection();
+            let typing_at = step.typing_at;
+            match self.commit_edit_step(id, step, previous.as_ref()) {
+                Ok((preview, after)) => {
+                    previous = Some(preview);
+                    if checkpoint.is_none() {
+                        self.record_edit(id, dispatch, after, typing_at);
+                        return Ok(());
+                    }
+                    records.push((id, after, typing_at));
+                }
+                Err(error) => {
+                    if let Some((doc, ids, len)) = checkpoint {
+                        self.document = doc;
+                        self.replica.ids = ids;
+                        self.replica.restore_prefix(len);
+                    }
+                    return Err(error);
+                }
+            }
+        }
+        let mut before = dispatch;
+        for (id, after, typing_at) in records {
+            self.record_edit(id, before, after, typing_at);
+            before = after;
         }
         Ok(())
     }
@@ -650,6 +685,38 @@ fn in_mark_before(document: &Document, at: TextBlockPosition) -> bool {
 mod tests {
     use super::plain_text_for_paste_splice;
     use stratalith_document::builder::{document, paragraph, strong, text};
+
+    #[test]
+    fn rejected_conversion_does_not_publish_the_input_or_consume_redo() {
+        use super::{Affinity, BlockSpan, Command, EditorEngine, TextBlockPosition, replace_text};
+
+        let doc = document([paragraph([])]).unwrap();
+        let at = TextBlockPosition {
+            block: doc.blocks()[0],
+            offset: 0,
+            affinity: Affinity::Downstream,
+        };
+        let mut editor = EditorEngine::new(doc, BlockSpan::caret(at)).unwrap();
+        let input = Command::InsertText("猫".into());
+        editor.execute(input, editor.selection(), None).unwrap();
+        editor.execute(Command::Undo, editor.selection(), None).unwrap();
+        let before = editor.snapshot();
+        let log = editor.operations().to_vec();
+        let next = editor.document().unissued_node_ids().next();
+        let span = editor.view().selection_positions();
+        let mut steps = replace_text(editor.document(), span, span, "- ".into(), None).unwrap();
+        assert_eq!(steps.len(), 2);
+        // The second step references a nonexistent suffix. Its input has
+        // already acquired a fresh node ID when the conversion is rejected.
+        let missing = steps[1].document.unissued_node_ids().next().unwrap();
+        steps[1].suffix = Some((at, TextBlockPosition { block: missing, ..at }));
+        assert!(editor.commit_steps(editor.selection(), steps).is_err());
+        assert_eq!(editor.operations(), log);
+        assert_eq!(editor.snapshot(), before);
+        assert_eq!(editor.document().unissued_node_ids().next(), next);
+        editor.execute(Command::Redo, editor.selection(), None).unwrap();
+        assert_eq!(editor.document().text_content(at.block).as_deref(), Some("猫"));
+    }
 
     #[test]
     fn only_empty_or_single_text_paragraphs_qualify_for_splicing() {

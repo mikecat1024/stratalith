@@ -47,7 +47,7 @@ use std::time::Duration;
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 pub struct EditorEngine {
-    document: Document,
+    document: stratalith_document::ProjectedDocument<OperationId>,
     selection: Selection,
     history: UndoHistory<EditGroup>,
     replica: Replica,
@@ -115,7 +115,8 @@ impl EditorEngine {
                 clock.observe(id.sequence);
             }
         }
-        replica.replace_live_node_ids(initial_node_ids);
+        replica.ids = initial_node_ids;
+        let document = replica.ids.project(document);
         let selection = Selection::from_positions(
             &replica,
             MappedDocument::new(&document, &replica.ids),
@@ -301,10 +302,9 @@ impl EditorEngine {
     fn commit_edit_step(
         &mut self,
         id: OperationId,
-        before_anchors: Selection,
         step: EditStep,
         previous: Option<&CommandPreview>,
-    ) -> Result<CommandPreview, EditorError> {
+    ) -> Result<(CommandPreview, Selection), EditorError> {
         let before = previous.map_or_else(
             || MappedDocument::new(&self.document, &self.replica.ids),
             |preview| MappedDocument::new(&preview.document, &preview.ids),
@@ -322,11 +322,11 @@ impl EditorEngine {
             MappedDocument::new(&step.document, &preview_node_ids),
             step.after,
         );
-        self.record_edit(id, before_anchors, after, step.typing_at);
-        Ok(CommandPreview {
+        let preview = CommandPreview {
             document: step.document,
             ids: preview_node_ids,
-        })
+        };
+        Ok((preview, after))
     }
 
     fn commit_text_splice(
@@ -1295,6 +1295,72 @@ mod tests {
         bob.start_sharing([2; 16]).unwrap();
         receive(&mut bob, &alice);
         (alice, bob)
+    }
+
+    #[test]
+    fn hidden_first_leaf_keeps_its_identity_across_remote_redo() {
+        let (mut alice, mut bob) = shared_pair(document([paragraph([])]).unwrap());
+        type_text(&mut alice, "猫", None);
+        let root = alice.document().blocks()[0];
+        let original = alice.document().node(root).unwrap().children()[0];
+        alice
+            .execute(Command::Undo, alice.selection(), None)
+            .unwrap();
+
+        // Both updates reach Bob while the original paragraph is hidden.
+        let paragraph = bob.document().blocks()[0];
+        let target = bob.selection();
+        let heading = kind::Heading {
+            level: HeadingLevel::H1,
+        };
+        let fragment = document([text_block(heading, [text("Title")])]).unwrap();
+        bob.execute(Command::Paste { target, fragment }, target, None)
+            .unwrap();
+        receive(&mut bob, &alice);
+        assert!(bob.document().node(paragraph).is_none());
+        bob.execute(Command::Undo, bob.selection(), None).unwrap();
+        type_text(&mut bob, "犬", None);
+        receive(&mut alice, &bob);
+        let other = alice.document().node(root).unwrap().children()[0];
+        assert_ne!(original, other);
+        assert!(alice.document().node(original).is_none());
+
+        alice
+            .execute(Command::Redo, alice.selection(), None)
+            .unwrap();
+        receive(&mut bob, &alice);
+        assert_text(&alice, original, "猫");
+        assert_text(&alice, other, "犬");
+        assert_eq!(tree(alice.document()), tree(bob.document()));
+    }
+
+    #[test]
+    fn deep_snapshot_reopens_with_its_selection() {
+        let mut doc = Document::new();
+        let mut parent = None;
+        let mut ids = doc.unissued_node_ids();
+        let kinds = std::iter::repeat_n(NodeKind::from(kind::BlockQuote), 512)
+            .chain([kind::Paragraph.into(), kind::Text("底🌱".into()).into()]);
+        let edits = kinds.map(|kind| {
+            let id = ids.next().unwrap();
+            let edit = Edit::InsertNode {
+                id,
+                parent,
+                index: 0,
+                kind,
+            };
+            parent = Some(id);
+            edit
+        });
+        Transaction::new(edits).apply(&mut doc, None).unwrap();
+        let block = doc.walk().nth(512).unwrap().id();
+        let editor = editor_at(doc, block_position(block, 1));
+        let bytes = editor.snapshot();
+        let restored = EditorEngine::from_snapshot(&bytes).unwrap();
+        assert_eq!(tree(restored.document()), tree(editor.document()));
+        assert_eq!(restored.view().selection_positions().focus().offset, 1);
+        assert_eq!(restored.snapshot(), bytes);
+        assert!(EditorEngine::from_snapshot(&bytes[..bytes.len() - 1]).is_err());
     }
 
     #[test]

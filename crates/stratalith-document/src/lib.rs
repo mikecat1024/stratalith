@@ -50,5 +50,5 @@ pub use position::{Affinity, NodePosition, PositionError, TextBlockPosition};
 pub use selection::BlockSpan;
 pub use transaction::{
     AfterEditPosition, BeforeEditPosition, Change, ChangeSet, Edit, EditError, ListTarget,
-    SplitPlacement, Transaction,
+    ProjectedDocument, SplitPlacement, Transaction,
 };
