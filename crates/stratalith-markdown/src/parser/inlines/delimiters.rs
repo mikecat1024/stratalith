@@ -1,13 +1,13 @@
-use super::{Inline, InlineSequence, Run};
+use super::{Delimiter, Inline, InlineSequence};
 use crate::{MarkdownError, error::check_depth};
 
 pub(super) enum Piece {
     Node(Inline),
-    Run(Run),
+    Run(Delimiter),
 }
 
 struct Opener {
-    run: Run,
+    run: Delimiter,
     // Older openers cannot change while this one is on the stack.
     outer_depth: usize,
     remaining: usize,
@@ -19,12 +19,8 @@ impl Opener {
         self.outer_depth + self.remaining
     }
 
-    fn matches(&self, closer: &Run) -> bool {
-        // CommonMark's rule of three disambiguates adjacent intraword runs.
-        self.run.mark == closer.mark
-            && (!(self.run.closes || closer.opens)
-                || !(self.run.width + closer.width).is_multiple_of(3)
-                || self.run.width.is_multiple_of(3))
+    fn matches(&self, closer: &Delimiter) -> bool {
+        self.run.mark == closer.mark && (self.run.compatible)(&self.run, closer)
     }
 
     fn literal(mut self, children: InlineSequence) -> InlineSequence {
@@ -38,8 +34,7 @@ impl Opener {
     }
 }
 
-// Brackets bind before emphasis. Each completed link resolves only its label;
-// failed brackets remain literal and do not split the surrounding delimiter run.
+// A completed span resolves its own delimiters. Failed spans remain literal.
 pub(super) fn resolve(
     pieces: impl IntoIterator<Item = Piece>,
     depth: usize,
@@ -63,18 +58,15 @@ pub(super) fn resolve(
                 nodes = open.pop().unwrap().literal(nodes);
             }
             let opener = open.last_mut().unwrap();
-            let n = width.min(opener.remaining).min(2);
+            let n = width.min(opener.remaining).min(opener.run.max_width.get());
+            let wrap = opener.run.wrap;
             width -= n;
             opener.remaining -= n;
             let children = std::mem::take(&mut nodes);
             if opener.remaining == 0 {
                 nodes = open.pop().unwrap().before;
             }
-            nodes.push(if n == 2 {
-                Inline::Strong(children)
-            } else {
-                Inline::Emphasis(children)
-            });
+            nodes.push(wrap(n, children));
         }
         if width > 0 && run.opens {
             let outer_depth = open.last().map_or(depth, Opener::inner_depth);

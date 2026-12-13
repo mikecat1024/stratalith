@@ -94,11 +94,7 @@ fn write_text(
     right: TextEdge,
     md: &crate::Markdown<'_>,
 ) {
-    if !md
-        .inlines
-        .iter()
-        .any(|rule| matches!(rule, crate::InlineRule::Escape))
-    {
+    if !md.inlines.iter().any(|rule| rule.escapes_punctuation()) {
         out.push_str(text);
         return;
     }

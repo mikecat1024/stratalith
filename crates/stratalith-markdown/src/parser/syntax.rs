@@ -1,16 +1,23 @@
 //! Block boundaries are resolved before inline delimiters. Only paragraphs and
 //! headings carry inline input. Fenced code stays opaque in both passes.
 
-use super::{
-    inlines,
-    links::{LinkTarget, References},
-};
+use super::inlines;
 use crate::MarkdownError;
 use stratalith_document::kind;
 use stratalith_document::{BlockKind, Document, HeadingLevel, InlineKind, ListKind, builder};
 
 #[cfg_attr(test, derive(Debug, PartialEq))]
-pub(super) enum Block {
+#[derive(Clone)]
+pub struct LinkTarget {
+    pub url: String,
+    pub title: Option<String>,
+}
+
+/// Document-wide targets collected before the inline pass.
+pub type References = std::collections::HashMap<String, LinkTarget>;
+
+#[cfg_attr(test, derive(Debug, PartialEq))]
+pub enum Block {
     Extension(&'static str, String, Vec<Block>),
     Paragraph(String),
     Heading(HeadingLevel, String),
@@ -29,7 +36,7 @@ pub(super) enum Block {
 }
 
 #[cfg_attr(test, derive(Debug, PartialEq))]
-pub(super) enum Inline {
+pub enum Inline {
     Extension(super::ParsedAtom),
     Text(String),
     Html(String),
@@ -44,13 +51,25 @@ pub(super) enum Inline {
 
 #[cfg_attr(test, derive(Debug, PartialEq))]
 #[derive(Default)]
-pub(super) struct InlineSequence {
+pub struct InlineSequence {
     nodes: Vec<Inline>,
     height: usize,
 }
 
+/// Adjacent text fragments are combined before conversion to document nodes.
+///
+/// ```
+/// use stratalith_markdown::{Inline, InlineSequence};
+/// let mut children = InlineSequence::default();
+///
+/// children.push(Inline::Text("ab".into()));
+/// children.push(Inline::Text("c".into()));
+/// let nodes = children.into_nodes();
+///
+/// assert!(matches!(&nodes[..], [Inline::Text(s)] if s == "abc"));
+/// ```
 impl InlineSequence {
-    pub(super) fn push(&mut self, node: Inline) {
+    pub fn push(&mut self, node: Inline) {
         let height = match &node {
             Inline::Link(_, children)
             | Inline::Image(_, children)
@@ -74,7 +93,7 @@ impl InlineSequence {
         self.height
     }
 
-    pub(super) fn into_nodes(self) -> Vec<Inline> {
+    pub fn into_nodes(self) -> Vec<Inline> {
         self.nodes
     }
 }
@@ -111,6 +130,7 @@ fn build_blocks(
     depth: usize,
     codecs: &[crate::InlineRule<'_>],
 ) -> Result<Vec<builder::NodeBuilder<'static, BlockKind>>, MarkdownError> {
+    crate::error::check_depth(depth)?;
     blocks
         .into_iter()
         .map(|block| {

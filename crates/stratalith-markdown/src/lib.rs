@@ -32,7 +32,10 @@ pub use extensions::{
     ExtensionBlock, ExtensionChild, ExtensionStart, InlineExtension, InlineMatch, InlineRule,
     InlineValue, Markdown, OpenExtension,
 };
-pub use parser::parse;
+pub use parser::{
+    Block, BlockContext, BlockParser, BlockState, Delimiter, Inline, InlineInput, InlineSequence,
+    Line, LinkTarget, ParsedAtom, References, ResolvedSpan, Span, Step, parse,
+};
 pub use paste::paste_command;
 pub use serialize::{serialize, serialize_fragment, serialize_selection};
 

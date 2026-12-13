@@ -1,29 +1,44 @@
 //! A cursor in indentation columns. Consuming part of a tab leaves virtual
 //! spaces; unconsumed tabs in literal code or HTML keep their spelling.
 
+/// Column offsets preserve partial tabs and UTF-8 characters.
+///
+/// ```
+/// use stratalith_markdown::Line;
+/// let line = Line::new("\t猫 漢");
+/// let mut output = String::new();
+///
+/// let rest = line.skip(2);
+/// rest.write(&mut output);
+///
+/// assert_eq!(rest.indent(), 2);
+/// assert_eq!(rest.content(), "猫 漢");
+/// assert_eq!(output, "  猫 漢\n");
+/// assert!(line.skip(7).blank());
+/// ```
 #[derive(Clone, Copy)]
-pub(super) struct Line<'a> {
+pub struct Line<'a> {
     rest: &'a str,
     column: usize,
     spaces: usize,
 }
 
 impl<'a> Line<'a> {
-    pub(super) fn new(rest: &'a str) -> Self {
+    pub fn new(rest: &'a str) -> Self {
         Self {
             rest,
             column: 0,
             spaces: 0,
         }
     }
-    pub(super) fn content(self) -> &'a str {
+    pub fn content(self) -> &'a str {
         self.rest.trim_start_matches([' ', '\t'])
     }
-    pub(super) fn blank(self) -> bool {
+    pub fn blank(self) -> bool {
         self.content().is_empty()
     }
 
-    pub(super) fn indent(self) -> usize {
+    pub fn indent(self) -> usize {
         let mut col = self.column + self.spaces;
         for b in self.rest.bytes() {
             match b {
@@ -35,18 +50,17 @@ impl<'a> Line<'a> {
         col - self.column
     }
 
-    pub(super) fn skip(mut self, mut n: usize) -> Self {
+    pub fn skip(mut self, mut n: usize) -> Self {
         let virtual_spaces = n.min(self.spaces);
         self.spaces -= virtual_spaces;
         self.column += virtual_spaces;
         n -= virtual_spaces;
         while n > 0 {
-            let width = if self.rest.starts_with('\t') {
-                4 - self.column % 4
-            } else {
-                1
+            let Some(ch) = self.rest.chars().next() else {
+                break;
             };
-            self.rest = &self.rest[1..];
+            let width = if ch == '\t' { 4 - self.column % 4 } else { 1 };
+            self.rest = &self.rest[ch.len_utf8()..];
             let used = n.min(width);
             self.column += used;
             self.spaces = width - used;
@@ -55,7 +69,7 @@ impl<'a> Line<'a> {
         self
     }
 
-    pub(super) fn write(self, output: &mut String) {
+    pub fn write(self, output: &mut String) {
         output.extend(std::iter::repeat_n(' ', self.spaces));
         output.push_str(self.rest);
         output.push('\n');

@@ -1,7 +1,7 @@
 mod children;
 mod inlines;
 
-use crate::{Markdown, MarkdownError, error::check_depth, heading::LEVELS};
+use crate::{Markdown, MarkdownError, error::check_depth};
 use children::equivalent;
 use std::fmt::Write;
 use stratalith_document::kind;
@@ -152,11 +152,11 @@ impl Renderer<'_, '_> {
         let mut offset = start;
         let mut escapes = Vec::new();
         for line in output[start..].split('\n') {
-            if self
-                .1
-                .extensions()
-                .any(|codec| codec.start(previous, line).is_some())
-                && let Some(marker) = line.find(|ch: char| ch.is_ascii_punctuation())
+            if self.1.extensions().any(|codec| {
+                codec
+                    .start(previous, line)
+                    .is_some_and(|start| previous.is_none() || start.interrupts())
+            }) && let Some(marker) = line.find(|ch: char| ch.is_ascii_punctuation())
             {
                 escapes.push(offset + marker);
             }
@@ -191,23 +191,21 @@ impl Renderer<'_, '_> {
                     self.protect_paragraph(&mut output, start);
                 }
                 NodeKind::Heading(kind::Heading { level }) => {
-                    let n = LEVELS.iter().position(|v| v == level).unwrap() + 1;
                     let mut text = String::new();
                     self.write_inlines(&mut text, children, None, depth)?;
                     let marker = self
                         .1
                         .extensions()
                         .find_map(|codec| codec.heading_marker(*level));
-                    if n <= 2
-                        && (text.contains('\n') || marker.is_none())
-                        && self
+                    if (text.contains('\n') || marker.is_none())
+                        && let Some(underline) = self
                             .1
-                            .blocks
-                            .iter()
-                            .any(|rule| matches!(rule, crate::BlockRule::SetextHeading))
+                            .extensions()
+                            .find_map(|codec| codec.heading_underline(*level))
                     {
                         output.push_str(&text);
-                        output.push_str(if n == 1 { "\n===" } else { "\n---" });
+                        output.push('\n');
+                        output.push_str(underline);
                     } else {
                         output.push_str(&marker.ok_or(MarkdownError::Unrepresentable(
                             "No rule can write this heading",

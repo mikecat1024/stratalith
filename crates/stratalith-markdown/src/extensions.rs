@@ -4,17 +4,31 @@ use stratalith_document::{
     Affinity, BlockSpan, Document, Node, NodeId, NodeKind, TextBlockPosition, kind,
 };
 
-/// An atomic inline syntax. Registration order breaks ties at the same marker.
-/// The lexer skips escaped markers and consumes code spans before their contents.
+/// Registration order breaks ties at the same marker.
 pub trait InlineExtension {
     fn id(&self) -> &'static str;
     fn marker(&self) -> char;
+    fn matches_marker(&self, c: char) -> bool {
+        self.marker() == c
+    }
+    fn supports(&self, _kind: &NodeKind) -> bool {
+        false
+    }
+    fn escapes_punctuation(&self) -> bool {
+        false
+    }
+    /// Contextual rules can inspect adjacent text and cache searches within this paragraph.
+    fn scan(&self, input: &mut crate::InlineInput<'_>) -> Option<InlineMatch> {
+        self.parse(&input.source[input.offset..])
+    }
     /// Opt in to conversion when the user finishes typing a delimiter.
     fn finishes_input(&self, _text: &str) -> bool {
         false
     }
     /// Match a prefix, including delimiters, measured in UTF-8 bytes.
-    fn parse(&self, source: &str) -> Option<InlineMatch>;
+    fn parse(&self, _source: &str) -> Option<InlineMatch> {
+        None
+    }
     fn write(&self, _data: &str) -> Result<String, MarkdownError> {
         Err(MarkdownError::MissingExtension(self.id().into()))
     }
@@ -27,15 +41,19 @@ pub struct InlineMatch {
 
 pub enum InlineValue {
     Atom(String),
-    Text(String),
-    Code(String),
-    Html(String),
+    Node(crate::Inline),
+    Exclusive(crate::Inline),
+    Delimiter(crate::Delimiter),
+    Open(crate::Span),
+    Close(&'static str),
 }
 
 pub enum ExtensionStart {
-    /// Emit native CommonMark nodes to retain standard editing and rendering.
-    Heading(stratalith_document::HeadingLevel, String),
-    ThematicBreak,
+    Emit(crate::Block),
+    /// The first line is passed to the state only after this rule wins.
+    Stream(Box<dyn crate::BlockState>),
+    Paragraph(fn(String) -> crate::Block),
+
     CurrentLine(Box<dyn OpenExtension>),
     WithPreviousLine(Box<dyn OpenExtension>),
 }
@@ -68,7 +86,29 @@ pub trait BlockExtension {
     /// Recognize an opening line, optionally consuming the last line of an
     /// open paragraph. This also runs during serialization to escape literal
     /// text that would otherwise reopen the extension.
-    fn start(&self, previous: Option<&str>, line: &str) -> Option<ExtensionStart>;
+    fn start(&self, _previous: Option<&str>, _line: &str) -> Option<ExtensionStart> {
+        None
+    }
+    fn recognize(&self, previous: Option<&str>, line: crate::Line<'_>) -> Option<ExtensionStart> {
+        if line.indent() > 3 {
+            return None;
+        }
+        self.start(previous, line.content())
+    }
+    /// Transform the text left after reference collection. The first matching
+    /// rule wins. Unclaimed text stays in an ordinary paragraph.
+    fn paragraph(&self, _text: &str) -> Option<crate::Block> {
+        None
+    }
+    fn collect<'s>(&self, source: &'s str, _refs: &mut crate::References) -> &'s str {
+        source
+    }
+    fn supports(&self, _kind: &NodeKind) -> bool {
+        false
+    }
+    fn heading_underline(&self, _level: stratalith_document::HeadingLevel) -> Option<&'static str> {
+        None
+    }
 
     /// Supply the spelling for native nodes handled by this rule.
     fn heading_marker(&self, _level: stratalith_document::HeadingLevel) -> Option<String> {
@@ -148,50 +188,32 @@ pub enum ExtensionChild {
     Source(String),
 }
 
-/// Ordered recognizers. Blank lines and the paragraph fallback are intrinsic.
-#[derive(Clone, Copy)]
-pub enum BlockRule<'a> {
-    IndentedCode,
-    SetextHeading,
-    FencedCode,
-    BlockQuote,
-    List,
-    Html,
-    LinkDefinition,
-    Extension(&'a dyn BlockExtension),
-}
+pub type BlockRule<'a> = &'a dyn BlockExtension;
+pub type InlineRule<'a> = &'a dyn InlineExtension;
 
-#[derive(Clone, Copy)]
-pub enum InlineRule<'a> {
-    Autolink,
-    Escape,
-    CodeSpan,
-    Image,
-    Link,
-    Emphasis,
-    Extension(&'a dyn InlineExtension),
-}
-
+use crate::commonmark as cm;
 pub const COMMONMARK_BLOCKS: &[BlockRule<'static>] = &[
-    BlockRule::IndentedCode,
-    BlockRule::SetextHeading,
-    BlockRule::Extension(&crate::commonmark::AtxHeading),
-    BlockRule::FencedCode,
-    BlockRule::Extension(&crate::commonmark::ThematicBreak),
-    BlockRule::BlockQuote,
-    BlockRule::List,
-    BlockRule::Html,
-    BlockRule::LinkDefinition,
+    &cm::IndentedCode,
+    &cm::SetextHeading,
+    &cm::AtxHeading,
+    &cm::FencedCode,
+    &cm::ThematicBreak,
+    &cm::BlockQuote,
+    &cm::List,
+    &cm::HtmlBlock,
+    &cm::LinkDefinition,
+    &cm::Paragraph,
 ];
 pub const COMMONMARK_INLINES: &[InlineRule<'static>] = &[
-    InlineRule::Extension(&crate::commonmark::Entity),
-    InlineRule::Autolink,
-    InlineRule::Extension(&crate::commonmark::InlineHtml),
-    InlineRule::Escape,
-    InlineRule::CodeSpan,
-    InlineRule::Image,
-    InlineRule::Link,
-    InlineRule::Emphasis,
+    &cm::Entity,
+    &cm::Autolink,
+    &cm::InlineHtml,
+    &cm::Escape,
+    &cm::CodeSpan,
+    &cm::Image,
+    &cm::Link,
+    &cm::Emphasis,
+    &cm::LineBreak,
 ];
 
 /// Markdown conversions with a caller-selected set of block extensions.
@@ -222,8 +244,8 @@ impl<'a> Markdown<'a> {
     /// Select and order standard and application syntax together. First match wins.
     ///
     /// ```
-    /// use stratalith_markdown::{BlockRule, InlineRule, Markdown};
-    /// let md = Markdown::from_rules(&[BlockRule::Extension(&stratalith_markdown::commonmark::AtxHeading)], &[InlineRule::CodeSpan])?;
+    /// use stratalith_markdown::{commonmark, Markdown};
+    /// let md = Markdown::from_rules(&[&commonmark::AtxHeading], &[&commonmark::CodeSpan])?;
     ///
     /// let doc = md.parse("# `code` and *literal*")?;
     ///
@@ -242,17 +264,11 @@ impl<'a> Markdown<'a> {
     }
 
     pub(crate) fn extensions(&self) -> impl Iterator<Item = &'a dyn BlockExtension> + '_ {
-        self.blocks.iter().filter_map(|rule| match rule {
-            BlockRule::Extension(codec) => Some(*codec),
-            _ => None,
-        })
+        self.blocks.iter().copied()
     }
 
     pub(crate) fn inline_extensions(&self) -> impl Iterator<Item = &'a dyn InlineExtension> + '_ {
-        self.inlines.iter().filter_map(|rule| match rule {
-            InlineRule::Extension(codec) => Some(*codec),
-            _ => None,
-        })
+        self.inlines.iter().copied()
     }
 
     fn validated(self) -> Result<Self, MarkdownError> {
@@ -268,10 +284,10 @@ impl<'a> Markdown<'a> {
                 ));
             }
         }
-        if self
-            .inline_extensions()
-            .any(|c| !c.marker().is_ascii_punctuation() || c.marker() == '\\')
-        {
+        if self.inline_extensions().any(|c| {
+            !(c.marker().is_ascii_punctuation() || c.marker() == '\n')
+                || (c.marker() == '\\' && !c.escapes_punctuation())
+        }) {
             return Err(MarkdownError::Unrepresentable(
                 "Inline markers must be escapable punctuation",
             ));
@@ -320,9 +336,7 @@ impl<'a> Markdown<'a> {
     /// ```
     pub fn new(extensions: &'a [&'a dyn BlockExtension]) -> Result<Self, MarkdownError> {
         let mut md = Self::COMMONMARK;
-        md.blocks
-            .to_mut()
-            .extend(extensions.iter().copied().map(BlockRule::Extension));
+        md.blocks.to_mut().extend(extensions.iter().copied());
         md.validated()
     }
 
@@ -341,9 +355,7 @@ impl<'a> Markdown<'a> {
         mut self,
         inlines: &'a [&'a dyn InlineExtension],
     ) -> Result<Self, MarkdownError> {
-        self.inlines
-            .to_mut()
-            .splice(..0, inlines.iter().copied().map(InlineRule::Extension));
+        self.inlines.to_mut().splice(..0, inlines.iter().copied());
         self.validated()
     }
 
@@ -481,33 +493,16 @@ impl<'a> Markdown<'a> {
                     return codec.valid(after, node) || unchanged(before, after, node);
                 }
                 NodeKind::Heading(heading)
+                    if !self.extensions().any(|codec| {
+                        codec.heading_marker(heading.level).is_some()
+                            || codec.heading_underline(heading.level).is_some()
+                    }) => {}
+                NodeKind::List(_) | NodeKind::BlockQuote(_)
+                    if !self.extensions().any(|codec| codec.supports(node.kind())) => {}
+                NodeKind::Emphasis(_) | NodeKind::Strong(_) | NodeKind::Code(_)
                     if !self
-                        .extensions()
-                        .any(|codec| codec.heading_marker(heading.level).is_some())
-                        && !self
-                            .blocks
-                            .iter()
-                            .any(|rule| matches!(rule, BlockRule::SetextHeading)) => {}
-                NodeKind::List(_)
-                    if !self
-                        .blocks
-                        .iter()
-                        .any(|rule| matches!(rule, BlockRule::List)) => {}
-                NodeKind::BlockQuote(_)
-                    if !self
-                        .blocks
-                        .iter()
-                        .any(|rule| matches!(rule, BlockRule::BlockQuote)) => {}
-                NodeKind::Emphasis(_) | NodeKind::Strong(_)
-                    if !self
-                        .inlines
-                        .iter()
-                        .any(|rule| matches!(rule, InlineRule::Emphasis)) => {}
-                NodeKind::Code(_)
-                    if !self
-                        .inlines
-                        .iter()
-                        .any(|rule| matches!(rule, InlineRule::CodeSpan)) => {}
+                        .inline_extensions()
+                        .any(|codec| codec.supports(node.kind())) => {}
                 _ => return true,
             }
             before
@@ -680,9 +675,8 @@ impl<'a> Markdown<'a> {
             return Ok(Command::Enter);
         };
         let (first, source) = match opener {
-            ExtensionStart::CurrentLine(_)
-            | ExtensionStart::Heading(..)
-            | ExtensionStart::ThematicBreak => (caret.block, line),
+            ExtensionStart::Stream(_) | ExtensionStart::Paragraph(_) => return Ok(Command::Enter),
+            ExtensionStart::CurrentLine(_) | ExtensionStart::Emit(_) => (caret.block, line),
             ExtensionStart::WithPreviousLine(_) => {
                 let Some((id, text)) = previous else {
                     return Ok(Command::Enter);
@@ -698,8 +692,12 @@ impl<'a> Markdown<'a> {
         };
         let recognized = match fragment.node(*root).map(Node::kind) {
             Some(NodeKind::ExtensionBlock(block)) => block.id == codec.id(),
-            Some(NodeKind::Heading(_)) => matches!(opener, ExtensionStart::Heading(..)),
-            Some(NodeKind::ThematicBreak(_)) => matches!(opener, ExtensionStart::ThematicBreak),
+            Some(NodeKind::Heading(_)) => {
+                matches!(opener, ExtensionStart::Emit(crate::Block::Heading(..)))
+            }
+            Some(NodeKind::ThematicBreak(_)) => {
+                matches!(opener, ExtensionStart::Emit(crate::Block::Rule))
+            }
             _ => false,
         };
         if !recognized {

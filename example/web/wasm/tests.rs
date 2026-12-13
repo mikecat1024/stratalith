@@ -164,9 +164,9 @@ fn code_and_escaped_markers_stay_literal() {
 
 #[test]
 fn registered_rule_order_decides_whether_mermaid_is_a_code_block() {
-    use stratalith_markdown::{BlockRule, COMMONMARK_BLOCKS, COMMONMARK_INLINES};
+    use stratalith_markdown::{COMMONMARK_BLOCKS, COMMONMARK_INLINES};
     let mut rules = COMMONMARK_BLOCKS.to_vec();
-    rules.push(BlockRule::Extension(&super::objects::MERMAID));
+    rules.push(&super::objects::MERMAID);
     let late = Markdown::from_rules(&rules, COMMONMARK_INLINES).unwrap();
     let source = "```mermaid\nA --> B\n```";
 
@@ -185,12 +185,8 @@ fn registered_rule_order_decides_whether_mermaid_is_a_code_block() {
 
 #[test]
 fn disabled_syntax_remains_literal_when_exported() {
-    use stratalith_markdown::{BlockRule, InlineRule, commonmark};
-    let md = Markdown::from_rules(
-        &[BlockRule::Extension(&commonmark::AtxHeading)],
-        &[InlineRule::CodeSpan],
-    )
-    .unwrap();
+    use stratalith_markdown::commonmark;
+    let md = Markdown::from_rules(&[&commonmark::AtxHeading], &[&commonmark::CodeSpan]).unwrap();
     let source = "# `code` and *literal*\n\n> text\n";
 
     let doc = md.parse(source).unwrap();
@@ -210,23 +206,23 @@ fn disabled_syntax_remains_literal_when_exported() {
 #[test]
 fn native_heading_syntax_can_be_replaced_and_written_by_an_application() {
     use stratalith_document::HeadingLevel;
-    use stratalith_markdown::{BlockExtension, BlockRule, COMMONMARK_INLINES, ExtensionStart};
+    use stratalith_markdown::{BlockExtension, COMMONMARK_INLINES, ExtensionStart};
     struct Title;
     impl BlockExtension for Title {
         fn id(&self) -> &'static str {
             "example.title"
         }
         fn start(&self, _previous: Option<&str>, line: &str) -> Option<ExtensionStart> {
-            Some(ExtensionStart::Heading(
+            Some(ExtensionStart::Emit(stratalith_markdown::Block::Heading(
                 HeadingLevel::H1,
                 line.strip_prefix("title: ")?.into(),
-            ))
+            )))
         }
         fn heading_marker(&self, level: HeadingLevel) -> Option<String> {
             (level == HeadingLevel::H1).then(|| "title:".into())
         }
     }
-    let md = Markdown::from_rules(&[BlockRule::Extension(&Title)], COMMONMARK_INLINES).unwrap();
+    let md = Markdown::from_rules(&[&Title], COMMONMARK_INLINES).unwrap();
     let source = "title: **Hello**\n\n# Literal\n";
 
     let doc = md.parse(source).unwrap();
@@ -245,9 +241,9 @@ fn native_heading_syntax_can_be_replaced_and_written_by_an_application() {
 
 #[test]
 fn inline_priority_preserves_normal_links_and_shortcuts() {
-    use stratalith_markdown::{COMMONMARK_BLOCKS, COMMONMARK_INLINES, InlineRule};
+    use stratalith_markdown::{COMMONMARK_BLOCKS, COMMONMARK_INLINES};
     let mut rules = COMMONMARK_INLINES.to_vec();
-    rules.push(InlineRule::Extension(&super::objects::WIKI));
+    rules.push(&super::objects::WIKI);
     let normal = Markdown::from_rules(COMMONMARK_BLOCKS, &rules).unwrap();
 
     let literal = normal.parse("[[Help]]").unwrap();

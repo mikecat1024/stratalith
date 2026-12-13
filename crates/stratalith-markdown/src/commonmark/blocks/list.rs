@@ -1,5 +1,6 @@
 use super::{
-    Block, BlockParser, BlockStart, Context, Line, LineAction, MarkdownError, start::ListMarker,
+    Block, BlockContext as Context, BlockExtension, BlockParser, BlockState, Line, List,
+    ListMarker, MarkdownError, Step, marker,
 };
 use stratalith_document::ListKind;
 
@@ -8,6 +9,7 @@ pub(super) struct OpenList {
     symbol: u8,
     completed: CompletedItems,
     current: OpenItem,
+    first: bool,
 }
 
 // A blank after the last item only makes the list loose if another item follows.
@@ -28,15 +30,15 @@ impl CompletedItems {
 
     fn append(
         &mut self,
-        mut item: BlockParser,
+        item: BlockParser,
         context: &mut Context<'_>,
     ) -> Result<(), MarkdownError> {
         let blank_after_item = item.ends_blank();
-        item.finish_open(context)?;
-        if self.blank_after_last || item.has_blank_between_blocks {
+
+        if self.blank_after_last || item.has_blank_between_blocks() {
             self.tight = false;
         }
-        self.blocks.push(item.blocks);
+        self.blocks.push(item.finish(context)?);
         self.blank_after_last = blank_after_item;
         Ok(())
     }
@@ -68,28 +70,35 @@ impl OpenItem {
 }
 
 impl OpenList {
-    pub(super) fn new(
-        first: ListMarker<'_>,
-        context: &mut Context<'_>,
-        depth: usize,
-    ) -> Result<Self, MarkdownError> {
-        Ok(Self {
+    pub(super) fn new(first: ListMarker<'_>) -> Self {
+        Self {
             kind: first.kind,
             symbol: first.symbol,
             completed: CompletedItems::new(),
-            current: OpenItem::start(first, context, depth)?,
-        })
+            current: OpenItem {
+                blocks: BlockParser::default(),
+                content_indent: first.indent,
+                waiting_for_content: first.body.blank(),
+            },
+            first: true,
+        }
     }
+}
 
-    pub(super) fn open_paragraph(&mut self) -> Option<&mut String> {
+impl BlockState for OpenList {
+    fn interrupts(&self) -> bool {
+        !self.current.waiting_for_content
+            && matches!(self.kind, ListKind::Bullet | ListKind::Ordered { start: 1 })
+    }
+    fn paragraph(&mut self) -> Option<&mut String> {
         self.current.blocks.open_paragraph()
     }
 
-    pub(super) fn ends_blank(&self) -> bool {
+    fn ends_blank(&self) -> bool {
         !self.current.waiting_for_content && self.current.blocks.ends_blank()
     }
 
-    pub(super) fn finish(mut self, context: &mut Context<'_>) -> Result<Block, MarkdownError> {
+    fn finish(mut self: Box<Self>, context: &mut Context<'_>) -> Result<Block, MarkdownError> {
         self.completed.append(self.current.blocks, context)?;
         Ok(Block::List {
             kind: self.kind,
@@ -98,39 +107,40 @@ impl OpenList {
         })
     }
 
-    pub(super) fn read_line<'a>(
+    fn push(
         &mut self,
-        line: Line<'a>,
+        line: Line<'_>,
         context: &mut Context<'_>,
         depth: usize,
-    ) -> Result<LineAction<'a>, MarkdownError> {
+    ) -> Result<Step, MarkdownError> {
+        let depth = depth + 1;
+        if self.first {
+            self.first = false;
+            self.current = OpenItem::start(marker(line).unwrap(), context, depth)?;
+            return Ok(Step::Continue);
+        }
         let item = &mut self.current;
         let indent = item.content_indent;
         if line.blank() {
             item.blocks
                 .push_line(line.skip(line.indent().min(indent)), context, depth)?;
         } else if line.indent() >= indent {
-            if item.waiting_for_content && item.blocks.after_blank_line {
-                return Ok(LineAction::StartSibling(BlockStart::read(
-                    line,
-                    context.rules,
-                    None,
-                    depth,
-                )));
+            if item.waiting_for_content && item.blocks.after_blank_line() {
+                return Ok(Step::Reject);
             }
             item.waiting_for_content = false;
             item.blocks.push_line(line.skip(indent), context, depth)?;
-        } else {
-            match BlockStart::read(line, context.rules, None, depth) {
-                BlockStart::Item(next) if next.symbol == self.symbol => {
-                    self.completed
-                        .append(std::mem::take(&mut item.blocks), context)?;
-                    self.current = OpenItem::start(next, context, depth)?;
-                }
-                start @ BlockStart::Item(_) => return Ok(LineAction::StartSibling(start)),
-                start => return Ok(item.blocks.lazy_continuation(line, start)),
+        } else if context.opener(line) == Some(List.id()) {
+            let next = marker(line).unwrap();
+            if next.symbol != self.symbol {
+                return Ok(Step::Reject);
             }
+            self.completed
+                .append(std::mem::take(&mut item.blocks), context)?;
+            self.current = OpenItem::start(next, context, depth)?;
+        } else {
+            return Ok(item.blocks.lazy_continuation(line, context));
         }
-        Ok(LineAction::Continue)
+        Ok(Step::Continue)
     }
 }

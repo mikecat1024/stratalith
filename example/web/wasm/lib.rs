@@ -10,18 +10,15 @@ fn dialect() -> stratalith_markdown::Markdown<'static> {
     use stratalith_markdown::{
         BlockRule, COMMONMARK_BLOCKS, COMMONMARK_INLINES, InlineRule, Markdown,
     };
-    let mut blocks = vec![
-        BlockRule::Extension(&objects::MERMAID),
-        BlockRule::Extension(&objects::DISPLAY),
-        BlockRule::Extension(&objects::PageBreak),
-        BlockRule::Extension(&callouts::Callouts),
+    let mut blocks: Vec<BlockRule<'static>> = vec![
+        &objects::MERMAID,
+        &objects::DISPLAY,
+        &objects::PageBreak,
+        &callouts::Callouts,
     ];
     blocks.extend_from_slice(COMMONMARK_BLOCKS);
-    blocks.push(BlockRule::Extension(&tables::Tables));
-    let mut inlines = vec![
-        InlineRule::Extension(&objects::WIKI),
-        InlineRule::Extension(&objects::MATH),
-    ];
+    blocks.push(&tables::Tables);
+    let mut inlines: Vec<InlineRule<'static>> = vec![&objects::WIKI, &objects::MATH];
     inlines.extend_from_slice(COMMONMARK_INLINES);
     Markdown::from_rules(&blocks, &inlines).expect("valid web editor syntax")
 }

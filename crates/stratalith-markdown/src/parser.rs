@@ -1,8 +1,10 @@
 mod blocks;
-pub(crate) mod html;
 mod inlines;
-mod links;
 mod syntax;
+
+pub use blocks::{BlockParser, BlockState, Context as BlockContext, Line, Step};
+pub use inlines::{Delimiter, InlineInput, ResolvedSpan, Span};
+pub use syntax::{Block, Inline, InlineSequence, LinkTarget, References};
 
 use crate::{Markdown, MarkdownError};
 use stratalith_document::Document;
@@ -22,9 +24,9 @@ pub(crate) fn parse_with(
 }
 
 #[cfg_attr(test, derive(Debug, PartialEq))]
-pub(crate) struct ParsedAtom {
-    pub(crate) value: stratalith_document::kind::ExtensionInline,
-    pub(crate) start: usize,
+pub struct ParsedAtom {
+    pub value: stratalith_document::kind::ExtensionInline,
+    pub start: usize,
 }
 
 pub(crate) fn parse_inline_shortcut(
@@ -32,7 +34,7 @@ pub(crate) fn parse_inline_shortcut(
     rules: &[crate::InlineRule<'_>],
 ) -> Result<Option<ParsedAtom>, MarkdownError> {
     Ok(
-        match inlines::parse_with(source, &links::References::default(), 0, rules)?.pop() {
+        match inlines::parse_with(source, &References::default(), 0, rules)?.pop() {
             Some(syntax::Inline::Extension(value)) => Some(value),
             _ => None,
         },

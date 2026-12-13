@@ -1,45 +1,28 @@
-use crate::escape;
-use std::collections::HashMap;
-
-#[cfg_attr(test, derive(Debug, PartialEq))]
-#[derive(Clone)]
-pub(super) struct LinkTarget {
-    pub(super) url: String,
-    pub(super) title: Option<String>,
+use crate::{LinkTarget, References, escape};
+// Definitions at the start of a paragraph disappear from its visible text.
+// When labels repeat, the first definition in document order wins.
+pub(super) fn collect_prefix<'a>(refs: &mut References, mut text: &'a str) -> &'a str {
+    while let Some((label, target, rest)) = definition(text) {
+        refs.entry(label).or_insert(target);
+        text = rest;
+    }
+    text
 }
 
-#[derive(Default)]
-pub(super) struct References {
-    by_label: HashMap<String, LinkTarget>,
-}
-
-impl References {
-    // Definitions at the start of a paragraph disappear from its visible text.
-    // When labels repeat, the first definition in document order wins.
-    pub(super) fn collect_prefix<'a>(&mut self, mut text: &'a str) -> &'a str {
-        while let Some((label, target, rest)) = definition(text) {
-            self.by_label.entry(label).or_insert(target);
-            text = rest;
-        }
-        text
+pub(super) fn resolve(refs: &References, text: &str, suffix: &str) -> Option<(LinkTarget, usize)> {
+    if refs.is_empty() {
+        return None;
     }
-
-    pub(super) fn resolve(&self, text: &str, suffix: &str) -> Option<(LinkTarget, usize)> {
-        if self.by_label.is_empty() {
-            return None;
+    let (label, consumed) = match ReferenceLabel::bracketed(suffix) {
+        Some((ReferenceLabel(""), tail)) => {
+            (ReferenceLabel::whole(text)?, suffix.len() - tail.len())
         }
-        let (label, consumed) = match ReferenceLabel::bracketed(suffix) {
-            Some((ReferenceLabel(""), tail)) => {
-                (ReferenceLabel::whole(text)?, suffix.len() - tail.len())
-            }
-            Some((label, tail)) => (label, suffix.len() - tail.len()),
-            None => (ReferenceLabel::whole(text)?, 0),
-        };
-        self.by_label
-            .get(&label.normalized())
-            .cloned()
-            .map(|target| (target, consumed))
-    }
+        Some((label, tail)) => (label, suffix.len() - tail.len()),
+        None => (ReferenceLabel::whole(text)?, 0),
+    };
+    refs.get(&label.normalized())
+        .cloned()
+        .map(|target| (target, consumed))
 }
 
 struct ReferenceLabel<'a>(&'a str);
@@ -147,7 +130,7 @@ fn title(s: &str) -> Option<(String, &str)> {
     Some((escape::decode(&body[..n]), body[n..].strip_prefix(close)?))
 }
 
-pub(super) fn inline(s: &str) -> Option<(LinkTarget, usize)> {
+pub fn inline(s: &str) -> Option<(LinkTarget, usize)> {
     let body = s.strip_prefix('(')?.trim_start_matches(whitespace);
     let (url, rest) = destination(body)?;
     let trimmed = rest.trim_start_matches(whitespace);
