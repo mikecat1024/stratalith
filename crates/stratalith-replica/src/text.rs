@@ -12,6 +12,7 @@ mod historical;
 mod membership;
 mod past_text;
 mod reindex;
+mod replica;
 mod revision;
 mod run;
 mod sibling;
@@ -23,6 +24,7 @@ mod visible;
 mod visibility;
 pub use admission::ApplyError;
 pub use element::{ElementId, ElementSpan, OperationId, TextEdit, TextOperation};
+pub use replica::TextReplica;
 pub use revision::TextRevision;
 pub use splice::TextSplice;
 
@@ -44,14 +46,6 @@ impl fmt::Display for ApplyError {
 }
 
 impl std::error::Error for ApplyError {}
-
-/// Retains the original insertions and individual deletion marks for selective
-/// undo. A hidden element continues to anchor other writers' insertions.
-#[derive(Default)]
-pub struct TextReplica {
-    state: TextState,
-    history: OperationLog<OperationId, TextOperation>,
-}
 
 impl TextReplica {
     /// Counts visible Unicode scalars in the current revision.

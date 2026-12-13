@@ -5,6 +5,17 @@ use super::{ApplyError, ApplyOutcome, OperationId, TextEdit};
 use stratalith_document::kind;
 use stratalith_replica::text::{TextOperation, TextReplica, TextSplice};
 mod anchors;
+mod dependencies;
+mod membership;
+mod operation;
+mod propagate;
+mod selective;
+use membership as document_membership;
+mod targets;
+#[cfg(test)]
+mod undo_tests;
+pub use operation::DocumentOperation;
+pub(crate) use operation::{DocumentEdit, NodeEdit};
 use crate::{Document, Edit, NodeId, NodeKind, PositionError, TextBlockPosition, Transaction};
 pub(crate) use anchors::{Anchor, Endpoint, SessionId};
 use anchors::{CopiedSuffix, Relocations};
@@ -24,48 +35,6 @@ const FIRST_TEXT: OperationId = OperationId {
     operation: 1,
     ..ROOT_PARAGRAPH
 };
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct DocumentOperation {
-    pub(crate) id: OperationId,
-    /// The most recent observed update from each writer at the origin.
-    pub(super) dependencies: Vec<OperationId>,
-    pub(crate) edit: DocumentEdit,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum DocumentEdit {
-    Patch(Vec<NodeEdit>),
-    SetUndone {
-        targets: Vec<OperationId>,
-        undone: bool,
-    },
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum NodeEdit {
-    Kind {
-        node: OperationId,
-        kind: NodeKind,
-    },
-    Place {
-        node: OperationId,
-        parent: Option<OperationId>,
-        after: Option<OperationId>,
-    },
-    Remove(OperationId),
-    /// The source scalars were copied into this patch’s insertion at `offset` in `to`.
-    Relocate {
-        from: OperationId,
-        to: OperationId,
-        source: super::ElementSpan,
-        offset: u32,
-    },
-    Text {
-        node: OperationId,
-        edit: TextEdit,
-    },
-}
 
 fn node_text_mut(kind: &mut NodeKind) -> Option<&mut String> {
     match kind {
@@ -156,10 +125,9 @@ pub(crate) struct Replica {
     heads: BTreeMap<[u8; 16], OperationId>,
     // Structural replay reads only these patches, in Lamport order.
     structural_ops: BTreeSet<(u64, OperationId)>,
-    texts: BTreeMap<OperationId, TextReplica>,
+    effects: selective::Effects,
     known_nodes: HashSet<OperationId>,
     relocations: Relocations,
-    undone: UndoState,
     pub(crate) ids: NodeMap,
     // Undo can make a removed shared node visible again under its original local ID.
     removed_ids: HashMap<OperationId, NodeId>,
@@ -292,15 +260,16 @@ fn validate_patch_and_collect_created_node_ids(
 
 impl Replica {
     pub(crate) fn try_new() -> Result<Self, PositionError> {
+        let session = SessionId::try_new()?;
+        let (log, effects) = selective::empty();
         Ok(Self {
-            session: SessionId::try_new()?,
-            log: OperationLog::default(),
+            session,
+            log,
             heads: BTreeMap::new(),
             structural_ops: BTreeSet::new(),
-            texts: BTreeMap::new(),
+            effects,
             known_nodes: HashSet::new(),
             relocations: Relocations::default(),
-            undone: UndoState::default(),
             ids: NodeMap::default(),
             removed_ids: HashMap::new(),
             #[cfg(test)]
@@ -331,6 +300,10 @@ impl Replica {
         self.log.records()
     }
 
+    pub(crate) fn current_dependencies(&self) -> Vec<OperationId> {
+        self.heads.values().copied().collect()
+    }
+
     pub(crate) fn operation_with_current_dependencies(
         &self,
         id: OperationId,
@@ -338,7 +311,7 @@ impl Replica {
     ) -> DocumentOperation {
         DocumentOperation {
             id,
-            dependencies: self.heads.values().copied().collect(),
+            dependencies: self.current_dependencies(),
             edit,
         }
     }
@@ -350,7 +323,7 @@ impl Replica {
         splice: TextSplice,
     ) -> DocumentOperation {
         let node = self.ids.shared[&node];
-        let edit = self.texts[&node]
+        let edit = self.effects.texts[&node]
             .prepare_replace(splice.range, splice.insert)
             .expect("validated local splice");
         self.operation_with_current_dependencies(
@@ -446,7 +419,7 @@ impl Replica {
             }
             if let Some(value) = value {
                 let empty = TextReplica::default();
-                let text = self.texts.get(&key).unwrap_or(&empty);
+                let text = self.effects.texts.get(&key).unwrap_or(&empty);
                 let old = text.text();
                 // Some edits at a formatting boundary insert into an adjacent
                 // leaf instead. Use the original range only when it describes
@@ -481,7 +454,7 @@ impl Replica {
         for node in old.walk() {
             let key = old_ids.shared[&node.id()];
             if ids.local_id(key).is_none() {
-                if let Some(text) = self.texts.get(&key) {
+                if let Some(text) = self.effects.texts.get(&key) {
                     let len = text.visible_len();
                     edits.push(NodeEdit::Text {
                         node: key,
@@ -502,85 +475,37 @@ impl Replica {
         &mut self,
         op: &DocumentOperation,
     ) -> Result<ApplyOutcome, ApplyError> {
-        let outcome = self
-            .log
-            .try_record(op.id, op, |log| {
-                if op.id.operation != 0 || op.id.sequence == 0 {
-                    return Err(ApplyError::ConflictingOperation(op.id));
-                }
-                for dep in &op.dependencies {
-                    if log.get(dep).is_none() {
-                        return Err(ApplyError::MissingDependency(*dep));
-                    }
-                    if dep.sequence >= op.id.sequence {
-                        return Err(ApplyError::ConflictingOperation(op.id));
-                    }
-                }
-                match &op.edit {
-                    DocumentEdit::Patch(edits) => {
-                        let created = validate_patch_and_collect_created_node_ids(
-                            op.id,
-                            edits,
-                            log,
-                            &self.known_nodes,
-                            &self.texts,
-                        )?;
-                        self.known_nodes.extend(created);
-                        self.relocations.record_patch_relocations(op.id, edits);
-                        for edit in edits {
-                            if let NodeEdit::Text { node, edit } = edit {
-                                self.texts.entry(*node).or_default().apply(&TextOperation {
-                                    id: op.id,
-                                    timestamp: op.id.sequence,
-                                    edit: edit.clone(),
-                                })?;
-                            }
+        let outcome = match &op.edit {
+            DocumentEdit::SetUndone { .. } => selective::apply(&mut self.log, &mut self.effects, op)?,
+            DocumentEdit::Patch(edits) => self
+                .log
+                .try_record(op.id, op, |log| {
+                    dependencies::validate(log, op)?;
+                    let created = validate_patch_and_collect_created_node_ids(
+                        op.id,
+                        edits,
+                        log,
+                        &self.known_nodes,
+                        &self.effects.texts,
+                    )?;
+                    self.known_nodes.extend(created);
+                    self.relocations.record_patch_relocations(op.id, edits);
+                    for edit in edits {
+                        if let NodeEdit::Text { node, edit } = edit {
+                            self.effects.texts.entry(*node).or_default().apply(&TextOperation {
+                                id: op.id,
+                                timestamp: op.id.sequence,
+                                edit: edit.clone(),
+                            })?;
                         }
                     }
-                    DocumentEdit::SetUndone { targets, undone } => {
-                        let mut affected = HashSet::new();
-                        for target in targets {
-                            if target.sequence >= op.id.sequence {
-                                return Err(ApplyError::ConflictingOperation(op.id));
-                            }
-                            let original = log
-                                .get(target)
-                                .ok_or(ApplyError::MissingDependency(*target))?;
-                            let DocumentEdit::Patch(edits) = &original.edit else {
-                                return Err(ApplyError::ConflictingOperation(op.id));
-                            };
-                            for edit in edits {
-                                if let NodeEdit::Text { node, .. } = edit {
-                                    affected.insert(*node);
-                                }
-                            }
-                        }
-                        for target in targets {
-                            self.undone
-                                .set_undone(*target, (op.id.sequence, op.id), *undone)
-                                .expect("unique committed operation");
-                        }
-                        for node in affected {
-                            self.texts
-                                .get_mut(&node)
-                                .expect("target text operation was applied")
-                                .apply(&TextOperation {
-                                    id: op.id,
-                                    timestamp: op.id.sequence,
-                                    edit: TextEdit::SetUndone {
-                                        targets: targets.clone(),
-                                        undone: *undone,
-                                    },
-                                })?;
-                        }
-                    }
-                }
-                Ok(())
-            })
-            .map_err(|e| match e {
-                RecordError::Apply(e) => e,
-                RecordError::ConflictingId => ApplyError::ConflictingOperation(op.id),
-            })?;
+                    Ok(())
+                })
+                .map_err(|e| match e {
+                    RecordError::Apply(e) => e,
+                    RecordError::ConflictingId => ApplyError::ConflictingOperation(op.id),
+                })?,
+        };
         if outcome == ApplyOutcome::Applied
             && let DocumentEdit::Patch(edits) = &op.edit
             && edits.iter().any(|edit| matches!(
@@ -636,7 +561,7 @@ impl Replica {
             && let Some(kind) = doc.node(local).map(|n| n.kind())
             && matches!(kind, NodeKind::CodeBlock(kind::CodeBlock{ code: body, .. }) | NodeKind::Text(kind::Text(body)) | NodeKind::Code(kind::Code(body)) if !body.is_empty())
         {
-            let text = self.texts[node].text();
+            let text = self.effects.texts[node].text();
             if !text.is_empty() {
                 return Some(Edit::ReplaceNodeText { node: local, text });
             }
@@ -664,7 +589,7 @@ impl Replica {
             let DocumentEdit::Patch(edits) = &op.edit else {
                 continue;
             };
-            let active = !self.undone.is_undone(&op.id);
+            let active = !self.effects.undone.is_undone(&op.id);
             for edit in edits {
                 match edit {
                     NodeEdit::Kind { node, kind } => {
@@ -726,7 +651,7 @@ impl Replica {
             }
             let kind = kinds.get_mut(&id).unwrap();
             if let Some(body) = node_text_mut(kind)
-                && let Some(text) = self.texts.get(&id)
+                && let Some(text) = self.effects.texts.get(&id)
             {
                 *body = text.text();
             }

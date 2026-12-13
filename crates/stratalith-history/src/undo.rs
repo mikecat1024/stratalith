@@ -217,10 +217,82 @@ impl<Group> UndoHistory<Group> {
         command: HistoryCommand,
         apply: impl FnOnce(&Group) -> Result<(), E>,
     ) -> Result<bool, E> {
+        let run = {
+            #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+                requires apply.requires((group,)),
+                ensures apply.ensures((group,), r),
+            ))]
+            |group: &Group, _: &mut ()| -> Result<(), E> { apply(group) }
+        };
+        self.try_apply_with(command, &mut (), run)
+    }
+
+    /// Applies the target group to caller-owned state.
+    ///
+    /// On success, moves the history boundary, closes the group and returns
+    /// `Ok(true)`. If no group is available, returns `Ok(false)` without
+    /// calling `apply`.
+    ///
+    /// # Errors
+    ///
+    /// Propagates callback errors and leaves the history unchanged. Any
+    /// changes the callback made to `state` remain visible.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use stratalith_history::{HistoryCommand, UndoHistory};
+    /// let mut history = UndoHistory::default();
+    /// let mut text = String::from("draft");
+    /// let old_len = text.len();
+    /// text.push('!');
+    /// history.record(old_len);
+    ///
+    /// let changed = history
+    ///     .try_apply_with(HistoryCommand::Undo, &mut text, |len, text| {
+    ///         text.truncate(*len);
+    ///         Ok::<_, ()>(())
+    ///     })
+    ///     .unwrap();
+    ///
+    /// assert!(changed);
+    /// assert_eq!(text, "draft");
+    /// ```
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires old(self).valid(),
+            match old(self).target(command) {
+                Some((i, _)) => forall|s: &mut S| *s == *old(state)
+                    ==> #[trigger] apply.requires((&old(self).entries()[i as int], s)),
+                None => true,
+            },
+        ensures final(self).valid(),
+            final(self).entries() == old(self).entries(),
+            r != Ok(true) ==> *final(self) == *old(self),
+            (r == Ok(false)) == old(self).target(command).is_none(),
+            match old(self).target(command) {
+                None => *final(state) == *old(state),
+                Some((i, next)) => match r {
+                    Ok(changed) => {
+                        &&& changed && final(self).boundary() == next && !final(self).is_open()
+                        &&& moved(*old(self), *final(self), next)
+                        &&& exists|s: &mut S| *s == *old(state) && *final(s) == *final(state)
+                            && #[trigger] apply.ensures((&old(self).entries()[i as int], s), Ok(()))
+                    },
+                    Err(e) => exists|s: &mut S| *s == *old(state) && *final(s) == *final(state)
+                        && #[trigger] apply.ensures((&old(self).entries()[i as int], s), Err(e)),
+                },
+            },
+    ))]
+    pub fn try_apply_with<S, E>(
+        &mut self,
+        command: HistoryCommand,
+        state: &mut S,
+        apply: impl FnOnce(&Group, &mut S) -> Result<(), E>,
+    ) -> Result<bool, E> {
         let Some((index, next)) = command.target(self.applied, self.groups.len()) else {
             return Ok(false);
         };
-        apply(&self.groups[index])?;
+        apply(&self.groups[index], state)?;
         self.applied = next;
         self.close_group();
         Ok(true)
@@ -230,6 +302,25 @@ impl<Group> UndoHistory<Group> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn callback_state_tracks_failed_and_retried_undo_but_skips_missing_targets() {
+        let mut history = UndoHistory::default();
+        history.record(42);
+        let mut attempts = Vec::new();
+        let mut undo = |result| {
+            history.try_apply_with(HistoryCommand::Undo, &mut attempts, |group, seen| {
+                seen.push(*group);
+                result
+            })
+        };
+
+        assert_eq!(undo(Err("retry")), Err("retry"));
+        assert_eq!(undo(Ok(())), Ok(true));
+        assert_eq!(undo(Ok(())), Ok(false));
+        assert_eq!(attempts, [42, 42]);
+        assert_eq!(history.target_group(HistoryCommand::Redo), Some(&42));
+    }
 
     #[test]
     fn failed_undo_keeps_the_same_group_open_for_retry() {

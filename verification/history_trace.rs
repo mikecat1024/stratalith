@@ -76,14 +76,14 @@ proof fn appended(h: Groups, n: Groups, id: OperationId, before: Selection, afte
 }
 
 #[verifier::prophetic]
-spec fn callable<F: FnOnce(&Vec<OperationId>, OperationId, bool) -> Result<(), ()>>(f: F) -> bool {
-    forall|v: Vec<OperationId>, id: OperationId, undo: bool|
+spec fn callable<F: FnOnce(&Vec<OperationId>, OperationId, bool, &mut ()) -> Result<(), ()>>(f: F) -> bool {
+    forall|v: Vec<OperationId>, id: OperationId, undo: bool, state: &mut ()|
         v@.len() > 0 && id.sequence > 0 && id.operation == 0 ==>
-            #[trigger] f.requires((&v, id, undo))
+            #[trigger] f.requires((&v, id, undo, state))
 }
 
 #[verifier::prophetic]
-spec fn transition<F: FnOnce(&Vec<OperationId>, OperationId, bool) -> Result<(), ()>>(
+spec fn transition<F: FnOnce(&Vec<OperationId>, OperationId, bool, &mut ()) -> Result<(), ()>>(
     s: State, n: State, session: SessionId, writer: [u8; 16], a: Action, result: ResultAt, send: F,
 ) -> bool {
     let (h, current, clock) = s;
@@ -112,20 +112,19 @@ spec fn transition<F: FnOnce(&Vec<OperationId>, OperationId, bool) -> Result<(),
             None => r == Ok(false) && n == s,
             Some((i, j)) => {
                 let g = h.entries()[i as int];
-                let args = (&g.operations, id, cmd is Undo);
                 if clock.time() == u64::MAX { r.is_err() && n == s }
                 else if r == Ok(true) {
-                    &&& send.ensures(args, Ok(()))
+                    &&& exists|t: &mut ()| #[trigger] send.ensures((&g.operations, id, cmd is Undo, t), Ok(()))
                     &&& moved(h, next, j) && time.time() == clock.time()+1
                     &&& selected == if cmd is Undo { g.before } else { g.after }
-                } else { r.is_err() && n == s && send.ensures(args, Err(())) }
+                } else { r.is_err() && n == s && (exists|t: &mut ()| #[trigger] send.ensures((&g.operations, id, cmd is Undo, t), Err(()))) }
             },
         },
         _ => false,
     }
 }
 
-fn step<F: FnOnce(&Vec<OperationId>, OperationId, bool) -> Result<(), ()>>(
+fn step<F: FnOnce(&Vec<OperationId>, OperationId, bool, &mut ()) -> Result<(), ()>>(
     h: &mut Groups, s: &mut Selection, clock: &mut LamportClock, session: SessionId,
     writer: [u8; 16], a: Action, send: F, left: Ghost<int>,
 ) -> (r: ResultAt)
@@ -175,7 +174,7 @@ fn step<F: FnOnce(&Vec<OperationId>, OperationId, bool) -> Result<(), ()>>(
                     assert(h.entries()[i as int].operations@.len() > 0);
                 }
             }
-            let answer = apply(h, s, clock, writer, cmd, (), send);
+            let answer = apply(h, s, clock, writer, cmd, (), &mut (), send);
             proof {
                 if let Err(e) = answer { assert(e == ()); }
                 assert(transition((prev, *old(s), *old(clock)), (*h, *s, *clock),
@@ -191,7 +190,7 @@ fn step<F: FnOnce(&Vec<OperationId>, OperationId, bool) -> Result<(), ()>>(
 type Trace = (Seq<State>, Seq<ResultAt>);
 
 #[verifier::prophetic]
-spec fn trace<F: FnOnce(&Vec<OperationId>, OperationId, bool) -> Result<(), ()>>(
+spec fn trace<F: FnOnce(&Vec<OperationId>, OperationId, bool, &mut ()) -> Result<(), ()>>(
     start: State, session: SessionId, writer: [u8; 16], requests: Seq<Action>, run: Trace, send: F,
 ) -> bool {
     let (states, replies) = run;
@@ -203,7 +202,7 @@ spec fn trace<F: FnOnce(&Vec<OperationId>, OperationId, bool) -> Result<(), ()>>
         transition(states[i], states[i+1], session, writer, requests[i], #[trigger] replies[i], send)
 }
 
-fn run<F: FnOnce(&Vec<OperationId>, OperationId, bool) -> Result<(), ()> + Copy>(
+fn run<F: FnOnce(&Vec<OperationId>, OperationId, bool, &mut ()) -> Result<(), ()> + Copy>(
     h: &mut Groups, s: &mut Selection, clock: &mut LamportClock, session: SessionId,
     writer: [u8; 16], requests: &[Action], send: F,
 ) -> (out: Ghost<Trace>)
@@ -216,6 +215,10 @@ fn run<F: FnOnce(&Vec<OperationId>, OperationId, bool) -> Result<(), ()> + Copy>
         out@.1.len() == requests.len(), out@.0.last() == (*final(h), *final(s), *final(clock)),
         valid((*final(h), *final(s), *final(clock)), session),
 {
+    // The loop composes the step contract without reopening individual callback obligations.
+    hide(transition);
+    hide(callable);
+    hide(valid);
     let ghost initial = (*h, *s, *clock);
     let ghost mut states = seq![initial];
     let ghost mut replies: Seq<ResultAt> = seq![];
@@ -231,6 +234,7 @@ fn run<F: FnOnce(&Vec<OperationId>, OperationId, bool) -> Result<(), ()> + Copy>
     {
         let answer = step(h, s, clock, session, writer, requests[i], send, Ghost(requests.len()-i));
         proof {
+            assert(states[i as int] == states.last());
             let next = states.push((*h, *s, *clock));
             let results = replies.push(answer);
             assert forall|j: int| 0 <= j <= results.len() implies valid(#[trigger] next[j], session) by {
@@ -257,7 +261,7 @@ fn run<F: FnOnce(&Vec<OperationId>, OperationId, bool) -> Result<(), ()> + Copy>
     Ghost((states, replies))
 }
 
-fn fresh<F: FnOnce(&Vec<OperationId>, OperationId, bool) -> Result<(), ()> + Copy>(
+fn fresh<F: FnOnce(&Vec<OperationId>, OperationId, bool, &mut ()) -> Result<(), ()> + Copy>(
     session: SessionId, writer: [u8; 16], initial: Selection, seed: u64,
     requests: &[Action], send: F,
 ) -> (out: Ghost<Trace>)

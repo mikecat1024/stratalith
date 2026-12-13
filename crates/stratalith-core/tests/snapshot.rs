@@ -277,3 +277,49 @@ fn reversed_selection_tracks_block_order_when_ids_are_reassigned() {
     assert_eq!(reopened.view().selection_positions(), span(reopened.document()));
     assert_eq!(reopened.snapshot().unwrap(), bytes);
 }
+
+#[test]
+fn undo_redo_recovers_the_complete_cross_block_draft() {
+    // The WASM host checks the same snapshots, including the affinity bits.
+    let doc = document([
+        paragraph([]),
+        paragraph([]),
+        text_block(kind::Heading { level: HeadingLevel::H2 }, []),
+        paragraph([text("猫🌱")]),
+    ])
+    .unwrap();
+    let span = BlockSpan::new(
+        TextBlockPosition {
+            block: doc.blocks()[3],
+            offset: 1,
+            affinity: Affinity::Downstream,
+        },
+        TextBlockPosition {
+            block: doc.blocks()[0],
+            offset: 0,
+            affinity: Affinity::Upstream,
+        },
+    );
+    let bytes = EditorEngine::new(doc, span).unwrap().snapshot().unwrap();
+    let mut editor = EditorEngine::from_snapshot(&bytes).unwrap();
+    let ids = editor.document().blocks().to_vec();
+    let result = document([paragraph([text("👋🌱")])]).unwrap();
+    let caret = BlockSpan::caret(TextBlockPosition {
+        block: result.blocks()[0],
+        offset: 1,
+        affinity: Affinity::Upstream,
+    });
+    let replaced = EditorEngine::new(result, caret).unwrap().snapshot().unwrap();
+
+    editor
+        .execute(Command::InsertText("👋".into()), editor.selection(), None)
+        .unwrap();
+    assert_eq!(editor.snapshot().unwrap(), replaced);
+    for _ in 0..2 {
+        editor.execute(Command::Undo, editor.selection(), None).unwrap();
+        assert_eq!(editor.snapshot().unwrap(), bytes);
+        assert_eq!(editor.document().blocks(), ids);
+        editor.execute(Command::Redo, editor.selection(), None).unwrap();
+        assert_eq!(editor.snapshot().unwrap(), replaced);
+    }
+}

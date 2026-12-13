@@ -18,18 +18,18 @@ spec fn targets(h: Groups, dispatch: Selection, at: Option<u128>, id: OperationI
 }
 
 #[verifier::prophetic]
-spec fn accepts<E, F: FnOnce(&Vec<OperationId>, OperationId, bool) -> Result<(), E>>(
+spec fn accepts<E, F: FnOnce(&Vec<OperationId>, OperationId, bool, &mut ()) -> Result<(), E>>(
     f: F, ids: Seq<OperationId>, id: OperationId, undo: bool,
 ) -> bool {
-    &&& forall|v: Vec<OperationId>| v@ == ids ==> #[trigger] f.requires((&v, id, undo))
-    &&& forall|v: Vec<OperationId>, r: Result<(), E>| v@ == ids
-        && #[trigger] f.ensures((&v, id, undo), r) ==> r == Ok(())
+    &&& forall|v: Vec<OperationId>, state: &mut ()| v@ == ids ==> #[trigger] f.requires((&v, id, undo, state))
+    &&& forall|v: Vec<OperationId>, state: &mut (), r: Result<(), E>| v@ == ids
+        && #[trigger] f.ensures((&v, id, undo, state), r) ==> r == Ok(())
 }
 
 // The dispatch selection may differ from the current selection. The unit
 // of reversal is the whole typing group, including all earlier keystrokes.
-fn cycle<E, U: FnOnce(&Vec<OperationId>, OperationId, bool) -> Result<(), E>,
-    R: FnOnce(&Vec<OperationId>, OperationId, bool) -> Result<(), E>>(
+fn cycle<E, U: FnOnce(&Vec<OperationId>, OperationId, bool, &mut ()) -> Result<(), E>,
+    R: FnOnce(&Vec<OperationId>, OperationId, bool, &mut ()) -> Result<(), E>>(
     history: &mut Groups, selection: &mut Selection, clock: &mut LamportClock,
     session: SessionId, writer: [u8; 16], dispatch: Selection, after: Selection,
     at: Option<u128>, exhausted: (E, E), undo: U, redo: R,
@@ -63,12 +63,12 @@ fn cycle<E, U: FnOnce(&Vec<OperationId>, OperationId, bool) -> Result<(), E>,
         assert(saved.entries()[saved.boundary()-1].operations@ ==
             targets(*old(history), dispatch, at, id));
     }
-    let first = apply(history, selection, clock, writer, HistoryCommand::Undo, exhausted.0, undo);
+    let first = apply(history, selection, clock, writer, HistoryCommand::Undo, exhausted.0, &mut (), undo);
     assert(first == Ok(true));
     let ghost restored = *selection;
     let ghost middle = *history;
     assert(owned(restored, session));
-    let second = apply(history, selection, clock, writer, HistoryCommand::Redo, exhausted.1, redo);
+    let second = apply(history, selection, clock, writer, HistoryCommand::Redo, exhausted.1, &mut (), redo);
     assert(second == Ok(true));
     proof {
         returned(saved, middle, *history);
@@ -88,9 +88,9 @@ fn witness(writer: [u8; 16], start: Selection, middle: Selection, end: Selection
     record(&mut h, &mut s, &mut clock, id, start, middle, Some(0));
     proof { recorded_owned(empty, h, id, start, middle, Some(0), session); }
     let ghost initial = h;
-    let u = |_: &Vec<OperationId>, _: OperationId, _: bool| -> (r: Result<(), ()>)
+    let u = |_: &Vec<OperationId>, _: OperationId, _: bool, _: &mut ()| -> (r: Result<(), ()>)
         ensures r == Ok(()), { Ok(()) };
-    let r = |_: &Vec<OperationId>, _: OperationId, _: bool| -> (r: Result<(), ()>)
+    let r = |_: &Vec<OperationId>, _: OperationId, _: bool, _: &mut ()| -> (r: Result<(), ()>)
         ensures r == Ok(()), { Ok(()) };
     let run = cycle(&mut h, &mut s, &mut clock, session, writer, middle, end, Some(500_000_000),
         ((), ()), u, r);

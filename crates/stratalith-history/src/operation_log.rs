@@ -66,7 +66,11 @@ impl<E: std::error::Error + 'static> std::error::Error for RecordError<E> {
     }
 }
 
+#[cfg_attr(verus_keep_ghost, vstd::prelude::verus_verify)]
 impl<Id, Record> Default for OperationLog<Id, Record> {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures r.valid(), r.entries() == seq![], r.index() == Map::empty(),
+    ))]
     fn default() -> Self {
         Self::empty()
     }

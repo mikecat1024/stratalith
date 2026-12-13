@@ -3,7 +3,7 @@
 mod macros;
 
 #[cfg(verus_keep_ghost)]
-use vstd::prelude::*;
+use vstd::{prelude::*, std_specs::cmp::PartialEqSpec};
 
 #[cfg_attr(verus_keep_ghost, vstd::prelude::verus_verify)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -176,6 +176,52 @@ impl CursorKind<'_> {
     pub fn cursor_len(&self) -> CursorLen {
         CursorLen(measure(self))
     }
+}
+
+// Duplicate detection compares every field of a patch, including attributes
+// on the node kind. The derived PartialEq must satisfy this specification.
+#[cfg(verus_keep_ghost)]
+macro_rules! node_equality {
+    ($($name:ident($($field:tt),*)),+ $(,)?) => {
+        verus! {
+            $(impl vstd::std_specs::cmp::PartialEqSpecImpl for $name {
+                open spec fn obeys_eq_spec() -> bool { true }
+                open spec fn eq_spec(&self, other: &Self) -> bool {
+                    true $(&& PartialEqSpec::eq_spec(&self.$field, &other.$field))*
+                }
+            })+
+            impl vstd::std_specs::cmp::PartialEqSpecImpl for NodeKind {
+                open spec fn obeys_eq_spec() -> bool { true }
+                open spec fn eq_spec(&self, other: &Self) -> bool {
+                    match (self, other) {
+                        $((Self::$name(x), Self::$name(y)) => PartialEqSpec::eq_spec(x, y),)+
+                        _ => false,
+                    }
+                }
+            }
+        }
+    };
+}
+
+#[cfg(verus_keep_ghost)]
+node_equality! {
+    Paragraph(), BlockQuote(), List(kind, tight), ListItem(), ThematicBreak(),
+    BlockHtml(0), Heading(level), CodeBlock(language, code), Text(0), Code(0),
+    SoftBreak(), HardBreak(), InlineHtml(0), Strong(), Emphasis(),
+    Link(url, title), Image(url, title),
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+impl vstd::std_specs::cmp::PartialEqSpecImpl for ListKind {
+    open spec fn obeys_eq_spec() -> bool { true }
+    open spec fn eq_spec(&self, other: &Self) -> bool { *self == *other }
+}
+
+impl vstd::std_specs::cmp::PartialEqSpecImpl for HeadingLevel {
+    open spec fn obeys_eq_spec() -> bool { true }
+    open spec fn eq_spec(&self, other: &Self) -> bool { *self == *other }
+}
 }
 
 #[cfg(verus_keep_ghost)]

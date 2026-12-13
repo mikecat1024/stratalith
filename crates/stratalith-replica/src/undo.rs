@@ -40,7 +40,11 @@ impl<GroupId, Timestamp> UndoneGroups<GroupId, Timestamp> {
 }
 }
 
+#[cfg_attr(verus_keep_ghost, vstd::prelude::verus_verify)]
 impl<GroupId, Timestamp> Default for UndoneGroups<GroupId, Timestamp> {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures r.well_formed(), forall|id: GroupId| #[trigger] r.latest(id) == None,
+    ))]
     fn default() -> Self {
         Self::empty()
     }

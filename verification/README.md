@@ -74,7 +74,9 @@ the annotations or any Verus dependency. Keep executable logic unconditional.
 | [Selection mapping and commit](../crates/stratalith-document/src/commit.rs) | Given a staged document, a change trace satisfying the block-size transitions and two initially valid endpoints, the production commit installs the staged document and both mapped endpoints on success. This trace also permits block removal without a destination. Mapping stops at the first such removal affecting an endpoint and reports its block ID. Anchor is checked before focus. If either mapping fails, the original document and both endpoints remain unchanged. With no tracked selection, commit installs the staged document directly. |
 | [Change sets](../crates/stratalith-document/src/remap.rs) and [induction](trace.rs) | For any finite sequence of the six change variants satisfying the length transitions, an in-bounds cursor stays in bounds. Fragment insertion can adopt the caret's affinity. The success-only induction requires a valid removal destination. Text replacement finds the longest equal scalar prefix and longest non-overlapping equal suffix. The changed middle reconstructs the new string. The production helper assigns the requested string to the borrowed node field. Without a cursor location it preserves the change buffer. With a location it appends the corresponding deletion and insertion in order, omitting empty changes. For a replacement following any valid change trace, `map_replacement` preserves the prior records, extends the sequence of block sizes and proves the production remapping loop keeps the original cursor in bounds when the old span fits the block and the new block length is representable. |
 | [History](../crates/stratalith-history/src/undo.rs) | For a valid history, successful Undo then Redo targets the same group and restores the boundary with grouping closed. A missing target or failed callback preserves the entire history. [Recording and replay](history_cycle.rs) include both saved selections and the logical clock. |
-| [Local history prefixes](history_trace.rs) | Under the conditions [below](#session-selection-and-local-history), any finite sequence of local history events preserves group order, session ownership and the clock bound, with exact transitions at every prefix. The document and replica effects are separate obligations. |
+| [Local history prefixes](history_trace.rs) | Under the conditions [below](#session-selection-and-local-history), any finite sequence of local history events preserves group order, session ownership and the clock bound, with exact transitions at every prefix. This trace treats replica acceptance as a callback result. |
+| [Selective undo and redo](document_cycle.rs) | For a committed group satisfying the [replica conditions](#selective-undo-across-the-document-log-and-text-nodes), a local Undo followed immediately by Redo restores the saved selection, history boundary, active flags and visible Unicode text of each replica node. The log gains two records. Tree reconstruction and resolution of selection handles remain open. |
+| [Delivery prefixes](document_trace.rs) | Each prefix of any finite sequence of document-level `SetUndone` deliveries preserves the relation between document and per-node logs. Duplicate and rejected requests preserve both logs and all effects. Equal sets of committed writes yield equal winning flags for shared patch targets. |
 | [Binary input](../crates/stratalith-codec/src/reader.rs) | Byte slices and little-endian u32 reads consume the specified bytes on success and preserve input on failure. |
 | [Draft selection header](snapshot_header_roundtrip.rs) | The [production codec](../crates/stratalith-core/src/engine/snapshot_header.rs) writes the five little-endian words exactly when both ordinals and scalar offsets fit u32. Decoding recovers ordered endpoints, both affinities and any trailing bytes. Every accepted header re-encodes identically. Short headers and reserved flag bits are rejected. |
 | [Draft strings](snapshot_field.rs) | A failed field write preserves prior bytes and a failed read preserves the cursor. The [UTF-8 validator](../crates/stratalith-codec/src/utf8.rs) accepts exactly complete sequences of Unicode scalars. A successful write followed by a read recovers the exact scalar sequence or absence marker and leaves any suffix untouched. Empty and absent strings are distinct. |
@@ -241,16 +243,108 @@ headroom. This is a length bound, with allocation success still required.
 
 The mixed trace uses one writer and a copyable callback callable on any
 nonempty target vector and valid new operation ID. Its result distinguishes
-success and failure. The production replay contract allows a one-shot
-callback and retains its exact error. The editor's closure borrows the
-replica and document mutably and cannot serve as the copyable callback
-in the trace. Both proofs cover the local fields.
-They require session-owned dispatch and result selections for edit
-publications and an owned selection for remote publication. The actual
-`Duration::as_nanos` conversion, writer assignment, patch admission, effects
-on the replica and document, atomicity of a compound command, and resolution
-of restored handles after remote edits remain open. A shared group reference
-does not protect arbitrary callback side effects or interior mutability.
+success and failure. The production replay contract also permits a one-shot
+callback over mutable state and retains the exact error. The
+[history API](../crates/stratalith-history/src/undo.rs) specifies the
+callback's before and after states even when it fails. The callback owns
+any changes it makes. A missing target or exhausted clock skips it entirely.
+The mixed trace requires session-owned dispatch and result selections for
+edits and an owned selection for remote publication.
+
+## Selective undo across the document log and text nodes
+
+The [production transition](../crates/stratalith-core/src/collaboration/tree/selective.rs)
+runs on the document operation log, the structural undo registers and the
+map of per-node text replicas. The Document Tree remains the authoritative
+editing state. The proof here stops before projecting these replica changes
+back onto that tree.
+
+The [starting relation](document_effects.rs) requires a [two-way index](document_log.rs)
+between IDs and document records. Each structural register holds the
+[greatest write](document_winners.rs) targeting that patch, ordered by
+sequence and then operation ID. Each node satisfies the [text log, forest
+and cache invariant](undo_live.rs). Every ID in a node log occurs in the
+document log. Every patch that edits a node's text has an entry there.
+For each such patch, [alignment](document_flags.rs) requires the document
+and node to agree on the winning timestamp and value. The production empty
+constructor establishes these conditions.
+
+1. The log compares a repeated ID before invoking the callback. Matching
+   an undo record requires identical dependency and target lists, including
+   order and repetitions, and the same flag. An exact retry returns
+   `Duplicate`. Conflicting reuse returns an error. Both preserve the full
+   input state of this transition.
+2. For fresh IDs, [header validation](../crates/stratalith-core/src/collaboration/tree/dependencies.rs)
+   checks the operation number, sequence and dependencies. The
+   [target scan](../crates/stratalith-core/src/collaboration/tree/targets.rs)
+   requires earlier patch records. The contract specifies the first
+   failing reference and the precedence of missing and conflicting IDs.
+   All checks finish before any register changes.
+3. The [register update](../crates/stratalith-core/src/collaboration/tree/membership.rs)
+   keeps the greatest write for each target. A standard `BTreeSet` collects
+   the affected node IDs using their verified ordering. Each insertion
+   costs logarithmic time in the number of distinct nodes. The
+   [propagation loop](../crates/stratalith-core/src/collaboration/tree/propagate.rs)
+   sends the complete target list once to each affected node and leaves
+   every other node unchanged. Freshness in each node follows from log
+   inclusion. The [text entry point](../crates/stratalith-replica/src/text/replica.rs)
+   appends the record and rebuilds the visible index. The document log
+   appends one record after all updates succeed.
+
+[Induction on deliveries](document_trace.rs) allows missing dependencies,
+conflicts, repeated targets, retries, and concurrent or late writes.
+Each prefix preserves the starting relation and the set of nodes affected
+by each patch. Two prefixes agree on the winning writes when the sets of
+committed writes per target agree. A node reflects that winner wherever
+both logs record a text change to the node by the target patch. To use
+this result for synchronization, replicas need common patches, consistent
+IDs and eventual delivery of the same accepted writes. A failed early
+delivery may require a retry after its dependencies arrive.
+
+The [replay attempt](document_cycle.rs) instantiates the mutable history
+callback with the document log and per-node effects. It uses the production
+operation constructor and log transition with the supplied dependencies.
+A missing group, exhausted clock or rejected record preserves the complete
+history, saved selection, clock, log and effects together. The result
+retains the first replica error and distinguishes it from exhaustion.
+The general callback API leaves rollback of user state to its caller.
+
+[Local issuance](document_local.rs) connects the replay clock to admission.
+The clock bounds all committed sequences, the selected group references
+logged patches, and the supplied dependencies are known at each step. The
+next ID is then fresh and its flag wins even over prior remote writes.
+The [group cycle](document_cycle.rs) calls production replay, operation
+construction and selective application. It starts at the saved final
+selection of a nonempty, active group with two timestamps available.
+Undo restores the initial selection and marks the group's patches
+inactive. Immediate Redo restores the final selection, closes grouping,
+returns the boundary to its starting position and restores every active
+flag. Both new records remain in the log.
+
+[Visible restoration](document_render.rs) further requires each insertion
+and deletion mark to originate in a patch editing that node. The ordered
+visible character IDs, Unicode scalars and cached rendering agree after
+the cycle. A [witness](document_seed.rs) starts with empty logs and history,
+records a placement, and exercises the two commands with distinct saved
+affinities. It verifies admission of the header and log record directly.
+This witness has an empty text map. Establishing a nonempty witness from
+a public edit still requires the text replacement path and structural
+patch validation. The [runtime regressions](../crates/stratalith-core/src/collaboration/tree/undo_tests.rs)
+exercise two Unicode text nodes, duplicate deliveries, conflicting records
+and retry after a rejected target list. The [native draft test](../crates/stratalith-core/tests/snapshot.rs)
+and [WASM host test](wasm.mjs) replace a backward selection across
+two empty paragraphs, an empty heading and a Unicode paragraph. They
+check the saved bytes after replacement and two undo and redo cycles.
+The native test also checks restoration of the original block IDs.
+These checks provide examples for the still-open projection obligations.
+
+Open obligations include deriving the starting relation and mark origins
+from all patch paths, computing writer heads, converting typing times,
+projecting structural edits, restoring local IDs safely and resolving
+the saved handles in the changed tree. The proof composes the log and
+history functions directly. It does not cover the surrounding
+`EditorEngine::execute` closure, interleaved new patches, whole-command
+atomicity or allocator exhaustion.
 
 ## Remaining trust boundaries
 

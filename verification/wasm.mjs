@@ -151,6 +151,26 @@ for (const index of [0, 7, 8, 15, 16, 31, 32, 63, 64]) {
   }
 }
 
+// Match the native cross-block draft regression. Replacement merges four
+// blocks. Undo must recover the empty blocks and the backward selection.
+{
+  const start = literalDraft(Buffer.from('猫🌱'));
+  const replacement = draft([0, 1, 0, 1, 3], Buffer.concat([
+    Buffer.of(1, 0, 0, 0, 0, 1, 0, 0, 0, 9, 8, 0, 0, 0),
+    Buffer.from('👋🌱'), Buffer.alloc(4),
+  ]));
+  assert.equal(restore(start), 1);
+  input(wasm.prepare_markdown_input, '👋');
+  assert.equal(wasm.edit_rich_text(0, 3, 1, 0, 0, 2), 1);
+  assert.deepEqual(state(), replacement);
+  for (let i = 0; i < 2; i++) {
+    assert.equal(wasm.edit_rich_text(4), 1);
+    assert.deepEqual(state(), start);
+    assert.equal(wasm.edit_rich_text(5), 1);
+    assert.deepEqual(state(), replacement);
+  }
+}
+
 // Pair each inline with every neighbor. The first paragraph is inside a
 // quote. The other endpoint sits in a separate, childless paragraph.
 {

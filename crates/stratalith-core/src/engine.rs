@@ -10,8 +10,8 @@ mod selection;
 mod view;
 use crate::collaboration::tree::{MappedDocument, NodeMap, ROOT_PARAGRAPH, Replica};
 #[cfg(any(feature = "sync", test))]
-use crate::collaboration::{ApplyOutcome, DocumentOperation};
-use crate::collaboration::{DocumentEdit, NodeEdit, OperationId};
+use crate::collaboration::ApplyOutcome;
+use crate::collaboration::{DocumentEdit, DocumentOperation, NodeEdit, OperationId};
 pub use command::Command;
 use edit_group::EditGroup;
 pub use error::EditorError;
@@ -296,15 +296,10 @@ impl EditorEngine {
             self.writer,
             command,
             EditorError::ClockExhausted,
-            |operations, id, undone| {
-                let op = self.replica.operation_with_current_dependencies(
-                    id,
-                    DocumentEdit::SetUndone {
-                        targets: operations.clone(),
-                        undone,
-                    },
-                );
-                self.replica.apply(&mut self.document, &op)?;
+            &mut self.replica,
+            |operations, id, undone, replica| {
+                let op = DocumentOperation::reversal(id, replica.current_dependencies(), operations, undone);
+                replica.apply(&mut self.document, &op)?;
                 Ok(())
             },
         )

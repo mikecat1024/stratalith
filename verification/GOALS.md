@@ -138,9 +138,11 @@ of the stored selection, ordered groups, undo boundary, grouping flag and
 logical clock. At every prefix, group selections belong to the session and
 the retained operation times increase strictly, including on the redo side.
 [Replaying a recorded group](history_cycle.rs) closes the group and advances
-the clock on each successful replay. Restoring its saved handles still needs
-to imply restoration of the intended positions and document through the
-actual replica updates before this establishes `≡edit`.
+the clock on each successful replay. The [replica cycle](document_cycle.rs)
+adds document-level flag updates and [per-node text restoration](document_render.rs)
+for a linked group with known dependencies and insertion and deletion
+provenance. Establishing `≡edit` still requires structural projection,
+identity safety and resolution of the saved handles in the resulting tree.
 
 ### Snapshot
 
@@ -264,13 +266,13 @@ production dispatch proof. The final column identifies remaining work.
 
 | Required connection | Evidence so far | Still to discharge |
 | --- | --- | --- |
-| Constructors → invariant | [Empty forest](../crates/stratalith-document/src/document/tree.rs), [placement](placement.rs), [selection bounds](../crates/stratalith-document/src/document/validation.rs), [empty history and seed clock](history_trace.rs) | Replica seeding, session allocation, empty-editor policy, owned anchor resolution and all imported states |
+| Constructors → invariant | [Empty forest](../crates/stratalith-document/src/document/tree.rs), [placement](placement.rs), [selection bounds](../crates/stratalith-document/src/document/validation.rs), [empty history and seed clock](history_trace.rs), [empty log and first group](document_seed.rs) | Replica seeding, session allocation, empty-editor policy, owned anchor resolution and all imported states |
 | Block position → node → owned anchor | [Position APIs](resolve_pair.rs), [site selection](resolve_choice.rs), [visible character](anchor_visible.rs), [local composition](anchor_pair.rs), [session handles](../crates/stratalith-core/src/engine/selection.rs), [selection requests](selection_history.rs) | Unique sessions, callback preconditions, shared ID correspondence, visible text agreement, predecessor search, relocation and fallback after changes |
 | Allocation and traversal → valid mutation | [Forest](forest.rs), [order](order.rs), [walk](traversal.rs), [preorder](preorder.rs) | ID exhaustion, provenance of supplied IDs, all move conditions and preservation of untouched content |
 | Mutation → transaction → public command | [Mapping](trace.rs), [mixed stages](mixed.rs), [initial bounds](initial.rs), [plain text](plain.rs), [selection at each supported prefix](transactions.rs) | All handlers, size and placement premises, changes derived for every variant, editor publication and atomic rejection including failures in platform output |
-| Committed command → history → prefixes | [Local prefixes](history_trace.rs), [record and replay](history_cycle.rs), [selective replay](undo_replay.rs) | Connect dispatch, timing, real update callbacks, document effects and selection resolution across every mixed trace from `EditorEngine::execute` |
+| Committed command → history → prefixes | [Local prefixes](history_trace.rs), [record and replay](history_cycle.rs), [selective replay](undo_replay.rs), [local issuance](document_local.rs), [group and replica replay](document_cycle.rs) | Connect dispatch, timing, patch provenance, tree reconstruction and selection resolution across every mixed trace from `EditorEngine::execute` |
 | Ordered tree → bytes → fresh session | [Storage domain](restore_model.rs), [preorder existence](restore_route.rs), [record](snapshot_record.rs), [tree round trip](restore.rs), [directional selection and validation](restore_selection.rs), [ordered ranges](restore_span_order.rs) | Session handle resolution, resource exhaustion, public error paths, fresh replica initialization and atomic host replacement |
-| Delivery and checkpoints → shared tree | [Admission](admission_replay.rs), [undo](undo_saved.rs), [tail extension](chain_display.rs), [capacity](chain_capacity.rs) | Full operation validation, order independence, checkpoint replay, projection and concurrent undo for arbitrary updates |
+| Delivery and checkpoints → shared tree | [Admission](admission_replay.rs), [undo](undo_saved.rs), [selective delivery prefixes](document_trace.rs), [tail extension](chain_display.rs), [capacity](chain_capacity.rs) | Full operation validation, order independence, checkpoint replay, projection and concurrent undo for arbitrary updates |
 | Core trace → platform observations | [UTF-16](../crates/stratalith-wasm/src/utf16.rs), [patches](../crates/stratalith-wasm/src/patch.rs), [input slices](../crates/stratalith-wasm/src/input.rs) | All host entry points and integer conversions, grapheme rules, end-to-end compilation and resource behavior |
 | Spec → parser → serializer | [Marker rules](../crates/stratalith-markdown/src/parser/blocks/markers.rs), [delimiters](../crates/stratalith-markdown/src/parser/inlines/delimiters.rs), [fences](../crates/stratalith-markdown/src/serialize/fence.rs) | Independent rule formalization, complete parser and serializer, equivalence, representability, explicit rejection and shortcuts |
 

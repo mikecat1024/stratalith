@@ -361,6 +361,7 @@ use anchor_side as side;
 #[path = "../crates/stratalith-core/src/collaboration/tree/anchors/endpoint.rs"]
 mod endpoint;
 mod collaboration {
+    pub(crate) use crate::element::ElementSpan;
     pub(crate) mod tree {
         pub(crate) use crate::endpoint::{Anchor, Endpoint, SessionId};
     }
@@ -387,3 +388,35 @@ mod history_ids;
 mod history_trace;
 #[path = "../crates/stratalith-wasm/src/input.rs"]
 mod input;
+
+use admission::ApplyError;
+use element::TextEdit;
+use operation_log::OperationLog;
+type UndoState = undo_update::Groups;
+#[path = "../crates/stratalith-core/src/collaboration/tree/operation.rs"]
+mod document_operation;
+use document_operation::{DocumentEdit, DocumentOperation, NodeEdit};
+#[path = "../crates/stratalith-core/src/collaboration/tree/dependencies.rs"]
+mod dependencies;
+#[path = "../crates/stratalith-core/src/collaboration/tree/membership.rs"]
+mod document_membership;
+#[path = "../crates/stratalith-core/src/collaboration/tree/targets.rs"]
+mod targets;
+use element::TextOperation;
+use operation_log::{ApplyOutcome, RecordError};
+mod document_log;
+#[path = "../crates/stratalith-replica/src/text/replica.rs"]
+mod text_replica;
+use text_replica::TextReplica;
+#[path = "../crates/stratalith-core/src/collaboration/tree/propagate.rs"]
+mod propagate;
+mod document_winners;
+#[path = "../crates/stratalith-core/src/collaboration/tree/selective.rs"]
+mod selective;
+mod document_effects;
+mod document_flags;
+mod document_trace;
+mod document_seed;
+mod document_local;
+mod document_render;
+mod document_cycle;

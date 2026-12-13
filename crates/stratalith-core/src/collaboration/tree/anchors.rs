@@ -153,7 +153,7 @@ impl Replica {
         let point = pos.to_node_position(doc).expect("valid selection");
         let local = point.node();
         let node = ids.shared[&local];
-        let text = self.texts.get(&node);
+        let text = self.effects.texts.get(&node);
         let len = text.map_or(0, |text| text.visible_len());
         let kind = doc.node(local).unwrap().kind();
         let address = side::address(pos, local, kind, point.node_offset(), len);
@@ -170,12 +170,12 @@ impl Replica {
                 side,
                 at_edge,
             } => {
-                let (key, id) = self.relocations.resolve_character((node, id), &self.undone);
+                let (key, id) = self.relocations.resolve_character((node, id), &self.effects.undone);
                 if let Some(leaf) = self.ids.local_id(key)
                     && supports_replicated_text(doc.node(leaf).unwrap().kind())
                     && let Ok(location) = doc.offset_in_text_block(leaf)
                 {
-                    let text = &self.texts[&key];
+                    let text = &self.effects.texts[&key];
                     let offset = if at_edge && key == node {
                         side::pick(side, 0, text.visible_len())
                     } else {
@@ -331,7 +331,7 @@ impl CopiedSuffix {
             if from == to {
                 continue;
             }
-            let spans = replica.texts[&from]
+            let spans = replica.effects.texts[&from]
                 .element_spans(run.source.clone())
                 .expect("staged suffix is visible");
             let mut offset = run.destination.start - insertion_starts[&run.to];
