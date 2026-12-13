@@ -563,9 +563,12 @@ impl Replica {
             })?;
         if outcome == ApplyOutcome::Applied
             && let DocumentEdit::Patch(edits) = &op.edit
-            && edits.iter().any(|edit| matches!(
-                edit, NodeEdit::Kind { .. } | NodeEdit::Place { .. } | NodeEdit::Remove(_)
-            ))
+            && edits.iter().any(|edit| {
+                matches!(
+                    edit,
+                    NodeEdit::Kind { .. } | NodeEdit::Place { .. } | NodeEdit::Remove(_)
+                )
+            })
         {
             self.structural_ops.insert((op.id.sequence, op.id));
         }
@@ -573,6 +576,28 @@ impl Replica {
             .entry(op.id.writer)
             .and_modify(|head| *head = (*head).max(op.id))
             .or_insert(op.id);
+        Ok(outcome)
+    }
+
+    #[cfg(any(feature = "sync", test))]
+    pub(crate) fn apply_checked(
+        &mut self,
+        doc: &mut ProjectedDocument<OperationId>,
+        op: &DocumentOperation,
+        accepts: impl FnOnce(&Document, &Document) -> bool,
+    ) -> Result<ApplyOutcome, EditorError> {
+        let before = self.operations().len();
+        let mut candidate = doc.clone();
+        let ids = self.ids.clone();
+        let outcome = self.apply(&mut candidate, op)?;
+        if outcome == ApplyOutcome::Applied {
+            if !accepts(doc, &candidate) {
+                self.ids = ids;
+                self.restore_prefix(before);
+                return Err(EditorError::InvalidStructure);
+            }
+            *doc = candidate;
+        }
         Ok(outcome)
     }
 

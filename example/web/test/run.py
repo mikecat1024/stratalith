@@ -5,6 +5,7 @@
 # ]
 # ///
 
+import sys
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -67,7 +68,10 @@ def check_notes(page: Page, url: str) -> None:
     expect(page.locator("#draft-status")).to_have_text("Saved locally")
 
     notes.get_by_role("button", name="Field notes").click()
+
     expect(editor.locator("h1")).to_have_text("Field notes")
+    expect(editor.locator("th")).to_have_text(["Stop", "Plan"])
+    expect(editor.locator("aside [data-extension-inline]")).to_have_text("Tide times")
     page.reload()
     notes.get_by_role("button", name="Meeting notes").click()
     expect(editor.locator("h1")).to_have_text("Meeting notes")
@@ -112,7 +116,7 @@ def check_caret_navigation(page: Page, url: str) -> None:
         "(text) => navigator.clipboard.writeText(text)",
         "# a **👍🏽b**\n\n- c\n  1. d\n\n> e\n\n```\nf\n```",
     )
-    page.keyboard.press("Control+v")
+    page.keyboard.press("ControlOrMeta+v")
     bold = editor.locator("strong")
     expect(bold).to_have_text("👍🏽b")
     bold.evaluate("(node) => getSelection().collapse(node.firstChild, 4)")
@@ -134,9 +138,177 @@ def check_caret_navigation(page: Page, url: str) -> None:
         page.keyboard.press(key)
         assert page.evaluate("getSelection().focusNode.textContent") == target
 
-    page.keyboard.press("Home")
-    page.keyboard.press("Shift+End")
+    page.keyboard.press("Meta+ArrowLeft" if sys.platform == "darwin" else "Home")
+    page.keyboard.press(
+        "Meta+Shift+ArrowRight" if sys.platform == "darwin" else "Shift+End"
+    )
     assert page.evaluate("getSelection().toString()") == "d"
+
+
+def paste_document(page: Page, url: str, markdown: str) -> None:
+    page.goto(url)
+    editor = page.locator("#editor")
+    editor.locator("h1").wait_for()
+    editor.evaluate(
+        """(editor, markdown) => {
+            const clipboardData = new DataTransfer();
+            clipboardData.setData("text/plain", markdown);
+            getSelection().selectAllChildren(editor);
+            editor.dispatchEvent(new ClipboardEvent("paste", {
+                bubbles: true, cancelable: true, clipboardData,
+            }));
+        }""",
+        markdown,
+    )
+
+
+def check_delete_empty_code_block(page: Page, url: str, key: str) -> None:
+    paste_document(page, url, "```rs\ncode\n```")
+    editor = page.locator("#editor")
+    code = editor.locator("pre")
+    code.evaluate("(node) => getSelection().selectAllChildren(node)")
+    page.keyboard.press("Backspace")
+    assert code.text_content() == ""
+    code.click()
+
+    page.keyboard.press(key)
+
+    expect(code).to_have_count(0)
+    expect(editor.locator("p")).to_be_visible()
+    assert page.evaluate("getSelection().focusNode.nodeName") == "P"
+
+
+def check_delete_blank_code_block(page: Page, url: str, key: str) -> None:
+    paste_document(page, url, "Before\n\n```rs\n\n```\n\nAfter")
+    editor = page.locator("#editor")
+    code = editor.locator("pre")
+    assert code.text_content() == "\n"
+    code.click()
+
+    page.keyboard.press(key)
+
+    expect(code).to_have_count(0)
+    expect(editor.locator("h1")).to_have_text("Before")
+    expect(editor.locator("p").last).to_have_text("After")
+
+
+def check_delete_saved_cell(page: Page, url: str, key: str) -> None:
+    paste_document(page, url, "|  |\n| --- |")
+    expect(page.locator("#draft-status")).to_have_text("Saved locally")
+    page.reload()
+    editor = page.locator("#editor")
+    editor.locator("th p").click()
+
+    page.keyboard.press(key)
+
+    expect(editor.locator("table")).to_have_count(0)
+    expect(editor.locator(":scope > p")).to_be_visible()
+
+    page.keyboard.press("Control+z")
+
+    expect(editor.locator("th")).to_have_count(1)
+
+
+def check_select_all_table(page: Page, url: str) -> None:
+    paste_document(page, url, "| a | b |\n| --- | --- |")
+    editor = page.locator("#editor")
+    editor.locator("th").last.click()
+
+    page.keyboard.press("Control+a")
+    page.keyboard.press("Backspace")
+    page.keyboard.insert_text("New document")
+
+    expect(editor.locator("table")).to_have_count(0)
+    expect(editor).to_have_text("New document")
+
+
+def check_typed_callout(page: Page, url: str) -> None:
+    page.goto(url)
+    editor = page.locator("#editor")
+    editor.locator("h1").click()
+    page.keyboard.press("Control+a")
+    page.keyboard.press("Backspace")
+
+    page.keyboard.insert_text(":::warning")
+    page.keyboard.press("Enter")
+    page.keyboard.insert_text("Caution")
+
+    expect(editor.locator("aside[data-callout=warning] p")).to_have_text("Caution")
+
+
+def check_leave_callout(page: Page, url: str) -> None:
+    paste_document(page, url, ":::note\nInside\n:::")
+    editor = page.locator("#editor")
+    editor.locator("aside p").evaluate("(p) => getSelection().collapse(p, 1)")
+
+    page.keyboard.press("Enter")
+    page.keyboard.press("Enter")
+    page.keyboard.insert_text("Outside")
+
+    expect(editor.locator("aside")).to_have_text("Inside")
+    expect(editor.locator(":scope > p")).to_have_text("Outside")
+
+
+def check_back_tab_across_rows(page: Page, url: str) -> None:
+    paste_document(page, url, "| a | b |\n| --- | --- |\n| x | y |")
+    editor = page.locator("#editor")
+    editor.locator("td").first.click()
+
+    page.keyboard.press("Shift+Tab")
+
+    assert page.evaluate("getSelection().focusNode.textContent") == "b"
+
+
+def check_inline_atom(page: Page, url: str) -> None:
+    paste_document(page, url, "See [[記事]] and $x$.")
+    editor = page.locator("#editor")
+    wiki = editor.locator("[data-extension-inline='example.wiki']")
+    expect(wiki).to_have_text("記事")
+    expect(editor.locator("var")).to_have_text("x")
+    wiki.evaluate("(node) => getSelection().collapse(node.parentNode, 2)")
+
+    page.keyboard.press("Backspace")
+
+    expect(wiki).to_have_count(0)
+    expect(editor).to_have_text("See  and x.")
+
+    page.keyboard.press("Control+z")
+
+    expect(wiki).to_have_text("記事")
+
+
+def check_inline_shortcut(page: Page, url: str) -> None:
+    page.goto(url)
+    editor = page.locator("#editor")
+    editor.locator("h1").click()
+    page.keyboard.press("Control+a")
+    page.keyboard.press("Backspace")
+
+    page.keyboard.type("See [[Page]]")
+
+    expect(editor.locator("[data-extension-inline]")).to_have_text("Page")
+
+
+def check_diagram_preview(page: Page, url: str) -> None:
+    paste_document(page, url, "```mermaid\nflowchart TD\nA --> B\n```")
+    editor = page.locator("#editor")
+
+    preview = editor.locator("figure figcaption")
+
+    expect(preview).to_have_text("A → B")
+    expect(editor.locator("figure pre")).to_have_text("flowchart TD\nA --> B")
+
+
+def check_atomic_block(page: Page, url: str) -> None:
+    paste_document(page, url, ":::pagebreak")
+    editor = page.locator("#editor")
+    atom = editor.locator("hr")
+    expect(atom).to_have_count(1)
+
+    page.keyboard.press("Backspace")
+
+    expect(atom).to_have_count(0)
+    expect(editor.locator("p")).to_have_count(1)
 
 
 def main() -> None:
@@ -155,7 +327,21 @@ def main() -> None:
                     check_autosave,
                     check_notes,
                     check_stale_tab_preserves_saved_edits,
+                    check_select_all_table,
+                    check_atomic_block,
+                    check_inline_atom,
+                    check_inline_shortcut,
+                    check_diagram_preview,
+                    check_typed_callout,
+                    check_leave_callout,
+                    check_back_tab_across_rows,
+                    partial(check_delete_saved_cell, key="Backspace"),
+                    partial(check_delete_saved_cell, key="Delete"),
                     check_caret_navigation,
+                    partial(check_delete_empty_code_block, key="Backspace"),
+                    partial(check_delete_empty_code_block, key="Delete"),
+                    partial(check_delete_blank_code_block, key="Backspace"),
+                    partial(check_delete_blank_code_block, key="Delete"),
                 ):
                     with browser.new_context() as context:
                         check(

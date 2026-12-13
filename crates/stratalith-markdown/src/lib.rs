@@ -1,33 +1,39 @@
-//! Markdown I/O for the editor's document model.
+//! Configure Markdown syntax for parsing, editing and serialization.
 //!
-//! The block pass builds a tree and collects link reference definitions. The
-//! inline pass resolves labels and emphasis inside paragraphs and headings.
-//! Raw HTML and code are literal leaves. Serialization preserves the meaning
-//! of the document, including link targets, and chooses fresh Markdown markers.
-//! The test suite includes the 652 examples from CommonMark 0.31.2.
-//!
-//! ```
-//! let source = "# Editor\n\n- **Hello *world***";
-//! let expected = format!("{source}\n");
-//! let doc = stratalith_markdown::parse(source)?;
-//!
-//! let markdown = stratalith_markdown::serialize(&doc)?;
-//!
-//! assert_eq!(markdown, expected);
-//! # Ok::<(), stratalith_markdown::MarkdownError>(())
-//! ```
+//! The default `commonmark` feature provides [CommonMark](https://commonmark.org/)
+//! rules and convenience functions. Disable default features to use only your
+//! own rules. In either configuration, [Markdown::from_rules] uses exactly the
+//! rules supplied by the caller.
+#![cfg_attr(
+    feature = "commonmark",
+    doc = r##"
+```
+use stratalith_markdown::{Markdown, plugins::CommonMark};
+let md = Markdown::builder().plugin(CommonMark).build()?;
+let source = "# Editor\n\n- **Hello *world***";
 
-mod error;
-mod escape;
-mod heading;
-mod parser;
-mod paste;
-mod serialize;
+let doc = md.parse(source)?;
+let output = md.serialize(&doc)?;
 
-pub use error::MarkdownError;
-pub use parser::parse;
-pub use paste::paste_command;
-pub use serialize::{serialize, serialize_fragment, serialize_selection};
+assert_eq!(output, format!("{source}\n"));
+# Ok::<(), stratalith_markdown::MarkdownError>(())
+```
+"##
+)]
 
-#[cfg(test)]
+pub use stratalith_markdown_core::*;
+
+#[cfg(feature = "commonmark")]
+pub mod plugins {
+    pub use stratalith_commonmark::CommonMark;
+}
+
+#[cfg(feature = "commonmark")]
+mod defaults;
+#[cfg(feature = "commonmark")]
+pub use defaults::{parse, paste_command, serialize, serialize_fragment, serialize_selection};
+#[cfg(feature = "commonmark")]
+pub use stratalith_commonmark::{self as commonmark, COMMONMARK_BLOCKS, COMMONMARK_INLINES};
+
+#[cfg(all(test, feature = "commonmark"))]
 mod spec;

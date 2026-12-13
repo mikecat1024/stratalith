@@ -6,14 +6,16 @@ build_wasm() {
     filename=$1
     shift
     mkdir -p "$asset_dir"
-    cargo build --locked --profile wasm-release --target wasm32-unknown-unknown -p stratalith-wasm "$@"
-    cp target/wasm32-unknown-unknown/wasm-release/stratalith_wasm.wasm "$asset_dir/$filename"
+    cargo build --locked --profile wasm-release --target wasm32-unknown-unknown -p stratalith-wasm --example web_editor "$@"
+    cp target/wasm32-unknown-unknown/wasm-release/examples/web_editor.wasm "$asset_dir/$filename"
 }
 case "${1:-}" in
     --test)
         asset_dir=target/example-test
         build_wasm stratalith.wasm
         build_wasm stratalith-sync.wasm --features sync
+        cargo build --locked --profile wasm-release --target wasm32-unknown-unknown -p stratalith-wasm --lib
+        cp target/wasm32-unknown-unknown/wasm-release/stratalith_wasm.wasm "$asset_dir/stratalith-commonmark.wasm"
         cp example/web/test/contracts.html "$asset_dir/contracts.html"
         set -- example/web/test/contracts.ts
         ;;

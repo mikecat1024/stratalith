@@ -51,6 +51,20 @@ pub struct CodeBlock {
     pub code: String,
 }
 
+/// A block container whose attributes and child structure are defined by an extension.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExtensionBlock {
+    pub id: String,
+    pub data: String,
+}
+
+/// An opaque inline object. Selection and deletion treat it as one unit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExtensionInline {
+    pub id: String,
+    pub data: String,
+}
+
 /// Choose the style for a formatting command on selected text, such as
 /// [`Strong`](Self::Strong) for a toolbar's bold button.
 pub enum InlineFormat {
@@ -98,20 +112,20 @@ node_kinds! {
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub enum NodeKind {
         Paragraph, BlockQuote, List, ListItem, ThematicBreak, BlockHtml, Heading, CodeBlock,
-        Text, Code, SoftBreak, HardBreak, InlineHtml, Strong, Emphasis, Link, Image,
+        Text, Code, SoftBreak, HardBreak, InlineHtml, Strong, Emphasis, Link, Image, ExtensionBlock, ExtensionInline,
     }
 }
 
 node_kinds! {
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub enum BlockKind of NodeKind {
-        Paragraph, BlockQuote, List, ListItem, ThematicBreak, BlockHtml, Heading, CodeBlock,
+        Paragraph, BlockQuote, List, ListItem, ThematicBreak, BlockHtml, Heading, CodeBlock, ExtensionBlock,
     }
 }
 
 node_kinds! {
     pub(crate) enum TopLevelBlockKind of BlockKind {
-        Paragraph, BlockQuote, List, ThematicBreak, BlockHtml, Heading, CodeBlock,
+        Paragraph, BlockQuote, List, ThematicBreak, BlockHtml, Heading, CodeBlock, ExtensionBlock,
     }
 }
 
@@ -124,14 +138,14 @@ node_kinds! {
 node_kinds! {
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub enum InlineKind of NodeKind {
-        Text, Code, SoftBreak, HardBreak, InlineHtml, Strong, Emphasis, Link, Image,
+        Text, Code, SoftBreak, HardBreak, InlineHtml, Strong, Emphasis, Link, Image, ExtensionInline,
     }
 }
 
 node_kinds! {
     /// A borrowed node kind that occupies cursor units within a text block.
     pub enum CursorKind<'doc> of NodeKind {
-        Text, Code, CodeBlock, SoftBreak, HardBreak, InlineHtml, Image,
+        Text, Code, CodeBlock, SoftBreak, HardBreak, InlineHtml, Image, ExtensionInline,
     }
 }
 
@@ -158,7 +172,11 @@ impl CursorKind<'_> {
             Self::Text(Text(text))
             | Self::Code(Code(text))
             | Self::CodeBlock(CodeBlock { code: text, .. }) => text.chars().count(),
-            Self::SoftBreak(_) | Self::HardBreak(_) | Self::Image(_) | Self::InlineHtml(_) => 1,
+            Self::SoftBreak(_)
+            | Self::HardBreak(_)
+            | Self::Image(_)
+            | Self::InlineHtml(_)
+            | Self::ExtensionInline(_) => 1,
         })
     }
 }
@@ -272,7 +290,9 @@ impl NodeKind {
             | Self::Emphasis(_)
             | Self::Link(_)
             | Self::Image(_) => Some(Children::Inlines),
-            Self::BlockQuote(_) | Self::ListItem(_) => Some(Children::Blocks),
+            Self::BlockQuote(_) | Self::ListItem(_) | Self::ExtensionBlock(_) => {
+                Some(Children::Blocks)
+            }
             Self::List(_) => Some(Children::ListItems),
             Self::CodeBlock(_)
             | Self::ThematicBreak(_)
@@ -281,7 +301,8 @@ impl NodeKind {
             | Self::Code(_)
             | Self::SoftBreak(_)
             | Self::HardBreak(_)
-            | Self::InlineHtml(_) => None,
+            | Self::InlineHtml(_)
+            | Self::ExtensionInline(_) => None,
         }
     }
 }

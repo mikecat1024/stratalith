@@ -1,5 +1,14 @@
 import type { DocumentSelection, MarkdownNode } from "./markdown.js";
 
+export type RenderExtensionInline = (
+  node: Extract<MarkdownNode, { kind: "extensionInline" }>,
+) => HTMLElement | undefined;
+
+export type RenderExtensionBlock = (
+  node: Extract<MarkdownNode, { kind: "extensionBlock" }>,
+  children: HTMLElement[],
+) => HTMLElement | undefined;
+
 const inlineBoundary = "\u200b";
 
 const inlineFormatting = "b, strong, i, em, a, code";
@@ -43,9 +52,13 @@ export function safeUrl(value: string, image = false): boolean {
   }
 }
 
-function containerElement(tag: string, children: MarkdownNode[]): HTMLElement {
+function containerElement(
+  tag: string,
+  children: MarkdownNode[],
+  inline?: RenderExtensionInline,
+): HTMLElement {
   const result = document.createElement(tag);
-  result.append(...children.map(renderNode));
+  result.append(...children.map((child) => renderNode(child, inline)));
   return result;
 }
 
@@ -66,35 +79,38 @@ function imageDescription(nodes: MarkdownNode[]): string {
     .join("");
 }
 
-function renderList(node: MarkdownNode & { kind: "ordered" | "bullet" }) {
+function renderList(
+  node: MarkdownNode & { kind: "ordered" | "bullet" },
+  inline?: RenderExtensionInline,
+) {
   if (node.kind === "ordered") {
-    const list = containerElement("ol", node.children);
+    const list = containerElement("ol", node.children, inline);
     list.setAttribute("start", String(node.start));
     list.dataset.tight = String(node.tight);
     return list;
   }
-  const list = containerElement("ul", node.children);
+  const list = containerElement("ul", node.children, inline);
   list.dataset.tight = String(node.tight);
   return list;
 }
 
 // oxlint-disable-next-line complexity -- Each Markdown kind has a DOM representation.
-function renderNode(node: MarkdownNode): Node {
+function renderNode(node: MarkdownNode, inline?: RenderExtensionInline): Node {
   const { children } = node;
   switch (node.kind) {
     case "text":
       return document.createTextNode(node.value);
     case "heading":
-      return containerElement(`h${node.level}`, children);
+      return containerElement(`h${node.level}`, children, inline);
     case "paragraph":
     case "quote":
     case "item":
     case "strong":
     case "emphasis":
-      return containerElement(containerTags[node.kind], children);
+      return containerElement(containerTags[node.kind], children, inline);
     case "bullet":
     case "ordered":
-      return renderList(node);
+      return renderList(node, inline);
     case "rule":
       return document.createElement("hr");
     case "codeBlock": {
@@ -105,6 +121,18 @@ function renderNode(node: MarkdownNode): Node {
       }
       return pre;
     }
+    case "extensionInline": {
+      const custom = inline?.(node);
+      const element = custom ?? document.createElement("span");
+      if (!custom) {
+        element.textContent = node.data;
+      }
+      element.dataset.extensionInline = node.id;
+      element.contentEditable = "false";
+      return element;
+    }
+    case "extensionBlock":
+      return containerElement("div", children, inline);
     case "code": {
       const code = document.createElement("code");
       code.textContent = node.value;
@@ -128,7 +156,7 @@ function renderNode(node: MarkdownNode): Node {
       return line;
     }
     case "link": {
-      const link = containerElement("a", children);
+      const link = containerElement("a", children, inline);
       if (safeUrl(node.url)) {
         link.setAttribute("href", node.url);
       }
@@ -154,7 +182,7 @@ function renderNode(node: MarkdownNode): Node {
 }
 
 export function renderDocument(editor: HTMLElement, nodes: MarkdownNode[]) {
-  editor.replaceChildren(...nodes.map(renderNode));
+  editor.replaceChildren(...nodes.map((node) => renderNode(node)));
 }
 
 type Point = [Node, number];
@@ -180,7 +208,7 @@ function indexInline(node: Node, start: number, spans: Map<Node, Span>): number 
     end += Array.from(node.data.slice(inlineBoundaryLength(node))).length;
   } else if (
     node instanceof HTMLElement &&
-    node.matches("img, [data-markdown-break], [data-raw-html]")
+    node.matches("img, [data-markdown-break], [data-raw-html], [data-extension-inline]")
   ) {
     end++;
   } else {
@@ -220,7 +248,9 @@ function caretPoint(block: RenderedBlock, offset: number, upstream: boolean): Po
       // Equal UTF-16 and scalar lengths mean every scalar occupies one code unit.
       let units = scalarOffset;
       if (node.length - prefix !== span.end - span.start) {
-        units = Array.from(node.data.slice(prefix)).slice(0, scalarOffset).join("").length;
+        units = Array.from(node.data.slice(prefix))
+          .slice(0, scalarOffset)
+          .join("").length;
       }
       last = [node, prefix + units];
       if (offset < span.end || upstream || prefix) {
@@ -228,7 +258,9 @@ function caretPoint(block: RenderedBlock, offset: number, upstream: boolean): Po
       }
     } else if (
       node instanceof HTMLElement &&
-      node.matches("img, [data-markdown-break], [data-raw-html]") &&
+      node.matches(
+        "img, [data-markdown-break], [data-raw-html], [data-extension-inline]",
+      ) &&
       node.parentNode
     ) {
       const index = [...node.parentNode.childNodes].indexOf(node);
@@ -352,29 +384,52 @@ export function renderEditableDocument(
   nodes: MarkdownNode[],
   coordinates: DocumentSelection,
   reuse = false,
+  {
+    renderExtension,
+    renderInline,
+  }: {
+    renderExtension?: RenderExtensionBlock;
+    renderInline?: RenderExtensionInline;
+  } = {},
 ) {
-  const previous = reuse ? renderedRoots.get(editor) : undefined;
+  let previous: RenderedRoot[] | undefined;
+  if (reuse) {
+    previous = renderedRoots.get(editor);
+  }
   const roots: RenderedRoot[] = [];
   const leaves: RenderedBlock[] = [];
   const blocks = new Map<Node, RenderedBlock>();
   const byIndex = new Map<number, RenderedBlock>();
   let nextIndex = 0;
-  const visit = (node: MarkdownNode, element: Node) => {
+  const visit = (node: MarkdownNode, element: Node): HTMLElement => {
     if (!(element instanceof HTMLElement)) {
       throw new Error("Missing rendered block");
     }
     const index = nextIndex++;
     if (
-      ["quote", "ordered", "bullet", "item"].includes(node.kind) &&
-      node.children.length
+      node.kind === "extensionBlock" ||
+      (["quote", "ordered", "bullet", "item"].includes(node.kind) &&
+        node.children.length)
     ) {
-      node.children.forEach((child, childIndex) =>
+      const children = node.children.map((child, childIndex) =>
         visit(child, element.children[childIndex]),
       );
-      return;
+      if (node.kind !== "extensionBlock") {
+        return element;
+      }
+      const rendered = renderExtension?.(node, children) ?? element;
+      if (rendered !== element) {
+        element.replaceWith(rendered);
+      }
+      if (!children.length) {
+        rendered.contentEditable = "false";
+        leaves.push(prepareBlock(node, rendered, index));
+      }
+      return rendered;
     }
     const block = prepareBlock(node, element, index);
     leaves.push(block);
+    return element;
   };
   if (!previous) {
     editor.replaceChildren();
@@ -383,12 +438,7 @@ export function renderEditableDocument(
   nodes.forEach((node, index) => {
     const key = JSON.stringify(node);
     const old = previous?.[index];
-    if (
-      old &&
-      old.key === key &&
-      old.element === current &&
-      old.firstIndex === nextIndex
-    ) {
+    if (old?.key === key && old.element === current && old.firstIndex === nextIndex) {
       roots.push(old);
       nextIndex = old.nextIndex;
       for (const leaf of old.leaves) {
@@ -398,7 +448,7 @@ export function renderEditableDocument(
       return;
     }
 
-    const element = renderNode(node);
+    const element = renderNode(node, renderInline);
     const firstIndex = nextIndex;
     const firstLeaf = leaves.length;
     if (current) {
@@ -408,10 +458,10 @@ export function renderEditableDocument(
     } else {
       editor.appendChild(element);
     }
-    visit(node, element);
+    const root = visit(node, element);
     roots.push({
       key,
-      element,
+      element: root,
       firstIndex,
       nextIndex,
       leaves: leaves.slice(firstLeaf),

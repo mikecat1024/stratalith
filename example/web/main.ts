@@ -1,6 +1,7 @@
 import { attachEditor } from "../../packages/browser/src/editor.js";
 import { openDraft } from "./draft.js";
 import { connectRelay } from "./relay.js";
+import { renderExtensions, renderInline } from "./extensions.js";
 import { EditCommand, type MarkdownNode, loadMarkdown } from "../../packages/browser/src/markdown.js";
 
 const sample = `# Field notes
@@ -8,6 +9,15 @@ const sample = `# Field notes
 > Take the scenic route.
 
 Leave room for **one more stop**.
+
+| Stop | Plan |
+| --- | --- |
+| Coast | Walk |
+| Harbor | Lunch |
+
+:::note
+Check [[Tide times]] before heading out.
+:::
 
 - Explore the coast
   - Walk the headland
@@ -103,6 +113,9 @@ function inlineText(node: MarkdownNode): string {
   if (node.kind === "text" || node.kind === "code") {
     return node.value;
   }
+  if (node.kind === "extensionInline") {
+    return node.data;
+  }
   if (node.kind === "softBreak" || node.kind === "hardBreak") {
     return " ";
   }
@@ -185,7 +198,7 @@ async function createPage(note: Note) {
   const mounted = attachEditor(element, page.markdown, (error) => {
     page.error = String(error);
     if (page === active) showError(error);
-  });
+  }, renderExtensions, renderInline);
   if (relay) {
     const target = note.id === original
       ? new TextEncoder().encode("stratalith-demo1")

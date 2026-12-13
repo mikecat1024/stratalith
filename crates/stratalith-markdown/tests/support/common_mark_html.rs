@@ -53,6 +53,9 @@ pub(super) fn render(doc: &Document, ids: &[NodeId], tight: bool, alt: bool) -> 
                     format!("<pre><code{class}>{}</code></pre>\n", escape(code))
                 }
                 NodeKind::BlockHtml(kind::BlockHtml(s)) => s.clone(),
+                NodeKind::ExtensionInline(_) | NodeKind::ExtensionBlock(_) => {
+                    unreachable!("CommonMark has no extension blocks")
+                }
                 NodeKind::List(kind::List { kind, tight }) => {
                     let (tag, attr) = match kind {
                         ListKind::Bullet => ("ul", String::new()),

@@ -1,0 +1,306 @@
+mod children;
+mod inlines;
+
+use crate::{Markdown, MarkdownError, error::check_depth};
+use children::equivalent;
+use std::fmt::Write;
+use stratalith_document::kind;
+use stratalith_document::{BlockSpan, Document, ListKind, Node, NodeId, NodeKind};
+
+pub(crate) fn serialize_with(
+    doc: &Document,
+    markdown: &Markdown<'_>,
+) -> Result<String, MarkdownError> {
+    let mut output = markdown.serialize_fragment(doc)?;
+    if output.is_empty()
+        && let [root] = doc.blocks()
+        && doc.node(*root).is_some_and(|node| {
+            matches!(node.kind(), NodeKind::Paragraph(_)) && node.children().is_empty()
+        })
+    {
+        return Ok(output);
+    }
+    if !output.is_empty() {
+        output.push('\n');
+    }
+    // Editor-created trees can contain boundaries Markdown cannot express
+    // (e.g. an empty paragraph between two paragraphs). Check before saving.
+    let parsed = markdown.parse(&output)?;
+    if !equivalent(doc, &parsed) {
+        return Err(MarkdownError::Unrepresentable(
+            "Markdown cannot preserve this document's content or node boundaries",
+        ));
+    }
+    Ok(output)
+}
+
+pub(crate) fn serialize_fragment_with(
+    doc: &Document,
+    markdown: &Markdown<'_>,
+) -> Result<String, MarkdownError> {
+    Renderer(doc, markdown, false).blocks(doc.blocks(), "\n\n", 0)
+}
+
+pub(crate) fn serialize_selection_with(
+    doc: &Document,
+    selection: BlockSpan,
+    markdown: &Markdown<'_>,
+) -> Result<String, MarkdownError> {
+    let fragment = doc.extract(selection).map_err(MarkdownError::Position)?;
+    let mut current = doc.node(selection.anchor().block);
+    while let Some(node) = current {
+        if let NodeKind::ExtensionBlock(value) = node.kind()
+            && doc
+                .find_ancestor_or_self(selection.focus().block, |other| other.id() == node.id())
+                .is_ok()
+            && let Some(codec) = markdown.extensions().find(|codec| codec.id() == value.id)
+            && let Some(result) = codec.copy(doc, selection)
+        {
+            return result;
+        }
+        current = node.parent().and_then(|id| doc.node(id));
+    }
+    if selection.anchor().block == selection.focus().block {
+        if let Some(code) = fragment.walk().find_map(|node| match node.kind() {
+            NodeKind::CodeBlock(kind::CodeBlock { code, .. }) => Some(code),
+            _ => None,
+        }) {
+            return Ok(code.clone());
+        }
+        if fragment
+            .walk()
+            .any(|node| matches!(node.kind(), NodeKind::ExtensionBlock(_)))
+            && let Some(paragraph) = fragment
+                .walk()
+                .find(|node| matches!(node.kind(), NodeKind::Paragraph(_)))
+        {
+            let mut output = String::new();
+            Renderer(&fragment, markdown, true).write_inlines(
+                &mut output,
+                paragraph.children(),
+                None,
+                0,
+            )?;
+            return Ok(output);
+        }
+    }
+    Renderer(&fragment, markdown, true).blocks(fragment.blocks(), "\n\n", 0)
+}
+
+struct Renderer<'a, 'rules>(&'a Document, &'a Markdown<'rules>, bool);
+
+fn escaped(s: &str, punctuation: &str) -> String {
+    let mut out = String::new();
+    for (offset, c) in s.char_indices() {
+        let at_edge = offset == 0 || offset + c.len_utf8() == s.len();
+        if c.is_ascii_control() || (at_edge && c.is_whitespace()) {
+            write!(out, "&#{};", u32::from(c)).unwrap();
+            continue;
+        }
+        if punctuation.contains(c) {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
+}
+
+fn fence_width(s: &str, marker: char, minimum: usize) -> usize {
+    let longest = s.split(|c| c != marker).map(str::len).max().unwrap_or(0);
+    minimum.max(longest + 1)
+}
+
+impl Renderer<'_, '_> {
+    fn node(&self, id: NodeId) -> &Node {
+        self.0.node(id).expect("linked document node")
+    }
+
+    fn protect_paragraph(&self, output: &mut String, start: usize) {
+        if self.1.extensions().next().is_none() {
+            return;
+        }
+        let mut previous = None;
+        let mut offset = start;
+        let mut escapes = Vec::new();
+        for line in output[start..].split('\n') {
+            if self.1.extensions().any(|codec| {
+                codec
+                    .start(previous, line)
+                    .is_some_and(|start| previous.is_none() || start.interrupts())
+            }) && let Some(marker) = line.find(|ch: char| ch.is_ascii_punctuation())
+            {
+                escapes.push(offset + marker);
+            }
+            offset += line.len() + 1;
+            previous = Some(line);
+        }
+        for offset in escapes.into_iter().rev() {
+            output.insert(offset, '\\');
+        }
+    }
+
+    fn blocks(
+        &self,
+        ids: &[NodeId],
+        separator: &str,
+        depth: usize,
+    ) -> Result<String, MarkdownError> {
+        check_depth(depth)?;
+        let mut output = String::new();
+        let mut alternate = false;
+        for (index, &id) in ids.iter().enumerate() {
+            if index != 0 {
+                output.push_str(separator);
+            }
+            let node = self.node(id);
+            let children = node.children();
+            let kind = node.kind();
+            match kind {
+                NodeKind::Paragraph(_) => {
+                    let start = output.len();
+                    self.write_inlines(&mut output, children, None, depth)?;
+                    self.protect_paragraph(&mut output, start);
+                }
+                NodeKind::Heading(kind::Heading { level }) => {
+                    let mut text = String::new();
+                    self.write_inlines(&mut text, children, None, depth)?;
+                    let marker = self
+                        .1
+                        .extensions()
+                        .find_map(|codec| codec.heading_marker(*level));
+                    if (text.contains('\n') || marker.is_none())
+                        && let Some(underline) = self
+                            .1
+                            .extensions()
+                            .find_map(|codec| codec.heading_underline(*level))
+                    {
+                        output.push_str(&text);
+                        output.push('\n');
+                        output.push_str(underline);
+                    } else {
+                        output.push_str(&marker.ok_or(MarkdownError::Unrepresentable(
+                            "No rule can write this heading",
+                        ))?);
+                        output.push(' ');
+                        output.push_str(&text);
+                    }
+                }
+                NodeKind::ThematicBreak(_) => output.push_str(
+                    self.1
+                        .extensions()
+                        .find_map(|codec| codec.thematic_break())
+                        .ok_or(MarkdownError::Unrepresentable(
+                            "No rule can write a thematic break",
+                        ))?,
+                ),
+                NodeKind::CodeBlock(kind::CodeBlock { language, code }) => {
+                    let info = language.as_deref().unwrap_or_default();
+                    let mark = if info.contains('`') { '~' } else { '`' };
+                    let fence = mark.to_string().repeat(fence_width(code, mark, 3));
+                    let newline = if code.is_empty() || code.ends_with('\n') {
+                        ""
+                    } else {
+                        "\n"
+                    };
+                    let info = escaped(info, "&\\");
+                    let space = if info.starts_with(mark) { " " } else { "" };
+                    write!(output, "{fence}{space}{info}\n{code}{newline}{fence}").unwrap();
+                }
+                NodeKind::BlockQuote(_) => {
+                    let body = self.blocks(children, "\n\n", depth + 1)?;
+                    output.push_str("> ");
+                    for (index, line) in body.split('\n').enumerate() {
+                        if index > 0 {
+                            output.push_str("\n> ");
+                        }
+                        output.push_str(line);
+                    }
+                }
+                NodeKind::List(kind::List { kind, tight }) => {
+                    self.write_list(&mut output, children, *kind, *tight, alternate, depth + 1)?
+                }
+                NodeKind::BlockHtml(kind::BlockHtml(html)) => {
+                    output.push_str(html.strip_suffix('\n').unwrap_or(html))
+                }
+                NodeKind::ExtensionBlock(kind::ExtensionBlock { id, .. }) => {
+                    let codec = self
+                        .1
+                        .extensions()
+                        .find(|codec| codec.id() == id)
+                        .ok_or_else(|| MarkdownError::MissingExtension(id.clone()))?;
+                    let rendered = codec.write(
+                        self.0,
+                        node,
+                        &crate::BlockWriter {
+                            clipboard: self.2,
+                            blocks: &|children| self.blocks(children, "\n\n", depth + 1),
+                            inlines: &|children| {
+                                let mut inline = String::new();
+                                self.write_inlines(&mut inline, children, None, depth + 1)?;
+                                Ok(inline)
+                            },
+                        },
+                    )?;
+                    output.push_str(&rendered);
+                }
+                NodeKind::ListItem(_) => unreachable!("list renders its items"),
+                NodeKind::Text(_)
+                | NodeKind::Code(_)
+                | NodeKind::SoftBreak(_)
+                | NodeKind::HardBreak(_)
+                | NodeKind::ExtensionInline(_)
+                | NodeKind::InlineHtml(_)
+                | NodeKind::Strong(_)
+                | NodeKind::Emphasis(_)
+                | NodeKind::Link(_)
+                | NodeKind::Image(_) => unreachable!("expected a block"),
+            };
+            alternate = matches!(kind, NodeKind::List(_)) && !alternate;
+        }
+        Ok(output)
+    }
+
+    fn write_list(
+        &self,
+        out: &mut String,
+        items: &[NodeId],
+        kind: ListKind,
+        tight: bool,
+        alternate: bool,
+        depth: usize,
+    ) -> Result<(), MarkdownError> {
+        let separator = if tight { "\n" } else { "\n\n" };
+        for (index, &item) in items.iter().enumerate() {
+            if index > 0 {
+                out.push_str(separator);
+            }
+            let marker = match kind {
+                ListKind::Bullet => if alternate { "+" } else { "-" }.to_owned(),
+                ListKind::Ordered { start } => {
+                    let number = u64::from(start).saturating_add(index as u64);
+                    // CommonMark accepts at most nine digits. Only the first marker sets the start.
+                    let number = if index > 0 && number > 999_999_999 {
+                        1
+                    } else {
+                        number
+                    };
+                    format!("{number}{}", if alternate { ')' } else { '.' })
+                }
+            };
+            let indent = " ".repeat(marker.len() + 1);
+            out.push_str(&marker);
+            out.push(' ');
+            let body = self.blocks(self.node(item).children(), separator, depth)?;
+            let mut lines = body.split('\n');
+            out.push_str(lines.next().unwrap());
+            for line in lines {
+                out.push('\n');
+                if !line.is_empty() {
+                    out.push_str(&indent);
+                    out.push_str(line);
+                }
+            }
+        }
+        Ok(())
+    }
+}

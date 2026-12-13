@@ -1,4 +1,4 @@
-use crate::markdown::convert;
+use crate::markdown::{convert, with_markdown};
 #[cfg(feature = "sync")]
 mod relay;
 use std::{cell::RefCell, time::Duration};
@@ -64,7 +64,7 @@ extern "C" fn restore_rich_text() -> bool {
 extern "C" fn document_markdown() -> bool {
     convert(|_| {
         EDITOR.with_borrow(|editor| {
-            stratalith_markdown::serialize(editor.document())
+            with_markdown(|markdown| markdown.serialize(editor.document()))
                 .map(String::into_bytes)
                 .map_err(|error| error.to_string())
         })
@@ -86,19 +86,22 @@ extern "C" fn selected_markdown(
             let doc = editor.document();
             let range = selection(doc, [anchor, start, focus, end, affinity])?;
             let selected = if clipboard {
-                stratalith_markdown::serialize_selection(doc, range)
+                with_markdown(|markdown| markdown.serialize_selection(doc, range))
             } else {
                 let fragment = doc.extract(range).map_err(|error| error.to_string())?;
-                stratalith_markdown::serialize_fragment(&fragment)
+                with_markdown(|markdown| markdown.serialize_fragment(&fragment))
             };
-            selected.map(String::into_bytes).map_err(|error| error.to_string())
+            selected
+                .map(String::into_bytes)
+                .map_err(|error| error.to_string())
         })
     })
 }
 
 /// Successful edits return the selection and tree. Sync builds append the first log
 /// index and the number of operations committed by this dispatch (u32 LE).
-/// A successful no-op returns an empty buffer.
+/// A successful no-op returns an empty buffer. Status 2 returns the selection
+/// and tree for a caret move. Status 0 indicates an error.
 #[unsafe(no_mangle)]
 extern "C" fn edit_rich_text(
     op: u32,
@@ -113,18 +116,32 @@ extern "C" fn edit_rich_text(
     target_focus: usize,
     target_end: usize,
     target_affinity: usize,
-) -> bool {
-    convert(|input| {
+) -> u32 {
+    let mut moved_caret = false;
+    let success = convert(|input| {
         EDITOR.with_borrow_mut(|editor| {
+            let dispatch = if matches!(op, 4 | 5) {
+                editor.selection()
+            } else {
+                editor
+                    .view()
+                    .track_selection(selection(
+                        editor.document(),
+                        [anchor, start, focus, end, affinity],
+                    )?)
+                    .map_err(|e| e.to_string())?
+            };
+            use stratalith_markdown::BlockAction;
+            let action = |action| {
+                with_markdown(|md| md.command(editor, dispatch, action)).map_err(|e| e.to_string())
+            };
             let command = match op {
-                0 => Command::InsertText(
-                    std::str::from_utf8(input)
-                        .map_err(|e| e.to_string())?
-                        .into(),
-                ),
-                1 => Command::Backspace,
-                2 => Command::Delete,
-                3 => Command::Enter,
+                0 => action(BlockAction::Input(
+                    std::str::from_utf8(input).map_err(|e| e.to_string())?,
+                ))?,
+                1 => action(BlockAction::Backspace)?,
+                2 => action(BlockAction::Delete)?,
+                3 => action(BlockAction::Enter)?,
                 4 => Command::Undo,
                 5 => Command::Redo,
                 6 => Command::InsertHardBreak,
@@ -148,12 +165,15 @@ extern "C" fn edit_rich_text(
                     let text = std::str::from_utf8(input).map_err(|e| e.to_string())?;
                     if op == 10 {
                         let Some(command) =
-                            stratalith_markdown::paste_command(editor, target, text)
+                            with_markdown(|markdown| markdown.paste_command(editor, target, text))
                                 .map_err(|e| e.to_string())?
                         else {
                             return Ok(Vec::new());
                         };
                         command
+                    } else if !text.is_empty() {
+                        with_markdown(|md| md.command(editor, target, BlockAction::Input(text)))
+                            .map_err(|e| e.to_string())?
                     } else {
                         Command::ReplaceRange {
                             target,
@@ -161,29 +181,30 @@ extern "C" fn edit_rich_text(
                         }
                     }
                 }
+                11 => action(BlockAction::Tab)?,
+                12 => Command::ClearDocument,
+                13 => action(BlockAction::BackTab)?,
+                14 => action(BlockAction::Left)?,
+                15 => action(BlockAction::Right)?,
                 _ => return Err("Unknown rich-text command".into()),
             };
-            let selection = if matches!(command, Command::Undo | Command::Redo) {
-                editor.selection()
-            } else {
-                editor
-                    .view()
-                    .track_selection(selection(
-                        editor.document(),
-                        [anchor, start, focus, end, affinity],
-                    )?)
-                    .map_err(|e| e.to_string())?
-            };
+            moved_caret = matches!(command, Command::MoveCaret(_));
             // Zero (also supplied by older JS callers) denotes an isolated edit.
             let typing_at = typing_millis_plus_one
                 .checked_sub(1)
                 .map(|ms| Duration::from_millis(ms.into()));
             let count = editor
-                .execute(command, selection, typing_at)
+                .execute_with_structure_check(command, dispatch, typing_at, |before, after| {
+                    with_markdown(|markdown| markdown.accepts_structure(before, after))
+                })
                 .map_err(|error| error.to_string())?
                 .len();
             if count == 0 {
-                return Ok(Vec::new());
+                return Ok(if moved_caret {
+                    editor.snapshot()
+                } else {
+                    Vec::new()
+                });
             }
             let output = editor.snapshot();
             #[cfg(feature = "sync")]
@@ -196,7 +217,12 @@ extern "C" fn edit_rich_text(
             };
             Ok(output)
         })
-    })
+    });
+    match (success, moved_caret) {
+        (false, _) => 0,
+        (true, false) => 1,
+        (true, true) => 2,
+    }
 }
 
 #[cfg(feature = "sync")]
@@ -241,12 +267,13 @@ extern "C" fn apply_document_operation(
             let cursor = selection(editor.document(), [anchor, start, focus, end, affinity])?;
             let op = stratalith_core::collaboration::DocumentOperation::from_bytes(input)?;
             let result = editor
-                .apply_remote_with_selection(
+                .apply_remote_checked(
                     &op,
                     editor
                         .view()
                         .track_selection(cursor)
                         .map_err(|e| e.to_string())?,
+                    |before, after| with_markdown(|md| md.accepts_structure(before, after)),
                 )
                 .map_err(|e| e.to_string())?;
             Ok(match result {

@@ -1,3 +1,5 @@
+#![cfg(feature = "commonmark")]
+
 #[path = "support/dedent.rs"]
 mod dedent;
 #[path = "support/marked_markdown.rs"]

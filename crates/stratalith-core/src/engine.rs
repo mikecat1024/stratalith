@@ -21,6 +21,9 @@ use stratalith_history::UndoHistory;
 
 use std::time::Duration;
 
+#[cfg(any(feature = "sync", test))]
+type StructureCheck<'a> = &'a dyn Fn(&Document, &Document) -> bool;
+
 /// Owns the document, selection, and local undo history for one editing session.
 ///
 /// Timestamped consecutive insertions at a caret form one undo step when each insertion
@@ -259,6 +262,51 @@ impl EditorEngine {
         op: &DocumentOperation,
         selection: Selection,
     ) -> Result<ApplyOutcome, EditorError> {
+        self.apply_remote_impl(op, selection, None)
+    }
+
+    /// Validate a merged tree before publishing it. Rejection preserves the selection
+    /// and operation log. Peers must agree on the same structural constraints.
+    ///
+    /// ```
+    /// use stratalith_core::{builder,Affinity,BlockSpan,TextBlockPosition,EditorEngine,EditorError,Command};
+    /// let open=|writer| -> Result<EditorEngine,Box<dyn std::error::Error>> {
+    ///     let doc=builder::document([builder::paragraph([])])?;
+    ///     let at=TextBlockPosition{block:doc.blocks()[0],offset:0,affinity:Affinity::Downstream};
+    ///     let mut editor=EditorEngine::new(doc,BlockSpan::caret(at))?;
+    ///     editor.start_sharing(writer)?;
+    ///     Ok(editor)
+    /// };
+    /// let (mut a,mut b)=(open([1;16])?,open([2;16])?);
+    /// a.execute(Command::Enter,a.selection(),None)?;
+    /// let op=&a.operations()[0];
+    ///
+    /// let result=b.apply_remote_checked(op,b.selection(),|_,after|after.blocks().len()==1);
+    ///
+    /// assert!(matches!(result,Err(EditorError::InvalidStructure)));
+    /// assert!(b.operations().is_empty());
+    /// assert_eq!(b.document().blocks().len(),1);
+    /// b.apply_remote(op)?;
+    /// assert_eq!(b.document().blocks().len(),2);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    #[cfg(any(feature = "sync", test))]
+    pub fn apply_remote_checked(
+        &mut self,
+        op: &DocumentOperation,
+        selection: Selection,
+        accepts: impl Fn(&Document, &Document) -> bool,
+    ) -> Result<ApplyOutcome, EditorError> {
+        self.apply_remote_impl(op, selection, Some(&accepts))
+    }
+
+    #[cfg(any(feature = "sync", test))]
+    fn apply_remote_impl(
+        &mut self,
+        op: &DocumentOperation,
+        selection: Selection,
+        check: Option<StructureCheck<'_>>,
+    ) -> Result<ApplyOutcome, EditorError> {
         if selection != self.selection {
             self.view().resolve_selection(selection)?;
         }
@@ -271,7 +319,12 @@ impl EditorEngine {
         {
             return Err(EditorError::InvalidWriter);
         }
-        let outcome = self.replica.apply(&mut self.document, op)?;
+        let outcome = match check {
+            Some(accepts) => self
+                .replica
+                .apply_checked(&mut self.document, op, accepts)?,
+            None => self.replica.apply(&mut self.document, op)?,
+        };
         if outcome == ApplyOutcome::Applied {
             self.clock.observe(op.id.sequence);
             self.selection = selection;
@@ -952,11 +1005,16 @@ mod tests {
         let mut editor = EditorEngine::new(doc, range).unwrap();
         let before = editor.document().clone();
 
-        editor.execute(Command::Enter, editor.selection(), None).unwrap();
+        editor
+            .execute(Command::Enter, editor.selection(), None)
+            .unwrap();
         let [prefix, inserted, suffix] = editor.document().blocks() else {
             panic!("expected a paragraph break before the surviving code block");
         };
-        assert_eq!(editor.document().text_content(*prefix).as_deref(), Some("a"));
+        assert_eq!(
+            editor.document().text_content(*prefix).as_deref(),
+            Some("a")
+        );
         assert!(matches!(
             editor.document().node(*suffix).unwrap().kind(),
             NodeKind::CodeBlock(kind::CodeBlock { code, .. }) if code == "d"
@@ -964,10 +1022,14 @@ mod tests {
         assert_eq!(editor.view().selection_positions().focus().block, *inserted);
         let after = editor.document().clone();
 
-        editor.execute(Command::Undo, editor.selection(), None).unwrap();
+        editor
+            .execute(Command::Undo, editor.selection(), None)
+            .unwrap();
         assert_eq!(tree(editor.document()), tree(&before));
         assert_eq!(editor.view().selection_positions(), range);
-        editor.execute(Command::Redo, editor.selection(), None).unwrap();
+        editor
+            .execute(Command::Redo, editor.selection(), None)
+            .unwrap();
         assert_eq!(tree(editor.document()), tree(&after));
     }
 

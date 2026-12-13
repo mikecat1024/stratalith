@@ -1,0 +1,12 @@
+[package]
+name = "stratalith-commonmark"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+stratalith-markdown-core.workspace = true
+stratalith-document.workspace = true
+
+[dev-dependencies]
+stratalith-macros.workspace = true

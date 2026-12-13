@@ -3,6 +3,33 @@ use crate::{NodeId, NodeKind};
 use stratalith_document::SplitPlacement;
 use stratalith_document::kind;
 
+pub(super) fn clear_document(document: &Document) -> Result<Vec<EditStep>, EditError> {
+    let Some(&first) = document.blocks().first() else {
+        return Ok(Vec::new());
+    };
+    if document.blocks() == [first]
+        && document
+            .node(first)
+            .is_some_and(|node| node.is_kind(kind::Paragraph) && node.children().is_empty())
+    {
+        return Ok(Vec::new());
+    }
+    let remove = document.blocks().iter().copied().map(Edit::RemoveNode);
+    let insert = Edit::InsertNode {
+        id: first,
+        parent: None,
+        index: 0,
+        kind: kind::Paragraph.into(),
+    };
+    let (document, _) = Transaction::new(remove.chain([insert])).stage(document)?;
+    let caret = BlockSpan::caret(TextBlockPosition {
+        block: first,
+        offset: 0,
+        affinity: Affinity::Downstream,
+    });
+    Ok(vec![EditStep::standalone(document, caret)])
+}
+
 pub(super) fn stage_paragraph_break(
     document: &Document,
     selection: BlockSpan,
@@ -69,15 +96,15 @@ pub(super) fn stage_paragraph_break(
             placement: SplitPlacement::Sibling,
         }
     };
-    stage_edit_and_map_caret(base, edit, at)
+    stage_edits_and_map_caret(base, [edit], at)
 }
 
-fn stage_edit_and_map_caret(
+fn stage_edits_and_map_caret(
     document: &Document,
-    edit: Edit,
+    edits: impl IntoIterator<Item = Edit>,
     at: TextBlockPosition,
 ) -> Result<(Document, TextBlockPosition), EditError> {
-    let (doc, changes) = Transaction::new([edit]).stage(document)?;
+    let (doc, changes) = Transaction::new(edits).stage(document)?;
     let caret = TextBlockPosition {
         affinity: Affinity::Downstream,
         ..at
@@ -86,22 +113,44 @@ fn stage_edit_and_map_caret(
     Ok((doc, mapped))
 }
 
-pub(super) fn stage_block_exit_on_backspace(
+pub(super) fn stage_block_exit_on_delete(
     document: &Document,
     at: TextBlockPosition,
+    direction: &Direction,
 ) -> Option<(Document, TextBlockPosition)> {
-    if at.offset != 0 {
+    let block = at.block;
+    let node = document.node(block)?;
+    if let NodeKind::CodeBlock(kind::CodeBlock { code, .. }) = node.kind()
+        && code.bytes().all(|byte| byte == b'\n')
+    {
+        let start = TextBlockPosition { offset: 0, ..at };
+        let end = TextBlockPosition {
+            offset: code.len(),
+            ..at
+        };
+        return stage_edits_and_map_caret(
+            document,
+            [
+                Edit::Delete(BlockSpan::new(start, end)),
+                Edit::ReplaceEmptyBlockWithParagraph(block),
+            ],
+            at,
+        )
+        .ok();
+    }
+    if at.offset != 0 || matches!(direction, Direction::Forward) {
         return None;
     }
-    let block = at.block;
-    let text_block = TextBlock::new(document, block).ok()?;
-    let node = text_block.node();
     if document.blocks() == [block]
         && matches!(node.kind(), NodeKind::Heading(_))
-        && text_block.cursor_len() == 0
+        && TextBlock::new(document, block).ok()?.cursor_len() == 0
     {
-        return stage_edit_and_map_caret(document, Edit::ReplaceEmptyBlockWithParagraph(block), at)
-            .ok();
+        return stage_edits_and_map_caret(
+            document,
+            [Edit::ReplaceEmptyBlockWithParagraph(block)],
+            at,
+        )
+        .ok();
     }
     let item = parent_list_item(document, block)?;
     let item_node = document.node(item)?;
@@ -113,7 +162,7 @@ pub(super) fn stage_block_exit_on_backspace(
     if parent_list_item(document, list).is_some()
         && items.len() > 1
         && items.first() == Some(&item)
-        && text_block.cursor_len() == 0
+        && TextBlock::new(document, block).ok()?.cursor_len() == 0
     {
         return None;
     }

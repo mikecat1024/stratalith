@@ -12,6 +12,16 @@ use stratalith_document::{TextBlock, kind};
 pub enum Command {
     Undo,
     Redo,
+    /// Clear the document, including structural blocks without caret positions.
+    ClearDocument,
+    /// Move the caret without adding an undo entry.
+    MoveCaret(TextBlockPosition),
+    /// Commit a structural edit as one undo entry. The resulting caret refers
+    /// to the document produced by the transaction.
+    ApplyTransaction {
+        transaction: Transaction,
+        caret: TextBlockPosition,
+    },
     /// Replaces the selection. A web URL links a nonempty inline selection
     /// when the label can be wrapped in a link. An empty string leaves it intact.
     InsertText(String),
@@ -29,9 +39,11 @@ pub enum Command {
     /// Deletes the selection or the preceding unit of [`TextBlockPosition`].
     /// At a block boundary, unwraps a list item or joins adjacent inline content.
     /// If the document contains only an empty heading, replaces it with an empty paragraph.
+    /// A code block containing only line breaks becomes an empty paragraph.
     Backspace,
     /// Deletes the selection or the following unit of [`TextBlockPosition`].
     /// At a block boundary, joins adjacent inline content in document order.
+    /// A code block containing only line breaks becomes an empty paragraph.
     Delete,
     /// Replaces the selection with a paragraph split or a newline in a code block.
     /// Continues list items and moves heading or quoted suffixes into a paragraph.
@@ -71,9 +83,37 @@ impl EditorEngine {
         dispatch: Selection,
         now: Option<Duration>,
     ) -> Result<&[DocumentOperation], super::EditorError> {
+        self.execute_with_structure_check(command, dispatch, now, |_, _| true)
+    }
+
+    /// Apply a command while protecting application-specific tree structure.
+    /// A rejected step and any steps that depend on it are discarded. This
+    /// allows literal typing to survive a rejected shortcut transformation.
+    /// Caret moves, text splices and history commands do not use the check.
+    ///
+    /// ```
+    /// use stratalith_core::{Affinity, BlockSpan, Command, EditorEngine, TextBlockPosition, builder};
+    /// let doc = builder::document([builder::paragraph([])])?;
+    /// let at = TextBlockPosition { block: doc.blocks()[0], offset: 0, affinity: Affinity::Downstream };
+    /// let mut editor = EditorEngine::new(doc, BlockSpan::caret(at))?;
+    ///
+    /// let operations = editor.execute_with_structure_check(
+    ///     Command::Enter, editor.selection(), None, |_, after| after.blocks().len() == 1,
+    /// )?;
+    ///
+    /// assert!(operations.is_empty());
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn execute_with_structure_check(
+        &mut self,
+        command: Command,
+        dispatch: Selection,
+        now: Option<Duration>,
+        accepts: impl Fn(&Document, &Document) -> bool,
+    ) -> Result<&[DocumentOperation], super::EditorError> {
         let start = self.replica.operations().len();
         let clock = self.clock.clone();
-        if let Err(error) = self.apply_command(command, dispatch, now) {
+        if let Err(error) = self.apply_command(command, dispatch, now, &accepts) {
             self.clock = clock;
             return Err(error);
         }
@@ -85,12 +125,24 @@ impl EditorEngine {
         command: Command,
         dispatch: Selection,
         now: Option<Duration>,
+        accepts: &impl Fn(&Document, &Document) -> bool,
     ) -> Result<(), super::EditorError> {
         let selection = self.view().resolve_selection(dispatch)?;
         let steps = match command {
+            Command::ClearDocument => blocks::clear_document(&self.document),
+            Command::MoveCaret(caret) => {
+                let selection = self.view().track_selection(BlockSpan::caret(caret))?;
+                return Ok(self.set_selection(selection)?);
+            }
+            Command::ApplyTransaction { transaction, caret } => {
+                let (document, _) = transaction.stage(&self.document)?;
+                let after = BlockSpan::caret(caret);
+                after.validate(&document)?;
+                Ok(vec![EditStep::standalone(document, after)])
+            }
             Command::InsertText(text) if text.is_empty() => Ok(Vec::new()),
             Command::InsertText(text) => {
-                return self.apply_text_input(dispatch, selection, selection, text, now);
+                return self.apply_text_input(dispatch, selection, selection, text, now, accepts);
             }
             Command::ReplaceRange { target, text } => {
                 let target = if target == dispatch {
@@ -98,7 +150,7 @@ impl EditorEngine {
                 } else {
                     self.view().resolve_selection(target)?
                 };
-                return self.apply_text_input(dispatch, selection, target, text, now);
+                return self.apply_text_input(dispatch, selection, target, text, now, accepts);
             }
             Command::Paste { target, fragment } => paste(
                 &self.document,
@@ -118,7 +170,7 @@ impl EditorEngine {
             Command::Undo => return self.apply_history(HistoryCommand::Undo),
             Command::Redo => return self.apply_history(HistoryCommand::Redo),
         }?;
-        self.commit_steps(dispatch, steps)
+        self.commit_steps(dispatch, steps, accepts)
     }
 
     fn apply_text_input(
@@ -128,6 +180,7 @@ impl EditorEngine {
         target: BlockSpan,
         text: String,
         now: Option<Duration>,
+        accepts: &impl Fn(&Document, &Document) -> bool,
     ) -> Result<(), super::EditorError> {
         let [at, end] = selected_endpoints(&self.document, target)?;
         let collapsed = at.offset == end.offset;
@@ -171,20 +224,25 @@ impl EditorEngine {
             }
         }
         let steps = replace_text(&self.document, before, target, text, now)?;
-        self.commit_steps(dispatch, steps)
+        self.commit_steps(dispatch, steps, accepts)
     }
 
     fn commit_steps(
         &mut self,
         dispatch: Selection,
         steps: Vec<EditStep>,
+        accepts: &impl Fn(&Document, &Document) -> bool,
     ) -> Result<(), super::EditorError> {
-        let ids = (0..steps.len())
+        let accepted = steps
+            .iter()
+            .take_while(|step| accepts(&self.document, &step.document))
+            .count();
+        let ids = (0..accepted)
             .map(|_| super::issue_operation_id(self.writer, &mut self.clock))
             .collect::<Result<Vec<_>, _>>()?;
         // A conversion can run out of IDs after its input step succeeded.
         // Retain the original tree only for commands with multiple steps.
-        let checkpoint = (steps.len() > 1).then(|| {
+        let checkpoint = (accepted > 1).then(|| {
             (
                 self.document.clone(),
                 self.replica.ids.clone(),
@@ -431,13 +489,19 @@ fn insert_hard_break(
     selection: BlockSpan,
 ) -> Result<Vec<EditStep>, EditError> {
     let [start, end] = selection.ordered_endpoints(document)?;
-    if !matches!(document.node(start.block).unwrap().kind(), NodeKind::CodeBlock(_)) {
+    if !matches!(
+        document.node(start.block).unwrap().kind(),
+        NodeKind::CodeBlock(_)
+    ) {
         return replace_with_break(document, selection, LineBreak::Hard);
     }
     let edits = if start.block == end.block {
         vec![Edit::SplitCodeBlock(selection)]
     } else {
-        vec![Edit::Delete(selection), Edit::SplitCodeBlock(BlockSpan::caret(start))]
+        vec![
+            Edit::Delete(selection),
+            Edit::SplitCodeBlock(BlockSpan::caret(start)),
+        ]
     };
     let cursor = TextBlockPosition {
         affinity: Affinity::Downstream,
@@ -609,15 +673,20 @@ fn delete(
         };
         if boundary
             && let Some(neighbor) = blocks::adjacent_block(document, at.block, &direction)
-            && matches!(document.node(neighbor).unwrap().kind(), NodeKind::ThematicBreak(_) | NodeKind::BlockHtml(_))
+            && let Some(node) = document.node(neighbor)
+            && node.children().is_empty()
+            && matches!(
+                node.kind(),
+                NodeKind::ThematicBreak(_) | NodeKind::BlockHtml(_) | NodeKind::ExtensionBlock(_)
+            )
         {
             let (document, _) = Transaction::new([Edit::RemoveNode(neighbor)]).stage(document)?;
             return Ok(vec![EditStep::standalone(document, BlockSpan::caret(at))]);
         }
     }
     if collapsed
-        && matches!(direction, Direction::Backward)
-        && let Some((document, caret)) = blocks::stage_block_exit_on_backspace(document, at)
+        && let Some((document, caret)) =
+            blocks::stage_block_exit_on_delete(document, at, &direction)
     {
         return Ok(vec![EditStep::standalone(
             document,
@@ -710,7 +779,10 @@ mod tests {
         // already acquired a fresh node ID when the conversion is rejected.
         let missing = steps[1].document.unissued_node_ids().next().unwrap();
         steps[1].suffix = Some((at, TextBlockPosition { block: missing, ..at }));
-        assert!(editor.commit_steps(editor.selection(), steps).is_err());
+
+        let result = editor.commit_steps(editor.selection(), steps, &|_, _| true);
+
+        assert!(result.is_err());
         assert_eq!(editor.operations(), log);
         assert_eq!(editor.snapshot(), before);
         assert_eq!(editor.document().unissued_node_ids().next(), next);

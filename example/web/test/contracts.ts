@@ -6,6 +6,7 @@ import {
   loadMarkdown,
 } from "../../../packages/browser/src/markdown.js";
 import { renderEditableDocument } from "../../../packages/browser/src/rich-text.js";
+import { renderTable } from "../table.js";
 
 type Markdown = Awaited<ReturnType<typeof loadMarkdown>>;
 type State = ReturnType<Markdown["current"]>;
@@ -523,6 +524,188 @@ async function sharedHeading() {
   peer.destroy();
 }
 
+async function sharedTable() {
+  const [source, receiver] = await Promise.all([
+    loadMarkdown("./stratalith-sync.wasm"),
+    loadMarkdown("./stratalith-sync.wasm"),
+  ]);
+  const editor = document.createElement("div");
+  document.body.replaceChildren(editor);
+  const mounted = attachEditor(editor, receiver, reportError, renderTable);
+  const peer = requireSharing(mounted);
+  requireSharing(source).startSharing(new Uint8Array(16).fill(1));
+  peer.startSharing(new Uint8Array(16).fill(2));
+  const markdown = "| A | B |\n| --- | ---: |\n| **one** | two |\n";
+
+  const pasted = source.edit(EditCommand.Paste, source.current().selection, markdown);
+  if (!pasted?.operations) {
+    throw new Error("Expected table paste operations");
+  }
+  for (const operation of pasted.operations()) {
+    await peer.applyRemote(operation);
+  }
+  const cell = nodeAt(editor, "td:last-child p");
+  document.getSelection()?.setBaseAndExtent(cell, 0, cell, cell.length);
+  const copied = clipboard(editor, "copy");
+  input(editor, "insertText", "three");
+
+  equal(editor.querySelector("table td strong")?.textContent, "one");
+  equal(editor.querySelector("table td:last-child")?.textContent, "three");
+  equal(copied, "two");
+  equal(receiver.toMarkdown(), markdown.replace("two", "three"));
+  mounted.destroy();
+}
+
+async function typedTable() {
+  const markdown = await loadMarkdown("./stratalith.wasm");
+  const editor = document.createElement("div");
+  document.body.replaceChildren(editor);
+  const mounted = attachEditor(editor, markdown, reportError, renderTable);
+  for (const line of ["|a|b|", "|-|-|"]) {
+    for (const character of line) {
+      input(editor, "insertText", character);
+    }
+    input(editor, "insertParagraph");
+  }
+
+  const headers = Array.from(editor.querySelectorAll("table th"), (cell) => cell.textContent);
+  const output = markdown.toMarkdown();
+  input(editor, "historyUndo");
+
+  equal(headers, ["a", "b"]);
+  equal(output, "| a | b |\n| --- | --- |\n");
+  equal(Array.from(editor.querySelectorAll("p"), (node) => node.textContent), ["|a|b|", "|-|-|"]);
+  mounted.destroy();
+}
+
+async function tabThroughTable() {
+  let changes = 0;
+  const markdown = await loadMarkdown("./stratalith.wasm", () => {
+    changes++;
+  });
+  const editor = document.createElement("div");
+  document.body.replaceChildren(editor);
+  const mounted = attachEditor(editor, markdown, reportError, renderTable);
+  const header = "| a | b |\n| --- | ---: |\n";
+  clipboard(editor, "paste", header);
+  document.getSelection()?.collapse(nodeAt(editor, "th p"), 0);
+  const tab = () => {
+    const event = new KeyboardEvent("keydown", { key: "Tab", cancelable: true });
+    editor.dispatchEvent(event);
+    return event.defaultPrevented;
+  };
+  const focusedCell = () => {
+    const node = document.getSelection()?.focusNode;
+    if (!node || !editor.contains(node)) {
+      return null;
+    }
+    return node.parentElement?.closest("th, td");
+  };
+
+  const moved = tab();
+  const secondCell = focusedCell();
+  const beforeAppend = markdown.toMarkdown();
+  const changesAfterMove = changes;
+  const appended = tab();
+  const firstBodyCell = editor.querySelector("tbody td");
+
+  equal(moved, true);
+  equal(secondCell?.textContent, "b");
+  equal(beforeAppend, header);
+  equal(changesAfterMove, 1);
+  equal(appended, true);
+  equal(focusedCell() === firstBodyCell, true);
+  equal(editor.querySelectorAll("tbody td").length, 2);
+  equal(markdown.toMarkdown(), header + "|  |  |\n");
+
+  input(editor, "historyUndo");
+
+  equal(markdown.toMarkdown(), header);
+  equal(focusedCell()?.textContent, "b");
+
+  input(editor, "historyRedo");
+
+  equal(markdown.toMarkdown(), header + "|  |  |\n");
+  equal(focusedCell() === editor.querySelector("tbody td"), true);
+  mounted.destroy();
+}
+
+async function tableCellEditsPreserveGfm() {
+  const header = "| a | b |\n| --- | --- |\n";
+  const seed = "| first |  |\n";
+  for (const [edit, expected] of [
+    [(editor: HTMLElement) => input(editor, "insertParagraph"), seed],
+    [(editor: HTMLElement) => input(editor, "insertLineBreak"), seed],
+    [
+      (editor: HTMLElement) => {
+        input(editor, "insertText", "-");
+        input(editor, "insertText", " ");
+      },
+      "| first | \\-&#32; |\n",
+    ],
+    [(editor: HTMLElement) => clipboard(editor, "paste", "- list"), seed],
+    [(editor: HTMLElement) => input(editor, "deleteContentBackward"), seed],
+  ] as const) {
+    const markdown = await loadMarkdown("./stratalith.wasm");
+    const editor = document.createElement("div");
+    document.body.replaceChildren(editor);
+    const mounted = attachEditor(editor, markdown, reportError, renderTable);
+    clipboard(editor, "paste", header + seed);
+    document.getSelection()?.collapse(editor.querySelector("td:last-child p"), 0);
+
+    edit(editor);
+
+    equal(editor.querySelectorAll("tbody td").length, 2);
+    equal(markdown.toMarkdown(), header + expected);
+    mounted.destroy();
+  }
+}
+
+async function clearDocumentContainingATable() {
+  for (const legacy of [false, true]) {
+    let snapshot = new Uint8Array();
+    const capture = (bytes: Uint8Array) => { snapshot = new Uint8Array(bytes); };
+    const markdown = await loadMarkdown("./stratalith.wasm", capture);
+    const editor = document.createElement("div");
+    document.body.replaceChildren(editor);
+    const table = "| a | b |\n| --- | --- |";
+    markdown.edit(EditCommand.Paste, markdown.current().selection, table);
+    if (legacy) {
+      const stock = await loadMarkdown("./stratalith-commonmark.wasm", capture);
+      stock.restoreDraft(snapshot);
+      stock.edit(EditCommand.Backspace, [2, 0, 3, 1, 0]);
+      markdown.restoreDraft(snapshot);
+    }
+    const mounted = attachEditor(editor, markdown, reportError, renderTable);
+    const before = editor.innerHTML;
+    document.getSelection()?.selectAllChildren(editor);
+
+    input(editor, "deleteContentBackward");
+
+    equal(editor.innerHTML, "<p><br></p>");
+    equal(markdown.toMarkdown(), "");
+
+    input(editor, "historyUndo");
+
+    equal(editor.innerHTML, before);
+    mounted.destroy();
+  }
+}
+
+async function extensionsAreSelectedByTheWasmApplication() {
+  const [stock, demo] = await Promise.all([
+    loadMarkdown("./stratalith-commonmark.wasm"),
+    loadMarkdown("./stratalith.wasm"),
+  ]);
+  const source = "| a |\n| - |";
+
+  stock.edit(EditCommand.Paste, stock.current().selection, source);
+  demo.edit(EditCommand.Paste, demo.current().selection, source);
+
+  equal(stock.current().nodes[0]?.kind, "paragraph");
+  equal(demo.current().nodes[0]?.kind, "extensionBlock");
+}
+
 async function remoteSplitPreservesCaret() {
   const source = await loadMarkdown("./stratalith-sync.wasm");
   const element = document.createElement("div");
@@ -590,6 +773,15 @@ async function sharedShortcutPublishesEveryLocalOperation() {
   editor.destroy();
 }
 
+async function tableContracts() {
+  await sharedTable();
+  await typedTable();
+  await tabThroughTable();
+  await tableCellEditsPreserveGfm();
+  await clearDocumentContainingATable();
+  await extensionsAreSelectedByTheWasmApplication();
+}
+
 async function run() {
   const local = await loadMarkdown("./stratalith.wasm");
   equal(local.sharing, undefined);
@@ -597,6 +789,7 @@ async function run() {
   await remoteSplitPreservesCaret();
 
   await sharedHeading();
+  await tableContracts();
   await headingShortcutHistory();
   await destroyDetachesInput();
   await remountAcceptsInput();

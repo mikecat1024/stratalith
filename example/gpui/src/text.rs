@@ -148,8 +148,17 @@ impl BlockText {
             | NodeKind::List(_)
             | NodeKind::ListItem(_)
             | NodeKind::ThematicBreak(_)
+            | NodeKind::ExtensionBlock(_)
             | NodeKind::BlockHtml(_)
             | NodeKind::CodeBlock(_) => return,
+            NodeKind::ExtensionInline(value) => {
+                let label = if value.data.is_empty() {
+                    &value.id
+                } else {
+                    &value.data
+                };
+                return self.push(label, true, style);
+            }
             NodeKind::Text(kind::Text(value)) => return self.push(value, false, style),
             NodeKind::InlineHtml(kind::InlineHtml(value)) | NodeKind::Code(kind::Code(value)) => {
                 style.background_color = Some(rgba(0x88888828).into());

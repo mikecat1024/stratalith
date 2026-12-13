@@ -23,6 +23,9 @@ const INLINE_PARTS: &[(&str, &str)] = &[
 
 fn main() {
     println!("cargo::rerun-if-changed=build.rs");
+    if env::var_os("CARGO_FEATURE_COMMONMARK").is_none() {
+        return;
+    }
     let mut tests = String::from("mod adjacent_inlines {\n");
     // Both neighbors can affect how Markdown parses a fragment. For example,
     // rewriting word*a*word as word_a_word would lose the emphasis. Each ordered

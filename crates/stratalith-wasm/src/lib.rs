@@ -6,6 +6,8 @@
 mod markdown;
 mod rich_text;
 
+pub use markdown::configure_markdown;
+
 use std::{cell::RefCell, time::Duration};
 use stratalith_core::{
     Affinity, BlockSpan, Command, Document, EditorEngine, NodeId, NodeKind, TextBlockPosition,

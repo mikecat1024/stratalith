@@ -4,9 +4,15 @@ version = "0.1.0"
 edition.workspace = true
 license.workspace = true
 
+[features]
+default = ["commonmark"]
+commonmark = ["dep:stratalith-commonmark", "dep:stratalith-core", "dep:stratalith-document"]
+
 [dependencies]
-stratalith-document.workspace = true
-stratalith-core.workspace = true
+stratalith-markdown-core.workspace = true
+stratalith-commonmark = { workspace = true, optional = true }
+stratalith-document = { workspace = true, optional = true }
+stratalith-core = { workspace = true, optional = true }
 
 [dev-dependencies]
 stratalith-macros.workspace = true
@@ -14,3 +20,4 @@ stratalith-macros.workspace = true
 [[bench]]
 name = "markdown"
 harness = false
+required-features = ["commonmark"]
