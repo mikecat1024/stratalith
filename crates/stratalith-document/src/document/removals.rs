@@ -194,6 +194,7 @@ pub(super) fn start(block: NodeId) -> TextBlockPosition {
     ensures match restored {
         Some(after) => {
             let at = TextBlockPosition { block, offset: 0, affinity: Affinity::Downstream };
+            &&& before@.len() <= usize::MAX
             &&& crate::text::recorded(Some(at), before@, after@, old(changes)@, final(changes)@)
             &&& final(deleted)@ == old(deleted)@
         },
@@ -273,6 +274,7 @@ pub(super) open spec fn batch(
             && deletions[i+1] == deletions[i].push(Change::RemoveBlock { block, into: fallback }))
         ||| (exists|after: String| #[trigger] restored_text(m, block, after)
             && crate::text::recorded(Some(at), before@, after@, updates[i], updates[i+1])
+            && before@.len() <= usize::MAX
             && deletions[i+1] == deletions[i])
     }
 }

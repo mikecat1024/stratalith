@@ -5,7 +5,7 @@ use crate::document::EditHandler;
 use crate::{
     identity::{permitted, retired}, plain,
     mixed::{batch_targets, code_batch, code_fits, code_result, exact_result},
-    structural_batch as structural,
+    structural_batch as structural, structural_positions as positions,
     trace::single_replace,
     validation::{checkable, valid_span},
     wrap::{EditHandler, sound},
@@ -81,7 +81,7 @@ impl Transaction {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires sound(*old(document)),
             permitted(*old(document), self.edits@) ==>
-                (selection.is_none() && structural::batch(*old(document), self.edits@)) || {
+                structural::batch(*old(document), self.edits@) || {
                 &&& code_batch(*old(document), self.edits@) || plain::batch(*old(document), self.edits@)
                 &&& old(document).arena.next_id + budget(self.edits@, self.edits.len() as int) <= u64::MAX
                 &&& match selection {
@@ -125,6 +125,11 @@ impl Transaction {
             match selection {
                 Some(span) => {
                     &&& (r.is_err() || crate::mixed::wraps(self.edits@)) ==> *final(span) == *span
+                    &&& permitted(*old(document), self.edits@)
+                        && structural::batch(*old(document), self.edits@) ==> positions::selected(
+                            *old(document), *final(document), self.edits@, *span, *final(span),
+                            match r { Ok(changes) => Some(changes.records()), Err(_) => None },
+                        )
                     &&& r.is_ok() ==> valid_span(*old(document), *span)
                         && valid_span(*final(document), *final(span))
                         && crate::commit::mapped(r.unwrap().records(), *span, Ok(*final(span)))
@@ -148,6 +153,9 @@ impl Transaction {
         }
         #[cfg(verus_keep_ghost)]
         proof! {
+            if structural::batch(*document, self.edits@) {
+                if let Some(span) = &selection { positions::check(*document, self.edits@, **span); }
+            }
             if structural::batch(*document, self.edits@) && self.edits@.len() > 0 {
                 assert(crate::mutation::node_edit(self.edits@[0]));
                 assert(!single_replace(self.edits@));

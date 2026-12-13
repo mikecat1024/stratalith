@@ -69,7 +69,7 @@ pub(crate) open spec fn same_nodes(a: Document, b: Document) -> bool {
     }
 }
 
-proof fn copy_structure(a: Document, b: Document)
+pub(crate) proof fn copy_structure(a: Document, b: Document)
     requires sound(a), b.arena.indexed(), same_nodes(a, b), a.blocks@ == b.blocks@,
     ensures sound(b), wrapping::unchanged(a.arena.nodes@, b.arena.nodes@),
 {
@@ -174,7 +174,7 @@ use crate::{mixed::{self, wraps}, stage::{prefix, completed}, wrapping::{budget,
     path, retained_kinds}};
 
 #[cfg(verus_keep_ghost)]
-use crate::structural_batch as structural;
+use crate::{structural_batch as structural, structural_positions as positions};
 #[cfg(verus_keep_ghost)]
 verus! {
 #[verifier::prophetic]
@@ -371,7 +371,7 @@ impl Document {
                 }
             } else {
                 content_batch::<H>(*old(self), edits@)
-                    || (selection.is_none() && structural::batch(*old(self), edits@))
+                    || structural::batch(*old(self), edits@)
             },
             match selection {
                 Some(span) => checkable(*old(self), *span),
@@ -382,8 +382,14 @@ impl Document {
                 Some(span) => {
                     &&& r.is_ok() ==> valid_span(*old(self), *span) && valid_span(*final(self), *final(span))
                     &&& (r.is_err() || wraps(edits@)) ==> *final(span) == *span
-                    &&& final(span).anchor.block == span.anchor.block
-                    &&& final(span).focus.block == span.focus.block
+                    &&& structural::batch(*old(self), edits@) ==> positions::selected(
+                        *old(self), *final(self), edits@, *span, *final(span),
+                        match r { Ok(cs) => Some(cs@), Err(_) => None },
+                    )
+                    &&& (single_replace(edits@) || content_batch::<H>(*old(self), edits@)) ==> {
+                        &&& final(span).anchor.block == span.anchor.block
+                        &&& final(span).focus.block == span.focus.block
+                    }
                     &&& final(span).anchor.affinity == span.anchor.affinity
                     &&& final(span).focus.affinity == span.focus.affinity
                     &&& r.is_ok() ==> crate::commit::mapped(r.unwrap()@, *span, Ok(*final(span)))
@@ -512,12 +518,23 @@ impl Document {
         #[cfg(verus_keep_ghost)]
         proof! {
             if let Some(span) = &selection {
+                if structural::batch(*self, edits@) {
+                    positions::endpoints(*self, edits@, staged, changes@, **span);
+                }
                 assert(in_bounds(*self, span.anchor));
                 assert(in_bounds(*self, span.focus));
             }
         }
         if let Some(span) = selection {
+            #[cfg(verus_keep_ghost)]
+            proof_decl! { let ghost before = *span; }
             if let Err(id) = crate::commit::commit(self, Some(span), staged, changes.as_slice()) {
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    if structural::batch(*old(self), edits@) {
+                        positions::rejected(*old(self), edits@, staged, changes@, before, id);
+                    }
+                }
                 return Err(H::position_error(PositionError::NoCursorPosition(id)));
             }
             #[cfg(verus_keep_ghost)]

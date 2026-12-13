@@ -1,7 +1,7 @@
 use stratalith_document::builder::{block, document, paragraph, strong, text};
 use stratalith_document::{
-    Affinity, BlockSpan, Change, Document, DocumentError, Edit, EditError, NodeId, NodeKind,
-    PositionError, ProjectedDocument, TextBlockPosition, Transaction, kind,
+    Affinity, BeforeEditPosition, BlockSpan, Change, Document, DocumentError, Edit, EditError,
+    NodeId, NodeKind, PositionError, ProjectedDocument, TextBlockPosition, Transaction, kind,
 };
 
 fn tree() -> (Document, [NodeId; 4]) {
@@ -181,6 +181,84 @@ fn subtree_removals_keep_first_capture_order_and_map_both_endpoints() {
     assert_eq!(doc.blocks(), &[last]);
     assert_eq!(selection, expected);
     selection.validate(&doc).unwrap();
+}
+
+#[test]
+fn repeated_restoration_maps_from_the_first_cut_and_preserves_affinity() {
+    let original = document([paragraph([text("ab")])]).unwrap();
+    let root = original.blocks()[0];
+    let leaf = original.node(root).unwrap().children()[0];
+    let prefix = original.unissued_node_ids().next().unwrap();
+    let edit = || {
+        Transaction::new([
+            insert(prefix, Some(root), 0, kind::Text("猫".into())),
+            Edit::RemoveNode(root),
+            insert(root, None, 0, kind::Paragraph),
+            insert(leaf, Some(root), 0, kind::Text("temporary".into())),
+            Edit::RemoveNode(root),
+            insert(root, None, 0, kind::Paragraph),
+            insert(leaf, Some(root), 0, kind::Text("猫a🌱b".into())),
+        ])
+    };
+    let (preview, changes) = edit().stage(&original).unwrap();
+    assert_eq!(preview.text_content(root).as_deref(), Some("猫a🌱b"));
+    assert!(matches!(
+        changes.changes(),
+        [Change::Insert { block: a, offset: 0, len: 1 },
+         Change::Insert { block: b, offset: 2, len: 1 }] if *a == root && *b == root
+    ));
+    let at = |offset, affinity| TextBlockPosition { block: root, offset, affinity };
+    let up = at(1, Affinity::Upstream);
+    let down = at(1, Affinity::Downstream);
+    let left = at(2, Affinity::Upstream);
+    let right = at(3, Affinity::Downstream);
+    for (p, expected) in [(up, left), (down, right)] {
+        let mapped = changes.get_position_after_edits(BeforeEditPosition::from(p)).unwrap();
+        assert_eq!(TextBlockPosition::from(mapped), expected);
+    }
+    for (a, b, x, y) in [(up, down, left, right), (down, up, right, left)] {
+        let mut doc = original.clone();
+        let mut span = BlockSpan::new(a, b);
+        let expected = BlockSpan::new(x, y);
+        assert_eq!(changes.map_selection(span).unwrap(), expected);
+        edit().apply(&mut doc, Some(&mut span)).unwrap();
+        assert_eq!(span, expected);
+        assert_eq!(contents(&doc), contents(&preview));
+        span.validate(&doc).unwrap();
+    }
+}
+
+#[test]
+fn a_new_nested_destination_can_replace_every_original_text_block() {
+    let mut doc = document([paragraph([text("猫🌱")]), paragraph([])]).unwrap();
+    let (first, second) = (doc.blocks()[0], doc.blocks()[1]);
+    let mut ids = doc.unissued_node_ids();
+    let quote = ids.next().unwrap();
+    let nested = ids.next().unwrap();
+    let at = |block, offset, affinity| TextBlockPosition { block, offset, affinity };
+    let anchor = at(second, 0, Affinity::Downstream);
+    let focus = at(first, 2, Affinity::Upstream);
+    let mut span = BlockSpan::new(anchor, focus);
+    let remove = || [Edit::RemoveNode(first), Edit::RemoveNode(second)];
+    let (_, preview) = Transaction::new(remove()).stage(&doc).unwrap();
+    assert!(matches!(
+        preview.map_selection(span),
+        Err(PositionError::NoCursorPosition(id)) if id == second
+    ));
+    for p in [anchor, focus] {
+        assert!(matches!(
+            preview.get_position_after_edits(BeforeEditPosition::from(p)),
+            Err(PositionError::NoCursorPosition(id)) if id == p.block
+        ));
+    }
+    let retry = Transaction::new(remove().into_iter().chain([
+        insert(quote, None, 0, kind::BlockQuote),
+        insert(nested, Some(quote), 0, kind::Paragraph),
+    ]));
+    retry.apply(&mut doc, Some(&mut span)).unwrap();
+    assert_eq!(span.anchor(), at(nested, 0, anchor.affinity));
+    assert_eq!(span.focus(), at(nested, 0, focus.affinity));
+    span.validate(&doc).unwrap();
 }
 
 #[test]

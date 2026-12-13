@@ -1142,7 +1142,7 @@ pub(crate) proof fn block_fits(doc: Document, e: Edit, block: NodeId)
     }
 }
 
-proof fn endpoint_after_records(
+pub(crate) proof fn endpoint_after_records(
     p: TextBlockPosition, at: TextBlockPosition, a: Seq<char>, b: Seq<char>,
     cs: Seq<Change>, len: usize,
 )
@@ -1175,7 +1175,7 @@ proof fn endpoint_after_records(
     induct(cs, states, p, cs.len() as int);
 }
 
-proof fn replacement_affinity(
+pub(crate) proof fn replacement_affinity(
     p: TextBlockPosition, at: Option<TextBlockPosition>, a: Seq<char>, b: Seq<char>, cs: Seq<Change>,
 )
     requires crate::text::recorded(at, a, b, seq![], cs),
@@ -1230,7 +1230,7 @@ proof fn other_walk(
     }
 }
 
-proof fn other_records(p: TextBlockPosition, at: TextBlockPosition,
+pub(crate) proof fn other_records(p: TextBlockPosition, at: TextBlockPosition,
     a: Seq<char>, b: Seq<char>, cs: Seq<Change>)
     requires p.block != at.block, at.offset + a.len() <= usize::MAX,
         crate::text::recorded(Some(at), a, b, seq![], cs),

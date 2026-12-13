@@ -12,6 +12,17 @@ pub(crate) open spec fn fits(doc: Document, room: nat) -> bool {
     &&& forall|b: NodeId| #[trigger] live_block(m, b) ==> subtree_width(m, b) + room <= usize::MAX
 }
 
+pub(crate) proof fn narrow(doc: Document, amount: nat, rest: nat)
+    requires fits(doc, amount), rest <= amount,
+    ensures fits(doc, rest),
+{
+    let m = doc.arena.nodes@;
+    assert forall|x: NodeId| #[trigger] live_block(m, x)
+        implies subtree_width(m, x) + rest <= usize::MAX by {
+        assert(subtree_width(m, x) + amount <= usize::MAX);
+    }
+}
+
 pub(crate) open spec fn cost(edit: Edit) -> nat {
     match edit {
         Edit::InsertNode { kind, .. } => node_width(kind),

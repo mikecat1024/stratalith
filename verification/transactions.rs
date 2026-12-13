@@ -2733,7 +2733,7 @@ proof fn insertion_finish<H: EditHandler>(xs: Seq<State>, edits: Batches, rx: Se
     }
 }
 
-spec fn resolved_span(s: State, anchor: crate::NodePosition, focus: crate::NodePosition) -> bool {
+pub(crate) open spec fn resolved_span(s: State, anchor: crate::NodePosition, focus: crate::NodePosition) -> bool {
     &&& crate::resolve_scan::correct(s.0, s.1.anchor, crate::resolve::point(anchor))
     &&& crate::resolve_scan::correct(s.0, s.1.focus, crate::resolve::point(focus))
 }

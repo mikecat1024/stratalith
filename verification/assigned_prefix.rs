@@ -90,6 +90,37 @@ proof fn source(xs: Seq<Edit>, states: Seq<Staged>, n: int, x: NodeId)
     }
 }
 
+proof fn monotone(next: u64, xs: Seq<Edit>, i: int, j: int)
+    requires 0 <= i <= j <= xs.len(),
+    ensures cursor(next, xs, i) <= cursor(next, xs, j),
+    decreases j-i,
+{
+    if i < j { monotone(next, xs, i, j-1); }
+}
+
+// Ordinary transactions may move nodes from the starting tree. An ID
+// already retired at entry can have no source in a successful batch.
+pub(crate) proof fn ordinary(a: Document, b: Document, xs: Seq<Edit>, cs: Seq<Change>)
+    requires crate::identity::permitted(a, xs), outcome(a, xs, Some((b, cs))),
+    ensures
+        a.arena.next_id <= b.arena.next_id,
+        forall|k: u64| k < a.arena.next_id && !a.arena.nodes@.contains_key(k)
+            ==> !#[trigger] b.arena.nodes@.contains_key(k),
+{
+    monotone(a.arena.next_id, xs, 0, xs.len() as int);
+    let states = choose|states: Seq<Staged>| #[trigger] trace(a, xs, states, Some((b, cs)));
+    assert forall|k: u64| k < a.arena.next_id && !a.arena.nodes@.contains_key(k)
+        implies !#[trigger] b.arena.nodes@.contains_key(k) by {
+        if b.arena.nodes@.contains_key(k) {
+            source(xs, states, xs.len() as int, NodeId(k));
+            assert(!states[0].document.arena.nodes@.contains_key(k));
+            let i = choose|i: int| 0 <= i < xs.len()
+                && (#[trigger] xs[i] matches Edit::InsertNode { id, .. } && id == NodeId(k));
+            assert(crate::identity::retired(a, xs[i]) == Some(NodeId(k)));
+        }
+    }
+}
+
 pub(crate) proof fn retained<K>(
     a: Document, b: Document, known: Map<K, NodeId>, fresh: Map<K, NodeId>,
     keys: spec_fn(NodeId) -> Option<K>, xs: Seq<Edit>, cs: Seq<Change>,

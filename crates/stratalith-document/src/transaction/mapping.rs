@@ -2,6 +2,12 @@ use super::dispatch::ChangeSet;
 use crate::{BlockSpan, PositionError, TextBlockPosition};
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
+#[cfg(verus_keep_ghost)]
+use crate::{
+    Affinity, Document, Edit, destination::available, dispatch::Transaction,
+    removals::{chosen, live_block}, structural_batch::{batch, outcome},
+    structural_positions::{mapped, position}, wrapping::in_bounds,
+};
 
 #[cfg(verus_keep_ghost)]
 verus! {
@@ -156,5 +162,72 @@ pub(crate) fn mapped_cursor(changes: &ChangeSet, p: TextBlockPosition) -> (q: Te
     ensures q == crate::transactions::end(changes.records(), p),
 {
     changes.get_position_after_edits(BeforeEditPosition(p)).unwrap().0
+}
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+type Saved = Result<AfterEditPosition, PositionError>;
+type Preview = (Document, ChangeSet, Result<BlockSpan, PositionError>, Saved, Saved);
+
+spec fn destination(d: Document, p: TextBlockPosition, r: Saved) -> bool {
+    if available(d) {
+        let q = r.unwrap().0;
+        &&& r.is_ok() && in_bounds(d, q) && q.affinity == p.affinity
+        &&& if live_block(d.arena.nodes@, p.block) {
+            q.block == p.block
+        } else {
+            q.offset == 0 && chosen(d.arena.nodes@, d.blocks@,
+                Some(TextBlockPosition { block: q.block, offset: 0, affinity: Affinity::Downstream }))
+        }
+    } else {
+        r == Err(PositionError::NoCursorPosition(p.block))
+    }
+}
+
+// A saved range and two separately saved positions must agree, even
+// when the preview removes the last text block. The range maps its
+// anchor first, so that block determines the error.
+fn preview_structural<H: crate::wrap::EditHandler>(
+    doc: &Document, edits: Vec<Edit>, span: BlockSpan,
+) -> (r: Result<Preview, H::Error>)
+    requires batch(*doc, edits@), in_bounds(*doc, span.anchor), in_bounds(*doc, span.focus),
+    ensures match r {
+        Err(_) => !crate::identity::permitted(*doc, edits@) || outcome(*doc, edits@, None),
+        Ok((d, changes, range, anchor, focus)) => {
+            &&& outcome(*doc, edits@, Some((d, changes.records())))
+            &&& changes.selection_result(span, range)
+            &&& changes.position_result(BeforeEditPosition(span.anchor), anchor)
+            &&& changes.position_result(BeforeEditPosition(span.focus), focus)
+            &&& destination(d, span.anchor, anchor) && destination(d, span.focus, focus)
+            &&& if available(d) {
+                &&& range.is_ok() && crate::validation::valid_span(d, range.unwrap())
+                &&& range.unwrap().anchor == anchor.unwrap().0
+                &&& range.unwrap().focus == focus.unwrap().0
+            } else {
+                range == Err(PositionError::NoCursorPosition(span.anchor.block))
+            }
+        },
+    },
+{
+    let (staged, changes) = Transaction { edits }.stage_with::<H>(doc)?;
+    proof {
+        position(*doc, edits@, staged, changes.records(), span.anchor);
+        position(*doc, edits@, staged, changes.records(), span.focus);
+    }
+    let range = changes.map_selection(span);
+    let anchor = changes.get_position_after_edits(BeforeEditPosition(span.anchor));
+    let focus = changes.get_position_after_edits(BeforeEditPosition(span.focus));
+    proof {
+        assert(mapped(staged, changes.records(), span.anchor));
+        assert(mapped(staged, changes.records(), span.focus));
+        assert(destination(staged, span.anchor, anchor));
+        assert(destination(staged, span.focus, focus));
+        if available(staged) {
+            assert(range.is_ok());
+            crate::validation::span_bounds(staged, range.unwrap());
+        }
+    }
+    Ok((staged, changes, range, anchor, focus))
 }
 }

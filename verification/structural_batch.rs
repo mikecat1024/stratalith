@@ -14,7 +14,7 @@ pub(crate) open spec fn batch(doc: Document, xs: Seq<Edit>) -> bool {
     &&& forall|i: int| 0 <= i < xs.len() ==> node_edit(#[trigger] xs[i])
 }
 
-proof fn narrow(s: Staged, room: nat, needed: nat)
+pub(crate) proof fn narrow(s: Staged, room: nat, needed: nat)
     requires ready(s, room), needed <= room,
     ensures ready(s, needed),
 {

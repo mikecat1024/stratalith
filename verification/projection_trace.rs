@@ -4,7 +4,7 @@ use crate::{
     mutation::node_edit, operation_order, remap::Change,
     reservations::{BindingError, mapping, plan, stable}, reserved_ids::{covers, valid},
     seed_ids::{bindings, distinct}, structural_batch::{outcome, remaining},
-    structural_width::{budget, fits}, wrap::{EditHandler, sound},
+    structural_width::{budget, fits, narrow}, wrap::{EditHandler, sound},
 };
 use vstd::{prelude::*, std_specs::{btree::btree_map_wf, iter::IteratorSpec}};
 
@@ -84,17 +84,6 @@ proof fn extend<F: Fn(NodeId) -> Option<OperationId>>(
     assert forall|j: int| 0 <= j < replies.len() implies
         step(states[j], states[j+1], requests[j], #[trigger] replies[j]) by {
         if j < t.1.len() { assert(step(t.0[j], t.0[j+1], requests[j], t.1[j])); }
-    }
-}
-
-proof fn narrow(doc: Document, amount: nat, rest: nat)
-    requires fits(doc, amount), rest <= amount,
-    ensures fits(doc, rest),
-{
-    let m = doc.arena.nodes@;
-    assert forall|x: NodeId| #[trigger] crate::removals::live_block(m, x)
-        implies crate::cursor::subtree_width(m, x) + rest <= usize::MAX by {
-        assert(crate::cursor::subtree_width(m, x) + amount <= usize::MAX);
     }
 }
 

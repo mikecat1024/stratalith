@@ -177,7 +177,7 @@ pub(super) open spec fn subtree_width(m: Map<u64, Node<NodeKind>>, root: NodeId)
 
 // A subtree consumes a prefix of the remaining cursor walk. The outer
 // traversal bounds the number of steps even when earlier nodes used fuel.
-proof fn prefix_width(
+pub(super) proof fn prefix_width(
     m: Map<u64, Node<NodeKind>>, d: Map<u64, nat>, root: NodeId,
     seen: Seq<NodeId>, stacks: Seq<Seq<NodeId>>, choices: Seq<bool>,
     rest: Seq<NodeId>, local: Seq<NodeId>, fuel: nat,
