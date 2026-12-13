@@ -46,3 +46,21 @@ jobs:
       - uses: arduino/setup-task@v3
       - run: rustup target add wasm32-unknown-unknown
       - run: task web:test
+
+  test-inventory:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: sudo apt-get install -y libsqlite3-dev
+      - run: python3 -B -m unittest discover -s .github/ci -p 'check_*.py'
+      - name: Compare the base and the tested merge
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: bash .github/ci/compare.sh

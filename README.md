@@ -23,7 +23,8 @@ on each client. In the synced demo, edits to each note are stored in the
 relay's SQLite database, and both clients start on the same shared note.
 
 Use **Export Markdown** to save a separate Markdown file. Run `task --list`
-for build and test commands.
+for build and test commands. See [test retention and auto-merge](.github/ci/README.md)
+for pull request checks.
 
 ## Embed the editor
 
