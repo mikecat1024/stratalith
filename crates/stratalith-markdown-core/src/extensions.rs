@@ -347,6 +347,16 @@ impl<'a> Markdown<'a> {
         range: Selection,
         source: &str,
     ) -> Result<Option<Command>, MarkdownError> {
+        if matches!(range, Selection::Block(_)) {
+            return if source.is_empty() {
+                Ok(None)
+            } else {
+                Ok(Some(Command::Paste {
+                    target: range,
+                    fragment: self.parse(source)?,
+                }))
+            };
+        }
         let span = editor
             .view()
             .resolve_selection(range)
@@ -498,6 +508,18 @@ impl<'a> Markdown<'a> {
         selection: Selection,
         action: BlockAction,
     ) -> Result<Command, MarkdownError> {
+        if matches!(selection, Selection::Block(_)) {
+            return Ok(match action {
+                BlockAction::Backspace => Command::Backspace,
+                BlockAction::Delete => Command::Delete,
+                BlockAction::Input(text) => Command::InsertText(text.into()),
+                BlockAction::Paste(text) => self
+                    .paste_command(editor, selection, text)?
+                    .unwrap_or(Command::InsertText(String::new())),
+                BlockAction::Enter => Command::Enter,
+                _ => Command::InsertText(String::new()),
+            });
+        }
         let view = editor.view();
         let span = view
             .resolve_selection(selection)

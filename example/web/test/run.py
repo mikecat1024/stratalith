@@ -209,6 +209,58 @@ def check_delete_saved_cell(page: Page, url: str, key: str) -> None:
     expect(editor.locator("th")).to_have_count(1)
 
 
+def check_drag_blocks(page: Page, url: str) -> None:
+    paste_document(page, url, "First paragraph\n\n| a | b |\n| --- | --- |\n\nLast")
+    editor = page.locator("#editor")
+    selected = editor.locator("> [data-block-selected]")
+    first = editor.locator("> h1").first.bounding_box()
+    table = editor.locator("table").bounding_box()
+    last = editor.locator("> p").last.bounding_box()
+    assert first and table and last
+    left = first["x"] - 12
+    right = first["x"] + first["width"] + 12
+    top = first["y"] + 12
+    middle = table["y"] + 12
+    bottom = last["y"] + 12
+
+    page.mouse.move(first["x"] + 1, top)
+    page.mouse.down()
+    page.mouse.move(first["x"] + 85, top, steps=5)
+    page.mouse.up()
+
+    expect(selected).to_have_count(0)
+    assert page.evaluate("getSelection().toString()").strip().startswith("First")
+
+    page.mouse.move(left, top)
+    page.mouse.down()
+    page.mouse.move(left, middle, steps=6)
+    expect(selected).to_have_count(2)
+    page.mouse.move(left, top, steps=6)
+    page.mouse.up()
+
+    expect(selected).to_have_text(["First paragraph"])
+
+    page.mouse.move(left, middle)
+    page.mouse.down()
+    page.mouse.move(left + 45, middle, steps=5)
+    page.mouse.up()
+
+    expect(editor.locator("table[data-block-selected]")).to_have_count(1)
+    expect(selected).to_have_count(1)
+
+    page.mouse.move(right, bottom)
+    page.mouse.down()
+    page.mouse.move(right, middle, steps=6)
+    page.mouse.up()
+
+    expect(selected).to_have_count(2)
+    expect(selected.last).to_have_text("Last")
+    page.keyboard.press("Delete")
+    expect(editor).to_have_text("First paragraph")
+    page.keyboard.press("Control+z")
+    expect(editor.locator("table")).to_have_count(1)
+
+
 def check_select_all_table(page: Page, url: str) -> None:
     paste_document(page, url, "| a | b |\n| --- | --- |")
     editor = page.locator("#editor")
@@ -328,6 +380,7 @@ def main() -> None:
                     check_notes,
                     check_stale_tab_preserves_saved_edits,
                     check_select_all_table,
+                    check_drag_blocks,
                     check_atomic_block,
                     check_inline_atom,
                     check_inline_shortcut,

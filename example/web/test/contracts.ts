@@ -211,13 +211,13 @@ async function incrementalRender() {
     markdown.edit(EditCommand.Enter, markdown.current().selection);
     insert(markdown, "edit");
   });
-  const first = editor.firstElementChild!;
+  const first = editor.firstElementChild;
   const unchanged = nodeAt(editor, "p");
   const edited = nodeAt(editor, "p:last-child");
   document.getSelection()?.setBaseAndExtent(edited, 4, edited, 4);
   input(editor, "insertText", "字");
   equal(editor.textContent, "keepedit字");
-  equal(editor.firstElementChild === first && first.firstChild === unchanged, true);
+  equal(editor.firstElementChild === first && first?.firstChild === unchanged, true);
 
   // When the browser applies a mutation itself, restore all affected DOM from the engine.
   unchanged.data = "outside the engine";
@@ -773,7 +773,44 @@ async function sharedShortcutPublishesEveryLocalOperation() {
   editor.destroy();
 }
 
+async function deleteSelectedTable() {
+  const markdown = await loadMarkdown("./stratalith.wasm");
+  const editor = document.createElement("div");
+  document.body.replaceChildren(editor);
+  const mounted = attachEditor(editor, markdown, reportError, renderTable);
+  const key = (name: string, shiftKey = false) =>
+    editor.dispatchEvent(
+      new KeyboardEvent("keydown", { key: name, shiftKey, cancelable: true }),
+    );
+  clipboard(editor, "paste", "# いいね\n\n|  |  |\n| --- | --- |\n|  |  |\n|  |  |");
+  const cell = editor.querySelector("td p");
+  if (!cell) {
+    throw new Error("Missing empty table cell");
+  }
+  document.getSelection()?.collapse(cell, 0);
+
+  key("Escape");
+  const selected = editor.querySelector("table[data-block-selected]");
+  const copied = clipboard(editor, "copy");
+  key("Backspace");
+  const remaining = markdown.toMarkdown();
+  input(editor, "historyUndo");
+  const restored = editor.querySelector("table[data-block-selected]");
+  key("ArrowUp", true);
+  const count = editor.querySelectorAll("[data-block-selected]").length;
+  key("Escape");
+
+  equal(Boolean(selected), true);
+  equal(copied.startsWith("|  |  |"), true);
+  equal(remaining, "# いいね\n");
+  equal(Boolean(restored), true);
+  equal(count, 2);
+  equal(editor.querySelector("[data-block-selected]"), null);
+  mounted.destroy();
+}
+
 async function tableContracts() {
+  await deleteSelectedTable();
   await sharedTable();
   await typedTable();
   await tabThroughTable();

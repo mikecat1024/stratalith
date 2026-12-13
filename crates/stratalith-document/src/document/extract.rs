@@ -4,6 +4,32 @@ use crate::{BlockSpan, CursorKind, NodeKind, PositionError, TextBlockPosition};
 use std::ops::Range;
 
 impl Document {
+    /// Copy the selected top-level subtrees in document order, including empty blocks.
+    ///
+    /// ```
+    /// use stratalith_document::builder::*;
+    /// let doc = document([paragraph([]),paragraph([])])?;
+    ///
+    /// let fragment = doc.extract_blocks(doc.blocks()[1],doc.blocks()[0])?;
+    ///
+    /// assert_eq!(fragment.blocks().len(),2);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn extract_blocks(&self, anchor: NodeId, focus: NodeId) -> Result<Document, PositionError> {
+        let index = |id| {
+            self.blocks()
+                .iter()
+                .position(|&root| root == id)
+                .ok_or(PositionError::InvalidBlockSelection)
+        };
+        let (a, b) = (index(anchor)?, index(focus)?);
+        let mut result = Document::new();
+        for &id in &self.blocks()[a.min(b)..=a.max(b)] {
+            Fragment::Whole(id).append(self, &mut result, None);
+        }
+        Ok(result)
+    }
+
     /// Build a clipboard fragment from a directional selection. Copying part
     /// of a bold word keeps the bold wrapper around just the selected letters.
     /// Rule and raw HTML blocks are atomic for extraction, with offsets 0 and 1.

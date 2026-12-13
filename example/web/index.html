@@ -18,6 +18,7 @@
   }
   main { --gutter: max(1.25rem, calc((100% - 42rem) / 2)); min-height: 100dvh; display: flex; flex-direction: column; }
   #editor {
+    container-type: inline-size;
     box-sizing: border-box;
     flex: 1;
     padding-block: clamp(1.5rem, 6vh, 4rem);
@@ -47,6 +48,29 @@
   #editor [data-extension-inline="example.wiki"] { color: LinkText; }
   #editor figure { margin-inline: 0; }
   #editor figcaption { text-align: center; font-size: 1.15em; }
+  #editor:has(> [data-block-selected]) { outline: none; }
+  #editor > [data-block-selected] { position: relative; }
+  #editor > [data-block-selected]::after {
+    content: "";
+    position: absolute;
+    pointer-events: none;
+    inset: 0 -5px;
+    border-radius: 4px;
+    background: light-dark(rgb(35 131 226 / 15%), rgb(82 156 255 / 24%));
+  }
+  #editor > :is(aside, blockquote)[data-block-selected]::after { inset-inline-start: calc(-5px - .2rem); }
+  #editor > table[data-block-selected]::after {
+    inset: 0 -4px 0 -6px;
+    min-inline-size: calc(100cqi + 10px);
+  }
+  #editor > hr[data-block-selected] { overflow: visible; }
+  #editor > hr[data-block-selected]::after { inset-block: -7px; }
+  #editor:has(> [data-block-selected])::selection,
+  #editor > [data-block-selected]::selection,
+  #editor > [data-block-selected] *::selection { background: transparent; color: inherit; }
+  @media (forced-colors: active) {
+    #editor > [data-block-selected]::after { outline: 2px solid Highlight; }
+  }
   #editor table { border-collapse: collapse; }
   #editor th, #editor td { min-width: 3rem; border: 1px solid GrayText; padding: .35rem .75rem; text-align: start; }
   #editor th { background: color-mix(in srgb, CanvasText 8%, Canvas); }

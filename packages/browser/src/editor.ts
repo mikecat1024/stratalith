@@ -1,9 +1,15 @@
+import { bindBlockDrag } from "./block-drag.js";
 import {
   type RenderExtensionBlock,
   type RenderExtensionInline,
   renderEditableDocument,
 } from "./rich-text.js";
-import { type DocumentSelection, EditCommand, type loadMarkdown } from "./markdown.js";
+import {
+  type DocumentSelection,
+  EditCommand,
+  blockSelectionTag,
+  type loadMarkdown,
+} from "./markdown.js";
 
 type Markdown = Awaited<ReturnType<typeof loadMarkdown>>;
 type ReadSelection = ReturnType<typeof renderEditableDocument>;
@@ -211,6 +217,50 @@ function horizontalAction(event: KeyboardEvent) {
   return null;
 }
 
+function clearBlockHighlight(editor: HTMLElement) {
+  for (const root of editor.querySelectorAll("[data-block-selected]")) {
+    root.removeAttribute("data-block-selected");
+  }
+}
+
+function blockShortcut(event: KeyboardEvent, selected: boolean) {
+  if (event.metaKey || event.ctrlKey) {
+    return null;
+  }
+  if (event.key === "Escape") {
+    return EditCommand.ToggleBlock;
+  }
+  if (!selected) {
+    return null;
+  }
+  return selectedBlockShortcut(event);
+}
+
+function selectedBlockShortcut(event: KeyboardEvent) {
+  switch (event.key) {
+    case "ArrowUp":
+      if (event.shiftKey) {
+        return EditCommand.ExtendBlockUp;
+      }
+      return EditCommand.PreviousBlock;
+    case "ArrowDown":
+      if (event.shiftKey) {
+        return EditCommand.ExtendBlockDown;
+      }
+      return EditCommand.NextBlock;
+    case "Backspace":
+      return EditCommand.Backspace;
+    case "Delete":
+      return EditCommand.Delete;
+    case "ArrowLeft":
+    case "ArrowRight":
+    case "Enter":
+      return EditCommand.ToggleBlock;
+    default:
+      return null;
+  }
+}
+
 function shortcut(event: KeyboardEvent) {
   if (event.ctrlKey || event.metaKey) {
     const key = event.key.toLowerCase();
@@ -227,6 +277,104 @@ function shortcut(event: KeyboardEvent) {
     return EditCommand.Tab;
   }
   return horizontalAction(event);
+}
+
+function handleKey(
+  event: KeyboardEvent,
+  editor: HTMLElement,
+  selectionNow: () => DocumentSelection,
+  edit: (...args: InputEdit) => boolean,
+) {
+  if (selectAllShortcut(event)) {
+    event.preventDefault();
+    clearBlockHighlight(editor);
+    document.getSelection()?.selectAllChildren(editor);
+    return;
+  }
+  const current = selectionNow();
+  const blockCommand = blockShortcut(event, current[4] === blockSelectionTag);
+  if (blockCommand !== null) {
+    event.preventDefault();
+    edit(blockCommand, current);
+    return;
+  }
+  if (deleteAllShortcut(event, editor)) {
+    event.preventDefault();
+    edit(EditCommand.ClearDocument, current);
+    return;
+  }
+  const command = shortcut(event);
+  if (command !== null) {
+    const applied = edit(command, current);
+    if (applied || isHistoryCommand(command)) {
+      event.preventDefault();
+    }
+  }
+}
+
+function bindSelectionEvents(
+  editor: HTMLElement,
+  signal: AbortSignal,
+  {
+    markdown,
+    read,
+    selectionNow,
+    edit,
+    showError,
+  }: {
+    markdown: Markdown;
+    read: ReadSelection;
+    selectionNow: () => DocumentSelection;
+    edit: (...args: InputEdit) => boolean;
+    showError: (error: unknown) => void;
+  },
+) {
+  bindBlockDrag(editor, signal, (anchor, focus) => {
+    edit(EditCommand.SetSelection, [anchor, 0, focus, 0, blockSelectionTag]);
+  });
+  editor.addEventListener(
+    "pointerdown",
+    (event) => {
+      if (!event.defaultPrevented) {
+        clearBlockHighlight(editor);
+      }
+    },
+    { signal },
+  );
+  editor.addEventListener("drop", (event) => event.preventDefault(), { signal });
+  const writeSelection = (event: ClipboardEvent) => {
+    const native = document.getSelection();
+    if (!event.clipboardData || !native || native.isCollapsed) {
+      return;
+    }
+    const range = read(native, true);
+    if (!range) {
+      return;
+    }
+    try {
+      const text = markdown.selected(range, { clipboard: true });
+      event.clipboardData.setData("text/plain", text);
+      event.preventDefault();
+      if (event.type === "cut") {
+        if (range[4] === blockSelectionTag) {
+          edit(EditCommand.Delete, range);
+          return;
+        }
+        if (selectsWholeDocument(editor)) {
+          edit(EditCommand.ClearDocument, selectionNow());
+          return;
+        }
+        const selection = read(native);
+        if (selection) {
+          edit(EditCommand.ReplaceRange, selection, "");
+        }
+      }
+    } catch (error) {
+      showError(error);
+    }
+  };
+  editor.addEventListener("copy", writeSelection, { signal });
+  editor.addEventListener("cut", writeSelection, { signal });
 }
 
 export function attachEditor(
@@ -256,6 +404,13 @@ export function attachEditor(
     event: InputEvent,
     before: DocumentSelection,
   ): InputEdit | null => {
+    if (before[4] === blockSelectionTag) {
+      const operation = inputEdit(event, before, read);
+      if (operation) {
+        operation[4] = before;
+      }
+      return operation;
+    }
     if (
       (event.inputType === "deleteContentBackward" ||
         event.inputType === "deleteContentForward" ||
@@ -391,56 +546,17 @@ export function attachEditor(
     }
   });
   listen("keydown", (event) => {
-    if (composition || event.isComposing || event.altKey) {
-      return;
-    }
-    if (selectAllShortcut(event)) {
-      event.preventDefault();
-      document.getSelection()?.selectAllChildren(editor);
-      return;
-    }
-    if (deleteAllShortcut(event, editor)) {
-      event.preventDefault();
-      edit(EditCommand.ClearDocument, selectionNow());
-      return;
-    }
-    const command = shortcut(event);
-    if (command !== null) {
-      const applied = edit(command, selectionNow());
-      if (applied || isHistoryCommand(command)) {
-        event.preventDefault();
-      }
+    if (!composition && !event.isComposing && !event.altKey) {
+      handleKey(event, editor, selectionNow, edit);
     }
   });
-  const writeSelection = (event: ClipboardEvent) => {
-    const native = document.getSelection();
-    if (!event.clipboardData || !native || native.isCollapsed) {
-      return;
-    }
-    const range = read(native, true);
-    if (!range) {
-      return;
-    }
-    try {
-      const text = markdown.selected(range, { clipboard: true });
-      event.clipboardData.setData("text/plain", text);
-      event.preventDefault();
-      if (event.type === "cut") {
-        if (selectsWholeDocument(editor)) {
-          edit(EditCommand.ClearDocument, selectionNow());
-          return;
-        }
-        const selection = read(native);
-        if (selection) {
-          edit(EditCommand.ReplaceRange, selection, "");
-        }
-      }
-    } catch (error) {
-      showError(error);
-    }
-  };
-  listen("copy", writeSelection);
-  listen("cut", writeSelection);
+  bindSelectionEvents(editor, listeners.signal, {
+    markdown,
+    read: (native, copy) => read(native, copy),
+    selectionNow,
+    edit,
+    showError,
+  });
   listen("paste", (event) => {
     event.preventDefault();
     const text = pasteText(event.clipboardData);
@@ -448,7 +564,6 @@ export function attachEditor(
       edit(EditCommand.Paste, selectionNow(), text);
     }
   });
-  listen("drop", (event) => event.preventDefault());
   listen("click", (event) => {
     if (event.target instanceof Element && event.target.closest("a")) {
       event.preventDefault();
@@ -461,6 +576,7 @@ export function attachEditor(
       return;
     }
     listeners.abort();
+    clearBlockHighlight(editor);
     if (previousEditable === null) {
       editor.removeAttribute("contenteditable");
     } else {

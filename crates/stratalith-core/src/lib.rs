@@ -4,7 +4,9 @@
 pub mod collaboration;
 mod engine;
 
-pub use engine::{Command, EditorEngine, EditorError, EditorView, Selection};
+pub use engine::{
+    BlockSelection, Command, EditorEngine, EditorError, EditorView, Selection, TextSelection,
+};
 pub use stratalith_document::{
     Affinity, BlockKind, BlockSpan, Document, HeadingLevel, InlineKind, ListKind, NodeId, NodeKind,
     TextBlockPosition, builder, kind,

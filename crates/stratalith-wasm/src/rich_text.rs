@@ -3,7 +3,8 @@ use crate::markdown::{convert, with_markdown};
 mod relay;
 use std::{cell::RefCell, time::Duration};
 use stratalith_core::{
-    Affinity, BlockSpan, Command, Document, EditorEngine, NodeId, TextBlockPosition, builder,
+    Affinity, BlockSpan, Command, Document, EditorEngine, NodeId, Selection, TextBlockPosition,
+    builder,
 };
 
 thread_local! { static EDITOR: RefCell<EditorEngine> = RefCell::new(empty_editor()); }
@@ -23,6 +24,63 @@ fn blocks(document: &Document) -> impl Iterator<Item = NodeId> + '_ {
         .walk()
         .filter(|node| node.kind().is_block())
         .map(|node| node.id())
+}
+
+fn tracked(editor: &EditorEngine, coordinates: [usize; 5]) -> Result<Selection, String> {
+    let [a, start, b, end, tag] = coordinates;
+    let view = editor.view();
+    if tag == 4 && start == 0 && end == 0 {
+        let id = |index| {
+            blocks(editor.document())
+                .nth(index)
+                .ok_or("Invalid selection block")
+        };
+        return view.track_blocks(id(a)?, id(b)?).map_err(|e| e.to_string());
+    }
+    if tag > 3 {
+        return Err("Invalid selection tag".into());
+    }
+    view.track_selection(selection(editor.document(), coordinates)?)
+        .map_err(|e| e.to_string())
+}
+
+fn move_selection(editor: &mut EditorEngine, dispatch: Selection, op: u32) -> Result<(), String> {
+    let view = editor.view();
+    let doc = editor.document();
+    let roots = doc.blocks();
+    let next = match dispatch {
+        _ if op == 21 => Ok(dispatch),
+        Selection::Text(_) => {
+            let span = view
+                .resolve_selection(dispatch)
+                .map_err(|e| e.to_string())?;
+            let root = doc
+                .find_ancestor_or_self(span.focus().block, |n| n.parent().is_none())
+                .map_err(|e| e.to_string())?;
+            view.track_blocks(root.id(), root.id())
+        }
+        Selection::Block(range) if op == 16 => {
+            editor
+                .set_selection(Selection::Block(range))
+                .map_err(|e| e.to_string())?;
+            editor
+                .view()
+                .track_selection(editor.view().selection_positions())
+        }
+        Selection::Block(range) => {
+            let [anchor, focus] = view.resolve_blocks(range).map_err(|e| e.to_string())?;
+            let index = roots.iter().position(|id| *id == focus).unwrap();
+            let index = if matches!(op, 17 | 19) {
+                index.saturating_sub(1)
+            } else {
+                (index + 1).min(roots.len() - 1)
+            };
+            let focus = roots[index];
+            view.track_blocks(if op >= 19 { anchor } else { focus }, focus)
+        }
+    }
+    .map_err(|e| e.to_string())?;
+    editor.set_selection(next).map_err(|e| e.to_string())
 }
 
 fn selection(document: &Document, coordinates: [usize; 5]) -> Result<BlockSpan, String> {
@@ -84,7 +142,21 @@ extern "C" fn selected_markdown(
     convert(|_| {
         EDITOR.with_borrow(|editor| {
             let doc = editor.document();
-            let range = selection(doc, [anchor, start, focus, end, affinity])?;
+            let coords = [anchor, start, focus, end, affinity];
+            if affinity == 4 {
+                let Selection::Block(range) = tracked(editor, coords)? else {
+                    unreachable!()
+                };
+                let [a, b] = editor
+                    .view()
+                    .resolve_blocks(range)
+                    .map_err(|e| e.to_string())?;
+                let fragment = doc.extract_blocks(a, b).map_err(|e| e.to_string())?;
+                return with_markdown(|md| md.serialize_fragment(&fragment))
+                    .map(String::into_bytes)
+                    .map_err(|e| e.to_string());
+            }
+            let range = selection(doc, coords)?;
             let selected = if clipboard {
                 with_markdown(|markdown| markdown.serialize_selection(doc, range))
             } else {
@@ -123,14 +195,13 @@ extern "C" fn edit_rich_text(
             let dispatch = if matches!(op, 4 | 5) {
                 editor.selection()
             } else {
-                editor
-                    .view()
-                    .track_selection(selection(
-                        editor.document(),
-                        [anchor, start, focus, end, affinity],
-                    )?)
-                    .map_err(|e| e.to_string())?
+                tracked(editor, [anchor, start, focus, end, affinity])?
             };
+            if (16..=21).contains(&op) {
+                move_selection(editor, dispatch, op)?;
+                moved_caret = true;
+                return Ok(editor.snapshot());
+            }
             use stratalith_markdown::BlockAction;
             let action = |action| {
                 with_markdown(|md| md.command(editor, dispatch, action)).map_err(|e| e.to_string())
@@ -148,8 +219,8 @@ extern "C" fn edit_rich_text(
                 7 => Command::IndentListItem,
                 8 => Command::OutdentListItem,
                 9 | 10 => {
-                    let target = selection(
-                        editor.document(),
+                    let target = tracked(
+                        editor,
                         [
                             target_anchor,
                             target_start,
@@ -158,10 +229,7 @@ extern "C" fn edit_rich_text(
                             target_affinity,
                         ],
                     )?;
-                    let target = editor
-                        .view()
-                        .track_selection(target)
-                        .map_err(|e| e.to_string())?;
+
                     let text = std::str::from_utf8(input).map_err(|e| e.to_string())?;
                     if op == 10 {
                         let Some(command) =
@@ -264,17 +332,12 @@ extern "C" fn apply_document_operation(
 ) -> bool {
     convert(|input| {
         EDITOR.with_borrow_mut(|editor| {
-            let cursor = selection(editor.document(), [anchor, start, focus, end, affinity])?;
+            let cursor = tracked(editor, [anchor, start, focus, end, affinity])?;
             let op = stratalith_core::collaboration::DocumentOperation::from_bytes(input)?;
             let result = editor
-                .apply_remote_checked(
-                    &op,
-                    editor
-                        .view()
-                        .track_selection(cursor)
-                        .map_err(|e| e.to_string())?,
-                    |before, after| with_markdown(|md| md.accepts_structure(before, after)),
-                )
+                .apply_remote_checked(&op, cursor, |before, after| {
+                    with_markdown(|md| md.accepts_structure(before, after))
+                })
                 .map_err(|e| e.to_string())?;
             Ok(match result {
                 stratalith_core::collaboration::ApplyOutcome::Applied => editor.snapshot(),

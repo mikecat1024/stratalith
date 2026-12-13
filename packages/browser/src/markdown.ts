@@ -204,7 +204,9 @@ function isSyncApi(api: MarkdownExports): api is SyncExports {
   ].every((name) => typeof api[name] === "function");
 }
 
-/** Anchor and focus block indices and scalar offsets, followed by the upstream-affinity bit for each endpoint. */
+/** Preorder block indices and scalar offsets, followed by the two affinity bits.
+ * Tag 4 selects whole roots from anchor through focus and requires zero offsets. */
+export const blockSelectionTag = 4;
 export type DocumentSelection = [number, number, number, number, number];
 
 export const EditCommand = {
@@ -224,6 +226,12 @@ export const EditCommand = {
   BackTab: 13,
   Left: 14,
   Right: 15,
+  ToggleBlock: 16,
+  PreviousBlock: 17,
+  NextBlock: 18,
+  ExtendBlockUp: 19,
+  ExtendBlockDown: 20,
+  SetSelection: 21,
 } as const;
 
 export type EditCommand = (typeof EditCommand)[keyof typeof EditCommand];

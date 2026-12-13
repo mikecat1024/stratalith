@@ -7,7 +7,7 @@ use crate::{
     Transaction,
 };
 use std::time::Duration;
-use stratalith_document::{TextBlock, kind};
+use stratalith_document::{TextBlock, builder, kind};
 
 pub enum Command {
     Undo,
@@ -127,6 +127,49 @@ impl EditorEngine {
         now: Option<Duration>,
         accepts: &impl Fn(&Document, &Document) -> bool,
     ) -> Result<(), super::EditorError> {
+        if let Selection::Block(range) = dispatch {
+            let [anchor, focus] = self.view().resolve_blocks(range)?;
+            let steps = match command {
+                Command::Undo => return self.apply_history(HistoryCommand::Undo),
+                Command::Redo => return self.apply_history(HistoryCommand::Redo),
+                Command::MoveCaret(at) => {
+                    return Ok(
+                        self.set_selection(self.view().track_selection(BlockSpan::caret(at))?)?
+                    );
+                }
+                Command::ClearDocument => blocks::clear_document(&self.document)?,
+                Command::Backspace | Command::Delete => {
+                    blocks::replace_blocks(&self.document, anchor, focus, None)?
+                }
+                Command::InsertText(text) if !text.is_empty() => blocks::replace_blocks(
+                    &self.document,
+                    anchor,
+                    focus,
+                    Some(text_fragment(text)?),
+                )?,
+                Command::ReplaceRange { target, text } if target == dispatch => {
+                    let fragment = if text.is_empty() {
+                        None
+                    } else {
+                        Some(text_fragment(text)?)
+                    };
+                    blocks::replace_blocks(&self.document, anchor, focus, fragment)?
+                }
+                Command::Paste { target, fragment }
+                    if target == dispatch && !fragment.blocks().is_empty() =>
+                {
+                    blocks::replace_blocks(&self.document, anchor, focus, Some(fragment))?
+                }
+                Command::Enter => {
+                    return Ok(self.set_selection(
+                        self.view()
+                            .track_selection(self.view().block_caret(focus))?,
+                    )?);
+                }
+                _ => return Ok(()),
+            };
+            return self.commit_steps(dispatch, steps, accepts);
+        }
         let selection = self.view().resolve_selection(dispatch)?;
         let steps = match command {
             Command::ClearDocument => blocks::clear_document(&self.document),
@@ -454,6 +497,12 @@ fn plain_text_for_paste_splice(fragment: &Document) -> Option<&str> {
         },
         _ => None,
     }
+}
+
+fn text_fragment(text: String) -> Result<Document, EditError> {
+    Ok(builder::document([builder::paragraph([builder::text(
+        text,
+    )])])?)
 }
 
 fn paste(

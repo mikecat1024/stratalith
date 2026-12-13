@@ -156,7 +156,29 @@ fn supports_replicated_text(kind: &NodeKind) -> bool {
     )
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct BlockAnchor {
+    session: SessionId,
+    node: OperationId,
+}
+
 impl Replica {
+    pub(crate) fn track_block(&self, id: NodeId) -> BlockAnchor {
+        BlockAnchor {
+            session: self.session,
+            node: self.ids.shared[&id],
+        }
+    }
+
+    pub(crate) fn resolve_block(&self, anchor: BlockAnchor) -> Result<NodeId, PositionError> {
+        if self.session != anchor.session {
+            return Err(PositionError::ForeignEndpoint);
+        }
+        self.ids
+            .local_id(anchor.node)
+            .ok_or(PositionError::InvalidBlockSelection)
+    }
+
     pub(crate) fn owns_endpoint(&self, endpoint: Endpoint) -> bool {
         self.session == endpoint.session
     }
