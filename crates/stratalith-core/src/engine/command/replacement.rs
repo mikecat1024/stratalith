@@ -93,17 +93,26 @@ pub(super) fn partial(body: &str, start: usize, end: usize) -> bool {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires start.offset + text@.len() <= usize::MAX,
-    ensures r.0.range.start == start.offset, r.0.range.end == end.offset, r.0.insert == text,
-        r.1.block == start.block, r.1.offset == start.offset + text@.len(),
-        r.1.affinity == (if text@.len() > 0 { crate::Affinity::Upstream } else { start.affinity }),
+    ensures
+        r.is_ok() == (start.offset + text@.len() <= usize::MAX),
+        r.is_err() ==> r == Err(PositionError::UnrepresentableDocument),
+        r matches Ok((splice, after)) ==> {
+            &&& splice.range.start == start.offset && splice.range.end == end.offset
+            &&& splice.insert == text
+            &&& after.block == start.block && after.offset == start.offset + text@.len()
+            &&& after.affinity == if text@.len() > 0 { crate::Affinity::Upstream } else { start.affinity }
+        },
 ))]
 pub(super) fn direct_splice(
     start: TextBlockPosition,
     end: TextBlockPosition,
     text: String,
-) -> (TextSplice, TextBlockPosition) {
-    let after = splice_cursor(start, text.chars().count());
+) -> Result<(TextSplice, TextBlockPosition), PositionError> {
+    let len = text.chars().count();
+    if start.offset.checked_add(len).is_none() {
+        return Err(PositionError::UnrepresentableDocument);
+    }
+    let after = splice_cursor(start, len);
     let splice = TextSplice { range: start.offset..end.offset, insert: text };
-    (splice, after)
+    Ok((splice, after))
 }

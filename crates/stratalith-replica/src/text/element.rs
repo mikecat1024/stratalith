@@ -1,6 +1,6 @@
 use std::cmp::Ordering;
 #[cfg(verus_keep_ghost)]
-use vstd::prelude::*;
+use vstd::{prelude::*, std_specs::cmp::{OrdSpec, PartialOrdSpec}};
 
 /// An operation within one writer's numbered update. The writer UUID is
 /// unique to a tab or process that issues updates.
@@ -65,7 +65,13 @@ impl Ord for OperationId {
 
 #[cfg_attr(verus_keep_ghost, vstd::prelude::verus_verify)]
 impl PartialOrd for OperationId {
+    #[cfg_attr(verus_keep_ghost, verifier::spinoff_prover)]
     fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(<OperationId as vstd::std_specs::cmp::OrdSpec>::obeys_cmp_spec());
+            assert(self.partial_cmp_spec(other) == Some(self.cmp_spec(other)));
+        }
         Some(self.cmp(other))
     }
 }

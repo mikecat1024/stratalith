@@ -317,7 +317,7 @@ impl EditorEngine {
         typing_at: Option<Duration>,
     ) -> Result<(), EditorError> {
         let id = issue::next(self.writer, &self.clock).ok_or(EditorError::ClockExhausted)?;
-        let op = self.replica.prepare_local_splice(id, node, splice);
+        let op = self.replica.prepare_local_splice(id, node, splice)?;
         self.replica.apply(&mut self.document, &op)?;
         let after = Selection::from_positions(
             &self.replica,

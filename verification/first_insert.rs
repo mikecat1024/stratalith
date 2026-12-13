@@ -100,17 +100,22 @@ fn insert<
     Ghost((written, middle@, state))
 }
 
+#[verifier::spinoff_prover]
 fn witness<
     R: Fn(&Log, OperationId) -> Result<(), ApplyError> + Copy,
     V: Fn(&TextReplica, OperationId, &TextEdit) -> Result<(), ApplyError>,
     M: Fn(&NodeEdit) -> Result<(), ApplyError>,
     A: Fn(&mut TextReplica, &TextOperation) -> Result<ApplyOutcome, ApplyError>,
 >(before: Selection, after: Selection, reference: R, validate_existing: V, relocate: M, apply_existing: A) {
+    hide(valid);
     let mut body = String::new();
     body.push('猫');
     body.push('🌱');
+    assert(body@ =~= seq!['猫', '🌱']);
     let run = insert([1; 16], body, before, after, reference, validate_existing, relocate, apply_existing);
     let ghost r = run@.2.1.texts@[FIRST_TEXT];
+    assert(r.rendered() == body@);
+    assert(r.visible_ids().len() == 2);
     assert(r.rendered() =~= seq!['猫', '🌱']);
     assert(r.visible_ids()[1].character == 1);
 }

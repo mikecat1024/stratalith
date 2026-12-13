@@ -1716,8 +1716,11 @@ document, `transactions::replacement_stage` passes that vector through
 the [shared collector](#collecting-edits) to `Transaction::stage`. Staging
 succeeds, preserves the tree shape and next ID, and replaces exactly the
 half-open scalar range with the input. This includes empty ranges and
-empty inputs. Cross-block ordering, URL handling, shortcuts, replica
-splice tracking and undo grouping are outside this proof.
+empty inputs. The [frame proof](replacement_frame.rs) instantiates the
+transaction's text history for every other code block. It combines that
+result with kind preservation for all other nodes. The original language
+of the edited block, every other value and all parent and child lists
+survive.
 
 The same-block branch of `selected_endpoints` uses the shared
 `local_endpoints` helper. Different offsets are validated and ordered.
@@ -1743,18 +1746,59 @@ the step entirely for empty input at a caret. The production
 The standard `From` conversions and construction of the full `EditStep`
 remain outside the proof.
 
-The `typing_run` verification loop starts with two valid endpoints in one
-code block. It skips empty strings as in `InsertText` and feeds each
-nonempty string to the replacement step using the current selection.
-If all inputs are empty, the entire state is unchanged, including a
-nonempty or backward selection. Once any input is nonempty, the block
-contains the original prefix, the concatenated inputs in order and the
-original suffix. The caret follows those inputs with upstream affinity.
-The tree shape and next ID are preserved. This models repeated staged
-replacements before shortcuts, replica updates or history grouping.
-The loop models the empty-input guard. The actual dispatch distinction
-between empty `InsertText` (no edit) and empty `ReplaceRange` (delete the
-target range) is also covered by an engine regression test.
+#### From a resolved selection to an input plan
+
+The production [planner](../crates/stratalith-core/src/engine/command/input.rs)
+takes the resolved dispatch span, target span, input intent and text.
+For a sound document and valid target, its
+[endpoint selector](../crates/stratalith-core/src/engine/command/endpoints.rs)
+orders different blocks by document preorder. Within a block it uses
+the policy above. Empty `InsertText` and a collapsed empty `ReplaceRange`
+yield no edit. An empty replacement of a nonempty range deletes it.
+The command wrapper must still resolve the anchors and supply the
+appropriate intent and URL classification.
+
+The planner uses the actual tree accessors to identify a code block or
+a paragraph or heading with a sole Text child. The direct path needs
+at least one old scalar outside the range. In inline blocks it also
+requires a non-URL input with none of the five
+[shortcut characters](../crates/stratalith-core/src/engine/command/shortcuts/trigger.rs).
+The character scan is verified. The URL parser, link conversion and
+effects of shortcuts are open. Code is literal for either URL flag.
+Direct cursor addition rejects overflow. The other nonempty requests
+are staged with the ordered endpoints and original input.
+
+For a single code block, [`preview`](input_route.rs) compares the plan with
+`replacement_selection` for either intent, any valid target and dispatch
+selection, and any valid existing selection. Insertion targets the dispatch
+selection. A no-op keeps the existing state, which can differ from the
+dispatch selection. Otherwise the staged caret proves the offset fits.
+The direct path requests the same caret and splice, and the staged path
+carries those same ordered positions with no link or shortcut conversion.
+
+The `typing_run` verification loop calls this comparison at every step
+of a finite sequence of strings and arbitrary URL flags. It starts with
+two valid endpoints in one code block, then uses the preceding selection.
+At every prefix with only empty inputs the entire state is unchanged,
+including a nonempty or backward selection. Otherwise the block contains
+the original prefix, the concatenated inputs in order and the original
+suffix. The caret follows those inputs with upstream affinity. Each
+prefix preserves the tree shape, next ID, language and other nodes.
+This is a trace of the chooser and staged results. Publishing the edits
+through the replica and history remains a separate obligation.
+
+The [mixed input trace](input_sequence.rs) allows explicit replacement
+ranges between any two insertions on the same initial code block. Each
+insertion uses the previous selection. A separate scalar sequence and
+directional span predict each new text and caret from the initial contents
+and requests. Only the predicted offsets and block IDs constrain later
+targets. The proof derives the actual cursor bounds before each call to
+`preview`. Its ghost trace retains the initial state and every returned
+state and plan. Each prefix agrees with the prediction and preserves the
+frame, including across deletion of the entire body, a subsequent insert
+in the empty block, reversed ranges and no-ops. The dispatch span here
+is the preceding selection. Like `typing_run`, this comparison ends
+before replica publication.
 
 For ordered valid code-block endpoints, `replacement_caret` calls the
 production `splice_cursor` used for direct partial splices with the input
@@ -1774,9 +1818,44 @@ The production dispatch still executes only the selected path. The actual replic
 the ordered half-open range and unmodified input. Applying that splice
 to the original scalar sequence yields the staged contents, including
 at least one original scalar outside the range. The requested caret
-matches both staged selection endpoints. Leaf lookup, the other dispatch
-guards (empty caret input, URLs and shortcuts) and operation dependencies
-remain outside this comparison.
+matches both staged selection endpoints.
+
+#### Direct patch preparation and history
+
+[`input_patch::route`](input_patch.rs) passes the production plan to
+[patch preparation](../crates/stratalith-core/src/collaboration/tree/splice_patch.rs)
+for direct requests, including ordinary single-leaf paragraphs and
+headings. For a well-formed text map and a ready replica when present,
+preparation rejects a missing binding, absent text, reversed range or
+end past the visible length. Success constructs exactly one text edit
+with the supplied operation ID and ordered dependencies. The target,
+insertion anchor, deletion spans, input, caret and typing eligibility
+are specified using the two original target offsets. The production
+caller maps failure to `UnrepresentableDocument` before application.
+
+For a partial nonempty edit in a code block,
+[`input_route::prepare`](input_route.rs) combines this result with the
+staged comparison. If a corresponding text replica exists, its rendered
+scalars must match the initial block. The proof derives the range bounds
+and shows that expanding the deletion spans yields exactly the selected
+visible IDs. The preceding ID anchors the unmodified input, or the
+anchor is absent at zero. The resulting scalar splice equals the staged
+text and the requested caret equals both staged endpoints. This identifies
+the requested operation. It leaves open the shared ID lookup, agreement
+between the replica and tree, dependency construction, admission and
+application of a general replacement, and publication of the selection.
+
+The [one-write history comparison](input_history.rs) uses the same plan
+and the production timing filter, ID issuer and history recorder. The
+timestamp is eligible exactly for nonempty typing at a collapsed target
+equal to the dispatch span. For a successful write the record obeys the
+grouping rule, including the 500 ms limit. No-op, planner error, clock
+exhaustion and a rejected write leave the supplied history, selection
+and clock unchanged. Assumptions include session ownership, history
+order and capacity for recording, the time in nanoseconds, and an
+external indication of patch acceptance with the resulting anchors.
+This comparison covers a single text write. It excludes link conversion,
+multiple-step shortcuts and the full `EditorEngine::execute` commit path.
 
 The replica uses [visible run lookup](../crates/stratalith-replica/src/text/visible.rs)
 in both `UnionString::visible_at` and `head_spans`. Given nondecreasing

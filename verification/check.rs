@@ -198,10 +198,24 @@ mod order;
 
 #[path = "../crates/stratalith-core/src/engine/command/replacement.rs"]
 mod command_replacement;
+#[path = "../crates/stratalith-core/src/engine/command/endpoints.rs"]
+mod command_endpoints;
+#[path = "../crates/stratalith-core/src/engine/command/input.rs"]
+mod command_input;
+mod replacement_frame;
+mod input_history;
+mod input_patch;
+mod input_route;
+mod input_sequence;
+#[path = "../crates/stratalith-core/src/engine/command/shortcuts/trigger.rs"]
+mod shortcut_trigger;
 #[path = "../crates/stratalith-core/src/engine/caret.rs"]
 mod caret;
 #[path = "../crates/stratalith-replica/src/text/splice.rs"]
 mod splice;
+use splice::TextSplice;
+#[path = "../crates/stratalith-core/src/collaboration/tree/splice_patch.rs"]
+mod splice_patch;
 #[path = "../crates/stratalith-replica/src/text/visible.rs"]
 mod visible;
 #[path = "../crates/stratalith-replica/src/text/visibility.rs"]

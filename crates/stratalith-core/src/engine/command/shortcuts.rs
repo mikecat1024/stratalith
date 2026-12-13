@@ -5,9 +5,8 @@ use crate::{
 use stratalith_document::{BlockSpan, Edit, InlineFormat, ListTarget, TextBlock, Transaction};
 use stratalith_document::{CursorKind, kind};
 
-pub(super) fn may_trigger(text: &str) -> bool {
-    text.contains([' ', '-', '*', '_', '`'])
-}
+mod trigger;
+pub(super) use trigger::may_trigger;
 
 pub(super) fn stage(
     doc: &Document,

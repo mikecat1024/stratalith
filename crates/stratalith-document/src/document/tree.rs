@@ -1,5 +1,9 @@
 use super::{NodeArena, NodeId};
 
+/// Inspect `Node::kind()` to decide how to render its children.
+/// For example, a strong inline wraps its children in bold formatting.
+pub type Node = super::node::Node<crate::NodeKind>;
+
 /// The block and inline tree shared by editor commands, renderers, and serializers.
 ///
 /// For nested output such as HTML, follow [`Self::blocks()`] and `Node::children()`
@@ -37,6 +41,38 @@ pub struct Document {
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
+#[cfg(verus_keep_ghost)]
+verus! {
+impl Node {
+    pub open(crate) spec fn spec_id(&self) -> NodeId { self.id }
+    pub open(crate) spec fn spec_parent(&self) -> Option<NodeId> { self.parent }
+    pub open(crate) spec fn spec_kind(&self) -> crate::NodeKind { self.kind }
+    pub open(crate) spec fn spec_children(&self) -> Seq<NodeId> { self.children@ }
+}
+}
+
+impl Node {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r == self.spec_id()))]
+    pub fn id(&self) -> NodeId {
+        self.id
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r == self.spec_parent()))]
+    pub fn parent(&self) -> Option<NodeId> {
+        self.parent
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures *r == self.spec_kind()))]
+    pub fn kind(&self) -> &crate::NodeKind {
+        &self.kind
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r@ == self.spec_children()))]
+    pub fn children(&self) -> &[NodeId] {
+        self.children.as_slice()
+    }
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures
         r.blocks@.len() == 0, r.arena.indexed(), r.arena.next_id == 0,
@@ -57,6 +93,18 @@ use crate::{forest::{children, edge, forest, roots_match}, wrap::sound, wrapping
 
 #[cfg(verus_keep_ghost)]
 verus! {
+impl Document {
+    pub open(crate) spec fn can_lookup(&self) -> bool {
+        self.arena.indexed()
+    }
+
+    pub open(crate) spec fn lookup(&self, id: NodeId, r: Option<&Node>) -> bool {
+        let nodes = self.arena.nodes@;
+        &&& r.is_some() == nodes.contains_key(id.0)
+        &&& r matches Some(node) ==> *node == nodes[id.0] && node.id == id
+    }
+}
+
 pub(crate) open spec fn same_nodes(a: Document, b: Document) -> bool {
     let m = a.arena.nodes@;
     let n = b.arena.nodes@;
@@ -98,6 +146,15 @@ pub(crate) proof fn copy_structure(a: Document, b: Document)
 }
 
 impl Document {
+    /// Looks up a live node in this document. Deleted IDs return None.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires self.can_lookup(),
+        ensures self.lookup(id, r),
+    ))]
+    pub fn node(&self, id: NodeId) -> Option<&Node> {
+        self.arena.get(id)
+    }
+
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires sound(*self),
         ensures sound(r), r.blocks@ == self.blocks@, same_nodes(*self, r),

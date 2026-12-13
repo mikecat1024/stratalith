@@ -37,7 +37,7 @@ fn edited() -> (Replica, ProjectedDocument<OperationId>) {
             range: 0..1,
             insert: "犬".into(),
         },
-    );
+    ).unwrap();
     replica.apply(&mut doc, &splice).unwrap();
     (replica, doc)
 }
@@ -86,6 +86,44 @@ fn state(r: &Replica, d: &ProjectedDocument<OperationId>) -> impl std::fmt::Debu
         r.effects.undone.is_undone(&PATCH),
         r.effects.undone.is_undone(&SPLICE),
     )
+}
+
+#[test]
+fn invalid_local_splices_leave_the_operation_id_available_for_retry() {
+    let (mut replica, mut doc) = edited();
+    let before = state(&replica, &doc);
+    let candidate = id(1, 3);
+    let unbound = doc.unissued_node_ids().next().unwrap();
+    let paragraph = doc.blocks()[0];
+    let leaf = replica.ids.local_id(FIRST_TEXT).unwrap();
+    assert!(!replica.ids.shared.contains_key(&unbound));
+    assert_eq!(replica.ids.shared.get(&paragraph), Some(&ROOT_PARAGRAPH));
+    assert!(!replica.effects.texts.contains_key(&ROOT_PARAGRAPH));
+    let prepare = |node, range| {
+        replica.prepare_local_splice(candidate, node, TextSplice { range, insert: "狐".into() })
+    };
+
+    for (node, start, end) in [
+        (unbound, 0, 0),
+        (paragraph, 0, 0),
+        (leaf, 1, 0),
+        (leaf, 0, 2),
+        (leaf, usize::MAX, usize::MAX),
+    ] {
+        assert!(
+            matches!(prepare(node, start..end), Err(PositionError::UnrepresentableDocument)),
+            "node {node:?} at {start}..{end}"
+        );
+        assert_eq!(state(&replica, &doc), before);
+    }
+
+    let retry = prepare(leaf, 0..1).unwrap();
+    assert_eq!(state(&replica, &doc), before);
+    assert_eq!(retry.id, candidate);
+    assert_eq!(retry.dependencies, [SPLICE]);
+    assert!(matches!(replica.apply(&mut doc, &retry), Ok(ApplyOutcome::Applied)));
+    assert_eq!(blocks(&doc), ["狐", "🌱"]);
+    assert_eq!(replica.operations().last(), Some(&retry));
 }
 
 #[test]

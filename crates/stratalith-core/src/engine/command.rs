@@ -1,6 +1,11 @@
-mod replacement;
 mod blocks;
+mod endpoints;
+mod input;
+mod replacement;
 mod shortcuts;
+
+use endpoints::selected_endpoints;
+use input::{Intent, Plan, StagedInput};
 use super::{EditStep, EditorEngine, HistoryCommand, MappedDocument, Selection};
 use crate::collaboration::DocumentOperation;
 use crate::{
@@ -85,9 +90,8 @@ impl EditorEngine {
     ) -> Result<(), super::EditorError> {
         let selection = self.view().resolve_selection(dispatch)?;
         let steps = match command {
-            Command::InsertText(text) if text.is_empty() => Ok(Vec::new()),
             Command::InsertText(text) => {
-                return self.apply_text_input(dispatch, selection, selection, text, now);
+                return self.apply_text_input(dispatch, selection, selection, text, Intent::Insert, now);
             }
             Command::ReplaceRange { target, text } => {
                 let target = if target == dispatch {
@@ -95,7 +99,7 @@ impl EditorEngine {
                 } else {
                     self.view().resolve_selection(target)?
                 };
-                return self.apply_text_input(dispatch, selection, target, text, now);
+                return self.apply_text_input(dispatch, selection, target, text, Intent::Replace, now);
             }
             Command::Paste { target, fragment } => paste(
                 &self.document,
@@ -124,38 +128,20 @@ impl EditorEngine {
         before: BlockSpan,
         target: BlockSpan,
         text: String,
+        intent: Intent,
         now: Option<Duration>,
     ) -> Result<(), super::EditorError> {
-        let [at, end] = selected_endpoints(&self.document, target)?;
-        let collapsed = at.offset == end.offset;
-        if at.block == end.block && !(collapsed && text.is_empty()) && !is_web_url(&text) {
-            let block = self.document.node(at.block).expect("resolved block");
-            let leaf = match (block.kind(), block.children()) {
-                (NodeKind::CodeBlock(kind::CodeBlock { code, .. }), []) => Some((block.id(), code)),
-                (_, [child]) => match self.document.node(*child).map(|node| node.kind()) {
-                    Some(NodeKind::Text(kind::Text(body))) => Some((*child, body)),
-                    _ => None,
-                },
-                _ => None,
-            };
-            // A partial splice of the sole plain leaf preserves its identity and shape.
-            if let Some((leaf, body)) = leaf
-                && replacement::partial(body, at.offset, end.offset)
-                && !shortcuts::may_trigger(&text)
-            {
-                let inserts_text = !text.is_empty();
-                let (splice, after) = replacement::direct_splice(at, end, text);
-                return self.commit_text_splice(
-                    dispatch,
-                    leaf,
-                    splice,
-                    after,
-                    now.filter(|_| inserts_text && collapsed && before == target),
-                );
+        let url = is_web_url(&text);
+        match input::plan(&self.document, before, target, text, url, intent)? {
+            Plan::NoOp => Ok(()),
+            Plan::Direct { node, splice, after, typing } => {
+                self.commit_text_splice(dispatch, node, splice, after, input::timing(typing, now))
+            }
+            Plan::Stage(input) => {
+                let steps = replace_text(&self.document, target, input, now)?;
+                self.commit_steps(dispatch, steps)
             }
         }
-        let steps = replace_text(&self.document, before, target, text, now)?;
-        self.commit_steps(dispatch, steps)
     }
 
     fn commit_steps(
@@ -283,10 +269,6 @@ impl TextReplacement {
         Ok(Self { start, end, text })
     }
 
-    fn has_nonempty_range(&self) -> bool {
-        self.start != self.end
-    }
-
     fn into_transaction(self) -> Transaction {
         Transaction::new(replacement::edits(self.start, self.end, self.text))
     }
@@ -309,21 +291,6 @@ fn splice_for_single_node(
             },
         )
     })
-}
-
-enum TextInput {
-    Plain(String),
-    Url(String),
-}
-
-impl TextInput {
-    fn classify(text: String) -> Self {
-        if is_web_url(&text) {
-            Self::Url(text)
-        } else {
-            Self::Plain(text)
-        }
-    }
 }
 
 fn is_web_url(text: &str) -> bool {
@@ -456,20 +423,6 @@ fn move_list_item(
     }
 }
 
-// A caret may have two affinities at the same offset. The focus determines
-// where typing goes. A nonempty selection is replaced at its ordered start.
-fn selected_endpoints(
-    document: &Document,
-    selection: BlockSpan,
-) -> Result<[TextBlockPosition; 2], PositionError> {
-    let (anchor, focus) = (selection.anchor(), selection.focus());
-    if anchor.block == focus.block {
-        replacement::local_endpoints(document, anchor, focus)
-    } else {
-        selection.ordered_endpoints(document)
-    }
-}
-
 // An inapplicable conversion falls back to the original keystroke. Running
 // out of IDs must abort the command before any of its steps are committed.
 fn optional_edit<T>(result: Result<T, EditError>) -> Result<Option<T>, EditError> {
@@ -483,47 +436,27 @@ fn optional_edit<T>(result: Result<T, EditError>) -> Result<Option<T>, EditError
 
 fn replace_text(
     document: &Document,
-    before: BlockSpan,
     target: BlockSpan,
-    text: String,
+    input: StagedInput,
     now: Option<Duration>,
 ) -> Result<Vec<EditStep>, EditError> {
-    let text = match TextInput::classify(text) {
-        TextInput::Url(url) => {
-            let [_, end] = target.ordered_endpoints(document)?;
-            let link = Transaction::new([Edit::Link {
-                target,
-                url: url.clone(),
-            }]);
-            if let Some((document, _)) = optional_edit(link.stage(document))? {
-                let after = BlockSpan::caret(TextBlockPosition {
-                    affinity: Affinity::Downstream,
-                    ..end
-                });
-                return Ok(vec![EditStep::standalone(document, after)]);
-            }
-            url
+    let StagedInput { start, end, text, link, shortcut, typing } = input;
+    if link {
+        let link = Transaction::new([Edit::Link { target, url: text.clone() }]);
+        if let Some((document, _)) = optional_edit(link.stage(document))? {
+            let after = BlockSpan::caret(TextBlockPosition {
+                affinity: Affinity::Downstream,
+                ..end
+            });
+            return Ok(vec![EditStep::standalone(document, after)]);
         }
-        TextInput::Plain(text) => text,
-    };
-    let replacement = TextReplacement::from_selection(document, target, text)?;
-    let at = replacement.start;
-    let collapsed = !replacement.has_nonempty_range();
-    let inserts_text = !replacement.text.is_empty();
-    if collapsed && !inserts_text {
-        return Ok(Vec::new());
     }
-    let check_shortcut = shortcuts::may_trigger(&replacement.text);
-    let (cursor, affinity) = replacement::cursor(at, inserts_text);
-    let input = replacement.stage(
-        document,
-        cursor,
-        affinity,
-        now.filter(|_| inserts_text && collapsed && before == target),
-    )?;
-    if check_shortcut
+    let (cursor, affinity) = replacement::cursor(start, !text.is_empty());
+    let replacement = TextReplacement { start, end, text };
+    let input = replacement.stage(document, cursor, affinity, input::timing(typing, now))?;
+    if shortcut
         && let Some((document, caret)) =
-            shortcuts::stage(&input.document, at.offset, input.after.focus())?
+            shortcuts::stage(&input.document, start.offset, input.after.focus())?
     {
         return Ok(vec![
             input,
@@ -700,7 +633,12 @@ mod tests {
         );
         let before = state(&editor);
         let span = editor.view().selection_positions();
-        let steps = replace_text(editor.document(), span, span, "- ".into(), None).unwrap();
+        let super::Plan::Stage(input) =
+            super::input::plan(editor.document(), span, span, "- ".into(), false, super::Intent::Insert).unwrap()
+        else {
+            panic!("a list shortcut must be staged");
+        };
+        let steps = replace_text(editor.document(), span, input, None).unwrap();
         assert_eq!(steps.len(), 2);
         // The input fits. The new list and its first item cannot both fit.
         let fresh = editor.document.unissued_node_ids().take(1);

@@ -15,6 +15,7 @@ mod patch_check;
 mod patch_text;
 mod propagate;
 mod selective;
+mod splice_patch;
 mod targets;
 #[cfg(test)]
 mod undo_tests;
@@ -282,15 +283,15 @@ impl Replica {
         id: OperationId,
         node: NodeId,
         splice: TextSplice,
-    ) -> DocumentOperation {
-        let node = self.ids.shared[&node];
-        let edit = self.effects.texts[&node]
-            .prepare_replace(splice.range, splice.insert)
-            .expect("validated local splice");
-        self.operation_with_current_dependencies(
+    ) -> Result<DocumentOperation, PositionError> {
+        splice_patch::prepare(
+            &self.effects.texts,
+            self.ids.shared.get(&node).copied(),
+            splice,
             id,
-            DocumentEdit::Patch(vec![NodeEdit::Text { node, edit }]),
+            self.current_dependencies(),
         )
+        .ok_or(PositionError::UnrepresentableDocument)
     }
 
     pub(crate) fn prepare_local_patch(

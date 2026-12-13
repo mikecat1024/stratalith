@@ -51,11 +51,7 @@ pub use arena::NodeId;
 pub(crate) mod tree;
 mod validation;
 pub use validation::PositionError;
-pub use tree::Document;
-
-/// Inspect `Node::kind()` to decide how to render its children.
-/// For example, a strong inline wraps its children in bold formatting.
-pub type Node = node::Node<NodeKind>;
+pub use tree::{Document, Node};
 
 impl Default for Document {
     fn default() -> Self {
@@ -73,11 +69,6 @@ impl Document {
     /// IDs of top-level blocks in document order.
     pub fn blocks(&self) -> &[NodeId] {
         &self.blocks
-    }
-
-    /// Looks up a live node in this document. Deleted IDs return None.
-    pub fn node(&self, id: NodeId) -> Option<&Node> {
-        self.arena.get(id)
     }
 
     /// IDs for new nodes in a transaction against this revision, in insertion order.
@@ -178,18 +169,6 @@ impl Document {
 }
 
 impl Node {
-    pub fn id(&self) -> NodeId {
-        self.id
-    }
-
-    pub fn parent(&self) -> Option<NodeId> {
-        self.parent
-    }
-
-    pub fn kind(&self) -> &NodeKind {
-        &self.kind
-    }
-
     /// Compares the full node kind, including fields such as a heading's level.
     ///
     /// ```
@@ -208,10 +187,6 @@ impl Node {
     /// ```
     pub fn is_kind(&self, kind: impl Into<NodeKind>) -> bool {
         self.kind == kind.into()
-    }
-
-    pub fn children(&self) -> &[NodeId] {
-        &self.children
     }
 }
 

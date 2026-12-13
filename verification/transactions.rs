@@ -11,7 +11,7 @@ type State = (Document, BlockSpan);
 pub(crate) type Log = Seq<Change>;
 type Outcome<X> = Result<Vec<Change>, X>;
 
-spec fn ready(s: State) -> bool {
+pub(crate) open spec fn ready(s: State) -> bool {
     sound(s.0) && in_bounds(s.0, s.1.anchor) && in_bounds(s.0, s.1.focus)
 }
 
@@ -420,6 +420,7 @@ spec fn committed_width<X>(initial: nat, id: NodeId, batches: Batches, results: 
     }
 }
 
+#[verifier::spinoff_prover]
 #[verifier::rlimit(30)]
 proof fn code_transactions<H: EditHandler>(
     states: Seq<State>, edits: Batches, results: Seq<Outcome<H::Error>>, n: int, id: NodeId,
@@ -824,6 +825,7 @@ proof fn identity_structure(doc: Document)
         crate::mixed::allocated(doc, doc),
 {}
 
+#[verifier::spinoff_prover]
 #[verifier::rlimit(30)]
 proof fn predict_sequence<H: EditHandler>(
     states: Seq<State>, edits: Batches, results: Seq<Outcome<H::Error>>, n: int,
@@ -1525,6 +1527,7 @@ spec fn predicted_offset(initial: Document, p: TextBlockPosition, edits: Batches
     }
 }
 
+#[verifier::spinoff_prover]
 proof fn cursor_sequence<H: EditHandler>(
     states: Seq<State>, edits: Batches, results: Seq<Outcome<H::Error>>, n: int, p: TextBlockPosition,
 )
@@ -1742,6 +1745,7 @@ proof fn compare_wrapper<H: EditHandler, G: EditHandler>(
     compare_fresh(xs[start].0, ys[n].0, k, es, j, base);
 }
 
+#[verifier::spinoff_prover]
 proof fn compare_node<H: EditHandler, G: EditHandler>(
     xs: Seq<State>, ys: Seq<State>, edits: Batches, rx: Seq<Outcome<H::Error>>,
     ry: Seq<Outcome<G::Error>>, n: int, k: u64,
@@ -1880,6 +1884,7 @@ proof fn run_history<H: EditHandler>(
     }
 }
 
+#[verifier::spinoff_prover]
 proof fn compare_runs<H: EditHandler, G: EditHandler>(
     xs: Seq<State>, ys: Seq<State>, edits: Batches, rx: Seq<Outcome<H::Error>>,
     ry: Seq<Outcome<G::Error>>, n: int,
@@ -1930,7 +1935,7 @@ proof fn compare_runs<H: EditHandler, G: EditHandler>(
 }
 
 verus! {
-spec fn skips_block(es: Seq<Edit>, id: NodeId) -> bool {
+pub(crate) open spec fn skips_block(es: Seq<Edit>, id: NodeId) -> bool {
     forall|j: int| 0 <= j < es.len() ==> match insertion(#[trigger] es[j]) {
         Some((at, _)) => at.block != id,
         None => match es[j] {
@@ -2044,7 +2049,7 @@ proof fn untouched_cursor<H: EditHandler>(
 
 verus! {
 // A protected interval may start after earlier edits to this same block.
-proof fn unchanged_splices(v: crate::mixed::Texts, es: Seq<Edit>, n: int, id: NodeId)
+pub(crate) proof fn unchanged_splices(v: crate::mixed::Texts, es: Seq<Edit>, n: int, id: NodeId)
     requires 0 <= n <= es.len(), skips_block(es, id), v.contains_key(id),
     ensures crate::mixed::code_history(v, es, n).0.contains_key(id),
         crate::mixed::code_history(v, es, n).0[id] == v[id],
@@ -2076,6 +2081,7 @@ proof fn unchanged_interval(doc: Document, edits: Batches, start: int, n: int, i
     }
 }
 
+#[verifier::spinoff_prover]
 proof fn untouched_value<H: EditHandler>(
     xs: Seq<State>, edits: Batches, rx: Seq<Outcome<H::Error>>, start: int, n: int, k: u64,
 )
@@ -2327,6 +2333,7 @@ proof fn record_edit(v: crate::mixed::Texts, es: Seq<Edit>, n: int, r: int) -> (
     }
 }
 
+#[verifier::spinoff_prover]
 proof fn record_origin<H: EditHandler>(
     xs: Seq<State>, edits: Batches, rx: Seq<Outcome<H::Error>>, n: int, r: int,
 ) -> (origin: (int, int))
@@ -2367,6 +2374,7 @@ proof fn record_origin<H: EditHandler>(
 verus! {
 // Read the actual outcome at any boundary, including the fast path for
 // single replacements and rollback after a failed staged operation.
+#[verifier::spinoff_prover]
 proof fn replay_transaction<H: EditHandler>(
     xs: Seq<State>, edits: Batches, rx: Seq<Outcome<H::Error>>, i: int,
 )
@@ -2570,6 +2578,7 @@ spec fn predicted_outcome<X>(initial: Document, edits: Batches, i: int, result: 
     &&& records(result) == next.skip(prior.len() as int)
 }
 
+#[verifier::spinoff_prover]
 proof fn prediction_boundary<H: EditHandler>(
     xs: Seq<State>, edits: Batches, rx: Seq<Outcome<H::Error>>, n: int,
 )
@@ -2658,6 +2667,7 @@ spec fn invoked<H: EditHandler>(xs: Seq<State>, edits: Batches, rx: Seq<Outcome<
         invoke::<H>.ensures((xs[i], edits[i]), (xs[i+1], #[trigger] rx[i]))
 }
 
+#[verifier::spinoff_prover]
 proof fn next_planned_call<H: EditHandler>(xs: Seq<State>, edits: Batches, rx: Seq<Outcome<H::Error>>)
     requires invoked::<H>(xs, edits, rx), plan(xs[0], edits), rx.len() < edits.len(),
     ensures invoke::<H>.requires((xs.last(), edits[rx.len() as int])),
@@ -3196,6 +3206,7 @@ fn replacement_stage<H: EditHandler>(
         start.offset <= end.offset <= crate::cursor::node_width(doc.arena.nodes@[start.block.0].kind),
     ensures out.is_ok(), sound(out.unwrap().0),
         crate::mixed::same_shape(*doc, out.unwrap().0),
+        crate::replacement_frame::frame(*doc, out.unwrap().0, start.block),
         code_node(out.unwrap().0, start.block),
         crate::mixed::maps(*doc, out.unwrap().0, out.unwrap().1.records()),
         out.unwrap().1.records() == replacement_log(start, end, text@.len()),
@@ -3234,6 +3245,15 @@ fn replacement_stage<H: EditHandler>(
     let result = tx.stage(doc);
     proof {
         assert(result.is_ok());
+        assert forall|i: int| 0 <= i < es.len() implies match #[trigger] es[i] {
+            Edit::Delete(span) => span.anchor.block == start.block,
+            Edit::InsertText { at, .. } => at.block == start.block,
+            _ => false,
+        } by {
+            assert(es[i] == Edit::Delete(BlockSpan { anchor: start, focus: end })
+                || es[i] == (Edit::InsertText { at: start, text }));
+        }
+        crate::replacement_frame::preserved(*doc, result.unwrap().0, start.block, es, result.unwrap().1.records());
         reveal_with_fuel(crate::mixed::code_history, 3);
         let id = start.block;
         let old = plain::content(*doc, id);
@@ -3257,7 +3277,7 @@ fn replacement_stage<H: EditHandler>(
 }
 
 verus! {
-fn replacement_selection<H: EditHandler>(
+pub(crate) fn replacement_selection<H: EditHandler>(
     doc: &Document, anchor: TextBlockPosition, focus: TextBlockPosition, text: String,
 ) -> (out: State)
     requires sound(*doc), code_node(*doc, anchor.block), anchor.block == focus.block,
@@ -3267,6 +3287,7 @@ fn replacement_selection<H: EditHandler>(
         out.1.focus.affinity == (if text@.len() > 0 { crate::Affinity::Upstream }
             else if anchor.offset < focus.offset { anchor.affinity } else { focus.affinity }),
         crate::mixed::same_shape(*doc, out.0),
+        crate::replacement_frame::frame(*doc, out.0, anchor.block),
         out.0.arena.next_id == doc.arena.next_id,
         ({
             let s = plain::content(*doc, anchor.block);
@@ -3303,6 +3324,7 @@ fn replacement_caret<H: EditHandler>(
     requires sound(*doc), code_node(*doc, start.block), start.block == last.block,
         start.offset <= last.offset, in_bounds(*doc, start), in_bounds(*doc, last),
     ensures crate::mixed::same_shape(*doc, out.0), out.0.arena.next_id == doc.arena.next_id,
+        crate::replacement_frame::frame(*doc, out.0, start.block),
         code_node(out.0, start.block), ready(out), out.1.anchor == out.1.focus, out.1.focus.block == start.block,
         out.1.focus.offset == start.offset + text@.len(),
         out.1.focus.affinity == (if text@.len() > 0 { crate::Affinity::Upstream } else { start.affinity }),
@@ -3332,13 +3354,13 @@ fn replacement_caret<H: EditHandler>(
 }
 
 verus! {
-spec fn typed_text(inputs: Seq<String>, n: int) -> Seq<char>
+spec fn typed_text(inputs: Seq<(String, bool)>, n: int) -> Seq<char>
     decreases n,
 {
-    if n <= 0 { seq![] } else { typed_text(inputs, n-1) + inputs[n-1]@ }
+    if n <= 0 { seq![] } else { typed_text(inputs, n-1) + inputs[n-1].0@ }
 }
 
-spec fn typed_state(initial: State, inputs: Seq<String>, n: int, current: State) -> bool {
+spec fn typed_state(initial: State, inputs: Seq<(String, bool)>, n: int, current: State) -> bool {
     let a = initial.1.anchor;
     let b = initial.1.focus;
     let start = if a.offset < b.offset { a.offset as int } else { b.offset as int };
@@ -3350,6 +3372,7 @@ spec fn typed_state(initial: State, inputs: Seq<String>, n: int, current: State)
     &&& current.1.anchor.block == a.block && current.1.focus.block == a.block
     &&& current.0.arena.next_id == initial.0.arena.next_id
     &&& crate::mixed::same_shape(initial.0, current.0)
+    &&& crate::replacement_frame::frame(initial.0, current.0, a.block)
     &&& if inserted.len() == 0 { current == initial } else {
         &&& current.1.anchor == current.1.focus
         &&& current.1.focus.offset == start + inserted.len()
@@ -3358,8 +3381,9 @@ spec fn typed_state(initial: State, inputs: Seq<String>, n: int, current: State)
     }
 }
 
-// Each replacement uses the actual caret returned by the preceding step.
-fn typing_run<H: EditHandler>(initial: State, inputs: Vec<String>) -> (out: State)
+// Each replacement uses the preceding caret. The URL classification can
+// vary freely at every step since it cannot affect code block contents.
+fn typing_run<H: EditHandler>(initial: State, inputs: Vec<(String, bool)>) -> (out: State)
     requires ready(initial), code_node(initial.0, initial.1.anchor.block),
         initial.1.anchor.block == initial.1.focus.block,
     ensures typed_state(initial, inputs@, inputs.len() as int, out),
@@ -3383,23 +3407,29 @@ fn typing_run<H: EditHandler>(initial: State, inputs: Vec<String>) -> (out: Stat
             iter.remaining() == inputs@.skip(n),
         decreases inputs@.len() - n,
     {
-        let Some(input) = iter.next() else {
+        let Some((input, url)) = iter.next() else {
             proof { assert(n == inputs@.len()); }
             return current;
         };
-        if input.is_empty() {
+        let empty = input.is_empty();
+        let selection = current.1;
+        let next = crate::input_route::preview::<H>(
+            current, selection, selection, input, url, crate::command_input::Intent::Insert,
+        ).0;
+        if empty {
             proof {
-                assert(input == inputs@[n]);
+                assert(input == inputs@[n].0);
                 assert(typed_text(inputs@, n+1) =~= typed_text(inputs@, n));
-                assert(typed_state(initial, inputs@, n+1, current));
+                assert(next == current);
+                assert(typed_state(initial, inputs@, n+1, next));
                 assert(iter.remaining() =~= inputs@.skip(n+1));
                 n = n+1;
             }
+            current = next;
             continue;
         }
-        let next = replacement_selection::<H>(&current.0, current.1.anchor, current.1.focus, input);
         proof {
-            assert(input == inputs@[n]);
+            assert(input == inputs@[n].0);
             let a = initial.1.anchor;
             let b = initial.1.focus;
             let start = if a.offset < b.offset { a.offset as int } else { b.offset as int };
@@ -3418,6 +3448,7 @@ fn typing_run<H: EditHandler>(initial: State, inputs: Vec<String>) -> (out: Stat
             assert(plain::content(next.0, a.block) =~=
                 old.take(start) + typed_text(inputs@, n+1) + old.skip(last));
             crate::mixed::compose_shape(initial.0, current.0, next.0);
+            crate::input_route::compose(initial.0, current.0, next.0, a.block);
             assert(typed_state(initial, inputs@, n+1, next));
             assert(iter.remaining() =~= inputs@.skip(n+1));
             n = n+1;
@@ -3467,7 +3498,7 @@ fn splice_preview<H: EditHandler>(
     }
     let staged = replacement_caret::<H>(doc, start, last, text.clone());
     if crate::command_replacement::partial(body, start.offset, last.offset) {
-        let request = crate::command_replacement::direct_splice(start, last, text);
+        let request = crate::command_replacement::direct_splice(start, last, text).unwrap();
         (staged, Some(request))
     } else {
         (staged, None)
