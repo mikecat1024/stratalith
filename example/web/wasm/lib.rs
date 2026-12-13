@@ -27,7 +27,7 @@ mod tables;
 fn exit_block(
     doc: &stratalith_document::Document,
     node: &stratalith_document::Node,
-    remove: stratalith_document::NodeId,
+    remove: Option<stratalith_document::NodeId>,
 ) -> Option<stratalith_core::Command> {
     use stratalith_document::{Affinity, Edit, TextBlockPosition, Transaction, kind};
     let parent = node.parent();
@@ -37,15 +37,14 @@ fn exit_block(
     let index = siblings.iter().position(|id| *id == node.id())?;
     let block = doc.unissued_node_ids().next()?;
     Some(stratalith_core::Command::ApplyTransaction {
-        transaction: Transaction::new([
-            Edit::RemoveNode(remove),
+        transaction: Transaction::new(remove.into_iter().map(Edit::RemoveNode).chain([
             Edit::InsertNode {
                 id: block,
                 parent,
-                index: index + usize::from(remove != node.id()),
+                index: index + usize::from(remove != Some(node.id())),
                 kind: kind::Paragraph.into(),
             },
-        ]),
+        ])),
         caret: TextBlockPosition {
             block,
             offset: 0,

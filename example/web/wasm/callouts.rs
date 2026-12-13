@@ -53,10 +53,10 @@ impl BlockExtension for Callouts {
             BlockAction::Backspace | BlockAction::Delete | BlockAction::Enter
                 if root.children() == [paragraph.id()] =>
             {
-                super::exit_block(doc, root, root.id())
+                super::exit_block(doc, root, Some(root.id()))
             }
             BlockAction::Enter if root.children().last() == Some(&paragraph.id()) => {
-                super::exit_block(doc, root, paragraph.id())
+                super::exit_block(doc, root, Some(paragraph.id()))
             }
             _ => None,
         }
