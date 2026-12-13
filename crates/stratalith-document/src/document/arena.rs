@@ -87,6 +87,60 @@ mod tests {
     }
 
     #[test]
+    fn exhausted_ids_roll_back_partial_list_creation_and_allow_retry() {
+        use crate::builder::{document, paragraph, text};
+        use crate::{
+            Affinity, BlockSpan, Edit, ListKind, ListTarget, TextBlockPosition, Transaction,
+        };
+
+        let mut doc = document([paragraph([text("a")])]).unwrap();
+        let block = doc.blocks()[0];
+        let at = TextBlockPosition {
+            block,
+            offset: 1,
+            affinity: Affinity::Downstream,
+        };
+        // A new list needs both a list and an item. Only one ID remains.
+        doc.arena.next_id = u64::MAX - 1;
+        let before = doc.clone();
+        let mut selection = BlockSpan::caret(at);
+        let tx = || {
+            Transaction::new([
+                Edit::InsertText {
+                    at,
+                    text: "!".into(),
+                },
+                Edit::WrapInList {
+                    block,
+                    list: ListTarget::New(ListKind::Bullet),
+                },
+            ])
+        };
+        assert!(tx().stage(&doc).is_err());
+        assert!(tx().apply(&mut doc, Some(&mut selection)).is_err());
+        assert_eq!(doc, before);
+        assert_eq!(selection, BlockSpan::caret(at));
+        assert_eq!(doc.unissued_node_ids().next(), Some(NodeId(u64::MAX - 1)));
+
+        Transaction::new([Edit::WrapInQuote(block)])
+            .apply(&mut doc, None)
+            .unwrap();
+        assert_eq!(doc.unissued_node_ids().next(), None);
+        assert!(
+            Transaction::new([Edit::WrapInQuote(block)])
+                .apply(&mut doc, None)
+                .is_err()
+        );
+        Transaction::new([Edit::InsertText {
+            at,
+            text: "!".into(),
+        }])
+        .apply(&mut doc, None)
+        .unwrap();
+        assert_eq!(doc.text_content(block).as_deref(), Some("a!"));
+    }
+
+    #[test]
     fn stale_key_cannot_mutate_or_remove_replacement() {
         let mut arena = NodeArena::default();
         let old = arena.insert_with_new_id(node);
