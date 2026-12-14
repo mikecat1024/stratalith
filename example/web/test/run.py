@@ -209,6 +209,85 @@ def check_delete_saved_cell(page: Page, url: str, key: str) -> None:
     expect(editor.locator("th")).to_have_count(1)
 
 
+def check_table_controls(page: Page, url: str) -> None:
+    paste_document(page, url, "Intro\n\n| a | b |\n| :--- | ---: |\n| one | two |")
+    table = page.locator("#editor table")
+    table.locator("td").first.hover()
+
+    page.get_by_role("button", name="Append column").click()
+
+    expect(table.locator("th")).to_have_text(["a", "b", ""])
+    expect(table.locator("td")).to_have_text(["one", "two", ""])
+
+
+def check_row_menu(page: Page, url: str) -> None:
+    paste_document(page, url, "Intro\n\n| a | b |\n| --- | --- |\n| one | two |")
+    table = page.locator("#editor table")
+    table.locator("td").first.hover()
+    page.get_by_role("button", name="Row options").click()
+
+    page.get_by_role("button", name="Insert row above").click()
+
+    expect(table.locator("td")).to_have_text(["", "", "one", "two"])
+
+
+def check_column_drag(page: Page, url: str) -> None:
+    paste_document(page, url, "Intro\n\n| a | b |\n| :--- | ---: |\n| one | two |")
+    table = page.locator("#editor table")
+    table.locator("th").first.hover()
+    grip = page.get_by_role("button", name="Column options")
+    last = table.locator("th").last
+
+    grip.drag_to(last, target_position={"x": 40, "y": 10})
+
+    expect(table.locator("th")).to_have_text(["b", "a"])
+    expect(table.locator("td")).to_have_text(["two", "one"])
+    expect(last).to_have_css("text-align", "left")
+
+
+def check_move_blocks(page: Page, url: str) -> None:
+    paste_document(page, url, "First\n\nSecond\n\nThird")
+    editor = page.locator("#editor")
+    editor.locator("h1").click()
+    page.keyboard.press("Escape")
+    page.keyboard.press("Shift+ArrowDown")
+    editor.locator("h1").hover()
+
+    page.get_by_role("button", name="Move block").drag_to(
+        editor.locator("> p").last, target_position={"x": 10, "y": 24}
+    )
+
+    expect(editor.locator("> *")).to_have_text(["Third", "First", "Second"])
+    expect(editor.locator("[data-block-selected]")).to_have_text(["First", "Second"])
+
+
+def check_move_history(page: Page, url: str) -> None:
+    paste_document(page, url, "First\n\nSecond\n\nThird")
+    editor = page.locator("#editor")
+    editor.locator("h1").click()
+    page.keyboard.press("Alt+Shift+ArrowDown")
+
+    page.keyboard.press("Control+z")
+    restored = editor.locator("> *").all_text_contents()
+    page.keyboard.press("Control+Shift+z")
+
+    assert restored == ["First", "Second", "Third"]
+    expect(editor.locator("> *")).to_have_text(["Second", "First", "Third"])
+
+
+def check_code_language(page: Page, url: str) -> None:
+    paste_document(page, url, "```rs\ncode\n```")
+    code = page.locator("#editor pre")
+    code.hover()
+    field = page.get_by_label("Code language")
+    field.fill("typescript")
+
+    field.press("Enter")
+
+    expect(code).to_have_attribute("data-language", "typescript")
+    expect(code).to_have_text("code")
+
+
 def check_drag_blocks(page: Page, url: str) -> None:
     paste_document(page, url, "First paragraph\n\n| a | b |\n| --- | --- |\n\nLast")
     editor = page.locator("#editor")
@@ -380,6 +459,12 @@ def main() -> None:
                     check_notes,
                     check_stale_tab_preserves_saved_edits,
                     check_select_all_table,
+                    check_table_controls,
+                    check_row_menu,
+                    check_column_drag,
+                    check_move_blocks,
+                    check_move_history,
+                    check_code_language,
                     check_drag_blocks,
                     check_atomic_block,
                     check_inline_atom,

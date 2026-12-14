@@ -86,6 +86,36 @@ impl Document {
                     }
                 }
             }
+            Edit::MoveBlocks { first, count, gap } => {
+                let node = self.node(first).ok_or(DocumentError::NodeNotFound(first))?;
+                if !node.kind().is_block() {
+                    return Err(EditError::IncompatibleBlockContents);
+                }
+                let parent = node.parent();
+                let start = self.index_of(first);
+                let siblings = self.siblings_mut(parent);
+                let end = start.saturating_add(count);
+                let len = siblings.len();
+                if end.max(gap) > len {
+                    return Err(DocumentError::InvalidIndex {
+                        index: end.max(gap),
+                        len,
+                    }
+                    .into());
+                }
+                if gap < start {
+                    siblings[gap..end].rotate_right(count);
+                } else if gap > end {
+                    siblings[start..gap].rotate_left(count);
+                }
+            }
+            Edit::SetExtensionData { block, data } => {
+                self.node(block).ok_or(DocumentError::NodeNotFound(block))?;
+                let NodeKind::ExtensionBlock(extension) = &mut self.live_mut(block).kind else {
+                    return Err(EditError::IncompatibleBlockContents);
+                };
+                extension.data = data;
+            }
             Edit::RemoveNode(id) => {
                 if let Ok(at) = self.offset_in_text_block(id)
                     && at.block != id
@@ -188,6 +218,19 @@ impl Document {
             Edit::SetParagraph(block) => {
                 self.require_inline_block(block)?;
                 self.set_block_kind(block, kind::Paragraph.into())?;
+            }
+            Edit::SetCodeLanguage { block, language } => {
+                self.node(block).ok_or(DocumentError::NodeNotFound(block))?;
+                let NodeKind::CodeBlock(code) = &mut self.live_mut(block).kind else {
+                    return Err(EditError::IncompatibleBlockContents);
+                };
+                if language
+                    .as_ref()
+                    .is_some_and(|s| s.contains(['\n', '\r', '\0']))
+                {
+                    return Err(EditError::IncompatibleBlockContents);
+                }
+                code.language = language;
             }
             Edit::ConvertToCodeBlock(block) => self.convert_to_code_block(block)?,
             Edit::WrapInQuote(block) => {

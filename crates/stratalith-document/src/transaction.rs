@@ -34,6 +34,17 @@ pub enum Edit {
     /// Remove the subtree. Reinserting a retired ID in the same transaction
     /// preserves references to that node.
     RemoveNode(NodeId),
+    /// Move consecutive sibling blocks before a gap in the original sibling list.
+    /// Gaps within or immediately beside the range leave it in place.
+    MoveBlocks {
+        first: NodeId,
+        count: usize,
+        gap: usize,
+    },
+    SetExtensionData {
+        block: NodeId,
+        data: String,
+    },
     /// Insert into the text or inline context selected by affinity.
     InsertText {
         at: TextBlockPosition,
@@ -69,6 +80,10 @@ pub enum Edit {
     },
     SetParagraph(NodeId),
     ConvertToCodeBlock(NodeId),
+    SetCodeLanguage {
+        block: NodeId,
+        language: Option<String>,
+    },
     WrapInQuote(NodeId),
     WrapInList {
         block: NodeId,

@@ -152,7 +152,7 @@ interface MarkdownExports extends WebAssembly.Exports {
   selected_markdown(...arguments_: [...DocumentSelection, number]): number;
   edit_rich_text(
     command: number,
-    ...arguments_: [...DocumentSelection, number, ...DocumentSelection]
+    ...arguments_: [...DocumentSelection, number, ...DocumentSelection, number]
   ): number;
   rich_text_state(): number;
   restore_rich_text(): number;
@@ -232,6 +232,16 @@ export const EditCommand = {
   ExtendBlockUp: 19,
   ExtendBlockDown: 20,
   SetSelection: 21,
+  MoveBlocksUp: 22,
+  MoveBlocksDown: 23,
+  MoveBlocksTo: 24,
+  InsertRow: 25,
+  InsertColumn: 26,
+  DeleteRow: 27,
+  DeleteColumn: 28,
+  MoveRow: 29,
+  MoveColumn: 30,
+  SetCodeLanguage: 31,
 } as const;
 
 export type EditCommand = (typeof EditCommand)[keyof typeof EditCommand];
@@ -365,8 +375,15 @@ export async function loadMarkdown(
       selection: DocumentSelection,
       text?: string,
       typingAt?: number,
-      target = selection,
+      destination: DocumentSelection | { gap: number } = selection,
     ) {
+      let target = selection;
+      let gap = 0;
+      if ("gap" in destination) {
+        gap = destination.gap;
+      } else {
+        target = destination;
+      }
       let movedCaret = false;
       const output = convert(encoder.encode(text), () => {
         const status = api.edit_rich_text(
@@ -374,6 +391,7 @@ export async function loadMarkdown(
           ...selection,
           (typingAt ?? -1) + 1,
           ...target,
+          gap,
         );
         movedCaret = status === 2;
         return status;

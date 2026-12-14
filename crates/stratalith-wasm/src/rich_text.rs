@@ -188,6 +188,7 @@ extern "C" fn edit_rich_text(
     target_focus: usize,
     target_end: usize,
     target_affinity: usize,
+    gap: usize,
 ) -> u32 {
     let mut moved_caret = false;
     let success = convert(|input| {
@@ -254,6 +255,43 @@ extern "C" fn edit_rich_text(
                 13 => action(BlockAction::BackTab)?,
                 14 => action(BlockAction::Left)?,
                 15 => action(BlockAction::Right)?,
+                22 => Command::MoveBlocksUp,
+                23 => Command::MoveBlocksDown,
+                24 => Command::MoveBlocksTo(gap),
+                25 => action(BlockAction::InsertRow(gap))?,
+                26 => action(BlockAction::InsertColumn(gap))?,
+                27 => action(BlockAction::DeleteRow)?,
+                28 => action(BlockAction::DeleteColumn)?,
+                29 => action(BlockAction::MoveRow(gap))?,
+                30 => action(BlockAction::MoveColumn(gap))?,
+                31 => {
+                    let caret = editor
+                        .view()
+                        .resolve_selection(dispatch)
+                        .map_err(|e| e.to_string())?
+                        .focus();
+                    let Some(stratalith_core::NodeKind::CodeBlock(code)) =
+                        editor.document().node(caret.block).map(|n| n.kind())
+                    else {
+                        return Ok(Vec::new());
+                    };
+                    let value = std::str::from_utf8(input)
+                        .map_err(|e| e.to_string())?
+                        .trim();
+                    let language = (!value.is_empty()).then(|| value.to_owned());
+                    if code.language == language {
+                        return Ok(Vec::new());
+                    }
+                    Command::ApplyTransaction {
+                        transaction: stratalith_document::Transaction::new([
+                            stratalith_document::Edit::SetCodeLanguage {
+                                block: caret.block,
+                                language,
+                            },
+                        ]),
+                        caret,
+                    }
+                }
                 _ => return Err("Unknown rich-text command".into()),
             };
             moved_caret = matches!(command, Command::MoveCaret(_));

@@ -119,6 +119,7 @@ function renderNode(node: MarkdownNode, inline?: RenderExtensionInline): Node {
       return document.createElement("hr");
     case "codeBlock": {
       const pre = document.createElement("pre");
+      pre.dataset.codeBlock = "";
       pre.textContent = node.value;
       if (node.language !== null) {
         pre.dataset.language = node.language;
@@ -381,6 +382,11 @@ interface RenderedRoot {
 }
 
 const renderedRoots = new WeakMap<HTMLElement, RenderedRoot[]>();
+
+export function rootAtHeight(editor: HTMLElement, clientY: number) {
+  const index = blockAtHeight(editor, clientY);
+  return renderedRoots.get(editor)?.find((root) => root.firstIndex === index);
+}
 
 // Split the gap between adjacent roots at its midpoint.
 export function blockAtHeight(editor: HTMLElement, clientY: number) {

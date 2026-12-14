@@ -277,3 +277,61 @@ fn inline_priority_preserves_normal_links_and_shortcuts() {
     );
     assert!(custom.walk().any(|n| matches!(n.kind(), NodeKind::Link(_))));
 }
+
+#[test]
+fn table_edits_keep_markdown_structure_and_undo_in_one_step() {
+    use stratalith_core::{Command, EditorEngine};
+    use stratalith_markdown::BlockAction;
+    let md = tables();
+    let source = "| a | b |\n| :--- | ---: |\n| **one** | two |\n";
+    for (action, expected) in [
+        (BlockAction::DeleteColumn, "| b |\n| ---: |\n| two |\n"),
+        (BlockAction::DeleteRow, "| a | b |\n| :--- | ---: |\n"),
+        (
+            BlockAction::MoveRow(0),
+            "| **one** | two |\n| :--- | ---: |\n| a | b |\n",
+        ),
+        (
+            BlockAction::MoveColumn(2),
+            "| b | a |\n| ---: | :--- |\n| two | **one** |\n",
+        ),
+        (
+            BlockAction::InsertColumn(1),
+            "| a |  | b |\n| :--- | --- | ---: |\n| **one** |  | two |\n",
+        ),
+    ] {
+        let doc = md.parse(source).unwrap();
+        let cell = doc
+            .walk()
+            .filter(|node| matches!(node.kind(), NodeKind::Paragraph(_)))
+            .nth(2)
+            .unwrap()
+            .id();
+        let mut editor = EditorEngine::new(
+            doc,
+            BlockSpan::caret(TextBlockPosition {
+                block: cell,
+                offset: 0,
+                affinity: Affinity::Downstream,
+            }),
+        )
+        .unwrap();
+        let selection = editor.selection();
+        let command = md.command(&editor, selection, action).unwrap();
+
+        editor
+            .execute_with_structure_check(command, selection, None, |before, after| {
+                md.accepts_structure(before, after)
+            })
+            .unwrap();
+        let edited = md.serialize(editor.document()).unwrap();
+        editor
+            .execute(Command::Undo, editor.selection(), None)
+            .unwrap();
+        let restored = md.serialize(editor.document()).unwrap();
+
+        assert_eq!(edited, expected);
+        assert_eq!(restored, source);
+        assert_eq!(editor.selection(), selection);
+    }
+}

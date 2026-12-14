@@ -67,6 +67,12 @@ pub enum BlockAction<'a> {
     Right,
     Tab,
     BackTab,
+    InsertRow(usize),
+    InsertColumn(usize),
+    DeleteRow,
+    DeleteColumn,
+    MoveRow(usize),
+    MoveColumn(usize),
     Enter,
     Backspace,
     Delete,
@@ -549,7 +555,14 @@ impl<'a> Markdown<'a> {
                 return crate::paste::paste_command_with(editor, selection, text, self)
                     .map(|cmd| cmd.unwrap_or_else(|| Command::InsertText(String::new())));
             }
-            BlockAction::Left | BlockAction::Right => {
+            BlockAction::InsertRow(_)
+            | BlockAction::InsertColumn(_)
+            | BlockAction::DeleteRow
+            | BlockAction::DeleteColumn
+            | BlockAction::MoveRow(_)
+            | BlockAction::MoveColumn(_)
+            | BlockAction::Left
+            | BlockAction::Right => {
                 return Ok(Command::InsertText(String::new()));
             }
 
