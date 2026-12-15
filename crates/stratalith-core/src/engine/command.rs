@@ -287,9 +287,12 @@ impl EditorEngine {
     fn commit_steps(
         &mut self,
         dispatch: Selection,
-        steps: Vec<EditStep>,
+        mut steps: Vec<EditStep>,
         accepts: &impl Fn(&Document, &Document) -> bool,
     ) -> Result<(), super::EditorError> {
+        for step in &mut steps {
+            step.document.merge_adjacent_bullet_lists();
+        }
         let accepted = steps
             .iter()
             .take_while(|step| accepts(&self.document, &step.document))

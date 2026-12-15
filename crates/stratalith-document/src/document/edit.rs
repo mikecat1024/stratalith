@@ -805,6 +805,57 @@ impl Document {
         }
     }
 
+    /// Joins consecutive sibling bullet lists, retaining item IDs and order.
+    /// Maps removed list IDs to the surviving list for whole-block selections.
+    pub fn merge_adjacent_bullet_lists(&mut self) -> HashMap<NodeId, NodeId> {
+        let bullet = |id| {
+            matches!(
+                self.live(id).kind,
+                NodeKind::List(kind::List {
+                    kind: crate::ListKind::Bullet,
+                    ..
+                })
+            )
+        };
+        let parents: Vec<_> = std::iter::once(None)
+            .chain(self.walk().map(|node| Some(node.id())))
+            .filter(|&parent| {
+                self.siblings(parent)
+                    .windows(2)
+                    .any(|pair| bullet(pair[0]) && bullet(pair[1]))
+            })
+            .collect();
+
+        let mut merged = HashMap::new();
+        for parent in parents {
+            let mut first = None;
+            for id in self.siblings(parent).to_vec() {
+                let NodeKind::List(kind::List {
+                    kind: crate::ListKind::Bullet,
+                    tight,
+                }) = self.live(id).kind
+                else {
+                    first = None;
+                    continue;
+                };
+                let Some(target) = first else {
+                    first = Some(id);
+                    continue;
+                };
+                // Preserve paragraph spacing if any of the lists was loose.
+                if let NodeKind::List(list) = &mut self.live_mut(target).kind {
+                    list.tight &= tight;
+                }
+                self.move_suffix(id, 0, target);
+                self.arena.remove(id).expect("sibling list is live");
+                merged.insert(id, target);
+            }
+            self.siblings_mut(parent)
+                .retain(|id| !merged.contains_key(id));
+        }
+        merged
+    }
+
     fn indent_item(&mut self, item: NodeId) -> Result<(), EditError> {
         let list = self.item_list(item)?;
         let previous = self
