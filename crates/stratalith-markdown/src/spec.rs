@@ -47,3 +47,143 @@ fn check_inline_boundaries(source: &str) {
 
     assert_eq!(tree(&reparsed), expected, "{source:?} -> {output:?}");
 }
+
+mod editor_lists {
+    use super::*;
+    use stratalith_core::{
+        Affinity, BlockSpan, Command, EditorEngine, Selection, TextBlockPosition,
+    };
+
+    fn open(source: &str) -> EditorEngine {
+        let doc = parse(source).unwrap();
+        let first = doc.walk().find(|node| node.kind().is_text_block()).unwrap();
+        let at = TextBlockPosition {
+            block: first.id(),
+            offset: 0,
+            affinity: Affinity::Downstream,
+        };
+        EditorEngine::new(doc, BlockSpan::caret(at)).unwrap()
+    }
+
+    #[test]
+    fn backspace_at_paragraph_start_removes_preceding_empty_bullet() {
+        let doc = parse("# 見出し\n\n-\n\n次の段落").unwrap();
+        let start = BlockSpan::caret(TextBlockPosition {
+            block: doc.blocks()[2],
+            offset: 0,
+            affinity: Affinity::Downstream,
+        });
+        let mut editor = EditorEngine::new(doc, start).unwrap();
+
+        editor
+            .execute(Command::Backspace, editor.selection(), None)
+            .unwrap();
+
+        assert_eq!(
+            serialize_fragment(editor.document()).unwrap(),
+            "# 見出し\n\n次の段落"
+        );
+        assert_eq!(editor.view().selection_positions(), start);
+    }
+
+    #[test]
+    fn backspace_removes_only_the_empty_last_bullet_and_undo_restores_it() {
+        let doc = parse("- keep\n-\n\nnext").unwrap();
+        let start = BlockSpan::caret(TextBlockPosition {
+            block: doc.blocks()[1],
+            offset: 0,
+            affinity: Affinity::Downstream,
+        });
+        let mut editor = EditorEngine::new(doc, start).unwrap();
+        let before = editor.snapshot();
+
+        editor
+            .execute(Command::Backspace, editor.selection(), None)
+            .unwrap();
+        let after = serialize_fragment(editor.document()).unwrap();
+        editor
+            .execute(Command::Undo, editor.selection(), None)
+            .unwrap();
+
+        assert_eq!(after, "- keep\n\nnext");
+        assert_eq!(editor.snapshot(), before);
+    }
+
+    #[test]
+    fn pasting_nested_lists_joins_items_without_flattening_their_children() {
+        let mut editor = open("draft");
+        let root = editor.document().blocks()[0];
+        let selection = editor.view().track_blocks(root, root).unwrap();
+        let source = "- 親項目\n  - 項目 A\n  + 項目 B\n    - 子項目\n  * 項目 C";
+        let command = paste_command(&editor, selection, source).unwrap().unwrap();
+
+        editor.execute(command, selection, None).unwrap();
+
+        assert_eq!(
+            serialize_fragment(editor.document()).unwrap(),
+            "- 親項目\n  - 項目 A\n  - 項目 B\n    - 子項目\n  - 項目 C"
+        );
+    }
+
+    #[test]
+    fn reopening_a_draft_maps_the_selected_list_to_the_merged_block() {
+        let doc = parse("- A\n+ B\n\n+ C").unwrap();
+        let index = doc
+            .walk()
+            .filter(|n| n.kind().is_block())
+            .position(|node| node.id() == doc.blocks()[1])
+            .unwrap() as u32;
+        let mut bytes: Vec<_> = [index, 0, index, 0, 4]
+            .into_iter()
+            .flat_map(u32::to_le_bytes)
+            .collect();
+        bytes.extend(stratalith_document::binary::encode(&doc));
+
+        let editor = EditorEngine::from_snapshot(&bytes).unwrap();
+
+        assert_eq!(
+            serialize_fragment(editor.document()).unwrap(),
+            "- A\n\n- B\n\n- C"
+        );
+        let Selection::Block(range) = editor.selection() else {
+            panic!("expected block selection")
+        };
+        assert_eq!(
+            editor.view().resolve_blocks(range).unwrap(),
+            [editor.document().blocks()[0]; 2]
+        );
+    }
+
+    #[test]
+    fn moving_a_list_next_to_another_joins_them_in_one_undo_step() {
+        let mut editor = open("- A\n\ngap\n\n- B");
+        let root = editor.document().blocks()[2];
+        let selection = editor.view().track_blocks(root, root).unwrap();
+
+        editor
+            .execute(Command::MoveBlocksUp, selection, None)
+            .unwrap();
+        let moved = serialize_fragment(editor.document()).unwrap();
+        let selected = editor.snapshot();
+        editor
+            .execute(Command::Undo, editor.selection(), None)
+            .unwrap();
+        let undone = serialize_fragment(editor.document()).unwrap();
+        editor
+            .execute(Command::Redo, editor.selection(), None)
+            .unwrap();
+
+        assert_eq!(moved, "- A\n- B\n\ngap");
+        assert_eq!(undone, "- A\n\ngap\n\n- B");
+        assert_eq!(editor.snapshot(), selected);
+    }
+
+    #[test]
+    fn paragraphs_and_ordered_lists_keep_bullet_lists_separate() {
+        let source = "- A\n\ngap\n\n- B\n1. C\n2) D\n- E";
+
+        let editor = open(source);
+
+        assert_eq!(editor.document().blocks().len(), 6);
+    }
+}

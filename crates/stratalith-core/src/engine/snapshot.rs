@@ -76,7 +76,7 @@ impl EditorEngine {
             .split_first_chunk::<5>()
             .ok_or("Incomplete editor snapshot")?;
         let [anchor, start, focus, end, affinity] = *header;
-        let document = binary::decode(&bytes[size_of_val(header)..])?;
+        let mut document = binary::decode(&bytes[size_of_val(header)..])?;
         let affinity = u32::from_le_bytes(affinity);
         // Tag 4 uses the existing preorder indices; whole blocks have no scalar offsets.
         if affinity == 4 && start == [0; 4] && end == [0; 4] {
@@ -85,7 +85,9 @@ impl EditorEngine {
                     .nth(u32::from_le_bytes(index) as usize)
                     .ok_or("Invalid snapshot block")
             };
-            let (a, b) = (block(anchor)?, block(focus)?);
+            let endpoints = [block(anchor)?, block(focus)?];
+            let merged = document.merge_adjacent_bullet_lists();
+            let [a, b] = endpoints.map(|id| merged.get(&id).copied().unwrap_or(id));
             let at = first_caret(&document).ok_or("Missing caret destination")?;
             let mut editor =
                 Self::new(document, BlockSpan::caret(at)).map_err(|e| e.to_string())?;

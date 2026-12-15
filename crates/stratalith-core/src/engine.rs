@@ -72,8 +72,9 @@ impl EditorEngine {
     /// assert_eq!(editor.document().text_content(at.block).as_deref(), Some("draft"));
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
-    pub fn new(document: Document, selection: BlockSpan) -> Result<Self, PositionError> {
+    pub fn new(mut document: Document, selection: BlockSpan) -> Result<Self, PositionError> {
         selection.validate(&document)?;
+        document.merge_adjacent_bullet_lists();
 
         let mut clock = LamportClock::default();
         let mut replica = Replica::default();

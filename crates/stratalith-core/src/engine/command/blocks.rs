@@ -35,23 +35,32 @@ impl EditorEngine {
         if (start..=end).contains(&gap) {
             return Ok(());
         }
-        let (after, _) = Transaction::new([Edit::MoveBlocks {
+        let (mut after, _) = Transaction::new([Edit::MoveBlocks {
             first: doc.blocks()[start],
             count: end - start,
             gap,
         }])
         .stage(doc)?;
+        let merged = after.merge_adjacent_bullet_lists();
         if !accepts(doc, &after) {
             return Ok(());
         }
-        // Every selected node survives, including roots without a text position.
+        let next_selection = if let Selection::Block(range) = selection {
+            let [anchor, focus] = self
+                .view()
+                .resolve_blocks(range)?
+                .map(|id| merged.get(&id).copied().unwrap_or(id));
+            self.view().track_blocks(anchor, focus)?
+        } else {
+            selection
+        };
         let id = super::super::issue_operation_id(self.writer, &mut self.clock)?;
         let before = super::super::MappedDocument::new(doc, &self.replica.ids);
         let (operation, _) = self
             .replica
             .prepare_local_patch(id, before, &after, None, None)?;
         self.replica.apply(&mut self.document, &operation)?;
-        self.record_edit(id, selection, selection, None);
+        self.record_edit(id, selection, next_selection, None);
         Ok(())
     }
 }
@@ -248,6 +257,31 @@ pub(super) fn stage_block_exit_on_delete(
     }
     if at.offset != 0 || matches!(direction, Direction::Forward) {
         return None;
+    }
+    // A bare Markdown bullet has no paragraph for the usual block join.
+    let (siblings, index) = siblings_and_index(document, block);
+    if node.is_kind(kind::Paragraph)
+        && let Some(&previous) = siblings[..index].last()
+        && let Some(list) = document.node(previous)
+        && matches!(
+            list.kind(),
+            NodeKind::List(kind::List {
+                kind: crate::ListKind::Bullet,
+                ..
+            })
+        )
+        && let Some(&last) = list.children().last()
+        && document.node(last)?.children().is_empty()
+    {
+        let target = if list.children().len() == 1 {
+            previous
+        } else {
+            last
+        };
+        let (doc, _) = Transaction::new([Edit::RemoveNode(target)])
+            .stage(document)
+            .ok()?;
+        return Some((doc, at));
     }
     if document.blocks() == [block]
         && matches!(node.kind(), NodeKind::Heading(_))
