@@ -15,8 +15,6 @@ pub enum Command {
     /// Clear the document, including structural blocks without caret positions.
     ClearDocument,
     /// Move selected roots (or roots containing the text selection) as a unit.
-    MoveBlocksUp,
-    MoveBlocksDown,
     /// Destination is a gap in the original top-level block list, starting at zero.
     MoveBlocksTo(usize),
     /// Move the caret without adding an undo entry.
@@ -132,11 +130,8 @@ impl EditorEngine {
         now: Option<Duration>,
         accepts: &impl Fn(&Document, &Document) -> bool,
     ) -> Result<(), super::EditorError> {
-        if matches!(
-            command,
-            Command::MoveBlocksUp | Command::MoveBlocksDown | Command::MoveBlocksTo(_)
-        ) {
-            return self.move_blocks(command, dispatch, accepts);
+        if let Command::MoveBlocksTo(gap) = command {
+            return self.move_blocks(gap, dispatch, accepts);
         }
         if let Selection::Block(range) = dispatch {
             let [anchor, focus] = self.view().resolve_blocks(range)?;
@@ -183,9 +178,7 @@ impl EditorEngine {
         }
         let selection = self.view().resolve_selection(dispatch)?;
         let steps = match command {
-            Command::MoveBlocksUp | Command::MoveBlocksDown | Command::MoveBlocksTo(_) => {
-                unreachable!()
-            }
+            Command::MoveBlocksTo(_) => unreachable!(),
             Command::ClearDocument => blocks::clear_document(&self.document),
             Command::MoveCaret(caret) => {
                 let selection = self.view().track_selection(BlockSpan::caret(caret))?;

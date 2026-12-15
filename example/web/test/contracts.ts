@@ -836,7 +836,36 @@ async function deleteSelectedTable() {
   mounted.destroy();
 }
 
+async function moveTableUpFromCell() {
+  const markdown = await loadMarkdown("./stratalith.wasm");
+  const editor = document.createElement("div");
+  document.body.replaceChildren(editor);
+  const mounted = attachEditor(editor, markdown, reportError, renderTable);
+  clipboard(editor, "paste", "# Title\n\n| A | B |\n| --- | --- |\n| C | D |");
+  const cell = editor.querySelector("td:last-child p");
+  if (!cell) {
+    throw new Error("Missing table cell");
+  }
+  document.getSelection()?.collapse(cell, 0);
+
+  editor.dispatchEvent(
+    new KeyboardEvent("keydown", {
+      key: "ArrowUp",
+      altKey: true,
+      shiftKey: true,
+      cancelable: true,
+    }),
+  );
+
+  equal(
+    Array.from(editor.children, (child) => child.tagName),
+    ["TABLE", "H1"],
+  );
+  mounted.destroy();
+}
+
 async function tableContracts() {
+  await moveTableUpFromCell();
   await deleteSelectedTable();
   await sharedTable();
   await typedTable();
