@@ -255,8 +255,17 @@ extern "C" fn edit_rich_text(
                 13 => action(BlockAction::BackTab)?,
                 14 => action(BlockAction::Left)?,
                 15 => action(BlockAction::Right)?,
-                22 => Command::MoveBlocksUp,
-                23 => Command::MoveBlocksDown,
+                22 | 23 => {
+                    let range = editor
+                        .selected_block_range(dispatch)
+                        .map_err(|e| e.to_string())?;
+                    let destination = if op == 22 {
+                        range.start.saturating_sub(1)
+                    } else {
+                        (range.end + 1).min(editor.document().blocks().len())
+                    };
+                    Command::MoveBlocksTo(destination)
+                }
                 24 => Command::MoveBlocksTo(gap),
                 25 => action(BlockAction::InsertRow(gap))?,
                 26 => action(BlockAction::InsertColumn(gap))?,

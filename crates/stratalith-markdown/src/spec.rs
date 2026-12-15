@@ -161,7 +161,7 @@ mod editor_lists {
         let selection = editor.view().track_blocks(root, root).unwrap();
 
         editor
-            .execute(Command::MoveBlocksUp, selection, None)
+            .execute(Command::MoveBlocksTo(1), selection, None)
             .unwrap();
         let moved = serialize_fragment(editor.document()).unwrap();
         let selected = editor.snapshot();

@@ -232,8 +232,6 @@ export const EditCommand = {
   ExtendBlockUp: 19,
   ExtendBlockDown: 20,
   SetSelection: 21,
-  MoveBlocksUp: 22,
-  MoveBlocksDown: 23,
   MoveBlocksTo: 24,
   InsertRow: 25,
   InsertColumn: 26,
@@ -375,11 +373,20 @@ export async function loadMarkdown(
       selection: DocumentSelection,
       text?: string,
       typingAt?: number,
-      destination: DocumentSelection | { gap: number } = selection,
+      destination:
+        | DocumentSelection
+        | { gap: number }
+        | { direction: "up" | "down" } = selection,
     ) {
       let target = selection;
       let gap = 0;
-      if ("gap" in destination) {
+      let op: number = command;
+      if ("direction" in destination) {
+        if (command !== EditCommand.MoveBlocksTo) {
+          throw new Error("Only block moves accept a relative destination");
+        }
+        op = { up: 22, down: 23 }[destination.direction];
+      } else if ("gap" in destination) {
         gap = destination.gap;
       } else {
         target = destination;
@@ -387,7 +394,7 @@ export async function loadMarkdown(
       let movedCaret = false;
       const output = convert(encoder.encode(text), () => {
         const status = api.edit_rich_text(
-          command,
+          op,
           ...selection,
           (typingAt ?? -1) + 1,
           ...target,
