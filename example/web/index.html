@@ -16,7 +16,7 @@
     nav { position: static; max-height: 12rem; }
     aside { border-inline-end: 0; }
   }
-  main { --gutter: max(1.25rem, calc((100% - 42rem) / 2)); min-height: 100dvh; display: flex; flex-direction: column; }
+  main { --gutter: max(3rem, calc((100% - 42rem) / 2)); min-height: 100dvh; display: flex; flex-direction: column; }
   #editor {
     container-type: inline-size;
     box-sizing: border-box;
@@ -71,6 +71,19 @@
   @media (forced-colors: active) {
     #editor > [data-block-selected]::after { outline: 2px solid Highlight; }
   }
+  .editor-controls { position: fixed; inset: 0; pointer-events: none; z-index: 3; }
+  .editor-controls :is(button, input, .table-menu) {
+    pointer-events: auto; background: Canvas; color: CanvasText; border-radius: 5px;
+    border: 1px solid color-mix(in srgb, CanvasText 18%, Canvas);
+    font: 13px system-ui; box-sizing: border-box;
+  }
+  .editor-controls button { width: 20px; height: 20px; padding: 0; cursor: pointer; }
+  .editor-controls button.drag-handle { cursor: grab; }
+  .editor-controls button:hover { background: color-mix(in srgb, Highlight 14%, Canvas); }
+  .editor-controls input { width: 9rem; padding: 3px 8px; }
+  .table-menu { padding: 4px; box-shadow: 0 3px 12px #0002; }
+  .table-menu button { display: block; width: 100%; text-align: left; border: 0; height: auto; padding: 6px 10px; }
+  .table-menu button:disabled { opacity: .45; }
   #editor table { border-collapse: collapse; }
   #editor th, #editor td { min-width: 3rem; border: 1px solid GrayText; padding: .35rem .75rem; text-align: start; }
   #editor th { background: color-mix(in srgb, CanvasText 8%, Canvas); }

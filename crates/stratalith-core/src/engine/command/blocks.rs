@@ -3,6 +3,59 @@ use crate::{NodeId, NodeKind};
 use stratalith_document::SplitPlacement;
 use stratalith_document::kind;
 
+impl EditorEngine {
+    pub(super) fn move_blocks(
+        &mut self,
+        command: Command,
+        selection: Selection,
+        accepts: &impl Fn(&Document, &Document) -> bool,
+    ) -> Result<(), super::super::EditorError> {
+        let doc = &self.document;
+        let [a, b] = match selection {
+            Selection::Block(range) => self.view().resolve_blocks(range)?,
+            Selection::Text(_) => {
+                let span = self.view().resolve_selection(selection)?;
+                let root = |at: TextBlockPosition| {
+                    doc.find_ancestor_or_self(at.block, |n| n.parent().is_none())
+                        .map(|n| n.id())
+                        .map_err(EditError::from)
+                };
+                [root(span.anchor())?, root(span.focus())?]
+            }
+        };
+        let a = siblings_and_index(doc, a).1;
+        let b = siblings_and_index(doc, b).1;
+        let (start, end) = (a.min(b), a.max(b) + 1);
+        let gap = match command {
+            Command::MoveBlocksUp => start.saturating_sub(1),
+            Command::MoveBlocksDown => (end + 1).min(doc.blocks().len()),
+            Command::MoveBlocksTo(gap) => gap,
+            _ => unreachable!(),
+        };
+        if (start..=end).contains(&gap) {
+            return Ok(());
+        }
+        let (after, _) = Transaction::new([Edit::MoveBlocks {
+            first: doc.blocks()[start],
+            count: end - start,
+            gap,
+        }])
+        .stage(doc)?;
+        if !accepts(doc, &after) {
+            return Ok(());
+        }
+        // Every selected node survives, including roots without a text position.
+        let id = super::super::issue_operation_id(self.writer, &mut self.clock)?;
+        let before = super::super::MappedDocument::new(doc, &self.replica.ids);
+        let (operation, _) = self
+            .replica
+            .prepare_local_patch(id, before, &after, None, None)?;
+        self.replica.apply(&mut self.document, &operation)?;
+        self.record_edit(id, selection, selection, None);
+        Ok(())
+    }
+}
+
 pub(super) fn replace_blocks(
     doc: &Document,
     anchor: NodeId,

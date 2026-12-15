@@ -1,3 +1,4 @@
+import { bindControls } from "./controls.js";
 import { bindBlockDrag } from "./block-drag.js";
 import {
   type RenderExtensionBlock,
@@ -279,6 +280,10 @@ function shortcut(event: KeyboardEvent) {
   return horizontalAction(event);
 }
 
+function moveShortcut(event: KeyboardEvent) {
+  return event.altKey && event.shiftKey && !event.metaKey && !event.ctrlKey;
+}
+
 function handleKey(
   event: KeyboardEvent,
   editor: HTMLElement,
@@ -393,6 +398,7 @@ export function attachEditor(
     | undefined;
 
   const restore = ({ nodes, selection }: State, reuse = false) => {
+    hideControls();
     renderedSelection = selection;
     read = renderEditableDocument(editor, nodes, selection, reuse, {
       renderExtension,
@@ -453,6 +459,22 @@ export function attachEditor(
   };
 
   const edit = (...args: InputEdit) => commit(true, args);
+
+  const hideControls = bindControls(
+    editor,
+    listeners.signal,
+    selectionNow,
+    (element) =>
+      read(
+        new StaticRange({
+          startContainer: element,
+          startOffset: 0,
+          endContainer: element,
+          endOffset: 0,
+        }),
+      ),
+    (...args) => !composition && edit(...args),
+  );
 
   const applyInput = (
     operation: InputEdit | null,
@@ -546,7 +568,19 @@ export function attachEditor(
     }
   });
   listen("keydown", (event) => {
-    if (!composition && !event.isComposing && !event.altKey) {
+    if (composition || event.isComposing) {
+      return;
+    }
+    if (moveShortcut(event)) {
+      if (event.key === "ArrowUp" || event.key === "ArrowDown") {
+        event.preventDefault();
+        let command: EditCommand = EditCommand.MoveBlocksUp;
+        if (event.key === "ArrowDown") {
+          command = EditCommand.MoveBlocksDown;
+        }
+        edit(command, selectionNow());
+      }
+    } else if (!event.altKey) {
       handleKey(event, editor, selectionNow, edit);
     }
   });

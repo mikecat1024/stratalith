@@ -137,12 +137,6 @@ impl BlockExtension for Tables {
             BlockAction::Right if focus.offset == length => BlockAction::Right,
             other => other,
         };
-        if !matches!(
-            action,
-            BlockAction::Tab | BlockAction::BackTab | BlockAction::Right
-        ) {
-            return None;
-        }
         let columns = extension.data.len();
         if columns == 0
             || row.children().len() != columns
@@ -157,6 +151,46 @@ impl BlockExtension for Tables {
             offset: 0,
             affinity: Affinity::Downstream,
         };
+        let rows = table.children();
+        let apply = |edits: Vec<Edit>, block| {
+            Some(Command::ApplyTransaction {
+                transaction: Transaction::new(edits),
+                caret: caret_at(block),
+            })
+        };
+        match action {
+            BlockAction::InsertRow(gap) if gap <= rows.len() => {
+                return insert_row(doc, table, gap, column, columns);
+            }
+            BlockAction::DeleteRow if rows.len() > 1 => {
+                let next = rows
+                    .get(row_index + 1)
+                    .or_else(|| rows.get(row_index.checked_sub(1)?))?;
+                return apply(
+                    vec![Edit::RemoveNode(row.id())],
+                    *doc.node(*next)?.children().get(column)?,
+                );
+            }
+            BlockAction::MoveRow(gap)
+                if gap <= rows.len() && !(row_index..=row_index + 1).contains(&gap) =>
+            {
+                return apply(
+                    vec![Edit::MoveBlocks {
+                        first: row.id(),
+                        count: 1,
+                        gap,
+                    }],
+                    focus.block,
+                );
+            }
+            BlockAction::InsertColumn(_)
+            | BlockAction::MoveColumn(_)
+            | BlockAction::DeleteColumn => {
+                return edit_column(doc, table, row, column, action);
+            }
+            BlockAction::Tab | BlockAction::BackTab | BlockAction::Right => {}
+            _ => return None,
+        }
         if action == BlockAction::BackTab {
             let previous = if column > 0 {
                 row.children()[column - 1]
@@ -177,35 +211,7 @@ impl BlockExtension for Tables {
         if action == BlockAction::Right {
             return None;
         }
-        let mut ids = doc.unissued_node_ids();
-        let new_row = ids.next()?;
-        let cells = (0..columns)
-            .map(|_| ids.next())
-            .collect::<Option<Vec<_>>>()?;
-        let first_cell = cells[0];
-        let add_row = Edit::InsertNode {
-            id: new_row,
-            parent: Some(table.id()),
-            index: table.children().len(),
-            kind: kind::ExtensionBlock {
-                id: ID.into(),
-                data: String::new(),
-            }
-            .into(),
-        };
-        let edits =
-            std::iter::once(add_row).chain(cells.into_iter().enumerate().map(|(index, id)| {
-                Edit::InsertNode {
-                    id,
-                    parent: Some(new_row),
-                    index,
-                    kind: kind::Paragraph.into(),
-                }
-            }));
-        Some(Command::ApplyTransaction {
-            transaction: Transaction::new(edits),
-            caret: caret_at(first_cell),
-        })
+        insert_row(doc, table, rows.len(), 0, columns)
     }
 
     fn valid(&self, doc: &Document, root: &Node) -> bool {
@@ -303,6 +309,129 @@ impl OpenExtension for Table {
             children: self.rows,
         })
     }
+}
+
+fn edit_column(
+    doc: &Document,
+    table: &Node,
+    row: &Node,
+    column: usize,
+    action: BlockAction<'_>,
+) -> Option<Command> {
+    let NodeKind::ExtensionBlock(extension) = table.kind() else {
+        return None;
+    };
+    let rows = table.children();
+    let columns = extension.data.len();
+    let mut data = extension.data.clone();
+    if !data.is_ascii() {
+        return None;
+    }
+    match action {
+        BlockAction::InsertColumn(gap) if gap <= columns && columns < u16::MAX as usize => {
+            data.insert(gap, '-')
+        }
+        BlockAction::DeleteColumn if columns > 1 => {
+            data.remove(column);
+        }
+        BlockAction::MoveColumn(gap) if gap <= columns && !(column..=column + 1).contains(&gap) => {
+            let alignment = data.remove(column);
+            data.insert(gap - usize::from(gap > column), alignment);
+        }
+        _ => return None,
+    }
+    let mut edits = vec![Edit::SetExtensionData {
+        block: table.id(),
+        data,
+    }];
+    let mut ids = doc.unissued_node_ids();
+    let mut target = row.children()[column];
+    for &id in rows {
+        let cells = doc.node(id)?.children();
+        if cells.len() != columns {
+            return None;
+        }
+        edits.push(match action {
+            BlockAction::InsertColumn(index) => {
+                let cell = ids.next()?;
+                if id == row.id() {
+                    target = cell;
+                }
+                Edit::InsertNode {
+                    id: cell,
+                    parent: Some(id),
+                    index,
+                    kind: kind::Paragraph.into(),
+                }
+            }
+            BlockAction::DeleteColumn => {
+                if id == row.id() {
+                    target = cells
+                        .get(column + 1)
+                        .copied()
+                        .unwrap_or_else(|| cells[column - 1]);
+                }
+                Edit::RemoveNode(cells[column])
+            }
+            BlockAction::MoveColumn(gap) => Edit::MoveBlocks {
+                first: cells[column],
+                count: 1,
+                gap,
+            },
+            _ => unreachable!(),
+        });
+    }
+
+    Some(Command::ApplyTransaction {
+        transaction: Transaction::new(edits),
+        caret: TextBlockPosition {
+            block: target,
+            offset: 0,
+            affinity: Affinity::Downstream,
+        },
+    })
+}
+
+fn insert_row(
+    doc: &Document,
+    table: &Node,
+    index: usize,
+    column: usize,
+    columns: usize,
+) -> Option<Command> {
+    let mut ids = doc.unissued_node_ids();
+    let row = ids.next()?;
+    let mut edits = vec![Edit::InsertNode {
+        id: row,
+        parent: Some(table.id()),
+        index,
+        kind: kind::ExtensionBlock {
+            id: ID.into(),
+            data: String::new(),
+        }
+        .into(),
+    }];
+    let mut target = None;
+    for index in 0..columns {
+        let id = ids.next()?;
+        if index == column {
+            target = Some(id);
+        }
+        edits.push(Edit::InsertNode {
+            id,
+            parent: Some(row),
+            index,
+            kind: kind::Paragraph.into(),
+        });
+    }
+    Some(Command::ApplyTransaction {
+        transaction: Transaction::new(edits),
+        caret: TextBlockPosition {
+            block: target?,
+            offset: 0,
+            affinity: Affinity::Downstream,
+        },
+    })
 }
 
 fn invalid_table() -> MarkdownError {
