@@ -280,6 +280,8 @@ function shortcut(event: KeyboardEvent) {
   return horizontalAction(event);
 }
 
+const blockMoveDirections = { ArrowUp: "up", ArrowDown: "down" } as const;
+
 function moveShortcut(event: KeyboardEvent) {
   return event.altKey && event.shiftKey && !event.metaKey && !event.ctrlKey;
 }
@@ -574,11 +576,9 @@ export function attachEditor(
     if (moveShortcut(event)) {
       if (event.key === "ArrowUp" || event.key === "ArrowDown") {
         event.preventDefault();
-        let command: EditCommand = EditCommand.MoveBlocksUp;
-        if (event.key === "ArrowDown") {
-          command = EditCommand.MoveBlocksDown;
-        }
-        edit(command, selectionNow());
+        edit(EditCommand.MoveBlocksTo, selectionNow(), undefined, undefined, {
+          direction: blockMoveDirections[event.key],
+        });
       }
     } else if (!event.altKey) {
       handleKey(event, editor, selectionNow, edit);
