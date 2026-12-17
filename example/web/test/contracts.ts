@@ -1004,7 +1004,30 @@ async function keyboardContracts() {
   await tabBindings();
 }
 
+async function relayPreservesEditorOnDraftRestore() {
+  let draft = new Uint8Array();
+  const local = await loadMarkdown("./stratalith.wasm", (bytes) => {
+    draft = new Uint8Array(bytes);
+  });
+  insert(local, "draft");
+  const shared = await loadMarkdown("./stratalith-sync.wasm");
+  const peer = requireSharing(shared).joinRelay(new Uint8Array(16), new Uint8Array(16).fill(1));
+  insert(shared, "live");
+
+  let failure;
+  try {
+    shared.restoreDraft(draft);
+  } catch (error) {
+    failure = String(error);
+  }
+
+  equal(failure, "Error: Cannot restore a draft during a relay session");
+  equal(shared.toMarkdown().trim(), "live");
+  equal(peer.subscribe().length > 0, true);
+}
+
 async function run() {
+  await relayPreservesEditorOnDraftRestore();
   const local = await loadMarkdown("./stratalith.wasm");
   equal(local.sharing, undefined);
   await customThemeWithoutBundledStyles();

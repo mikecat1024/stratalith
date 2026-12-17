@@ -1,0 +1,188 @@
+use super::{convert, tracked, with_editor, with_markdown};
+use std::time::Duration;
+use stratalith_core::{Command, SelectionAction};
+/// Successful edits return the selection and tree. Sync builds append the first log
+/// index and the number of operations committed by this dispatch (u32 LE).
+/// A successful no-op returns an empty buffer. Status 2 returns the selection
+/// and tree for a caret move. Status 0 indicates an error.
+#[unsafe(no_mangle)]
+extern "C" fn edit_rich_text(
+    op: u32,
+    anchor: usize,
+    start: usize,
+    focus: usize,
+    end: usize,
+    affinity: usize,
+    typing_millis_plus_one: u32,
+    target_anchor: usize,
+    target_start: usize,
+    target_focus: usize,
+    target_end: usize,
+    target_affinity: usize,
+    gap: usize,
+) -> u32 {
+    let mut moved_caret = false;
+    let success = convert(|input| {
+        with_editor(|editor| {
+            let dispatch = if matches!(op, 4 | 5) {
+                editor.selection()
+            } else {
+                tracked(editor, [anchor, start, focus, end, affinity])?
+            };
+            use stratalith_markdown::BlockAction;
+            let action = |action| {
+                with_markdown(|md| md.command(editor, dispatch, action)).map_err(|e| e.to_string())
+            };
+            let command = match op {
+                0 => action(BlockAction::Input(
+                    std::str::from_utf8(input).map_err(|e| e.to_string())?,
+                ))?,
+                1 => action(BlockAction::Backspace)?,
+                2 => action(BlockAction::Delete)?,
+                3 => action(BlockAction::Enter)?,
+                4 => Command::Undo,
+                5 => Command::Redo,
+                6 => Command::InsertHardBreak,
+                7 => Command::IndentListItem,
+                8 => Command::OutdentListItem,
+                9 | 10 => {
+                    let target = tracked(
+                        editor,
+                        [
+                            target_anchor,
+                            target_start,
+                            target_focus,
+                            target_end,
+                            target_affinity,
+                        ],
+                    )?;
+
+                    let text = std::str::from_utf8(input).map_err(|e| e.to_string())?;
+                    if op == 10 {
+                        let Some(command) =
+                            with_markdown(|markdown| markdown.paste_command(editor, target, text))
+                                .map_err(|e| e.to_string())?
+                        else {
+                            return Ok(Vec::new());
+                        };
+                        command
+                    } else if !text.is_empty() {
+                        with_markdown(|md| md.command(editor, target, BlockAction::Input(text)))
+                            .map_err(|e| e.to_string())?
+                    } else {
+                        Command::ReplaceRange {
+                            target,
+                            text: text.into(),
+                        }
+                    }
+                }
+                11 => action(BlockAction::Tab)?,
+                12 => Command::ClearDocument,
+                13 => action(BlockAction::BackTab)?,
+                14 => action(BlockAction::Left)?,
+                15 => action(BlockAction::Right)?,
+                16 => Command::Select(SelectionAction::ToggleBlock),
+                17 => Command::Select(SelectionAction::PreviousBlock),
+                18 => Command::Select(SelectionAction::NextBlock),
+                19 => Command::Select(SelectionAction::ExtendBlockUp),
+                20 => Command::Select(SelectionAction::ExtendBlockDown),
+                21 => Command::Select(SelectionAction::Set),
+                22 => Command::MoveBlocksUp,
+                23 => Command::MoveBlocksDown,
+                24 => Command::MoveBlocksTo(gap),
+                25 => action(BlockAction::InsertRow(gap))?,
+                26 => action(BlockAction::InsertColumn(gap))?,
+                27 => action(BlockAction::DeleteRow)?,
+                28 => action(BlockAction::DeleteColumn)?,
+                29 => action(BlockAction::MoveRow(gap))?,
+                30 => action(BlockAction::MoveColumn(gap))?,
+                31 => {
+                    let caret = editor
+                        .view()
+                        .resolve_selection(dispatch)
+                        .map_err(|e| e.to_string())?
+                        .focus();
+                    let Some(stratalith_core::NodeKind::CodeBlock(code)) =
+                        editor.document().node(caret.block).map(|n| n.kind())
+                    else {
+                        return Ok(Vec::new());
+                    };
+                    let value = std::str::from_utf8(input)
+                        .map_err(|e| e.to_string())?
+                        .trim();
+                    let language = (!value.is_empty()).then(|| value.to_owned());
+                    if code.language == language {
+                        return Ok(Vec::new());
+                    }
+                    Command::ApplyTransaction {
+                        transaction: stratalith_document::Transaction::new([
+                            stratalith_document::Edit::SetCodeLanguage {
+                                block: caret.block,
+                                language,
+                            },
+                        ]),
+                        caret,
+                    }
+                }
+                32 => Command::Select(SelectionAction::SelectAll),
+                33 => Command::Select(SelectionAction::ExtendLeft),
+                34 => Command::Select(SelectionAction::ExtendRight),
+                35 => action(BlockAction::AppendRow)?,
+                36 => action(BlockAction::AppendColumn)?,
+                37 => Command::Select(SelectionAction::WordLeft),
+                38 => Command::Select(SelectionAction::WordRight),
+                39 => Command::Select(SelectionAction::ExtendWordLeft),
+                40 => Command::Select(SelectionAction::ExtendWordRight),
+                41 | 42 => {
+                    let direction = if op == 41 {
+                        BlockAction::Left
+                    } else {
+                        BlockAction::Right
+                    };
+                    let command = action(direction)?;
+                    if matches!(
+                        command,
+                        Command::Select(SelectionAction::Left | SelectionAction::Right)
+                    ) {
+                        return Ok(Vec::new());
+                    }
+                    command
+                }
+                _ => return Err("Unknown rich-text command".into()),
+            };
+            moved_caret = matches!(command, Command::MoveCaret(_) | Command::Select(_));
+            // Zero (also supplied by older JS callers) denotes an isolated edit.
+            let typing_at = typing_millis_plus_one
+                .checked_sub(1)
+                .map(|ms| Duration::from_millis(ms.into()));
+            let count = editor
+                .execute_with_structure_check(command, dispatch, typing_at, |before, after| {
+                    with_markdown(|markdown| markdown.accepts_structure(before, after))
+                })
+                .map_err(|error| error.to_string())?
+                .len();
+            if count == 0 {
+                return Ok(if moved_caret {
+                    editor.snapshot()
+                } else {
+                    Vec::new()
+                });
+            }
+            let output = editor.snapshot();
+            #[cfg(feature = "sync")]
+            let output = {
+                let mut output = output;
+                let first = editor.operations().len() - count;
+                output.extend((first as u32).to_le_bytes());
+                output.extend((count as u32).to_le_bytes());
+                output
+            };
+            Ok(output)
+        })
+    });
+    match (success, moved_caret) {
+        (false, _) => 0,
+        (true, false) => 1,
+        (true, true) => 2,
+    }
+}
