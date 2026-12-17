@@ -25,6 +25,36 @@ relay's SQLite database, and both clients start on the same shared note.
 Use **Export Markdown** to save a separate Markdown file. Run `task --list`
 for build and test commands.
 
+## Share a theme
+
+Both examples enable the `theme` feature. Run `task demo` to see the shared
+typography, spacing, quote borders, code backgrounds and link colors in both
+editors. [Theme::styles](crates/stratalith-view/src/styles.rs) resolves the
+styles for each element. GPUI applies them to native elements and the browser
+loads nested CSS from Wasm. Each platform measures text and handles input.
+
+The examples also share [Markdown extensions](example/markdown) for tables,
+callouts, wiki links, math, Mermaid and page breaks. The Mermaid preview shows
+simple edges as text. The source stays editable.
+
+Syntax registration in [dialect](example/markdown/src/lib.rs) works on its own.
+For shared styling, implement [`BlockPresentation` or `InlinePresentation`](crates/stratalith-view/src/extensions.rs)
+alongside the syntax or on a separate type. Collect the rules in
+[`example/markdown::styles`](example/markdown/src/lib.rs). A
+[`Rule`](crates/stratalith-view/src/extensions.rs) matches an extension ID,
+an optional exact data value and an optional part such as a table header.
+The last matching rule wins. GPUI resolves the rules during rendering.
+Wasm compiles the same rules to CSS. The browser marks extension roots
+automatically. Use `markExtension(element, node, part)` for named parts
+created by a custom renderer.
+
+Rust hosts can customize `stratalith::view::Theme` with struct update syntax
+from `stratalith::view::PLAIN`. The `theme` Cargo feature adds
+`stratalith::view::THEME`. Enable it on `stratalith-wasm` to include
+the theme in the browser build. By default, `mountEditor` applies the bundled
+theme when available. Pass `theme: false` to opt out or supply trusted nested
+CSS such as `theme: "font-size: 18px; & h1 { font-size: 32px; }"`.
+
 ## Embed the editor
 
 The [browser adapter](packages/browser/src/index.ts) and

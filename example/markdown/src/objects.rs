@@ -4,6 +4,9 @@ use stratalith_markdown::{
     BlockAction, BlockExtension, BlockWriter, ExtensionBlock, ExtensionChild, ExtensionStart,
     InlineExtension, InlineMatch, MarkdownError, OpenExtension,
 };
+use stratalith_view::{
+    BlockPresentation, BlockStyle, InlinePresentation, InlineStyle, Rule, Theme, Typography,
+};
 
 pub(super) struct Delimited {
     id: &'static str,
@@ -163,5 +166,40 @@ impl OpenExtension for PageBreak {
             data: String::new(),
             children: vec![],
         })
+    }
+}
+
+impl InlinePresentation for Delimited {
+    fn inline_styles(&self, theme: &Theme, rules: &mut Vec<Rule<InlineStyle>>) {
+        rules.push(Rule {
+            id: self.id(),
+            data: None,
+            part: None,
+            style: InlineStyle {
+                background: Some((theme.link_color & 0xffffff00) | 0x18),
+                color: (self.id == WIKI.id).then_some(theme.link_color),
+                italic: self.id == MATH.id,
+                ..InlineStyle::default()
+            },
+        });
+    }
+}
+
+impl BlockPresentation for SourceBlock {
+    fn block_styles(&self, theme: &Theme, rules: &mut Vec<Rule<BlockStyle>>) {
+        let size = theme.body_size * 1.15;
+        rules.push(Rule {
+            id: self.id(),
+            data: None,
+            part: Some("caption"),
+            style: BlockStyle {
+                centered: true,
+                typography: Some(Typography {
+                    size,
+                    line_height: size * theme.line_height,
+                }),
+                ..BlockStyle::default()
+            },
+        });
     }
 }

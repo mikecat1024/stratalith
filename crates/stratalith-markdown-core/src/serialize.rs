@@ -84,7 +84,25 @@ pub(crate) fn serialize_selection_with(
             return Ok(output);
         }
     }
-    Renderer(&fragment, markdown, true).blocks(fragment.blocks(), "\n\n", 0)
+    let renderer = Renderer(&fragment, markdown, true);
+    let mut blocks = fragment.blocks();
+    // Extraction retains ancestor items even when their own text was outside
+    // the selection. Start at the first list with selected content.
+    while let [list] = blocks
+        && matches!(renderer.node(*list).kind(), NodeKind::List(_))
+        && let [item] = renderer.node(*list).children()
+        && let [child] = renderer.node(*item).children()
+    {
+        match renderer.node(*child).kind() {
+            NodeKind::List(_) => blocks = renderer.node(*item).children(),
+            NodeKind::Paragraph(_) if blocks != fragment.blocks() => {
+                blocks = renderer.node(*item).children();
+                break;
+            }
+            _ => break,
+        }
+    }
+    renderer.blocks(blocks, "\n\n", 0)
 }
 
 struct Renderer<'a, 'rules>(&'a Document, &'a Markdown<'rules>, bool);

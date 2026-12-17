@@ -195,10 +195,17 @@ async function createPage(note: Note) {
       setStatus(`Autosave unavailable: ${String(error)}`);
     }
   }
-  const mounted = attachEditor(element, page.markdown, (error) => {
-    page.error = String(error);
-    if (page === active) showError(error);
-  }, renderExtensions, renderInline);
+  const mounted = attachEditor(
+    element,
+    page.markdown,
+    (error) => {
+      page.error = String(error);
+      if (page === active) {
+        showError(error);
+      }
+    },
+    { renderExtension: renderExtensions(markdown.preview), renderInline },
+  );
   if (relay) {
     const target = note.id === original
       ? new TextEncoder().encode("stratalith-demo1")

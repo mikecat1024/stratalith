@@ -1,4 +1,5 @@
 mod blocks;
+mod navigation;
 mod shortcuts;
 use super::{EditStep, EditorEngine, HistoryCommand, Selection};
 use crate::collaboration::DocumentOperation;
@@ -9,7 +10,31 @@ use crate::{
 use std::time::Duration;
 use stratalith_document::{TextBlock, builder, kind};
 
+/// Selection gestures operate on the dispatch selection, including changes
+/// made by the host since the last edit. They never enter undo history.
+#[derive(Clone, Copy)]
+pub enum SelectionAction {
+    Set,
+    SelectAll,
+    Left,
+    Right,
+    ExtendLeft,
+    ExtendRight,
+    WordLeft,
+    WordRight,
+    ExtendWordLeft,
+    ExtendWordRight,
+    ToggleBlock,
+    PreviousBlock,
+    NextBlock,
+    ExtendBlockUp,
+    ExtendBlockDown,
+}
+
 pub enum Command {
+    Select(SelectionAction),
+    MoveBlocksUp,
+    MoveBlocksDown,
     Undo,
     Redo,
     /// Clear the document, including structural blocks without caret positions.
@@ -48,6 +73,10 @@ pub enum Command {
     /// At a block boundary, joins adjacent inline content in document order.
     /// A code block containing only line breaks becomes an empty paragraph.
     Delete,
+    /// Delete to the word navigation boundary, falling back to Backspace at block start.
+    DeleteWordBackward,
+    /// Delete to the word navigation boundary, falling back to Delete at block end.
+    DeleteWordForward,
     /// Replaces the selection with a paragraph split or a newline in a code block.
     /// Continues list items and moves heading or quoted suffixes into a paragraph.
     Enter,
@@ -130,8 +159,19 @@ impl EditorEngine {
         now: Option<Duration>,
         accepts: &impl Fn(&Document, &Document) -> bool,
     ) -> Result<(), super::EditorError> {
-        if let Command::MoveBlocksTo(gap) = command {
-            return self.move_blocks(gap, dispatch, accepts);
+        match command {
+            Command::Select(action) => return self.apply_selection(dispatch, action),
+            Command::MoveBlocksTo(gap) => return self.move_blocks(gap, dispatch, accepts),
+            Command::MoveBlocksUp | Command::MoveBlocksDown => {
+                let range = self.selected_block_range(dispatch)?;
+                let gap = if matches!(command, Command::MoveBlocksUp) {
+                    range.start.saturating_sub(1)
+                } else {
+                    (range.end + 1).min(self.document.blocks().len())
+                };
+                return self.move_blocks(gap, dispatch, accepts);
+            }
+            _ => {}
         }
         if let Selection::Block(range) = dispatch {
             let [anchor, focus] = self.view().resolve_blocks(range)?;
@@ -144,7 +184,10 @@ impl EditorEngine {
                     );
                 }
                 Command::ClearDocument => blocks::clear_document(&self.document)?,
-                Command::Backspace | Command::Delete => {
+                Command::Backspace
+                | Command::Delete
+                | Command::DeleteWordBackward
+                | Command::DeleteWordForward => {
                     blocks::replace_blocks(&self.document, anchor, focus, None)?
                 }
                 Command::InsertText(text) if !text.is_empty() => blocks::replace_blocks(
@@ -178,7 +221,10 @@ impl EditorEngine {
         }
         let selection = self.view().resolve_selection(dispatch)?;
         let steps = match command {
-            Command::MoveBlocksTo(_) => unreachable!(),
+            Command::Select(_)
+            | Command::MoveBlocksUp
+            | Command::MoveBlocksDown
+            | Command::MoveBlocksTo(_) => unreachable!(),
             Command::ClearDocument => blocks::clear_document(&self.document),
             Command::MoveCaret(caret) => {
                 let selection = self.view().track_selection(BlockSpan::caret(caret))?;
@@ -217,6 +263,12 @@ impl EditorEngine {
             Command::Enter => replace_with_break(&self.document, selection, LineBreak::Paragraph),
             Command::Backspace => delete(&self.document, selection, Direction::Backward),
             Command::Delete => delete(&self.document, selection, Direction::Forward),
+            Command::DeleteWordBackward => {
+                navigation::delete_word(&self.document, selection, Direction::Backward)
+            }
+            Command::DeleteWordForward => {
+                navigation::delete_word(&self.document, selection, Direction::Forward)
+            }
             Command::Undo => return self.apply_history(HistoryCommand::Undo),
             Command::Redo => return self.apply_history(HistoryCommand::Redo),
         }?;

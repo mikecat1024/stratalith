@@ -2,6 +2,7 @@
 //! `sync` for document sessions that exchange operations over a host transport.
 
 pub use stratalith_core::*;
+pub use stratalith_view as view;
 
 #[cfg(feature = "markdown")]
 pub use stratalith_markdown as markdown;

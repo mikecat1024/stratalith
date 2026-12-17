@@ -274,8 +274,8 @@ export function bindControls(
       },
       () => menu(columns, "column"),
     );
-    action(addRow, EditCommand.InsertRow, table.rows.length);
-    action(addColumn, EditCommand.InsertColumn, row.cells.length);
+    action(addRow, EditCommand.AppendRow);
+    action(addColumn, EditCommand.AppendColumn);
   };
   const language = (pre: HTMLElement) => {
     const field = document.createElement("input");

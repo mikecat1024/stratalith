@@ -8,6 +8,7 @@ license.workspace = true
 sync = ["dep:stratalith-codec"]
 
 [dependencies]
+unicode-segmentation.workspace = true
 stratalith-document.workspace = true
 stratalith-codec = { workspace = true, optional = true }
 stratalith-crdt.workspace = true

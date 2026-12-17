@@ -1,4 +1,4 @@
-use super::{BlockText, Command, EditingSession, Editor};
+use super::{BlockText, EditingSession, Editor};
 use gpui::{AsyncApp, Context, WeakEntity, Window};
 use std::{
     hash::{BuildHasher, RandomState},
@@ -39,18 +39,15 @@ impl Peer {
         }
     }
 
-    pub(super) fn edit(&mut self, command: Command, now: Duration) -> Result<bool, String> {
-        let selection = self.session.replica.selection();
-        let changes = sync::execute(&mut self.session, command, selection, Some(now))
-            .map_err(|e| e.to_string())?;
-        let changed = !changes.outgoing.is_empty();
+    pub(super) fn publish(&mut self, bytes: Vec<Vec<u8>>) -> Result<(), String> {
+        let changes = self.session.publish(bytes);
         for delta in changes.outgoing {
             self.send(Message::Delta(delta));
         }
         if let Some(error) = changes.received.rejected.into_iter().next() {
             return Err(error.to_string());
         }
-        Ok(changed)
+        Ok(())
     }
 }
 
@@ -159,6 +156,7 @@ impl Editor {
         {
             RelayReply::Received(report) => {
                 if report.applied > 0 {
+                    self.controls.clear();
                     self.rows = BlockText::rows(peer.session.replica.document());
                     self.vertical_origin = None;
                     cx.notify();

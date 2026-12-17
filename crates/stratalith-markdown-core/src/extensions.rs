@@ -1,6 +1,6 @@
 use crate::MarkdownError;
 use crate::builder::{RegisteredBlock, RegisteredInline};
-use stratalith_core::{Command, EditorEngine, Selection};
+use stratalith_core::{Command, EditorEngine, Selection, SelectionAction};
 use stratalith_document::{
     Affinity, BlockSpan, Document, Node, NodeId, NodeKind, TextBlockPosition, kind,
 };
@@ -67,6 +67,8 @@ pub enum BlockAction<'a> {
     Right,
     Tab,
     BackTab,
+    AppendRow,
+    AppendColumn,
     InsertRow(usize),
     InsertColumn(usize),
     DeleteRow,
@@ -329,6 +331,47 @@ impl<'a> Markdown<'a> {
         crate::serialize::serialize_selection_with(doc, range, self)
     }
 
+    /// Copy whole roots as Markdown, preserving structural blocks even if they contain no text.
+    ///
+    /// ```
+    /// use stratalith_core::{Affinity, BlockSpan, EditorEngine, TextBlockPosition};
+    /// use stratalith_markdown_core::Markdown;
+    /// let md = Markdown::from_rules(&[], &[])?;
+    /// let doc = md.parse("hello")?;
+    /// let block = doc.blocks()[0];
+    /// let editor = EditorEngine::new(doc, BlockSpan::caret(TextBlockPosition {
+    ///     block, offset: 0, affinity: Affinity::Downstream,
+    /// }))?;
+    /// let selection = editor.view().track_blocks(block, block)?;
+    ///
+    /// let text = md.copy_selection(&editor, selection)?;
+    ///
+    /// assert_eq!(text.trim_end(), "hello");
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn copy_selection(
+        &self,
+        editor: &EditorEngine,
+        selection: Selection,
+    ) -> Result<String, MarkdownError> {
+        let view = editor.view();
+        let doc = editor.document();
+        match selection {
+            Selection::Text(_) => self.serialize_selection(
+                doc,
+                view.resolve_selection(selection)
+                    .map_err(MarkdownError::Position)?,
+            ),
+            Selection::Block(range) => {
+                let [a, b] = view
+                    .resolve_blocks(range)
+                    .map_err(MarkdownError::Position)?;
+                let fragment = doc.extract_blocks(a, b).map_err(MarkdownError::Position)?;
+                self.serialize_fragment(&fragment)
+            }
+        }
+    }
+
     /// Prepares a paste using the same extensions as regular document input.
     ///
     /// ```
@@ -522,6 +565,8 @@ impl<'a> Markdown<'a> {
                 BlockAction::Paste(text) => self
                     .paste_command(editor, selection, text)?
                     .unwrap_or(Command::InsertText(String::new())),
+                BlockAction::Left => Command::Select(SelectionAction::Left),
+                BlockAction::Right => Command::Select(SelectionAction::Right),
                 BlockAction::Enter => Command::Enter,
                 _ => Command::InsertText(String::new()),
             });
@@ -555,14 +600,16 @@ impl<'a> Markdown<'a> {
                 return crate::paste::paste_command_with(editor, selection, text, self)
                     .map(|cmd| cmd.unwrap_or_else(|| Command::InsertText(String::new())));
             }
-            BlockAction::InsertRow(_)
+            BlockAction::Left => return Ok(Command::Select(SelectionAction::Left)),
+            BlockAction::Right => return Ok(Command::Select(SelectionAction::Right)),
+            BlockAction::AppendRow
+            | BlockAction::AppendColumn
+            | BlockAction::InsertRow(_)
             | BlockAction::InsertColumn(_)
             | BlockAction::DeleteRow
             | BlockAction::DeleteColumn
             | BlockAction::MoveRow(_)
-            | BlockAction::MoveColumn(_)
-            | BlockAction::Left
-            | BlockAction::Right => {
+            | BlockAction::MoveColumn(_) => {
                 return Ok(Command::InsertText(String::new()));
             }
 

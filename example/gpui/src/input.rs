@@ -41,7 +41,26 @@ impl Editor {
         self.rows.last().unwrap().position(usize::MAX)
     }
 
+    pub(super) fn selected_roots(&self) -> Option<Range<usize>> {
+        let selection @ Selection::Block(_) = self.engine.selection() else {
+            return None;
+        };
+        self.engine.selected_block_range(selection).ok()
+    }
+
     pub(super) fn selected_bytes(&self) -> Range<usize> {
+        if let Some(range) = self.selected_roots() {
+            let doc = self.engine.document();
+            let roots: std::collections::HashSet<_> = doc.blocks()[range].iter().copied().collect();
+            let mut rows = self.rows.iter().filter(|row| {
+                doc.find_ancestor_or_self(row.id, |node| node.parent().is_none())
+                    .is_ok_and(|root| roots.contains(&root.id()))
+            });
+            if let Some(first) = rows.next() {
+                let last = rows.next_back().unwrap_or(first);
+                return first.start..last.start + last.text.len();
+            }
+        }
         let selection = self.engine.view().selection_positions();
         let a = self.global_byte(selection.anchor());
         let b = self.global_byte(selection.focus());
@@ -88,7 +107,7 @@ impl Editor {
                 ))
                 .unwrap()
         };
-        self.edit(Command::ReplaceRange { target, text });
+        self.action(target, BlockAction::Input(&text));
     }
 
     pub(super) fn finish_composition(&mut self) {
@@ -161,10 +180,7 @@ impl EntityInputHandler for Editor {
         cx: &mut Context<Self>,
     ) {
         if range.is_none() && self.composition.is_none() {
-            self.edit(Command::ReplaceRange {
-                target: self.engine.selection(),
-                text: new.into(),
-            });
+            self.action(self.engine.selection(), BlockAction::Input(new));
         } else {
             let (target, text, _) = self.replacement(range, new);
             self.commit(target, text);

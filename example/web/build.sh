@@ -6,7 +6,7 @@ build_wasm() {
     filename=$1
     shift
     mkdir -p "$asset_dir"
-    cargo build --locked --profile wasm-release --target wasm32-unknown-unknown -p stratalith-wasm --example web_editor "$@"
+    cargo build --locked --profile wasm-release --target wasm32-unknown-unknown -p stratalith-wasm --example web_editor --features theme "$@"
     cp target/wasm32-unknown-unknown/wasm-release/examples/web_editor.wasm "$asset_dir/$filename"
 }
 case "${1:-}" in

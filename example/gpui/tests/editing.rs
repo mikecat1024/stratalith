@@ -13,8 +13,11 @@ mod editor {
             type Scenario = fn(&mut Editor, &mut Window, &mut Context<Editor>);
             for (name, scenario) in [
                 ("paste", backward_selection_paste as Scenario),
+                ("nested-clipboard", nested_item_clipboard),
                 ("code-clipboard", code_clipboard),
                 ("grapheme-navigation", grapheme_navigation),
+                ("collapse-all", collapse_all),
+                ("delete-word", delete_word),
                 ("line-navigation", line_navigation),
                 ("heading", heading_shortcut),
                 ("autosave", autosave_edits),
@@ -39,6 +42,10 @@ mod editor {
                     })
                     .unwrap();
             }
+            block_navigation_scrolls(cx);
+            floating_controls(cx);
+            shared_table_layout(cx);
+            nested_list_first_frame(cx);
             down_arrow_enters_nested_ordered_item_before_redraw(cx);
             std::fs::remove_dir_all(directory).unwrap();
             println!("GPUI editing and draft recovery scenarios passed");
@@ -46,11 +53,384 @@ mod editor {
         });
     }
 
+    fn block_navigation_scrolls(cx: &mut App) {
+        let options = WindowOptions {
+            show: false,
+            focus: false,
+            ..WindowOptions::default()
+        };
+        let handle = cx
+            .open_window(options, |window, cx| {
+                cx.new(|cx| {
+                    let mut editor = Editor::with_session(
+                        EditingSession::Local(Editor::empty_engine()),
+                        None,
+                        String::new(),
+                        window,
+                        cx,
+                    );
+                    editor.paste(&vec!["line"; 100].join("\n\n"));
+                    editor.reveal = false;
+                    editor
+                })
+            })
+            .unwrap();
+
+        handle
+            .update(cx, |view, window, cx| {
+                press(view, "ctrl-a", window, cx);
+                press(view, "up", window, cx);
+            })
+            .unwrap();
+        for _ in 0..2 {
+            cx.update_window(handle.into(), |_, window, cx| window.draw(cx).clear())
+                .unwrap();
+        }
+
+        handle
+            .update(cx, |view, window, _| {
+                assert_eq!(view.selected_roots(), Some(98..99));
+                let bounds = view.rows[98].layout.as_ref().unwrap().bounds();
+                assert!(bounds.bottom() <= view.scroll.bounds().bottom() + px(1.));
+                assert!(bounds.top() >= view.scroll.bounds().top());
+                window.remove_window();
+            })
+            .unwrap();
+    }
+
+    fn floating_controls(cx: &mut App) {
+        let source = "Before\n\n| A | B |\n| --- | --- |\n| C | D |\n\nAfter";
+        let options = WindowOptions {
+            show: false,
+            focus: false,
+            ..WindowOptions::default()
+        };
+        let handle = cx
+            .open_window(options, |window, cx| {
+                cx.new(|cx| {
+                    let mut editor = Editor::with_session(
+                        EditingSession::Local(Editor::empty_engine()),
+                        None,
+                        String::new(),
+                        window,
+                        cx,
+                    );
+                    editor.paste(source);
+                    editor
+                })
+            })
+            .unwrap();
+        let draw = |cx: &mut App| {
+            cx.update_window(handle.into(), |_, window, cx| window.draw(cx).clear())
+                .unwrap();
+        };
+        let click = |cx: &mut App, name: &str| {
+            handle
+                .update(cx, |view, _, cx| {
+                    let p = view
+                        .controls
+                        .button_center(name)
+                        .unwrap_or_else(|| panic!("Missing {name}"));
+                    assert!(view.controls.down(p));
+                    view.release_control(p);
+                    cx.notify();
+                })
+                .unwrap();
+            draw(cx);
+        };
+        let drag = |cx: &mut App, name: &str, destination: usize, after: bool| {
+            let end = handle
+                .update(cx, |view, _, cx| {
+                    let start = view.controls.button_center(name).unwrap();
+                    let bounds = view.rows[destination].layout.as_ref().unwrap().bounds();
+                    let end = if after {
+                        bounds.bottom_right()
+                    } else {
+                        bounds.origin
+                    };
+                    assert!(view.controls.down(start));
+                    view.controls.move_pointer(end, true);
+                    cx.notify();
+                    end
+                })
+                .unwrap();
+            draw(cx);
+            handle
+                .update(cx, |view, _, cx| {
+                    view.release_control(end);
+                    cx.notify();
+                })
+                .unwrap();
+        };
+        for (label, cell, expected) in [
+            (
+                "+ Row",
+                1,
+                "Before\n\n| A | B |\n| --- | --- |\n| C | D |\n|  |  |\n\nAfter",
+            ),
+            (
+                "+ Below",
+                1,
+                "Before\n\n| A | B |\n| --- | --- |\n|  |  |\n| C | D |\n\nAfter",
+            ),
+            (
+                "+ Column",
+                1,
+                "Before\n\n| A | B |  |\n| --- | --- | --- |\n| C | D |  |\n\nAfter",
+            ),
+            (
+                "+ Right",
+                1,
+                "Before\n\n| A |  | B |\n| --- | --- | --- |\n| C |  | D |\n\nAfter",
+            ),
+            (
+                "Row ↓",
+                1,
+                "Before\n\n| C | D |\n| --- | --- |\n| A | B |\n\nAfter",
+            ),
+            (
+                "Column →",
+                1,
+                "Before\n\n| B | A |\n| --- | --- |\n| D | C |\n\nAfter",
+            ),
+            (
+                "Delete row",
+                1,
+                "Before\n\n| C | D |\n| --- | --- |\n\nAfter",
+            ),
+            (
+                "Delete column",
+                1,
+                "Before\n\n| B |\n| --- |\n| D |\n\nAfter",
+            ),
+            (
+                "Block ↑",
+                1,
+                "| A | B |\n| --- | --- |\n| C | D |\n\nBefore\n\nAfter",
+            ),
+            (
+                "Block ↓",
+                1,
+                "Before\n\nAfter\n\n| A | B |\n| --- | --- |\n| C | D |",
+            ),
+            (
+                "+ Above",
+                4,
+                "Before\n\n| A | B |\n| --- | --- |\n|  |  |\n| C | D |\n\nAfter",
+            ),
+            (
+                "+ Left",
+                4,
+                "Before\n\n| A |  | B |\n| --- | --- | --- |\n| C |  | D |\n\nAfter",
+            ),
+            (
+                "Row ↑",
+                4,
+                "Before\n\n| C | D |\n| --- | --- |\n| A | B |\n\nAfter",
+            ),
+            (
+                "Column ←",
+                4,
+                "Before\n\n| B | A |\n| --- | --- |\n| D | C |\n\nAfter",
+            ),
+        ] {
+            draw(cx);
+            handle
+                .update(cx, |view, _, cx| {
+                    let p = view.rows[cell].layout.as_ref().unwrap().bounds().center();
+                    view.controls.move_pointer(p, false);
+                    cx.notify();
+                })
+                .unwrap();
+            draw(cx);
+
+            match label {
+                "Row ↑" => drag(cx, "Row", 1, false),
+                "Row ↓" => drag(cx, "Row", 4, true),
+                "Column ←" => drag(cx, "Column", 1, false),
+                "Column →" => drag(cx, "Column", 4, true),
+                "Block ↑" => drag(cx, "Block", 0, false),
+                "Block ↓" => drag(cx, "Block", 5, true),
+                "+ Above" | "+ Below" | "Delete row" => {
+                    click(cx, "Row");
+                    click(
+                        cx,
+                        match label {
+                            "+ Above" => "Insert row above",
+                            "+ Below" => "Insert row below",
+                            _ => label,
+                        },
+                    );
+                }
+                "+ Left" | "+ Right" | "Delete column" => {
+                    click(cx, "Column");
+                    click(
+                        cx,
+                        match label {
+                            "+ Left" => "Insert column left",
+                            "+ Right" => "Insert column right",
+                            _ => label,
+                        },
+                    );
+                }
+                _ => click(cx, label),
+            }
+
+            handle
+                .update(cx, |view, window, cx| {
+                    let edited = view.markdown.serialize(view.engine.document()).unwrap();
+                    assert_eq!(edited.trim_end(), expected, "{label}");
+
+                    press(view, "ctrl-z", window, cx);
+
+                    let restored = view.markdown.serialize(view.engine.document()).unwrap();
+                    assert_eq!(restored.trim_end(), source, "undo {label}");
+                })
+                .unwrap();
+        }
+        draw(cx);
+        handle
+            .update(cx, |view, _, cx| {
+                let last = view.rows[5].layout.as_ref().unwrap().bounds();
+                let p = view.rows[1].layout.as_ref().unwrap().bounds().center();
+                let start = point(last.left() - px(6.), last.center().y);
+                let end = point(start.x, p.y);
+                assert!(view.controls.down(start));
+                view.move_control(end, true);
+                view.release_control(end);
+                view.move_control(p, false);
+                cx.notify();
+            })
+            .unwrap();
+        draw(cx);
+
+        drag(cx, "Block", 0, false);
+
+        handle
+            .update(cx, |view, window, _| {
+                assert_eq!(view.selected_roots(), Some(0..2));
+                window.remove_window();
+            })
+            .unwrap();
+    }
+
+    fn nested_list_first_frame(cx: &mut App) {
+        let text = "日本語の折り返し".repeat(10);
+        let source = (0..18)
+            .map(|depth| format!("{}1. {text}", "   ".repeat(depth)))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let options = WindowOptions {
+            show: false,
+            focus: false,
+            ..WindowOptions::default()
+        };
+
+        let start = Instant::now();
+        let handle = cx
+            .open_window(options, |window, cx| {
+                cx.new(|cx| {
+                    let mut editor = Editor::with_session(
+                        EditingSession::Local(Editor::empty_engine()),
+                        None,
+                        String::new(),
+                        window,
+                        cx,
+                    );
+                    editor.paste(&source);
+                    editor
+                })
+            })
+            .unwrap();
+        let elapsed = start.elapsed();
+
+        assert!(elapsed < std::time::Duration::from_secs(2), "{elapsed:?}");
+        handle
+            .update(cx, |view, window, _| {
+                assert_eq!(view.rows.len(), 18);
+                let right = (window.viewport_size().width + px(STYLES.page.width)) / 2.;
+                for row in &view.rows {
+                    let layout = row.layout.as_ref().unwrap();
+
+                    let bounds = layout.bounds();
+                    let end = layout.position_for_index(row.text.len()).unwrap();
+
+                    assert!(bounds.size.width > px(0.), "{bounds:?}");
+                    assert!(bounds.right() <= right + px(1.), "{bounds:?}");
+                    assert!(end.x <= right + px(1.), "{end:?}");
+                    assert!(end.y > bounds.top(), "{bounds:?}");
+                }
+                window.remove_window();
+            })
+            .unwrap();
+    }
+
+    fn shared_table_layout(cx: &mut App) {
+        let long = "日本語の折り返し".repeat(20);
+        let source = format!(
+            "| A | B |\n| --- | --- |\n| {long} | D |\n\n:::note\n[[Help]]\n:::\n\n```mermaid\nA --> B\n```\n\n{long}"
+        );
+        let options = WindowOptions {
+            show: false,
+            focus: false,
+            ..WindowOptions::default()
+        };
+        let handle = cx
+            .open_window(options, |window, cx| {
+                cx.new(|cx| {
+                    let mut editor = Editor::with_session(
+                        EditingSession::Local(Editor::empty_engine()),
+                        None,
+                        String::new(),
+                        window,
+                        cx,
+                    );
+                    editor.paste(&source);
+                    editor
+                })
+            })
+            .unwrap();
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.draw(cx).clear();
+        })
+        .unwrap();
+        handle
+            .update(cx, |view, window, cx| {
+                let cell = &view.rows[1];
+                let layout = cell.layout.as_ref().unwrap();
+                let point = layout.position_for_index(0).unwrap();
+                let header = cell.id;
+                let below = view.rows[3].id;
+
+                let position = view.hit(point).unwrap();
+                view.select(position, false);
+                press(view, "down", window, cx);
+                let focus = view.engine.view().selection_positions().focus();
+
+                assert_eq!(position.block, header);
+                assert_eq!(focus.block, below);
+                assert_eq!(view.rows[4].text, "Help");
+                for row in [&view.rows[2], view.rows.last().unwrap()] {
+                    let layout = row.layout.as_ref().unwrap();
+
+                    let bounds = layout.bounds();
+                    let end = layout.position_for_index(row.text.len()).unwrap();
+                    let right = (window.viewport_size().width + px(STYLES.page.width)) / 2.;
+
+                    assert!(bounds.right() <= right + px(1.), "{bounds:?}");
+                    assert!(bounds.size.width <= px(STYLES.page.width));
+                    assert!(end.y > bounds.top());
+                }
+                window.remove_window();
+            })
+            .unwrap();
+    }
+
     fn down_arrow_enters_nested_ordered_item_before_redraw(cx: &mut App) {
         use stratalith::builder::{block, text};
 
         let list = kind::List {
-            kind: ListKind::Ordered { start: 1 },
+            kind: stratalith::ListKind::Ordered { start: 1 },
             tight: true,
         };
         let mut parent = None;
@@ -223,6 +603,19 @@ mod editor {
         assert_eq!(view.engine.view().selection_positions(), caret);
     }
 
+    fn nested_item_clipboard(view: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
+        let source = "1. parent\n   1. child\n      1. hogehoge";
+        view.paste(source);
+        view.select(view.rows[2].position(0), false);
+        view.select(view.rows[2].position(8), true);
+
+        press(view, "ctrl-c", window, cx);
+        press(view, "ctrl-v", window, cx);
+        let markdown = view.markdown.serialize(view.engine.document()).unwrap();
+
+        assert_eq!(markdown.trim_end(), source);
+    }
+
     fn code_clipboard(view: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
         view.paste("```rs\na😀z\n```");
         let start = view.rows[0].position(1);
@@ -233,7 +626,9 @@ mod editor {
         press(view, "ctrl-x", window, cx);
 
         assert_eq!(
-            cx.read_from_clipboard().and_then(|item| item.text()).as_deref(),
+            cx.read_from_clipboard()
+                .and_then(|item| item.text())
+                .as_deref(),
             Some("😀")
         );
         assert_eq!(
@@ -249,6 +644,33 @@ mod editor {
         );
     }
 
+    fn collapse_all(view: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
+        view.paste("one\n\ntwo");
+        press(view, "ctrl-a", window, cx);
+
+        press(view, "right", window, cx);
+
+        let end = view.rows[1].position(3);
+        assert_eq!(
+            view.engine.view().selection_positions(),
+            BlockSpan::caret(end)
+        );
+    }
+
+    fn delete_word(view: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
+        view.paste("abc[[Help]]");
+        view.select(view.rows[0].position(usize::MAX), false);
+        let key = if cfg!(target_os = "macos") {
+            "alt-backspace"
+        } else {
+            "ctrl-backspace"
+        };
+
+        press(view, key, window, cx);
+
+        assert_eq!(view.rows[0].text, "abc");
+    }
+
     fn grapheme_navigation(view: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
         view.paste("# a **👍🏽** b");
         let row = &view.rows[0];
@@ -260,9 +682,15 @@ mod editor {
         assert_eq!(view.engine.view().selection_positions().focus(), before);
 
         press(view, "shift-right", window, cx);
-        assert_eq!(view.engine.view().selection_positions(), BlockSpan::new(before, after));
+        assert_eq!(
+            view.engine.view().selection_positions(),
+            BlockSpan::new(before, after)
+        );
         press(view, "right", window, cx);
-        assert_eq!(view.engine.view().selection_positions(), BlockSpan::caret(after));
+        assert_eq!(
+            view.engine.view().selection_positions(),
+            BlockSpan::caret(after)
+        );
     }
 
     fn line_navigation(view: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {

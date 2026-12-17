@@ -1,4 +1,7 @@
-import type { RenderExtensionBlock } from "../../packages/browser/src/index.js";
+import {
+  type RenderExtensionBlock,
+  markExtension,
+} from "../../packages/browser/src/index.js";
 
 const alignments: Readonly<Record<string, string>> = {
   l: "left",
@@ -26,6 +29,9 @@ export const renderTable: RenderExtensionBlock = (node, rows) => {
       const element = document.createElement(tag);
       if (tag === "th") {
         element.scope = "col";
+        markExtension(element, node, "header");
+      } else {
+        markExtension(element, node, "cell");
       }
       element.style.textAlign = alignments[node.data[column]] ?? "";
       element.append(cell);

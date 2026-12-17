@@ -63,7 +63,18 @@ extern "C" fn convert_markdown(direction: u32) -> bool {
     })
 }
 
-pub(super) fn convert(operation: impl FnOnce(&[u8]) -> Result<Vec<u8>, String>) -> bool {
+/// Use the host input and output buffers for an application-defined Wasm export.
+/// Errors replace the output with their UTF-8 message. The callback must not
+/// re-enter the buffer API.
+///
+/// ```
+/// let echo = |input: &[u8]| Ok(input.to_vec());
+///
+/// let success = stratalith_wasm::convert(echo);
+///
+/// assert!(success);
+/// ```
+pub fn convert(operation: impl FnOnce(&[u8]) -> Result<Vec<u8>, String>) -> bool {
     BUFFERS.with_borrow_mut(|buffers| {
         let result = operation(&buffers.input);
         match result {

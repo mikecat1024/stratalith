@@ -1,12 +1,11 @@
+use super::presentation::{EXTENSIONS, STYLES, highlight};
 use gpui::{
-    App, Bounds, Element, ElementId, FontStyle, FontWeight, GlobalElementId, HighlightStyle,
-    InspectorElementId, IntoElement, LayoutId, Pixels, StyledText, TextLayout, UnderlineStyle,
-    Window, px, rgb, rgba,
+    App, Bounds, Element, ElementId, GlobalElementId, HighlightStyle, InspectorElementId,
+    IntoElement, LayoutId, Pixels, StyledText, TextLayout, Window, px,
 };
 use std::ops::Range;
 use stratalith::kind;
 use stratalith::{Affinity, Document, NodeId, NodeKind, TextBlockPosition};
-use unicode_segmentation::GraphemeCursor;
 
 /// Keep text measured for caret navigation while skipping glyph painting outside the viewport.
 pub(super) struct EditorText(pub(super) StyledText);
@@ -157,35 +156,34 @@ impl BlockText {
                 } else {
                     &value.data
                 };
-                return self.push(label, true, style);
+                let atom = stratalith::view::Rule::resolve(
+                    &EXTENSIONS.inlines,
+                    &value.id,
+                    &value.data,
+                    None,
+                )
+                .unwrap_or_default();
+                return self.push(label, true, highlight(style, atom));
             }
             NodeKind::Text(kind::Text(value)) => return self.push(value, false, style),
             NodeKind::InlineHtml(kind::InlineHtml(value)) | NodeKind::Code(kind::Code(value)) => {
-                style.background_color = Some(rgba(0x88888828).into());
+                style = highlight(style, STYLES.inline_code);
                 return self.push(value, matches!(kind, NodeKind::InlineHtml(_)), style);
             }
             NodeKind::SoftBreak(_) | NodeKind::HardBreak(_) => {
                 return self.push("\n", false, style);
             }
-            NodeKind::Strong(_) => style.font_weight = Some(FontWeight::BOLD),
-            NodeKind::Emphasis(_) => style.font_style = Some(FontStyle::Italic),
+            NodeKind::Strong(_) => style = highlight(style, STYLES.strong),
+            NodeKind::Emphasis(_) => style = highlight(style, STYLES.emphasis),
             NodeKind::Link(kind::Link { url, .. }) => {
-                let Ok(url) = gpui::http_client::Url::parse(url) else {
-                    for &child in node.children() {
-                        self.inline(doc, child, style);
-                    }
-                    return;
-                };
                 let start = self.text.len();
-                style.color = Some(rgb(0x4989df).into());
-                style.underline = Some(UnderlineStyle {
-                    thickness: px(1.),
-                    ..Default::default()
-                });
+                style = highlight(style, STYLES.link);
                 for &child in node.children() {
                     self.inline(doc, child, style);
                 }
-                if matches!(url.scheme(), "https" | "http" | "mailto") {
+                if let Ok(url) = gpui::http_client::Url::parse(url)
+                    && matches!(url.scheme(), "https" | "http" | "mailto")
+                {
                     self.links.push((start..self.text.len(), url.into()));
                 }
                 return;
@@ -212,51 +210,6 @@ impl BlockText {
         for &child in node.children() {
             self.inline(doc, child, style);
         }
-    }
-
-    pub(super) fn word_edge(&self, byte: usize, backward: bool) -> TextBlockPosition {
-        fn span(mut chars: impl Iterator<Item = char>) -> usize {
-            let mut bytes = 0;
-            let mut category = None;
-            for ch in chars.by_ref() {
-                let word = ch.is_alphanumeric() || ch == '_';
-                if category.is_some_and(|was_word| ch.is_whitespace() || word != was_word) {
-                    break;
-                }
-                bytes += ch.len_utf8();
-                if !ch.is_whitespace() {
-                    category = Some(word);
-                }
-            }
-            bytes
-        }
-        let edge = if backward {
-            byte - span(self.text[..byte].chars().rev())
-        } else {
-            byte + span(self.text[byte..].chars())
-        };
-        let mut position = self.position(edge);
-        if !backward && self.boundaries[position.offset] < edge {
-            position.offset += 1;
-        }
-        position
-    }
-
-    pub(super) fn grapheme_edge(&self, byte: usize, backward: bool) -> TextBlockPosition {
-        let mut cursor = GraphemeCursor::new(byte, self.text.len(), true);
-        let edge = if backward {
-            cursor.prev_boundary(&self.text, 0)
-        } else {
-            cursor.next_boundary(&self.text, 0)
-        }
-        .expect("the cursor has the entire row")
-        .unwrap_or(byte);
-        let mut position = self.position(edge);
-        // A displayed image or raw HTML label may contain multiple graphemes.
-        if !backward && self.boundaries[position.offset] < edge {
-            position = self.position(self.boundaries[position.offset + 1]);
-        }
-        position
     }
 
     pub(super) fn logical_line(&self, byte: usize) -> Range<usize> {
@@ -309,6 +262,22 @@ pub(super) fn byte_for_utf16(text: &str, index: usize) -> usize {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn wiki_uses_registered_color_and_preserves_parent_emphasis() {
+        let doc = stratalith_example_markdown::dialect()
+            .parse("*[[Guide]]*")
+            .unwrap();
+
+        let rows = super::BlockText::rows(&doc);
+
+        let style = rows[0].styles[0].1;
+        assert_eq!(
+            style.color,
+            Some(gpui::rgba(stratalith::view::THEME.link_color).into())
+        );
+        assert_eq!(style.font_style, Some(gpui::FontStyle::Italic));
+    }
+
     #[test]
     fn utf16_offsets_inside_a_surrogate_pair_resolve_to_its_start() {
         let text = "あ😀b";

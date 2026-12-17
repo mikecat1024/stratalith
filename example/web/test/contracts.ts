@@ -6,6 +6,7 @@ import {
   loadMarkdown,
 } from "../../../packages/browser/src/markdown.js";
 import { renderEditableDocument } from "../../../packages/browser/src/rich-text.js";
+import { renderExtensions, renderInline } from "../extensions.js";
 import { renderTable } from "../table.js";
 
 type Markdown = Awaited<ReturnType<typeof loadMarkdown>>;
@@ -531,7 +532,9 @@ async function sharedTable() {
   ]);
   const editor = document.createElement("div");
   document.body.replaceChildren(editor);
-  const mounted = attachEditor(editor, receiver, reportError, renderTable);
+  const mounted = attachEditor(editor, receiver, reportError, {
+    renderExtension: renderTable,
+  });
   const peer = requireSharing(mounted);
   requireSharing(source).startSharing(new Uint8Array(16).fill(1));
   peer.startSharing(new Uint8Array(16).fill(2));
@@ -560,7 +563,9 @@ async function typedTable() {
   const markdown = await loadMarkdown("./stratalith.wasm");
   const editor = document.createElement("div");
   document.body.replaceChildren(editor);
-  const mounted = attachEditor(editor, markdown, reportError, renderTable);
+  const mounted = attachEditor(editor, markdown, reportError, {
+    renderExtension: renderTable,
+  });
   for (const line of ["|a|b|", "|-|-|"]) {
     for (const character of line) {
       input(editor, "insertText", character);
@@ -585,7 +590,9 @@ async function tabThroughTable() {
   });
   const editor = document.createElement("div");
   document.body.replaceChildren(editor);
-  const mounted = attachEditor(editor, markdown, reportError, renderTable);
+  const mounted = attachEditor(editor, markdown, reportError, {
+    renderExtension: renderTable,
+  });
   const header = "| a | b |\n| --- | ---: |\n";
   clipboard(editor, "paste", header);
   document.getSelection()?.collapse(nodeAt(editor, "th p"), 0);
@@ -636,7 +643,9 @@ async function enterAfterTable() {
     const markdown = await loadMarkdown("./stratalith.wasm");
     const editor = document.createElement("div");
     document.body.replaceChildren(editor);
-    const mounted = attachEditor(editor, markdown, reportError, renderTable);
+    const mounted = attachEditor(editor, markdown, reportError, {
+      renderExtension: renderTable,
+    });
     clipboard(editor, "paste", header + row);
     const cells = editor.querySelectorAll("table p");
     document.getSelection()?.selectAllChildren(cells[cells.length - 1]);
@@ -676,7 +685,9 @@ async function tableCellEditsPreserveGfm() {
     const markdown = await loadMarkdown("./stratalith.wasm");
     const editor = document.createElement("div");
     document.body.replaceChildren(editor);
-    const mounted = attachEditor(editor, markdown, reportError, renderTable);
+    const mounted = attachEditor(editor, markdown, reportError, {
+      renderExtension: renderTable,
+    });
     clipboard(editor, "paste", header + seed);
     document.getSelection()?.collapse(editor.querySelector("td:last-child p"), 0);
 
@@ -703,7 +714,9 @@ async function clearDocumentContainingATable() {
       stock.edit(EditCommand.Backspace, [2, 0, 3, 1, 0]);
       markdown.restoreDraft(snapshot);
     }
-    const mounted = attachEditor(editor, markdown, reportError, renderTable);
+    const mounted = attachEditor(editor, markdown, reportError, {
+      renderExtension: renderTable,
+    });
     const before = editor.innerHTML;
     document.getSelection()?.selectAllChildren(editor);
 
@@ -730,6 +743,7 @@ async function extensionsAreSelectedByTheWasmApplication() {
   demo.edit(EditCommand.Paste, demo.current().selection, source);
 
   equal(stock.current().nodes[0]?.kind, "paragraph");
+  equal(stock.theme, undefined);
   equal(demo.current().nodes[0]?.kind, "extensionBlock");
 }
 
@@ -800,11 +814,26 @@ async function sharedShortcutPublishesEveryLocalOperation() {
   editor.destroy();
 }
 
+async function collapseAll(key: string, expected: number[]) {
+  const { editor, host } = await fixture((markdown) => {
+    markdown.edit(EditCommand.Paste, markdown.current().selection, "one\n\ntwo");
+  });
+  editor.dispatchEvent(
+    new KeyboardEvent("keydown", { key: "a", ctrlKey: true, cancelable: true }),
+  );
+
+  editor.dispatchEvent(new KeyboardEvent("keydown", { key, cancelable: true }));
+
+  equal(host.current().selection.slice(0, 4), expected);
+}
+
 async function deleteSelectedTable() {
   const markdown = await loadMarkdown("./stratalith.wasm");
   const editor = document.createElement("div");
   document.body.replaceChildren(editor);
-  const mounted = attachEditor(editor, markdown, reportError, renderTable);
+  const mounted = attachEditor(editor, markdown, reportError, {
+    renderExtension: renderTable,
+  });
   const key = (name: string, shiftKey = false) =>
     editor.dispatchEvent(
       new KeyboardEvent("keydown", { key: name, shiftKey, cancelable: true }),
@@ -840,7 +869,9 @@ async function moveTableUpFromCell() {
   const markdown = await loadMarkdown("./stratalith.wasm");
   const editor = document.createElement("div");
   document.body.replaceChildren(editor);
-  const mounted = attachEditor(editor, markdown, reportError, renderTable);
+  const mounted = attachEditor(editor, markdown, reportError, {
+    renderExtension: renderTable,
+  });
   clipboard(editor, "paste", "# Title\n\n| A | B |\n| --- | --- |\n| C | D |");
   const cell = editor.querySelector("td:last-child p");
   if (!cell) {
@@ -876,9 +907,109 @@ async function tableContracts() {
   await extensionsAreSelectedByTheWasmApplication();
 }
 
+function childStyle(editor: HTMLElement, selector: string) {
+  const child = editor.querySelector(selector);
+  if (!child) {
+    throw new Error(`Missing ${selector}`);
+  }
+  return getComputedStyle(child);
+}
+
+async function customThemeWithoutBundledStyles() {
+  const element = document.createElement("div");
+  document.body.replaceChildren(element);
+
+  const editor = await mountEditor(element, {
+    wasmUrl: "./stratalith-commonmark.wasm",
+    theme: "font-size: 19px; & p { line-height: 30px; }",
+  });
+
+  equal(getComputedStyle(element).fontSize, "19px");
+  equal(childStyle(element, "p").lineHeight, "30px");
+  editor.destroy();
+}
+
+async function extensionStyles() {
+  const markdown = await loadMarkdown("./stratalith.wasm");
+  const editor = document.createElement("div");
+  document.body.replaceChildren(editor);
+  const source = [
+    ":::note\n[[Help]] and $x$\n:::",
+    ":::warning\nWatch out\n:::",
+    "| Name |\n| --- |\n| Ada |",
+    "```mermaid\nA --> B\n```",
+  ].join("\n\n");
+  markdown.edit(EditCommand.Paste, markdown.current().selection, source);
+
+  const mounted = attachEditor(editor, markdown, reportError, {
+    renderExtension: renderExtensions(markdown.preview),
+    renderInline,
+  });
+
+  equal(childStyle(editor, "[data-callout=note]").borderLeftColor, "rgb(65, 131, 205)");
+  equal(
+    childStyle(editor, "[data-callout=warning]").borderLeftColor,
+    "rgb(203, 134, 19)",
+  );
+  equal(childStyle(editor, "[data-extension-part=title]").fontWeight, "700");
+  equal(
+    childStyle(editor, "[data-extension-inline='example.wiki']").color,
+    "rgb(56, 122, 202)",
+  );
+  equal(childStyle(editor, "var").fontStyle, "italic");
+  equal(childStyle(editor, "th").paddingLeft, "12px");
+  equal(childStyle(editor, "td").borderTopWidth, "1px");
+  equal(childStyle(editor, "figcaption").fontSize, "19.55px");
+  equal(childStyle(editor, "figcaption").textAlign, "center");
+  mounted.destroy();
+}
+
+async function sharedTheme() {
+  const wasmUrl = "./stratalith.wasm";
+  const plain = document.createElement("div");
+  const themed = document.createElement("div");
+  document.body.replaceChildren(plain, themed);
+  const original = getComputedStyle(plain).fontSize;
+  const first = await mountEditor(plain, { wasmUrl, theme: false });
+  const second = await mountEditor(themed, { wasmUrl });
+
+  const source = "# Title\n\n> Quote\n\n- **Bold**\n- *Italic*\n\n```\ncode\n```";
+
+  clipboard(themed, "paste", source);
+
+  equal(getComputedStyle(plain).fontSize, original);
+  equal(getComputedStyle(themed).fontSize, "17px");
+  equal(childStyle(themed, "h1").fontSize, "34px");
+  equal(childStyle(themed, "h1").paddingBottom, "6px");
+  equal(childStyle(themed, "blockquote").marginTop, "14px");
+  equal(childStyle(themed, "blockquote").borderLeftWidth, "4px");
+  equal(childStyle(themed, "strong").fontWeight, "700");
+  equal(childStyle(themed, "em").fontStyle, "italic");
+  equal(childStyle(themed, "li + li").marginTop, "0px");
+  equal(childStyle(themed, "pre").borderRadius, "4px");
+  equal(childStyle(themed, "pre").paddingLeft, "14px");
+  equal(second.toMarkdown().trim(), source);
+
+  second.destroy();
+
+  equal(getComputedStyle(themed).fontSize, original);
+  first.destroy();
+}
+
+async function keyboardContracts() {
+  await collapseAll("ArrowLeft", [0, 0, 0, 0]);
+  await collapseAll("ArrowRight", [1, 3, 1, 3]);
+  await enterBindings("insertParagraph", EditCommand.Enter);
+  await enterBindings("insertLineBreak", EditCommand.HardBreak);
+  await tabBindings();
+}
+
 async function run() {
   const local = await loadMarkdown("./stratalith.wasm");
   equal(local.sharing, undefined);
+  await customThemeWithoutBundledStyles();
+  await sharedTheme();
+  await extensionStyles();
   await sharedShortcutPublishesEveryLocalOperation();
   await remoteSplitPreservesCaret();
 
@@ -904,9 +1035,7 @@ async function run() {
   await deletion("deleteWordBackward");
   await deletion("deleteSoftLineBackward");
   await backspace();
-  await enterBindings("insertParagraph", EditCommand.Enter);
-  await enterBindings("insertLineBreak", EditCommand.HardBreak);
-  await tabBindings();
+  await keyboardContracts();
   await cancellation();
   await incrementalRender();
   await copy(

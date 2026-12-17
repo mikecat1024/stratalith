@@ -7,6 +7,8 @@ on:
       - '.github/workflows/pages.yml'
       - 'Taskfile.yml'
       - 'example/web/**'
+      - 'example/markdown/**'
+      - 'crates/stratalith-view/**'
       - '!example/web/test/**'
       - '!example/web/tsconfig.json'
       - 'packages/browser/src/**'

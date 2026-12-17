@@ -13,6 +13,23 @@ export type RenderExtensionBlock = (
   children: HTMLElement[],
 ) => HTMLElement | undefined;
 
+/** Mark a rendered extension or a sub-element targeted by its registered rules. */
+export function markExtension(
+  element: HTMLElement,
+  node: Extract<MarkdownNode, { kind: "extensionBlock" | "extensionInline" }>,
+  part?: string,
+) {
+  const attributes = {
+    extensionInline: "data-extension-inline",
+    extensionBlock: "data-extension-block",
+  };
+  element.setAttribute(attributes[node.kind], node.id);
+  element.setAttribute("data-extension-data", node.data);
+  if (part !== undefined) {
+    element.setAttribute("data-extension-part", part);
+  }
+}
+
 const inlineBoundary = "\u200b";
 
 const inlineFormatting = "b, strong, i, em, a, code";
@@ -132,7 +149,7 @@ function renderNode(node: MarkdownNode, inline?: RenderExtensionInline): Node {
       if (!custom) {
         element.textContent = node.data;
       }
-      element.dataset.extensionInline = node.id;
+      markExtension(element, node);
       element.contentEditable = "false";
       return element;
     }
@@ -466,6 +483,7 @@ export function renderEditableDocument(
         return element;
       }
       const rendered = renderExtension?.(node, children) ?? element;
+      markExtension(rendered, node);
       if (rendered !== element) {
         element.replaceWith(rendered);
       }

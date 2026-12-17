@@ -6,7 +6,7 @@ use crate::collaboration::tree::{MappedDocument, NodeMap, ROOT_PARAGRAPH, Replic
 #[cfg(any(feature = "sync", test))]
 use crate::collaboration::{ApplyOutcome, DocumentOperation};
 use crate::collaboration::{DocumentEdit, NodeEdit, OperationId};
-pub use command::Command;
+pub use command::{Command, SelectionAction};
 pub use error::EditorError;
 use stratalith_crdt::lamport_clock::LamportClock;
 use stratalith_document::kind;
