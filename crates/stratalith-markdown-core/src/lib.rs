@@ -3,10 +3,11 @@
 //! crate combines this engine with optional syntax plugins.
 
 mod builder;
+mod editing;
 mod error;
 mod extensions;
+mod markdown;
 mod parser;
-mod paste;
 mod punctuation;
 mod serialize;
 
@@ -14,8 +15,9 @@ pub use builder::{MarkdownBuilder, MarkdownPlugin};
 pub use error::MarkdownError;
 pub use extensions::{
     BlockAction, BlockExtension, BlockRule, BlockWriter, ExtensionBlock, ExtensionChild,
-    ExtensionStart, InlineExtension, InlineMatch, InlineRule, InlineValue, Markdown, OpenExtension,
+    ExtensionStart, InlineExtension, InlineMatch, InlineRule, InlineValue, OpenExtension,
 };
+pub use markdown::Markdown;
 pub use parser::{
     Block, BlockContext, BlockParser, BlockState, Delimiter, Inline, InlineInput, InlineSequence,
     Line, LinkTarget, ParsedAtom, References, ResolvedSpan, Span, Step,
