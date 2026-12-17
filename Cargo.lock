@@ -7,9 +7,12 @@ name = "stratalith"
 version = "0.1.0"
 dependencies = [
  "stratalith-core",
+ "stratalith-document",
+ "stratalith-macros",
  "stratalith-markdown",
  "stratalith-sync",
  "stratalith-view",
+ "unicode-segmentation",
 ]
 
 [[package]]
@@ -35,7 +38,6 @@ dependencies = [
  "stratalith-history",
  "stratalith-macros",
  "stratalith-replica",
- "unicode-segmentation",
 ]
 
 [[package]]
@@ -117,6 +119,7 @@ version = "0.1.0"
 name = "stratalith-wasm"
 version = "0.1.0"
 dependencies = [
+ "stratalith",
  "stratalith-core",
  "stratalith-document",
  "stratalith-example-markdown",

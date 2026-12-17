@@ -5000,6 +5000,7 @@ dependencies = [
  "stratalith-markdown",
  "stratalith-sync",
  "stratalith-view",
+ "unicode-segmentation",
 ]
 
 [[package]]
@@ -5023,7 +5024,6 @@ dependencies = [
  "stratalith-document",
  "stratalith-history",
  "stratalith-replica",
- "unicode-segmentation",
 ]
 
 [[package]]

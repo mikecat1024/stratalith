@@ -16,7 +16,9 @@ fn empty_editor() -> EditorEngine {
         offset: 0,
         affinity: Affinity::Downstream,
     });
-    EditorEngine::new(document, selection).unwrap()
+    let mut editor = EditorEngine::new(document, selection).unwrap();
+    editor.set_text_boundary(stratalith::unicode_boundary);
+    editor
 }
 
 fn blocks(document: &Document) -> impl Iterator<Item = NodeId> + '_ {
@@ -73,7 +75,8 @@ extern "C" fn rich_text_state() -> bool {
 #[unsafe(no_mangle)]
 extern "C" fn restore_rich_text() -> bool {
     convert(|bytes| {
-        let editor = EditorEngine::from_snapshot(bytes)?;
+        let mut editor = EditorEngine::from_snapshot(bytes)?;
+        editor.set_text_boundary(stratalith::unicode_boundary);
         EDITOR.replace(editor);
         Ok(Vec::new())
     })

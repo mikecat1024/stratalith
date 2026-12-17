@@ -1,5 +1,7 @@
 mod blocks;
 mod navigation;
+pub use navigation::TextMotion;
+pub(super) use navigation::simple_boundary;
 mod shortcuts;
 use super::{EditStep, EditorEngine, HistoryCommand, Selection};
 use crate::collaboration::DocumentOperation;
@@ -264,10 +266,10 @@ impl EditorEngine {
             Command::Backspace => delete(&self.document, selection, Direction::Backward),
             Command::Delete => delete(&self.document, selection, Direction::Forward),
             Command::DeleteWordBackward => {
-                navigation::delete_word(&self.document, selection, Direction::Backward)
+                navigation::delete_word(self, selection, Direction::Backward)
             }
             Command::DeleteWordForward => {
-                navigation::delete_word(&self.document, selection, Direction::Forward)
+                navigation::delete_word(self, selection, Direction::Forward)
             }
             Command::Undo => return self.apply_history(HistoryCommand::Undo),
             Command::Redo => return self.apply_history(HistoryCommand::Redo),

@@ -1,7 +1,57 @@
 use super::*;
-use unicode_segmentation::{GraphemeCursor, UnicodeSegmentation};
+
+/// Direction and unit requested by a horizontal cursor gesture.
+pub enum TextMotion {
+    Left,
+    Right,
+    WordLeft,
+    WordRight,
+}
+
+pub(crate) fn simple_boundary(text: &str, offset: usize, motion: TextMotion) -> Option<usize> {
+    let byte = text
+        .char_indices()
+        .nth(offset)
+        .map_or(text.len(), |(i, _)| i);
+    let (before, after) = text.split_at(byte);
+    let non_space = |c: char| !c.is_whitespace();
+    let edge = match motion {
+        TextMotion::Left => offset.checked_sub(1)?,
+        TextMotion::Right => (!after.is_empty()).then_some(offset + 1)?,
+        TextMotion::WordLeft => before
+            .trim_end()
+            .trim_end_matches(non_space)
+            .chars()
+            .count(),
+        TextMotion::WordRight => {
+            let rest = after.trim_start().trim_start_matches(non_space);
+            offset + after[..after.len() - rest.len()].chars().count()
+        }
+    };
+    (edge != offset).then_some(edge)
+}
 
 impl EditorEngine {
+    /// Supply a session-local boundary finder. Offsets count Unicode scalars.
+    /// The default steps by scalar and separates words at whitespace.
+    /// Reinstall the finder after reopening a snapshot.
+    ///
+    /// ```
+    /// use stratalith_core::{builder::*, *};
+    /// let doc = document([paragraph([text("abc")])])?;
+    /// let start = TextBlockPosition { block: doc.blocks()[0], offset: 0, affinity: Affinity::Downstream };
+    /// let mut editor = EditorEngine::new(doc, BlockSpan::caret(start))?;
+    ///
+    /// editor.set_text_boundary(|text, _, _| Some(text.chars().count()));
+    /// editor.execute(Command::Select(SelectionAction::Right), editor.selection(), None)?;
+    ///
+    /// assert_eq!(editor.view().selection_positions().focus().offset, 3);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn set_text_boundary(&mut self, boundary: fn(&str, usize, TextMotion) -> Option<usize>) {
+        self.boundary = boundary;
+    }
+
     pub(super) fn apply_selection(
         &mut self,
         dispatch: Selection,
@@ -29,7 +79,7 @@ impl EditorEngine {
                     WordLeft | WordRight | ExtendWordLeft | ExtendWordRight
                 );
                 let moved = if extend {
-                    let next = horizontal(&self.document, span.focus(), left, word)?;
+                    let next = horizontal(self, span.focus(), left, word)?;
                     let anchor = span.anchor();
                     if (anchor.block, anchor.offset) == (next.block, next.offset) {
                         BlockSpan::caret(anchor)
@@ -39,7 +89,7 @@ impl EditorEngine {
                 } else {
                     let [start, end] = selected_endpoints(&self.document, span)?;
                     BlockSpan::caret(if start == end {
-                        horizontal(&self.document, start, left, word)?
+                        horizontal(self, start, left, word)?
                     } else if left {
                         start
                     } else {
@@ -125,14 +175,15 @@ fn position(block: stratalith_document::NodeId, offset: usize) -> TextBlockPosit
 }
 
 pub(super) fn delete_word(
-    doc: &Document,
+    editor: &EditorEngine,
     selection: BlockSpan,
     direction: Direction,
 ) -> Result<Vec<EditStep>, EditError> {
+    let doc = editor.document();
     let [start, end] = selected_endpoints(doc, selection)?;
     let left = matches!(direction, Direction::Backward);
     let target = if start == end
-        && let Some(edge) = within_block(doc, start, left, true)?
+        && let Some(edge) = within_block(editor, start, left, true)?
     {
         BlockSpan::new(start, edge)
     } else {
@@ -142,39 +193,31 @@ pub(super) fn delete_word(
 }
 
 fn within_block(
-    doc: &Document,
+    editor: &EditorEngine,
     at: TextBlockPosition,
     left: bool,
     word: bool,
 ) -> Result<Option<TextBlockPosition>, PositionError> {
-    let text = TextBlock::new(doc, at.block)?.text_in_cursor_units();
-    let byte = text
-        .char_indices()
-        .nth(at.offset)
-        .map_or(text.len(), |(i, _)| i);
-    let boundary = if word {
-        word_boundary(&text, byte, left)
-    } else {
-        let mut cursor = GraphemeCursor::new(byte, text.len(), true);
-        if left {
-            cursor.prev_boundary(&text, 0)
-        } else {
-            cursor.next_boundary(&text, 0)
-        }
-        .expect("the cursor has the entire text block")
+    let text = TextBlock::new(editor.document(), at.block)?.text_in_cursor_units();
+    let motion = match (left, word) {
+        (true, false) => TextMotion::Left,
+        (false, false) => TextMotion::Right,
+        (true, true) => TextMotion::WordLeft,
+        (false, true) => TextMotion::WordRight,
     };
-    Ok(boundary.map(|byte| position(at.block, text[..byte].chars().count())))
+    Ok((editor.boundary)(&text, at.offset, motion).map(|offset| position(at.block, offset)))
 }
 
 fn horizontal(
-    doc: &Document,
+    editor: &EditorEngine,
     at: TextBlockPosition,
     left: bool,
     word: bool,
 ) -> Result<TextBlockPosition, PositionError> {
-    if let Some(next) = within_block(doc, at, left, word)? {
+    if let Some(next) = within_block(editor, at, left, word)? {
         return Ok(next);
     }
+    let doc = editor.document();
     let mut blocks = doc
         .walk()
         .filter(|node| node.kind().is_text_block())
@@ -197,27 +240,10 @@ fn horizontal(
     Ok(at)
 }
 
-fn word_boundary(text: &str, byte: usize, left: bool) -> Option<usize> {
-    if left {
-        text[..byte]
-            .split_word_bound_indices()
-            .rev()
-            .find(|(_, part)| !part.trim().is_empty())
-            .map(|(index, _)| index)
-            .or((byte != 0).then_some(0))
-    } else {
-        text[byte..]
-            .split_word_bound_indices()
-            .find(|(_, part)| !part.trim().is_empty())
-            .map(|(index, part)| byte + index + part.len())
-            .or((byte != text.len()).then_some(text.len()))
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use builder::{block, document, inline, paragraph, text};
+    use builder::{block, document, paragraph, text};
     use stratalith_macros::stratest;
 
     fn run(editor: &mut EditorEngine, command: Command) {
@@ -277,62 +303,6 @@ mod tests {
         assert_eq!(
             editor.view().selection_positions(),
             BlockSpan::caret(expected)
-        );
-    }
-
-    #[stratest]
-    #[case::emoji(SelectionAction::Right, 0, 2)]
-    #[case::combining_mark(SelectionAction::Left, 4, 2)]
-    fn horizontal_motion_steps_over_a_grapheme(
-        #[case] action: SelectionAction,
-        #[case] from: usize,
-        #[case] to: usize,
-    ) {
-        let doc = document([paragraph([text("👍🏽e\u{301}")])]).unwrap();
-        let id = doc.blocks()[0];
-        let mut editor = EditorEngine::new(doc, BlockSpan::caret(position(id, from))).unwrap();
-
-        run(&mut editor, Command::Select(action));
-
-        assert_eq!(
-            editor.view().selection_positions(),
-            BlockSpan::caret(position(id, to))
-        );
-    }
-
-    #[stratest]
-    #[case::backward(Command::DeleteWordBackward, 5)]
-    #[case::forward(Command::DeleteWordForward, 0)]
-    fn delete_word_keeps_the_neighboring_atom(#[case] command: Command, #[case] offset: usize) {
-        let doc = document([paragraph([
-            text("don't"),
-            inline(kind::InlineHtml("<br>".into()), []),
-        ])])
-        .unwrap();
-        let id = doc.blocks()[0];
-        let mut editor = EditorEngine::new(doc, BlockSpan::caret(position(id, offset))).unwrap();
-
-        run(&mut editor, command);
-
-        let block = TextBlock::new(editor.document(), id).unwrap();
-        assert_eq!(block.text_in_cursor_units(), "\u{fffc}");
-    }
-
-    #[test]
-    fn word_left_moves_over_only_the_atom() {
-        let doc = document([paragraph([
-            text("abc"),
-            inline(kind::InlineHtml("<br>".into()), []),
-        ])])
-        .unwrap();
-        let id = doc.blocks()[0];
-        let mut editor = EditorEngine::new(doc, BlockSpan::caret(position(id, 4))).unwrap();
-
-        run(&mut editor, Command::Select(SelectionAction::WordLeft));
-
-        assert_eq!(
-            editor.view().selection_positions(),
-            BlockSpan::caret(position(id, 3))
         );
     }
 

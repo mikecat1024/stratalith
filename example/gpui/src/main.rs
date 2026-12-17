@@ -128,12 +128,13 @@ impl Editor {
     }
 
     fn with_session(
-        engine: EditingSession,
+        mut engine: EditingSession,
         draft: Option<save::Autosave>,
         draft_status: String,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        engine.set_text_boundary(stratalith::unicode_boundary);
         let focus = cx.focus_handle();
         window.focus(&focus);
         let rows = BlockText::rows(engine.document());

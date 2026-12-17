@@ -9,3 +9,6 @@ pub use stratalith_markdown as markdown;
 
 #[cfg(feature = "sync")]
 pub mod sync;
+
+mod navigation;
+pub use navigation::unicode_boundary;

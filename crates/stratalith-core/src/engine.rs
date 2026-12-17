@@ -6,7 +6,7 @@ use crate::collaboration::tree::{MappedDocument, NodeMap, ROOT_PARAGRAPH, Replic
 #[cfg(any(feature = "sync", test))]
 use crate::collaboration::{ApplyOutcome, DocumentOperation};
 use crate::collaboration::{DocumentEdit, NodeEdit, OperationId};
-pub use command::{Command, SelectionAction};
+pub use command::{Command, SelectionAction, TextMotion};
 pub use error::EditorError;
 use stratalith_crdt::lamport_clock::LamportClock;
 use stratalith_document::kind;
@@ -56,6 +56,7 @@ pub struct EditorEngine {
     replica: Replica,
     writer: [u8; 16],
     clock: LamportClock,
+    boundary: fn(&str, usize, TextMotion) -> Option<usize>,
 }
 
 impl EditorEngine {
@@ -130,6 +131,7 @@ impl EditorEngine {
             replica,
             writer: PRIVATE_WRITER,
             clock,
+            boundary: command::simple_boundary,
             document,
             selection,
             history: UndoHistory::default(),
