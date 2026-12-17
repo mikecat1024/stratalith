@@ -162,6 +162,18 @@ def paste_document(page: Page, url: str, markdown: str) -> None:
     )
 
 
+def check_rtl_navigation(page: Page, url: str) -> None:
+    paste_document(page, url, "# abc אבגד xyz")
+    page.locator("#editor h1").evaluate("""(node) => {
+        node.dir = "rtl";
+        getSelection().collapse(node.firstChild, 6);
+    }""")
+
+    page.keyboard.press("ArrowLeft")
+
+    assert page.evaluate("getSelection().focusOffset") == 7
+
+
 def check_delete_empty_code_block(page: Page, url: str, key: str) -> None:
     paste_document(page, url, "```rs\ncode\n```")
     editor = page.locator("#editor")
@@ -380,6 +392,18 @@ def check_leave_callout(page: Page, url: str) -> None:
     expect(editor.locator(":scope > p")).to_have_text("Outside")
 
 
+def check_left_across_cells(page: Page, url: str) -> None:
+    paste_document(page, url, "| a | b |\n| --- | --- |\n| first | second |")
+    page.locator("#editor td p").last.evaluate(
+        "(node) => getSelection().collapse(node.firstChild, 0)"
+    )
+
+    page.keyboard.press("ArrowLeft")
+
+    assert page.evaluate("getSelection().focusNode.textContent") == "first"
+    assert page.evaluate("getSelection().focusOffset") == 0
+
+
 def check_back_tab_across_rows(page: Page, url: str) -> None:
     paste_document(page, url, "| a | b |\n| --- | --- |\n| x | y |")
     editor = page.locator("#editor")
@@ -454,6 +478,7 @@ def main() -> None:
                 page.goto(f"http://127.0.0.1:{server.server_port}/contracts.html")
                 expect(page.locator("body")).to_have_text("PASS", timeout=30_000)
                 for check in (
+                    check_rtl_navigation,
                     check_markdown_download,
                     check_autosave,
                     check_notes,
@@ -472,6 +497,7 @@ def main() -> None:
                     check_diagram_preview,
                     check_typed_callout,
                     check_leave_callout,
+                    check_left_across_cells,
                     check_back_tab_across_rows,
                     partial(check_delete_saved_cell, key="Backspace"),
                     partial(check_delete_saved_cell, key="Delete"),

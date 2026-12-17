@@ -18,6 +18,32 @@ fn position(document: &Document, block: usize, offset: usize) -> TextBlockPositi
     }
 }
 
+#[stratest]
+#[case::ordered("1. parent\n   1. child\n      1. hogehoge", 2, "hogehoge")]
+#[case::bullet("- parent\n  - child\n    - **hogehoge**", 2, "**hogehoge**")]
+#[case::subtree(
+    "1. parent\n   1. child\n      1. hogehoge",
+    1,
+    "1. child\n   1. hogehoge"
+)]
+#[case::whole(
+    "1. parent\n   1. child\n      1. hogehoge",
+    0,
+    "1. parent\n   1. child\n      1. hogehoge"
+)]
+fn copy_only_selected_list_levels(
+    #[case] source: &str,
+    #[case] first: usize,
+    #[case] expected: &str,
+) {
+    let document = parse(source).unwrap();
+    let span = BlockSpan::new(position(&document, first, 0), position(&document, 2, 8));
+
+    let copied = serialize_selection(&document, span).unwrap();
+
+    assert_eq!(copied, expected);
+}
+
 #[derive(Debug, PartialEq)]
 struct EditorState {
     tree: Vec<(NodeKind, usize)>,

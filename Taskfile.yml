@@ -40,6 +40,8 @@ tasks:
       - cargo check --locked -p stratalith --features markdown
       - cargo test --locked -p stratalith --features sync --doc
       - cargo check --locked -p stratalith --features markdown,sync
+      - cargo check --locked -p stratalith --features theme
+      - cargo check --locked -p stratalith --all-features
 
   deslop:
     desc: Check the Rust workspace for architectural issues

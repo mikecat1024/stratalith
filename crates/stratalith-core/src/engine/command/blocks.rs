@@ -4,12 +4,25 @@ use stratalith_document::SplitPlacement;
 use stratalith_document::kind;
 
 impl EditorEngine {
-    pub(super) fn move_blocks(
-        &mut self,
-        command: Command,
+    /// Return the top-level blocks covered by either kind of selection, in document order.
+    ///
+    /// ```
+    /// use stratalith_core::{builder::*, Affinity, BlockSpan, EditorEngine, TextBlockPosition};
+    /// let doc = document([paragraph([]), paragraph([]), paragraph([])])?;
+    /// let at = TextBlockPosition { block: doc.blocks()[0], offset: 0, affinity: Affinity::Downstream };
+    /// let [a, b] = [doc.blocks()[1], doc.blocks()[2]];
+    /// let editor = EditorEngine::new(doc, BlockSpan::caret(at))?;
+    /// let selection = editor.view().track_blocks(b, a)?;
+    ///
+    /// let range = editor.selected_block_range(selection)?;
+    ///
+    /// assert_eq!(range, 1..3);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn selected_block_range(
+        &self,
         selection: Selection,
-        accepts: &impl Fn(&Document, &Document) -> bool,
-    ) -> Result<(), super::super::EditorError> {
+    ) -> Result<std::ops::Range<usize>, super::super::EditorError> {
         let doc = &self.document;
         let [a, b] = match selection {
             Selection::Block(range) => self.view().resolve_blocks(range)?,
@@ -25,13 +38,17 @@ impl EditorEngine {
         };
         let a = siblings_and_index(doc, a).1;
         let b = siblings_and_index(doc, b).1;
-        let (start, end) = (a.min(b), a.max(b) + 1);
-        let gap = match command {
-            Command::MoveBlocksUp => start.saturating_sub(1),
-            Command::MoveBlocksDown => (end + 1).min(doc.blocks().len()),
-            Command::MoveBlocksTo(gap) => gap,
-            _ => unreachable!(),
-        };
+        Ok(a.min(b)..a.max(b) + 1)
+    }
+
+    pub(super) fn move_blocks(
+        &mut self,
+        gap: usize,
+        selection: Selection,
+        accepts: &impl Fn(&Document, &Document) -> bool,
+    ) -> Result<(), super::super::EditorError> {
+        let doc = &self.document;
+        let std::ops::Range { start, end } = self.selected_block_range(selection)?;
         if (start..=end).contains(&gap) {
             return Ok(());
         }

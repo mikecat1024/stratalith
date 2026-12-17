@@ -9,6 +9,7 @@ use stratalith_markdown::{
     BlockAction, BlockExtension, BlockWriter, ExtensionBlock, ExtensionChild, ExtensionStart,
     MarkdownError, OpenExtension,
 };
+use stratalith_view::{BlockPresentation, BlockStyle, InlineStyle, Padding, Rule, Stroke, Theme};
 
 /// GFM table syntax and serialization.
 pub(super) struct Tables;
@@ -134,7 +135,7 @@ impl BlockExtension for Tables {
         }
         let action = match action {
             BlockAction::Left if focus.offset == 0 => BlockAction::BackTab,
-            BlockAction::Right if focus.offset == length => BlockAction::Right,
+            BlockAction::Right if focus.offset != length => return None,
             other => other,
         };
         let columns = extension.data.len();
@@ -152,6 +153,11 @@ impl BlockExtension for Tables {
             affinity: Affinity::Downstream,
         };
         let rows = table.children();
+        let action = match action {
+            BlockAction::AppendRow => BlockAction::InsertRow(rows.len()),
+            BlockAction::AppendColumn => BlockAction::InsertColumn(columns),
+            other => other,
+        };
         let apply = |edits: Vec<Edit>, block| {
             Some(Command::ApplyTransaction {
                 transaction: Transaction::new(edits),
@@ -496,5 +502,39 @@ fn write_cells<'a>(output: &mut String, cells: impl IntoIterator<Item = &'a str>
         output.push(' ');
         output.push_str(cell);
         output.push_str(" |");
+    }
+}
+
+impl BlockPresentation for Tables {
+    fn block_styles(&self, theme: &Theme, rules: &mut Vec<Rule<BlockStyle>>) {
+        let cell = BlockStyle {
+            padding: Padding {
+                top: 6.,
+                bottom: 6.,
+                start: 12.,
+                end: 12.,
+            },
+            border: Some(Stroke {
+                width: 1.,
+                color: theme.rule_color,
+            }),
+            ..BlockStyle::default()
+        };
+        let header = BlockStyle {
+            text: InlineStyle {
+                bold: true,
+                background: Some(theme.code_background),
+                ..InlineStyle::default()
+            },
+            ..cell
+        };
+        for (part, style) in [("header", header), ("cell", cell)] {
+            rules.push(Rule {
+                id: self.id(),
+                data: None,
+                part: Some(part),
+                style,
+            });
+        }
     }
 }

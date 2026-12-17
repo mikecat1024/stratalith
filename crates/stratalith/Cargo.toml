@@ -6,11 +6,17 @@ license.workspace = true
 publish = false
 
 [features]
-default = []
 markdown = ["dep:stratalith-markdown"]
 sync = ["stratalith-core/sync", "dep:stratalith-sync"]
+theme = ["stratalith-view/theme"]
 
 [dependencies]
+unicode-segmentation.workspace = true
 stratalith-core.workspace = true
 stratalith-markdown = { workspace = true, optional = true }
 stratalith-sync = { workspace = true, optional = true }
+stratalith-view.workspace = true
+
+[dev-dependencies]
+stratalith-document.workspace = true
+stratalith-macros.workspace = true

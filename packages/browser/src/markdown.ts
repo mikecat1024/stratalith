@@ -160,11 +160,15 @@ interface MarkdownExports extends WebAssembly.Exports {
   markdown_output_length(): number;
 }
 
-function isMarkdownApi(
-  api: WebAssembly.Exports,
-): api is MarkdownExports & { initialize_markdown?: () => void } {
+function isMarkdownApi(api: WebAssembly.Exports): api is MarkdownExports & {
+  initialize_markdown?: () => void;
+  theme_css?: () => number;
+  preview_block?: () => number;
+} {
   return (
     api.memory instanceof WebAssembly.Memory &&
+    (api.preview_block === undefined || typeof api.preview_block === "function") &&
+    (api.theme_css === undefined || typeof api.theme_css === "function") &&
     (api.initialize_markdown === undefined ||
       typeof api.initialize_markdown === "function") &&
     [
@@ -232,8 +236,6 @@ export const EditCommand = {
   ExtendBlockUp: 19,
   ExtendBlockDown: 20,
   SetSelection: 21,
-  MoveBlocksUp: 22,
-  MoveBlocksDown: 23,
   MoveBlocksTo: 24,
   InsertRow: 25,
   InsertColumn: 26,
@@ -242,6 +244,17 @@ export const EditCommand = {
   MoveRow: 29,
   MoveColumn: 30,
   SetCodeLanguage: 31,
+  SelectAll: 32,
+  ExtendLeft: 33,
+  ExtendRight: 34,
+  AppendRow: 35,
+  AppendColumn: 36,
+  WordLeft: 37,
+  WordRight: 38,
+  ExtendWordLeft: 39,
+  ExtendWordRight: 40,
+  TryExtensionLeft: 41,
+  TryExtensionRight: 42,
 } as const;
 
 export type EditCommand = (typeof EditCommand)[keyof typeof EditCommand];
@@ -359,7 +372,20 @@ export async function loadMarkdown(
   };
 
   const sharing = bindSharing(api, convert, changed);
+  let theme: string | undefined;
+  if (api.theme_css) {
+    theme = decoder.decode(convert(new Uint8Array(), api.theme_css));
+  }
   return {
+    theme,
+    preview(this: void, id: string, source: string) {
+      if (!api.preview_block) {
+        return source;
+      }
+      return decoder.decode(
+        convert(encoder.encode(`${id}\0${source}`), api.preview_block),
+      );
+    },
     sharing,
     restoreDraft(snapshot: Uint8Array) {
       convert(snapshot, () => api.restore_rich_text());
@@ -375,11 +401,20 @@ export async function loadMarkdown(
       selection: DocumentSelection,
       text?: string,
       typingAt?: number,
-      destination: DocumentSelection | { gap: number } = selection,
+      destination:
+        | DocumentSelection
+        | { gap: number }
+        | { direction: "up" | "down" } = selection,
     ) {
       let target = selection;
       let gap = 0;
-      if ("gap" in destination) {
+      let op: number = command;
+      if ("direction" in destination) {
+        if (command !== EditCommand.MoveBlocksTo) {
+          throw new Error("Only block moves accept a relative destination");
+        }
+        op = { up: 22, down: 23 }[destination.direction];
+      } else if ("gap" in destination) {
         gap = destination.gap;
       } else {
         target = destination;
@@ -387,7 +422,7 @@ export async function loadMarkdown(
       let movedCaret = false;
       const output = convert(encoder.encode(text), () => {
         const status = api.edit_rich_text(
-          command,
+          op,
           ...selection,
           (typingAt ?? -1) + 1,
           ...target,

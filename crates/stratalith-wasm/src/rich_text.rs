@@ -3,8 +3,8 @@ use crate::markdown::{convert, with_markdown};
 mod relay;
 use std::{cell::RefCell, time::Duration};
 use stratalith_core::{
-    Affinity, BlockSpan, Command, Document, EditorEngine, NodeId, Selection, TextBlockPosition,
-    builder,
+    Affinity, BlockSpan, Command, Document, EditorEngine, NodeId, Selection, SelectionAction,
+    TextBlockPosition, builder,
 };
 
 thread_local! { static EDITOR: RefCell<EditorEngine> = RefCell::new(empty_editor()); }
@@ -16,7 +16,9 @@ fn empty_editor() -> EditorEngine {
         offset: 0,
         affinity: Affinity::Downstream,
     });
-    EditorEngine::new(document, selection).unwrap()
+    let mut editor = EditorEngine::new(document, selection).unwrap();
+    editor.set_text_boundary(stratalith::unicode_boundary);
+    editor
 }
 
 fn blocks(document: &Document) -> impl Iterator<Item = NodeId> + '_ {
@@ -42,45 +44,6 @@ fn tracked(editor: &EditorEngine, coordinates: [usize; 5]) -> Result<Selection, 
     }
     view.track_selection(selection(editor.document(), coordinates)?)
         .map_err(|e| e.to_string())
-}
-
-fn move_selection(editor: &mut EditorEngine, dispatch: Selection, op: u32) -> Result<(), String> {
-    let view = editor.view();
-    let doc = editor.document();
-    let roots = doc.blocks();
-    let next = match dispatch {
-        _ if op == 21 => Ok(dispatch),
-        Selection::Text(_) => {
-            let span = view
-                .resolve_selection(dispatch)
-                .map_err(|e| e.to_string())?;
-            let root = doc
-                .find_ancestor_or_self(span.focus().block, |n| n.parent().is_none())
-                .map_err(|e| e.to_string())?;
-            view.track_blocks(root.id(), root.id())
-        }
-        Selection::Block(range) if op == 16 => {
-            editor
-                .set_selection(Selection::Block(range))
-                .map_err(|e| e.to_string())?;
-            editor
-                .view()
-                .track_selection(editor.view().selection_positions())
-        }
-        Selection::Block(range) => {
-            let [anchor, focus] = view.resolve_blocks(range).map_err(|e| e.to_string())?;
-            let index = roots.iter().position(|id| *id == focus).unwrap();
-            let index = if matches!(op, 17 | 19) {
-                index.saturating_sub(1)
-            } else {
-                (index + 1).min(roots.len() - 1)
-            };
-            let focus = roots[index];
-            view.track_blocks(if op >= 19 { anchor } else { focus }, focus)
-        }
-    }
-    .map_err(|e| e.to_string())?;
-    editor.set_selection(next).map_err(|e| e.to_string())
 }
 
 fn selection(document: &Document, coordinates: [usize; 5]) -> Result<BlockSpan, String> {
@@ -112,7 +75,8 @@ extern "C" fn rich_text_state() -> bool {
 #[unsafe(no_mangle)]
 extern "C" fn restore_rich_text() -> bool {
     convert(|bytes| {
-        let editor = EditorEngine::from_snapshot(bytes)?;
+        let mut editor = EditorEngine::from_snapshot(bytes)?;
+        editor.set_text_boundary(stratalith::unicode_boundary);
         EDITOR.replace(editor);
         Ok(Vec::new())
     })
@@ -143,23 +107,16 @@ extern "C" fn selected_markdown(
         EDITOR.with_borrow(|editor| {
             let doc = editor.document();
             let coords = [anchor, start, focus, end, affinity];
-            if affinity == 4 {
-                let Selection::Block(range) = tracked(editor, coords)? else {
-                    unreachable!()
-                };
-                let [a, b] = editor
-                    .view()
-                    .resolve_blocks(range)
-                    .map_err(|e| e.to_string())?;
-                let fragment = doc.extract_blocks(a, b).map_err(|e| e.to_string())?;
-                return with_markdown(|md| md.serialize_fragment(&fragment))
-                    .map(String::into_bytes)
-                    .map_err(|e| e.to_string());
-            }
-            let range = selection(doc, coords)?;
-            let selected = if clipboard {
-                with_markdown(|markdown| markdown.serialize_selection(doc, range))
+            let selected = if affinity == 4 {
+                let range = tracked(editor, coords)?;
+                with_markdown(|md| md.copy_selection(editor, range))
+            } else if clipboard {
+                // Copy ranges can include a synthetic unit for an empty heading
+                // or a structural block. These are not editable caret positions.
+                let range = selection(doc, coords)?;
+                with_markdown(|md| md.serialize_selection(doc, range))
             } else {
+                let range = selection(doc, coords)?;
                 let fragment = doc.extract(range).map_err(|error| error.to_string())?;
                 with_markdown(|markdown| markdown.serialize_fragment(&fragment))
             };
@@ -198,11 +155,6 @@ extern "C" fn edit_rich_text(
             } else {
                 tracked(editor, [anchor, start, focus, end, affinity])?
             };
-            if (16..=21).contains(&op) {
-                move_selection(editor, dispatch, op)?;
-                moved_caret = true;
-                return Ok(editor.snapshot());
-            }
             use stratalith_markdown::BlockAction;
             let action = |action| {
                 with_markdown(|md| md.command(editor, dispatch, action)).map_err(|e| e.to_string())
@@ -255,6 +207,12 @@ extern "C" fn edit_rich_text(
                 13 => action(BlockAction::BackTab)?,
                 14 => action(BlockAction::Left)?,
                 15 => action(BlockAction::Right)?,
+                16 => Command::Select(SelectionAction::ToggleBlock),
+                17 => Command::Select(SelectionAction::PreviousBlock),
+                18 => Command::Select(SelectionAction::NextBlock),
+                19 => Command::Select(SelectionAction::ExtendBlockUp),
+                20 => Command::Select(SelectionAction::ExtendBlockDown),
+                21 => Command::Select(SelectionAction::Set),
                 22 => Command::MoveBlocksUp,
                 23 => Command::MoveBlocksDown,
                 24 => Command::MoveBlocksTo(gap),
@@ -292,9 +250,33 @@ extern "C" fn edit_rich_text(
                         caret,
                     }
                 }
+                32 => Command::Select(SelectionAction::SelectAll),
+                33 => Command::Select(SelectionAction::ExtendLeft),
+                34 => Command::Select(SelectionAction::ExtendRight),
+                35 => action(BlockAction::AppendRow)?,
+                36 => action(BlockAction::AppendColumn)?,
+                37 => Command::Select(SelectionAction::WordLeft),
+                38 => Command::Select(SelectionAction::WordRight),
+                39 => Command::Select(SelectionAction::ExtendWordLeft),
+                40 => Command::Select(SelectionAction::ExtendWordRight),
+                41 | 42 => {
+                    let direction = if op == 41 {
+                        BlockAction::Left
+                    } else {
+                        BlockAction::Right
+                    };
+                    let command = action(direction)?;
+                    if matches!(
+                        command,
+                        Command::Select(SelectionAction::Left | SelectionAction::Right)
+                    ) {
+                        return Ok(Vec::new());
+                    }
+                    command
+                }
                 _ => return Err("Unknown rich-text command".into()),
             };
-            moved_caret = matches!(command, Command::MoveCaret(_));
+            moved_caret = matches!(command, Command::MoveCaret(_) | Command::Select(_));
             // Zero (also supplied by older JS callers) denotes an isolated edit.
             let typing_at = typing_millis_plus_one
                 .checked_sub(1)

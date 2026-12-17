@@ -1,14 +1,12 @@
-import { attachEditor } from "./editor.js";
+import { type Presentation, attachEditor } from "./editor.js";
 import { loadMarkdown } from "./markdown.js";
-import type { RenderExtensionBlock, RenderExtensionInline } from "./rich-text.js";
 
+export { markExtension } from "./rich-text.js";
 export type { RenderExtensionBlock, RenderExtensionInline } from "./rich-text.js";
 
-interface EditorOptions {
+interface EditorOptions extends Presentation {
   wasmUrl: string | URL;
   onError?: (error: unknown) => void;
-  renderExtension?: RenderExtensionBlock;
-  renderInline?: RenderExtensionInline;
 }
 
 const mounted = new WeakSet<HTMLElement>();
@@ -25,8 +23,7 @@ export async function mountEditor(element: HTMLElement, options: EditorOptions) 
       element,
       markdown,
       options.onError ?? reportError,
-      options.renderExtension,
-      options.renderInline,
+      options,
     );
     let active = true;
     return {

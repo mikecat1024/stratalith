@@ -5,8 +5,12 @@
 
 mod markdown;
 mod rich_text;
+#[cfg(feature = "theme")]
+mod theme;
+#[cfg(feature = "theme")]
+pub use theme::configure_styles;
 
-pub use markdown::configure_markdown;
+pub use markdown::{configure_markdown, convert};
 
 use std::{cell::RefCell, time::Duration};
 use stratalith_core::{

@@ -7,8 +7,12 @@ name = "stratalith"
 version = "0.1.0"
 dependencies = [
  "stratalith-core",
+ "stratalith-document",
+ "stratalith-macros",
  "stratalith-markdown",
  "stratalith-sync",
+ "stratalith-view",
+ "unicode-segmentation",
 ]
 
 [[package]]
@@ -45,6 +49,16 @@ name = "stratalith-document"
 version = "0.1.0"
 dependencies = [
  "stratalith-codec",
+]
+
+[[package]]
+name = "stratalith-example-markdown"
+version = "0.1.0"
+dependencies = [
+ "stratalith-core",
+ "stratalith-document",
+ "stratalith-markdown",
+ "stratalith-view",
 ]
 
 [[package]]
@@ -98,13 +112,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "stratalith-view"
+version = "0.1.0"
+
+[[package]]
 name = "stratalith-wasm"
 version = "0.1.0"
 dependencies = [
+ "stratalith",
  "stratalith-core",
  "stratalith-document",
+ "stratalith-example-markdown",
  "stratalith-markdown",
  "stratalith-sync",
+ "stratalith-view",
 ]
 
 [[package]]
@@ -125,3 +146,9 @@ version = "0.1.0"
 dependencies = [
  "stratalith-websocket",
 ]
+
+[[package]]
+name = "unicode-segmentation"
+version = "1.13.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c6f5d3c3b1bf09027a88a6bc961fc00497d651009560b5463668dc81b0fa87a8"

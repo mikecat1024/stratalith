@@ -213,8 +213,19 @@ impl Document {
 }
 
 impl<'doc> TextBlock<'doc> {
-    // One Unicode scalar per cursor unit, including a placeholder for each image or inline HTML node.
-    pub(super) fn text_in_cursor_units(&self) -> String {
+    /// One scalar per cursor unit. Atomic inlines occupy one object replacement character.
+    ///
+    /// ```
+    /// use stratalith_document::{builder::*, TextBlock};
+    /// let doc = document([paragraph([text("a"), strong([text("猫")])])])?;
+    /// let block = TextBlock::new(&doc, doc.blocks()[0])?;
+    ///
+    /// let text = block.text_in_cursor_units();
+    ///
+    /// assert_eq!(text, "a猫");
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn text_in_cursor_units(&self) -> String {
         let mut text = String::new();
         for leaf in self.cursor_walk() {
             match leaf.kind() {

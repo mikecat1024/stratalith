@@ -6,7 +6,7 @@
 <style>
   :root { color-scheme: light dark; font-family: Inter, system-ui, sans-serif; }
   body { margin: 0; display: grid; grid-template-columns: minmax(10rem, 15rem) minmax(0, 1fr); }
-  aside { background: color-mix(in srgb, CanvasText 5%, Canvas); border-inline-end: 1px solid color-mix(in srgb, CanvasText 12%, Canvas); }
+  body > aside { background: color-mix(in srgb, CanvasText 5%, Canvas); border-inline-end: 1px solid color-mix(in srgb, CanvasText 12%, Canvas); }
   nav { position: sticky; top: 0; box-sizing: border-box; max-height: 100dvh; overflow: auto; padding: 1rem .75rem; }
   nav button { display: block; width: 100%; border: 0; border-radius: .35rem; background: transparent; color: inherit; font: inherit; text-align: start; padding: .45rem .65rem; cursor: pointer; overflow-wrap: anywhere; }
   nav button:hover, nav [aria-current="page"] { background: color-mix(in srgb, CanvasText 10%, Canvas); }
@@ -14,40 +14,23 @@
   @media (max-width: 38rem) {
     body { grid-template-columns: minmax(0, 1fr); }
     nav { position: static; max-height: 12rem; }
-    aside { border-inline-end: 0; }
+    body > aside { border-inline-end: 0; }
   }
   main { --gutter: max(3rem, calc((100% - 42rem) / 2)); min-height: 100dvh; display: flex; flex-direction: column; }
   #editor {
     container-type: inline-size;
     box-sizing: border-box;
     flex: 1;
-    padding-block: clamp(1.5rem, 6vh, 4rem);
-    padding-inline: var(--gutter);
-    line-height: 1.75;
+    padding-block: var(--stratalith-padding);
+    padding-inline: max(var(--stratalith-gutter), calc((100% - var(--stratalith-width)) / 2));
     overflow-wrap: anywhere;
     white-space: pre-wrap;
     outline-offset: -2px;
   }
   #status { margin: 0; padding: 1rem var(--gutter); }
-  #editor[contenteditable="true"]:has(> p:only-child > br:only-child)::before { position: absolute; content: attr(data-placeholder); color: GrayText; pointer-events: none; }
-  #editor > :first-child { margin-top: 0; }
-  #editor > :last-child { margin-bottom: 0; }
-  #editor blockquote { margin-inline: 0; border-inline-start: .2rem solid GrayText; padding-inline-start: 1rem; }
-  #editor code, #editor pre { background: color-mix(in srgb, CanvasText 8%, Canvas); border-radius: .2rem; }
-  #editor code { padding: .1em .25em; }
-  #editor pre { padding: .75rem; tab-size: 4; white-space: pre-wrap; }
-  #editor a { color: LinkText; text-decoration: underline; }
-  #editor img { max-width: 100%; }
-  #editor [data-tight="true"] > li > p { margin-block: 0; }
-  #editor aside { --accent: #4183cd; border-inline-start: .25rem solid var(--accent); padding: .65rem 1rem; background: color-mix(in srgb, var(--accent) 9%, Canvas); }
-  #editor aside[data-callout="warning"] { --accent: #cb8613; }
-  #editor aside::before { content: attr(data-callout); text-transform: capitalize; font-weight: 650; }
-  #editor aside > :first-child { margin-top: .25rem; }
-  #editor aside > :last-child { margin-bottom: 0; }
-  #editor [data-extension-inline] { padding: .1em .3em; background: color-mix(in srgb, LinkText 9%, Canvas); border-radius: .25em; }
-  #editor [data-extension-inline="example.wiki"] { color: LinkText; }
-  #editor figure { margin-inline: 0; }
-  #editor figcaption { text-align: center; font-size: 1.15em; }
+  #editor[contenteditable="true"]:has(> p:only-child > br:only-child)::before { position: absolute; content: attr(data-placeholder); color: var(--stratalith-placeholder); pointer-events: none; }
+  #editor table { border-collapse: collapse; }
+  #editor aside > [data-extension-part="title"]::before { content: attr(data-extension-data); text-transform: capitalize; }
   #editor:has(> [data-block-selected]) { outline: none; }
   #editor > [data-block-selected] { position: relative; }
   #editor > [data-block-selected]::after {
@@ -84,10 +67,7 @@
   .table-menu { padding: 4px; box-shadow: 0 3px 12px #0002; }
   .table-menu button { display: block; width: 100%; text-align: left; border: 0; height: auto; padding: 6px 10px; }
   .table-menu button:disabled { opacity: .45; }
-  #editor table { border-collapse: collapse; }
-  #editor th, #editor td { min-width: 3rem; border: 1px solid GrayText; padding: .35rem .75rem; text-align: start; }
-  #editor th { background: color-mix(in srgb, CanvasText 8%, Canvas); }
-  #editor :is(th, td) > p { margin: 0; }
+  #editor th, #editor td { min-width: 3rem; text-align: start; }
   footer { margin-inline: var(--gutter); padding-bottom: 1rem; display: flex; align-items: baseline; gap: 1rem; font-size: .875rem; }
   footer details { flex: 1; min-width: 0; }
   footer summary { cursor: pointer; }

@@ -189,7 +189,7 @@ impl Editor {
             return;
         }
         self.finish_composition();
-        let markdown = match stratalith::markdown::serialize(self.engine.document()) {
+        let markdown = match self.markdown.serialize(self.engine.document()) {
             Ok(markdown) => markdown,
             Err(error) => {
                 self.message = Some(error.to_string());

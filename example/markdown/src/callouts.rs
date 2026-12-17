@@ -4,6 +4,7 @@ use stratalith_markdown::{
     BlockAction, BlockExtension, BlockWriter, ExtensionBlock, ExtensionChild, ExtensionStart,
     MarkdownError, OpenExtension,
 };
+use stratalith_view::{BlockPresentation, BlockStyle, InlineStyle, Padding, Rule, Stroke, Theme};
 
 pub(super) struct Callouts;
 
@@ -118,5 +119,46 @@ impl OpenExtension for Callout {
             data: self.label,
             children: vec![child],
         })
+    }
+}
+
+impl BlockPresentation for Callouts {
+    fn block_styles(&self, theme: &Theme, rules: &mut Vec<Rule<BlockStyle>>) {
+        for (label, color) in [("note", 0x4183cdff), ("warning", 0xcb8613ff)] {
+            rules.push(Rule {
+                id: self.id(),
+                data: Some(label),
+                part: None,
+                style: BlockStyle {
+                    leading_rule: Some(Stroke {
+                        width: theme.quote_border,
+                        color,
+                    }),
+                    text: InlineStyle {
+                        background: Some((color & 0xffffff00) | 0x18),
+                        ..InlineStyle::default()
+                    },
+                    padding: Padding {
+                        top: 10.,
+                        bottom: 10.,
+                        start: theme.quote_indent,
+                        end: theme.quote_indent,
+                    },
+                    ..BlockStyle::default()
+                },
+            });
+        }
+        rules.push(Rule {
+            id: self.id(),
+            data: None,
+            part: Some("title"),
+            style: BlockStyle {
+                text: InlineStyle {
+                    bold: true,
+                    ..InlineStyle::default()
+                },
+                ..BlockStyle::default()
+            },
+        });
     }
 }

@@ -4999,6 +4999,8 @@ dependencies = [
  "stratalith-core",
  "stratalith-markdown",
  "stratalith-sync",
+ "stratalith-view",
+ "unicode-segmentation",
 ]
 
 [[package]]
@@ -5036,13 +5038,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "stratalith-example-markdown"
+version = "0.1.0"
+dependencies = [
+ "stratalith-core",
+ "stratalith-document",
+ "stratalith-markdown",
+ "stratalith-view",
+]
+
+[[package]]
 name = "stratalith-gpui-example"
 version = "0.1.0"
 dependencies = [
  "gpui",
  "stratalith",
+ "stratalith-example-markdown",
  "stratalith-websocket-client",
- "unicode-segmentation",
 ]
 
 [[package]]
@@ -5085,6 +5097,10 @@ version = "0.1.0"
 dependencies = [
  "stratalith-store",
 ]
+
+[[package]]
+name = "stratalith-view"
+version = "0.1.0"
 
 [[package]]
 name = "stratalith-websocket"

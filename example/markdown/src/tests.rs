@@ -335,3 +335,26 @@ fn table_edits_keep_markdown_structure_and_undo_in_one_step() {
         assert_eq!(editor.selection(), selection);
     }
 }
+
+#[test]
+fn shared_presentations_keep_extension_instances_distinct() {
+    use stratalith_view::{PLAIN, Rule};
+    let rules = super::styles(&PLAIN);
+
+    let wiki = Rule::resolve(&rules.inlines, "example.wiki", "x", None).unwrap();
+    let math = Rule::resolve(&rules.inlines, "example.math", "x", None).unwrap();
+    let page_break = Rule::resolve(&rules.blocks, "example.page-break", "", None);
+
+    assert_eq!(wiki.color, Some(PLAIN.link_color));
+    assert!(!wiki.italic);
+    assert!(math.italic);
+    assert_eq!(math.color, None);
+    assert!(page_break.is_none());
+    for id in ["example.display", "example.mermaid"] {
+        let caption = Rule::resolve(&rules.blocks, id, "", Some("caption")).unwrap();
+        let root = Rule::resolve(&rules.blocks, id, "", None);
+
+        assert!(caption.centered);
+        assert!(root.is_none());
+    }
+}

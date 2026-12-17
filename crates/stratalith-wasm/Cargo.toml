@@ -15,9 +15,15 @@ test = true
 
 [features]
 sync = ["stratalith-core/sync", "dep:stratalith-sync"]
+theme = ["dep:stratalith-view", "stratalith-view/theme"]
 
 [dependencies]
+stratalith.workspace = true
 stratalith-document.workspace = true
 stratalith-core.workspace = true
 stratalith-markdown.workspace = true
 stratalith-sync = { workspace = true, optional = true }
+stratalith-view = { workspace = true, optional = true }
+
+[dev-dependencies]
+stratalith-example-markdown.workspace = true

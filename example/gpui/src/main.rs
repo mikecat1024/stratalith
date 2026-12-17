@@ -1,27 +1,26 @@
 mod images;
 mod input;
 mod notes;
+mod presentation;
 #[cfg(feature = "sync")]
 mod relay;
 mod save;
 mod text;
+mod toolbar;
 
 use gpui::prelude::*;
 use gpui::*;
+use presentation::STYLES;
 use std::ops::{Deref, DerefMut, Range};
 use std::time::Instant;
 use stratalith::builder::{document, paragraph};
-use stratalith::kind;
-use stratalith::markdown::{paste_command, serialize_selection};
-use stratalith::{
-    Affinity, BlockSpan, Command, EditorEngine, ListKind, NodeId, NodeKind, TextBlockPosition,
-};
+use stratalith::markdown::{BlockAction, Markdown};
+use stratalith::{Affinity, BlockSpan, Command, EditorEngine, NodeId, NodeKind, TextBlockPosition};
+use stratalith::{Selection, SelectionAction, kind};
 use text::{BlockText, EditorText};
 
 const PLACEHOLDER: &str =
     "Start typing. Type # followed by a space for a heading, or **text** for bold.";
-const BODY_SIZE: f32 = 16.;
-const LINE_HEIGHT: f32 = 1.65;
 
 enum EditingSession {
     Local(EditorEngine),
@@ -51,20 +50,35 @@ impl DerefMut for EditingSession {
 }
 
 impl EditingSession {
-    fn edit(&mut self, command: Command, now: std::time::Duration) -> Result<bool, String> {
-        match self {
-            Self::Local(engine) => engine
-                .execute(command, engine.selection(), Some(now))
-                .map(|ops| !ops.is_empty())
-                .map_err(|e| e.to_string()),
-            #[cfg(feature = "sync")]
-            Self::Shared(peer) => peer.edit(command, now),
+    fn edit(
+        &mut self,
+        command: Command,
+        now: std::time::Duration,
+        markdown: &Markdown<'_>,
+    ) -> Result<bool, String> {
+        let selection = self.selection();
+        #[cfg(feature = "sync")]
+        let shared = matches!(self, Self::Shared(_));
+        let operations = self
+            .execute_with_structure_check(command, selection, Some(now), |before, after| {
+                markdown.accepts_structure(before, after)
+            })
+            .map_err(|e| e.to_string())?;
+        let changed = !operations.is_empty();
+        #[cfg(feature = "sync")]
+        if shared && changed {
+            let bytes = operations.iter().map(|op| op.to_bytes()).collect();
+            if let Self::Shared(peer) = self {
+                peer.publish(bytes)?;
+            }
         }
+        Ok(changed)
     }
 }
 
 struct Editor {
     engine: EditingSession,
+    markdown: Markdown<'static>,
     focus: FocusHandle,
     rows: Vec<BlockText>,
     started: Instant,
@@ -74,6 +88,7 @@ struct Editor {
     saving: bool,
     composition: Option<input::Composition>,
     scroll: ScrollHandle,
+    controls: toolbar::Controls,
     reveal: bool,
     vertical_origin: Option<TextBlockPosition>,
 }
@@ -113,17 +128,19 @@ impl Editor {
     }
 
     fn with_session(
-        engine: EditingSession,
+        mut engine: EditingSession,
         draft: Option<save::Autosave>,
         draft_status: String,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        engine.set_text_boundary(stratalith::unicode_boundary);
         let focus = cx.focus_handle();
         window.focus(&focus);
         let rows = BlockText::rows(engine.document());
         Self {
             engine,
+            markdown: stratalith_example_markdown::dialect(),
             draft,
             draft_status,
             focus,
@@ -133,15 +150,28 @@ impl Editor {
             saving: false,
             composition: None,
             scroll: ScrollHandle::new(),
+            controls: toolbar::Controls::default(),
             reveal: false,
             vertical_origin: None,
         }
     }
 
+    fn action(&mut self, target: stratalith::Selection, action: BlockAction<'_>) {
+        match self.markdown.command(&self.engine, target, action) {
+            Ok(command) => self.edit(command),
+            Err(error) => self.message = Some(error.to_string()),
+        }
+    }
+
     fn edit(&mut self, command: Command) {
+        self.controls.clear();
         self.composition = None;
         self.vertical_origin = None;
-        match self.engine.edit(command, self.started.elapsed()) {
+        self.reveal = matches!(command, Command::MoveCaret(_) | Command::Select(_));
+        match self
+            .engine
+            .edit(command, self.started.elapsed(), &self.markdown)
+        {
             Ok(changed) => {
                 self.message = None;
                 if changed {
@@ -186,6 +216,10 @@ impl Editor {
             let distance = (bounds.top() - point.y)
                 .max(point.y - bounds.bottom())
                 .max(px(0.));
+            let horizontal = (bounds.left() - point.x)
+                .max(point.x - bounds.right())
+                .max(px(0.));
+            let distance = (distance, horizontal);
             if nearest.is_none_or(|(d, _)| distance < d) {
                 nearest = Some((distance, row.position(byte)));
             }
@@ -212,14 +246,6 @@ impl Editor {
             "end" => row.line_edge(byte, true),
             "left" if edge => row.line_edge(byte, false),
             "right" if edge => row.line_edge(byte, true),
-            "left" if word && byte > 0 => row.word_edge(byte, true),
-            "right" if word && byte < row.text.len() => row.word_edge(byte, false),
-            "left" if pos.offset > 0 => row.grapheme_edge(byte, true),
-            "right" if pos.offset + 1 < row.boundaries.len() => {
-                row.grapheme_edge(byte, false)
-            }
-            "left" if index > 0 => self.rows[index - 1].position(usize::MAX),
-            "right" if index + 1 < self.rows.len() => self.rows[index + 1].position(0),
             "up" if edge => self.rows[0].position(0),
             "down" if edge => self.rows.last().unwrap().position(usize::MAX),
             "up" | "down" => self.vertical_position(index, pos, origin, key == "up"),
@@ -243,11 +269,19 @@ impl Editor {
         let source = &self.rows[self.row_index(origin)];
         let byte = row.boundaries[pos.offset];
         let source_byte = source.boundaries[origin.offset];
-        let neighbor = if up { index.checked_sub(1) } else { Some(index + 1) }
-            .and_then(|i| self.rows.get(i));
+        let step = presentation::vertical_step(self.engine.document(), row.id, up).unwrap_or(1);
+        let neighbor = if up {
+            index.checked_sub(step)
+        } else {
+            Some(index + step)
+        }
+        .and_then(|i| self.rows.get(i));
         if let Some(layout) = &row.layout
             && let Some(mut point) = layout.position_for_index(byte)
-            && let Some(goal) = source.layout.as_ref().and_then(|l| l.position_for_index(source_byte))
+            && let Some(goal) = source
+                .layout
+                .as_ref()
+                .and_then(|l| l.position_for_index(source_byte))
         {
             point.x = goal.x;
             point.y += layout.line_height() * if up { -0.5 } else { 1.5 };
@@ -259,14 +293,25 @@ impl Editor {
             if let Some((target, target_layout)) = target {
                 if target.id != row.id {
                     let bounds = target_layout.bounds();
-                    point.y = if up { bounds.bottom() - px(1.) } else { bounds.top() + px(1.) };
+                    point.y = if up {
+                        bounds.bottom() - px(1.)
+                    } else {
+                        bounds.top() + px(1.)
+                    };
                 }
-                return target.position(target_layout.index_for_position(point).unwrap_or_else(|i| i));
+                return target.position(
+                    target_layout
+                        .index_for_position(point)
+                        .unwrap_or_else(|i| i),
+                );
             }
         }
 
         // After an edit the rows exist before their layouts are measured again.
-        let column = origin.offset - source.position(source.logical_line(source_byte).start).offset;
+        let column = origin.offset
+            - source
+                .position(source.logical_line(source_byte).start)
+                .offset;
         let current = row.logical_line(byte);
         let destination = if up && current.start > 0 {
             Some((row, row.logical_line(current.start - 1)))
@@ -276,13 +321,17 @@ impl Editor {
             neighbor.map(|row| (row, row.logical_line(if up { row.text.len() } else { 0 })))
         };
         destination.map_or(pos, |(row, line)| {
-            let offset = (row.position(line.start).offset + column).min(row.position(line.end).offset);
+            let offset =
+                (row.position(line.start).offset + column).min(row.position(line.end).offset);
             row.position(row.boundaries[offset])
         })
     }
 
     fn paste(&mut self, text: &str) {
-        match paste_command(&self.engine, self.engine.selection(), text) {
+        match self
+            .markdown
+            .paste_command(&self.engine, self.engine.selection(), text)
+        {
             Ok(Some(command)) => self.edit(command),
             Ok(None) => (),
             Err(error) => self.message = Some(error.to_string()),
@@ -294,6 +343,12 @@ impl Editor {
             return;
         }
         let key = event.keystroke.key.as_str();
+        if key == "escape" && self.controls.cancel() {
+            window.prevent_default();
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
         let mods = event.keystroke.modifiers;
         let shortcut = mods.platform || mods.control;
         let word = if cfg!(target_os = "macos") {
@@ -302,6 +357,7 @@ impl Editor {
             mods.control
         };
         let sel = self.engine.view().selection_positions();
+        let target = self.engine.selection();
         match (key, shortcut) {
             ("s", true) if !mods.shift && !mods.alt => {
                 if !event.is_held {
@@ -310,12 +366,45 @@ impl Editor {
             }
             ("z", true) if !mods.shift => self.edit(Command::Undo),
             ("z" | "y", true) => self.edit(Command::Redo),
-            ("a", true) => {
-                self.select(self.rows[0].position(0), false);
-                self.select(self.rows.last().unwrap().position(usize::MAX), true);
+            ("a", true) if !mods.shift && !mods.alt => {
+                self.edit(Command::Select(SelectionAction::SelectAll));
             }
-            ("c" | "x", true) if sel.anchor() != sel.focus() => {
-                match serialize_selection(self.engine.document(), sel) {
+            ("up" | "down", false) if mods.alt && mods.shift => {
+                self.edit(if key == "up" {
+                    Command::MoveBlocksUp
+                } else {
+                    Command::MoveBlocksDown
+                });
+            }
+            ("escape", false) => self.edit(Command::Select(SelectionAction::ToggleBlock)),
+            ("up" | "down" | "enter", false) if matches!(target, Selection::Block(_)) => {
+                let action = match (key, mods.shift) {
+                    ("up", true) => SelectionAction::ExtendBlockUp,
+                    ("down", true) => SelectionAction::ExtendBlockDown,
+                    ("up", false) => SelectionAction::PreviousBlock,
+                    ("down", false) => SelectionAction::NextBlock,
+                    _ => SelectionAction::ToggleBlock,
+                };
+                self.edit(Command::Select(action));
+            }
+            ("left" | "right", _) if word && !mods.platform => {
+                self.edit(Command::Select(match (key, mods.shift) {
+                    ("left", false) => SelectionAction::WordLeft,
+                    ("right", false) => SelectionAction::WordRight,
+                    ("left", true) => SelectionAction::ExtendWordLeft,
+                    _ => SelectionAction::ExtendWordRight,
+                }));
+            }
+            ("left" | "right", _) if !mods.platform => match (key, mods.shift) {
+                ("left", false) => self.action(target, BlockAction::Left),
+                ("right", false) => self.action(target, BlockAction::Right),
+                ("left", true) => self.edit(Command::Select(SelectionAction::ExtendLeft)),
+                _ => self.edit(Command::Select(SelectionAction::ExtendRight)),
+            },
+            ("c" | "x", true)
+                if matches!(target, Selection::Block(_)) || sel.anchor() != sel.focus() =>
+            {
+                match self.markdown.copy_selection(&self.engine, target) {
                     Ok(text) => {
                         cx.write_to_clipboard(ClipboardItem::new_string(text));
                         if key == "x" {
@@ -336,40 +425,46 @@ impl Editor {
             ("left" | "right" | "up" | "down" | "home" | "end", _) => {
                 self.navigate(key, mods.shift, mods.platform, word)
             }
-            ("backspace" | "delete", _)
-                if (word || mods.platform) && self.selected_bytes().is_empty() =>
-            {
-                let row = &self.rows[self.row_index(sel.focus())];
+            ("backspace" | "delete", _) if word || mods.platform => {
                 let backward = key == "backspace";
-                let byte = row.boundaries[sel.focus().offset];
-                let focus = if mods.platform {
-                    row.position(if backward { 0 } else { row.text.len() })
-                } else {
-                    row.word_edge(byte, backward)
-                };
-                if focus.offset == sel.focus().offset {
+                let at = sel.focus();
+                let row = &self.rows[self.row_index(at)];
+                let edge = row.position(if backward { 0 } else { row.text.len() });
+                if matches!(target, Selection::Block(_))
+                    || !self.selected_bytes().is_empty()
+                    || edge.offset == at.offset
+                {
+                    self.action(
+                        target,
+                        if backward {
+                            BlockAction::Backspace
+                        } else {
+                            BlockAction::Delete
+                        },
+                    );
+                } else if !mods.platform {
                     self.edit(if backward {
-                        Command::Backspace
+                        Command::DeleteWordBackward
                     } else {
-                        Command::Delete
+                        Command::DeleteWordForward
                     });
                 } else {
                     self.edit(Command::ReplaceRange {
                         target: self
                             .engine
                             .view()
-                            .track_selection(BlockSpan::new(sel.focus(), focus))
+                            .track_selection(BlockSpan::new(at, edge))
                             .unwrap(),
                         text: String::new(),
                     });
                 }
             }
-            ("backspace", false) => self.edit(Command::Backspace),
-            ("delete", false) => self.edit(Command::Delete),
+            ("backspace", false) => self.action(target, BlockAction::Backspace),
+            ("delete", false) => self.action(target, BlockAction::Delete),
             ("enter", false) if mods.shift => self.edit(Command::InsertHardBreak),
-            ("enter", false) => self.edit(Command::Enter),
-            ("tab", false) if mods.shift => self.edit(Command::OutdentListItem),
-            ("tab", false) => self.edit(Command::IndentListItem),
+            ("enter", false) => self.action(target, BlockAction::Enter),
+            ("tab", false) if mods.shift => self.action(target, BlockAction::BackTab),
+            ("tab", false) => self.action(target, BlockAction::Tab),
             _ => return,
         }
         window.prevent_default();
@@ -410,7 +505,7 @@ impl Editor {
                 if !slice.is_empty() {
                     let mut style = *style;
                     if active {
-                        style.background_color = Some(rgba(0x4285f477).into());
+                        style.background_color = Some(rgba(STYLES.selection).into());
                     }
                     highlights.push((slice, style));
                 }
@@ -447,7 +542,7 @@ impl Editor {
             highlights = vec![(
                 0..text.len(),
                 HighlightStyle {
-                    color: Some(rgb(0x808080).into()),
+                    color: Some(rgba(STYLES.placeholder).into()),
                     ..Default::default()
                 },
             )];
@@ -511,103 +606,59 @@ impl Editor {
         let node = doc.node(id).unwrap();
         let kind = node.kind();
         assert!(kind.is_block(), "expected a block");
-        let panel = rgba(0x88888822);
+        use presentation::{frame, rule};
+        let container = div().w_full();
         match kind {
             NodeKind::Paragraph(_) | NodeKind::Heading(_) | NodeKind::CodeBlock(_) => {
                 let placeholder = matches!(kind, NodeKind::Paragraph(_))
                     && doc.blocks() == [id]
                     && self.rows[*next].text.is_empty();
-                let mut frame = div().w_full();
-                match kind {
-                    NodeKind::Heading(kind::Heading { level }) => {
-                        let font_size = [32., 24., 18.72, 16., 13.28, 10.72][*level as usize];
-                        frame = frame
-                            .text_size(px(font_size))
-                            .line_height(px(font_size * LINE_HEIGHT))
-                            .when(*level as usize == 0, |s| s.mb(px(32. * 0.67 - 16.)))
-                            .font_weight(FontWeight::BOLD);
-                    }
-                    NodeKind::CodeBlock(_) => {
-                        frame = frame.p_3().rounded_sm().bg(panel).font_family("monospace")
-                    }
-                    _ => (),
-                }
+                let mut block = match kind {
+                    NodeKind::Heading(h) => frame(container, STYLES.headings[h.level as usize]),
+                    NodeKind::CodeBlock(_) => frame(container, STYLES.code),
+                    _ => container,
+                };
                 let text = self.text_element(*next, selection, placeholder, foreground, window);
-                frame = frame.child(text);
+                block = block.child(text);
                 for url in &self.rows[*next].images {
-                    frame = frame.child(img(url.clone()).max_w_full());
+                    block = block.child(img(url.clone()).max_w_full());
                 }
                 *next += 1;
-                frame
+                block
             }
-            NodeKind::ThematicBreak(_) => div().w_full().h_px().bg(rgb(0x808080)),
-            NodeKind::BlockHtml(kind::BlockHtml(value)) => div()
-                .p_3()
-                .bg(panel)
-                .font_family("monospace")
-                .child(value.clone()),
+            NodeKind::ThematicBreak(_) => rule(),
+            NodeKind::BlockHtml(kind::BlockHtml(value)) => {
+                frame(container, STYLES.code).child(value.clone())
+            }
             _ => {
-                let mut frame = div().flex().flex_col().w_full().gap_4();
-                let mut list = None;
-                match kind {
-                    NodeKind::BlockQuote(_) => {
-                        frame = frame.border_l_3().border_color(rgb(0x808080)).pl_4()
-                    }
-                    NodeKind::List(kind::List { kind, tight }) => {
-                        list = Some(*kind);
-                        frame = frame.when(*tight, |s| s.gap_0());
-                    }
-                    NodeKind::ListItem(_) => {
-                        let parent = node.parent().and_then(|id| doc.node(id));
-                        if matches!(
-                            parent.map(|n| n.kind()),
-                            Some(NodeKind::List(kind::List { tight: true, .. }))
-                        ) {
-                            frame = frame.gap_0();
+                let mut group = presentation::Group::new(doc, id);
+                let measurement = match kind {
+                    NodeKind::ExtensionBlock(ext) if ext.id == "gfm.table" => {
+                        if ext.data.is_empty() {
+                            node.parent().map(|parent| (parent, true))
+                        } else {
+                            Some((id, false))
                         }
                     }
-                    _ => (),
-                }
+                    _ => None,
+                };
                 let children = node.children().to_vec();
                 for (i, child) in children.into_iter().enumerate() {
                     let body = self.block(
                         child,
-                        list_depth + usize::from(list.is_some()),
+                        group.child_depth(list_depth),
                         next,
                         selection,
                         foreground,
                         window,
                     );
-                    frame = frame.child(if let Some(kind) = list {
-                        let marker = div()
-                            .flex()
-                            .justify_end()
-                            .items_center()
-                            .min_w(px(40.))
-                            .h(px(BODY_SIZE * LINE_HEIGHT));
-                        let marker = match kind {
-                            ListKind::Bullet => {
-                                let shape = div().size(px(5.));
-                                let shape = match list_depth {
-                                    0 => shape.rounded_full().bg(foreground),
-                                    1 => shape.rounded_full().border_1().border_color(foreground),
-                                    _ => shape.bg(foreground),
-                                };
-                                marker.pr(px(12.)).child(shape)
-                            }
-                            ListKind::Ordered { start } => {
-                                marker.pr(px(5.)).child(format!("{}.", start as usize + i))
-                            }
-                        };
-                        div()
-                            .flex()
-                            .child(marker)
-                            .child(div().flex_1().min_w_0().child(body))
-                    } else {
-                        body
-                    });
+                    group = group.child(list_depth, i, body);
                 }
-                frame
+                if let Some((table, row)) = measurement {
+                    self.controls.measure_table(group.element, table, row)
+                } else {
+                    group.element
+                }
             }
         }
     }
@@ -619,41 +670,85 @@ impl Render for Editor {
             window.appearance(),
             WindowAppearance::Dark | WindowAppearance::VibrantDark
         );
-        let foreground: Hsla = if dark { white() } else { black() };
-        let padding = (window.viewport_size().height * 0.06).clamp(px(24.), px(64.));
+        let palette = if dark { &STYLES.dark } else { &STYLES.light };
+        let foreground = rgba(palette.foreground).into();
+        let page = &STYLES.page;
+        let padding = (window.viewport_size().height * page.viewport_fraction)
+            .clamp(px(page.min_padding), px(page.max_padding));
         let mut column = div()
             .w_full()
-            .max_w(px(672.))
-            .mx_auto()
+            .max_w(px(STYLES.page.width))
+            .flex_shrink_0()
             .flex()
             .flex_col()
-            .gap_4()
+            .gap(px(STYLES.gap))
             .py(padding)
             .children(self.message.clone());
+        self.controls.begin_frame();
+        if self.composition.is_some() {
+            self.controls.clear();
+        }
         let mut next = 0;
         let bytes = self.selected_bytes();
+        let selected = self.selected_roots();
         let selection = RenderSelection {
-            caret: bytes
-                .is_empty()
+            caret: (selected.is_none() && bytes.is_empty())
                 .then(|| self.engine.view().selection_positions().focus()),
             bytes,
         };
-        for id in self.engine.document().blocks().to_vec() {
-            column = column.child(self.block(id, 0, &mut next, &selection, foreground, window));
+        for (index, id) in self
+            .engine
+            .document()
+            .blocks()
+            .to_vec()
+            .into_iter()
+            .enumerate()
+        {
+            let block = self.block(id, 0, &mut next, &selection, foreground, window);
+            column = column.child(
+                block.when(
+                    self.composition.is_none()
+                        && selected
+                            .as_ref()
+                            .is_some_and(|range| range.contains(&index)),
+                    |block| block.bg(rgba(STYLES.selection)),
+                ),
+            );
         }
+        let reveal_block = if self.reveal
+            && let Selection::Block(range) = self.engine.selection()
+            && let Ok([_, focus]) = self.engine.view().resolve_blocks(range)
+        {
+            self.engine
+                .document()
+                .blocks()
+                .iter()
+                .position(|id| *id == focus)
+        } else {
+            None
+        };
+        let column = self.controls.measure_blocks(
+            column,
+            usize::from(self.message.is_some()),
+            reveal_block,
+            self.scroll.clone(),
+        );
         self.reveal = false;
         let entity = cx.entity();
         let focus = self.focus.clone();
         let editor = div()
             .id("editor")
+            .flex()
+            .flex_col()
+            .items_center()
             .flex_1()
             .min_h_0()
             .relative()
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
-            .px_5()
-            .text_size(px(BODY_SIZE))
-            .line_height(px(BODY_SIZE * LINE_HEIGHT))
+            .px(px(STYLES.page.gutter))
+            .text_size(px(STYLES.body.size))
+            .line_height(px(STYLES.body.line_height))
             .cursor_text()
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key))
@@ -661,6 +756,10 @@ impl Render for Editor {
                 MouseButton::Left,
                 cx.listener(|view, event: &MouseDownEvent, window, cx| {
                     window.focus(&view.focus);
+                    if view.composition.is_none() && view.controls.down(event.position) {
+                        cx.notify();
+                        return;
+                    }
                     let pos = view.hit(event.position);
                     view.finish_composition();
                     if let Some(pos) = pos
@@ -698,14 +797,46 @@ impl Render for Editor {
                 }),
             )
             .on_mouse_move(cx.listener(|view, event: &MouseMoveEvent, _, cx| {
-                if event.dragging()
-                    && let Some(pos) = view.hit(event.position)
-                {
+                if view.controls.pressed() || !event.dragging() {
+                    if view.composition.is_none()
+                        && view.move_control(event.position, event.dragging())
+                    {
+                        cx.notify();
+                    }
+                } else if let Some(pos) = view.hit(event.position) {
                     view.select(pos, true);
                     cx.notify();
                 }
             }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|view, event: &MouseUpEvent, _, cx| {
+                    if view.controls.pressed() {
+                        view.release_control(event.position);
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|view, _, _, cx| {
+                    if view.controls.clear() {
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_scroll_wheel(cx.listener(|view, _, _, cx| {
+                if view.controls.clear() {
+                    cx.notify();
+                }
+            }))
+            .on_hover(cx.listener(|view, hovered: &bool, _, cx| {
+                if !hovered && !view.controls.pressed() && view.controls.clear() {
+                    cx.notify();
+                }
+            }))
             .child(column)
+            .child(self.control_layer(palette.background, palette.foreground))
             .child(
                 canvas(
                     |_, _, _| (),
@@ -727,7 +858,7 @@ impl Render for Editor {
             .size_full()
             .flex()
             .flex_col()
-            .bg(if dark { black() } else { white() })
+            .bg(rgba(palette.background))
             .text_color(foreground)
             .child(editor)
             .child(

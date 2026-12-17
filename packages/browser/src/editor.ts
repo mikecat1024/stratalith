@@ -205,15 +205,39 @@ function isHistoryCommand(command: EditCommand) {
   return command === EditCommand.Undo || command === EditCommand.Redo;
 }
 
+function wordAction(event: KeyboardEvent) {
+  if (event.metaKey || event.altKey === event.ctrlKey) {
+    return null;
+  }
+  const apple = /Mac|iPhone|iPad/.test(navigator.platform);
+  if (event.altKey !== apple) {
+    return null;
+  }
+  if (event.key === "ArrowLeft") {
+    if (event.shiftKey) {
+      return EditCommand.ExtendWordLeft;
+    }
+    return EditCommand.WordLeft;
+  }
+  if (event.key === "ArrowRight") {
+    if (event.shiftKey) {
+      return EditCommand.ExtendWordRight;
+    }
+    return EditCommand.WordRight;
+  }
+  return null;
+}
+
+// Leave visual text movement to the browser unless an extension handles it.
 function horizontalAction(event: KeyboardEvent) {
   if (event.metaKey || event.ctrlKey || event.shiftKey) {
     return null;
   }
   if (event.key === "ArrowLeft") {
-    return EditCommand.Left;
+    return EditCommand.TryExtensionLeft;
   }
   if (event.key === "ArrowRight") {
-    return EditCommand.Right;
+    return EditCommand.TryExtensionRight;
   }
   return null;
 }
@@ -238,23 +262,25 @@ function blockShortcut(event: KeyboardEvent, selected: boolean) {
 }
 
 function selectedBlockShortcut(event: KeyboardEvent) {
+  const arrow = (move: EditCommand, extend: EditCommand) => {
+    if (event.shiftKey) {
+      return extend;
+    }
+    return move;
+  };
   switch (event.key) {
+    case "ArrowLeft":
+      return arrow(EditCommand.Left, EditCommand.ExtendLeft);
+    case "ArrowRight":
+      return arrow(EditCommand.Right, EditCommand.ExtendRight);
     case "ArrowUp":
-      if (event.shiftKey) {
-        return EditCommand.ExtendBlockUp;
-      }
-      return EditCommand.PreviousBlock;
+      return arrow(EditCommand.PreviousBlock, EditCommand.ExtendBlockUp);
     case "ArrowDown":
-      if (event.shiftKey) {
-        return EditCommand.ExtendBlockDown;
-      }
-      return EditCommand.NextBlock;
+      return arrow(EditCommand.NextBlock, EditCommand.ExtendBlockDown);
     case "Backspace":
       return EditCommand.Backspace;
     case "Delete":
       return EditCommand.Delete;
-    case "ArrowLeft":
-    case "ArrowRight":
     case "Enter":
       return EditCommand.ToggleBlock;
     default:
@@ -280,6 +306,8 @@ function shortcut(event: KeyboardEvent) {
   return horizontalAction(event);
 }
 
+const blockMoveDirections = { ArrowUp: "up", ArrowDown: "down" } as const;
+
 function moveShortcut(event: KeyboardEvent) {
   return event.altKey && event.shiftKey && !event.metaKey && !event.ctrlKey;
 }
@@ -292,8 +320,7 @@ function handleKey(
 ) {
   if (selectAllShortcut(event)) {
     event.preventDefault();
-    clearBlockHighlight(editor);
-    document.getSelection()?.selectAllChildren(editor);
+    edit(EditCommand.SelectAll, selectionNow());
     return;
   }
   const current = selectionNow();
@@ -382,12 +409,43 @@ function bindSelectionEvents(
   editor.addEventListener("cut", writeSelection, { signal });
 }
 
+let nextThemeId = 0;
+
+function applyTheme(
+  editor: HTMLElement,
+  css: string | false | undefined,
+  signal: AbortSignal,
+) {
+  if (!css) {
+    return;
+  }
+  const name = `stratalith-theme-${++nextThemeId}`;
+  const style = document.createElement("style");
+  let selector = `.${name}`;
+  if (editor.id) {
+    selector = `#${CSS.escape(editor.id)}${selector}`;
+  }
+  style.textContent = `${selector} { ${css} }`;
+  document.head.append(style);
+  editor.classList.add(name);
+  signal.addEventListener("abort", () => {
+    style.remove();
+    editor.classList.remove(name);
+  });
+}
+
+export interface Presentation {
+  renderExtension?: RenderExtensionBlock;
+  renderInline?: RenderExtensionInline;
+  /** Use false for plain rendering, or supply trusted nested CSS rules. */
+  theme?: string | false;
+}
+
 export function attachEditor(
   editor: HTMLElement,
   markdown: Markdown,
   showError: (error: unknown) => void,
-  renderExtension?: RenderExtensionBlock,
-  renderInline?: RenderExtensionInline,
+  { renderExtension, renderInline, theme = markdown.theme }: Presentation = {},
 ) {
   type State = ReturnType<Markdown["current"]>;
   let read: ReadSelection;
@@ -571,14 +629,20 @@ export function attachEditor(
     if (composition || event.isComposing) {
       return;
     }
+    const word = wordAction(event);
+    if (word !== null) {
+      const selection = selectionNow();
+      if (selection[4] === blockSelectionTag && edit(word, selection)) {
+        event.preventDefault();
+      }
+      return;
+    }
     if (moveShortcut(event)) {
       if (event.key === "ArrowUp" || event.key === "ArrowDown") {
         event.preventDefault();
-        let command: EditCommand = EditCommand.MoveBlocksUp;
-        if (event.key === "ArrowDown") {
-          command = EditCommand.MoveBlocksDown;
-        }
-        edit(command, selectionNow());
+        edit(EditCommand.MoveBlocksTo, selectionNow(), undefined, undefined, {
+          direction: blockMoveDirections[event.key],
+        });
       }
     } else if (!event.altKey) {
       handleKey(event, editor, selectionNow, edit);
@@ -603,8 +667,6 @@ export function attachEditor(
       event.preventDefault();
     }
   });
-  editor.setAttribute("contenteditable", "true");
-  editor.focus();
   const destroy = () => {
     if (listeners.signal.aborted) {
       return;
@@ -618,6 +680,9 @@ export function attachEditor(
     }
   };
   try {
+    applyTheme(editor, theme, listeners.signal);
+    editor.setAttribute("contenteditable", "true");
+    editor.focus();
     restore(markdown.current());
   } catch (error) {
     destroy();
