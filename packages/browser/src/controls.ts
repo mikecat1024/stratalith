@@ -3,7 +3,7 @@ import {
   EditCommand,
   blockSelectionTag,
   type loadMarkdown,
-} from "./markdown.js";
+} from "./wasm.js";
 import { rootAtHeight } from "./rich-text.js";
 
 type Edit = Awaited<ReturnType<typeof loadMarkdown>>["edit"];

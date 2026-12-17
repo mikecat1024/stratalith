@@ -2,7 +2,7 @@ import {
   type DocumentSelection,
   type MarkdownNode,
   blockSelectionTag,
-} from "./markdown.js";
+} from "./wasm.js";
 
 export type RenderExtensionInline = (
   node: Extract<MarkdownNode, { kind: "extensionInline" }>,
