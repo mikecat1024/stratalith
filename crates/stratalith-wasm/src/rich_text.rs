@@ -8,12 +8,12 @@ use std::cell::RefCell;
 use stratalith_core::{Affinity, BlockSpan, EditorEngine, TextBlockPosition, builder};
 
 enum State {
-    Standalone(EditorEngine),
+    Standalone(Box<EditorEngine>),
     #[cfg(feature = "sync")]
     Relay(Box<relay::Peer>),
 }
 
-thread_local! { static STATE: RefCell<State> = RefCell::new(State::Standalone(empty_editor())); }
+thread_local! { static STATE: RefCell<State> = RefCell::new(State::Standalone(Box::new(empty_editor()))); }
 
 fn with_editor<T>(f: impl FnOnce(&mut EditorEngine) -> T) -> T {
     STATE.with_borrow_mut(|state| match state {
@@ -43,17 +43,16 @@ extern "C" fn rich_text_state() -> bool {
 #[unsafe(no_mangle)]
 extern "C" fn restore_rich_text() -> bool {
     convert(|bytes| {
-        let mut editor = EditorEngine::from_snapshot(bytes)?;
-        editor.set_text_boundary(stratalith::unicode_boundary);
         STATE.with_borrow_mut(|state| match state {
             State::Standalone(current) => {
-                *current = editor;
-                Ok::<_, String>(())
+                let mut editor = EditorEngine::from_snapshot(bytes)?;
+                editor.set_text_boundary(stratalith::unicode_boundary);
+                **current = editor;
+                Ok(Vec::new())
             }
             #[cfg(feature = "sync")]
             State::Relay(_) => Err("Cannot restore a draft during a relay session".into()),
-        })?;
-        Ok(Vec::new())
+        })
     })
 }
 
