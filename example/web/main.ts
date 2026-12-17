@@ -1,8 +1,12 @@
-import { attachEditor } from "../../packages/browser/src/editor.js";
 import { openDraft } from "./draft.js";
 import { connectRelay } from "./relay.js";
 import { renderExtensions, renderInline } from "./extensions.js";
-import { EditCommand, type MarkdownNode, loadMarkdown } from "../../packages/browser/src/markdown.js";
+import {
+  EditCommand,
+  type MarkdownNode,
+  attachEditor,
+  loadMarkdown,
+} from "../../packages/browser/src/index.js";
 
 const sample = `# Field notes
 

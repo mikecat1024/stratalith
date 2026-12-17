@@ -1,38 +1,52 @@
-use super::{EDITOR, convert, tracked};
-use std::{cell::RefCell, collections::VecDeque};
+use super::{STATE, State, convert, empty_editor, tracked};
+use std::collections::VecDeque;
+use stratalith_core::EditorEngine;
 use stratalith_core::{
     EditorError, Selection,
     collaboration::{ApplyError, ApplyOutcome, DocumentOperation},
 };
 use stratalith_sync::{Apply, Delta, Message, RelayReply, Session, TargetId};
 
-struct Peer {
-    session: Session<Option<Selection>, String>,
+struct Replica {
+    editor: EditorEngine,
+    cursor: Option<Selection>,
+}
+
+pub(super) struct Peer {
+    session: Session<Replica, String>,
     upload: VecDeque<Delta>,
 }
 
-thread_local! { static PEER: RefCell<Option<Peer>> = const { RefCell::new(None) }; }
+impl Peer {
+    pub(super) fn editor(&mut self) -> &mut EditorEngine {
+        &mut self.session.replica.editor
+    }
+}
 
-fn apply(cursor: &mut Option<Selection>, bytes: &[u8]) -> Result<Apply, String> {
+fn apply(replica: &mut Replica, bytes: &[u8]) -> Result<Apply, String> {
     let operation = DocumentOperation::from_bytes(bytes)?;
-    EDITOR.with_borrow_mut(|editor| {
-        let at = cursor.unwrap_or_else(|| editor.selection());
-        match editor.apply_remote_with_selection(&operation, at) {
-            Ok(ApplyOutcome::Applied) => {
-                *cursor = None; // The engine now owns the transformed selection.
-                Ok(Apply::Applied)
-            }
-            Ok(ApplyOutcome::Duplicate) => Ok(Apply::Unchanged),
-            Err(EditorError::SharedOperation(ApplyError::MissingDependency(_))) => {
-                Ok(Apply::MissingDependency)
-            }
-            Err(error) => Err(error.to_string()),
+    let Replica { editor, cursor } = replica;
+    let at = cursor.unwrap_or_else(|| editor.selection());
+    match editor.apply_remote_with_selection(&operation, at) {
+        Ok(ApplyOutcome::Applied) => {
+            *cursor = None; // The engine now owns the transformed selection.
+            Ok(Apply::Applied)
         }
-    })
+        Ok(ApplyOutcome::Duplicate) => Ok(Apply::Unchanged),
+        Err(EditorError::SharedOperation(ApplyError::MissingDependency(_))) => {
+            Ok(Apply::MissingDependency)
+        }
+        Err(error) => Err(error.to_string()),
+    }
 }
 
 fn with_peer(f: impl FnOnce(&mut Peer, &[u8]) -> Result<Vec<u8>, String>) -> bool {
-    convert(|input| PEER.with_borrow_mut(|peer| f(peer.as_mut().ok_or("No relay session")?, input)))
+    convert(|input| {
+        STATE.with_borrow_mut(|state| match state {
+            State::Relay(peer) => f(peer, input),
+            State::Standalone(_) => Err("No relay session".into()),
+        })
+    })
 }
 
 #[unsafe(no_mangle)]
@@ -40,21 +54,26 @@ extern "C" fn join_relay() -> bool {
     convert(|input| {
         let (target, writer) = input.split_first_chunk::<16>().ok_or("Missing target")?;
         let writer = writer.try_into().map_err(|_| "Expected a 16-byte writer")?;
-        PEER.with_borrow_mut(|peer| {
-            if peer.is_some() {
+        STATE.with_borrow_mut(|state| {
+            let State::Standalone(editor) = state else {
                 return Err("Already joined a relay session".into());
-            }
-            let mut session = Session::new(TargetId(*target), writer, None, apply);
-            EDITOR.with_borrow_mut(|editor| {
-                editor.start_sharing(writer).map_err(|e| e.to_string())?;
-                let _ =
-                    session.publish(editor.operations().iter().map(DocumentOperation::to_bytes));
-                Ok::<_, String>(())
-            })?;
-            *peer = Some(Peer {
+            };
+            editor.start_sharing(writer).map_err(|e| e.to_string())?;
+            let initial: Vec<_> = editor
+                .operations()
+                .iter()
+                .map(DocumentOperation::to_bytes)
+                .collect();
+            let replica = Replica {
+                editor: std::mem::replace(editor, empty_editor()),
+                cursor: None,
+            };
+            let mut session = Session::new(TargetId(*target), writer, replica, apply);
+            let _ = session.publish(initial);
+            *state = State::Relay(Box::new(Peer {
                 session,
                 upload: VecDeque::new(),
-            });
+            }));
             Ok(Vec::new())
         })
     })
@@ -87,16 +106,14 @@ extern "C" fn relay_receive(
     with_peer(|peer, bytes| {
         let message = Message::from_bytes(bytes)?;
         if matches!(message, Message::Delta(_)) {
-            peer.session.replica =
-                Some(EDITOR.with_borrow(|editor| {
-                    tracked(editor, [anchor, start, focus, end, affinity])
-                })?);
+            peer.session.replica.cursor = Some(tracked(
+                peer.editor(),
+                [anchor, start, focus, end, affinity],
+            )?);
         }
-        let event = peer
-            .session
-            .receive_message(message)
-            .map_err(|e| e.to_string())?;
-        peer.session.replica = None;
+        let event = peer.session.receive_message(message);
+        peer.session.replica.cursor = None;
+        let event = event.map_err(|e| e.to_string())?;
         match event {
             RelayReply::Received(report) => {
                 if let Some(error) = report.rejected.into_iter().next() {
@@ -105,7 +122,7 @@ extern "C" fn relay_receive(
                 if report.applied == 0 {
                     return Ok(Vec::new());
                 }
-                Ok(EDITOR.with_borrow(|editor| editor.snapshot()))
+                Ok(peer.editor().snapshot())
             }
             RelayReply::Subscribed(deltas) => {
                 peer.upload = deltas.into();

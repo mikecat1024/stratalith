@@ -35,7 +35,7 @@ impl Message {
     /// Each transport message carries one subscription, replay request, delta or confirmation.
     ///
     /// ```
-    /// # mod app { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/examples/register/replica.rs")); }
+    /// # mod app { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/examples/support/register.rs")); }
     /// use stratalith_sync::{Session, Message, TargetId};
     /// let session = Session::new(TargetId([1; 16]), [2; 16], app::Register::new(2), app::Register::apply);
     /// let subscribe = session.subscribe();

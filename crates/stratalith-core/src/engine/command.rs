@@ -881,7 +881,9 @@ mod tests {
         let mut editor = EditorEngine::new(doc, BlockSpan::caret(at)).unwrap();
         let input = Command::InsertText("猫".into());
         editor.execute(input, editor.selection(), None).unwrap();
-        editor.execute(Command::Undo, editor.selection(), None).unwrap();
+        editor
+            .execute(Command::Undo, editor.selection(), None)
+            .unwrap();
         let before = editor.snapshot();
         let log = editor.operations().to_vec();
         let next = editor.document().unissued_node_ids().next();
@@ -891,7 +893,13 @@ mod tests {
         // The second step references a nonexistent suffix. Its input has
         // already acquired a fresh node ID when the conversion is rejected.
         let missing = steps[1].document.unissued_node_ids().next().unwrap();
-        steps[1].suffix = Some((at, TextBlockPosition { block: missing, ..at }));
+        steps[1].suffix = Some((
+            at,
+            TextBlockPosition {
+                block: missing,
+                ..at
+            },
+        ));
 
         let result = editor.commit_steps(editor.selection(), steps, &|_, _| true);
 
@@ -899,8 +907,13 @@ mod tests {
         assert_eq!(editor.operations(), log);
         assert_eq!(editor.snapshot(), before);
         assert_eq!(editor.document().unissued_node_ids().next(), next);
-        editor.execute(Command::Redo, editor.selection(), None).unwrap();
-        assert_eq!(editor.document().text_content(at.block).as_deref(), Some("猫"));
+        editor
+            .execute(Command::Redo, editor.selection(), None)
+            .unwrap();
+        assert_eq!(
+            editor.document().text_content(at.block).as_deref(),
+            Some("猫")
+        );
     }
 
     #[test]

@@ -329,6 +329,9 @@ function bindSharing(
   };
 }
 
+export type Markdown = Awaited<ReturnType<typeof loadMarkdown>>;
+export type InputEdit = Parameters<Markdown["edit"]>;
+
 export async function loadMarkdown(
   wasmUrl: string | URL,
   onChange?: (snapshot: Uint8Array, nodes: MarkdownNode[]) => void,

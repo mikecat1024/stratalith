@@ -1,4 +1,4 @@
-import type { attachEditor } from "../../packages/browser/src/editor.js";
+import type { attachEditor } from "../../packages/browser/src/index.js";
 
 export function connectRelay(
   sharing: ReturnType<typeof attachEditor>["sharing"],
