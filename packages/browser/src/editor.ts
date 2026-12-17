@@ -7,6 +7,7 @@ import {
   targetRange,
 } from "./selection.js";
 import {
+  type ReadSelection,
   type RenderExtensionBlock,
   type RenderExtensionInline,
   renderEditableDocument,
@@ -14,13 +15,11 @@ import {
 import {
   type DocumentSelection,
   EditCommand,
+  type InputEdit,
+  type Markdown,
   blockSelectionTag,
-  type loadMarkdown,
 } from "./wasm.js";
 
-type Markdown = Awaited<ReturnType<typeof loadMarkdown>>;
-type ReadSelection = ReturnType<typeof renderEditableDocument>;
-type InputEdit = Parameters<Markdown["edit"]>;
 let nextThemeId = 0;
 
 function applyTheme(

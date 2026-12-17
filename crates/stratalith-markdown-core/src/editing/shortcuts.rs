@@ -1,6 +1,7 @@
 use crate::{Markdown, MarkdownError};
 use stratalith_core::{Command, EditorEngine};
 use stratalith_document::{BlockSpan, Node, NodeKind, TextBlockPosition, kind};
+
 impl Markdown<'_> {
     pub(super) fn inline_shortcut(
         &self,

@@ -1,7 +1,7 @@
-use crate::ExtensionStart;
 mod paste;
 mod shortcuts;
-use crate::{BlockAction, Markdown, MarkdownError};
+
+use crate::{BlockAction, ExtensionStart, Markdown, MarkdownError};
 use stratalith_core::{Command, EditorEngine, Selection, SelectionAction};
 use stratalith_document::{
     Affinity, BlockSpan, Document, Node, NodeId, NodeKind, TextBlockPosition, kind,

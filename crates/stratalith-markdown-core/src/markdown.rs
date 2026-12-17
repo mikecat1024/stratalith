@@ -1,7 +1,7 @@
-use crate::MarkdownError;
 use crate::builder::{RegisteredBlock, RegisteredInline};
-use crate::{BlockExtension, BlockRule, InlineExtension, InlineRule};
+use crate::{BlockExtension, BlockRule, InlineExtension, InlineRule, MarkdownError};
 use stratalith_document::{BlockSpan, Document};
+
 /// The selected block and inline rules, in matching order.
 pub struct Markdown<'a> {
     pub(crate) blocks: Vec<RegisteredBlock<'a>>,

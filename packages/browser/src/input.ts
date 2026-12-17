@@ -1,14 +1,11 @@
-import type { renderEditableDocument } from "./rich-text.js";
+import type { ReadSelection } from "./rich-text.js";
 import {
   type DocumentSelection,
   EditCommand,
+  type InputEdit,
   blockSelectionTag,
-  type loadMarkdown,
 } from "./wasm.js";
 import { selectsWholeDocument, targetRange } from "./selection.js";
-type Markdown = Awaited<ReturnType<typeof loadMarkdown>>;
-type ReadSelection = ReturnType<typeof renderEditableDocument>;
-type InputEdit = Parameters<Markdown["edit"]>;
 
 // The browser resolves word boundaries and visual lines using the current layout.
 function deletionTarget(type: string, before: DocumentSelection, read: ReadSelection) {

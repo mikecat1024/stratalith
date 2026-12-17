@@ -1,6 +1,7 @@
 use super::{convert, tracked, with_editor, with_markdown};
 use std::time::Duration;
 use stratalith_core::{Command, SelectionAction};
+
 /// Successful edits return the selection and tree. Sync builds append the first log
 /// index and the number of operations committed by this dispatch (u32 LE).
 /// A successful no-op returns an empty buffer. Status 2 returns the selection

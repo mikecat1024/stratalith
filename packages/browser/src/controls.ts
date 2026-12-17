@@ -1,12 +1,12 @@
 import {
   type DocumentSelection,
   EditCommand,
+  type Markdown,
   blockSelectionTag,
-  type loadMarkdown,
 } from "./wasm.js";
 import { rootAtHeight } from "./rich-text.js";
 
-type Edit = Awaited<ReturnType<typeof loadMarkdown>>["edit"];
+type Edit = Markdown["edit"];
 type Axis = "row" | "column" | "block";
 
 function place(element: HTMLElement, left: number, top: number) {

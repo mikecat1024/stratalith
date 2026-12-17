@@ -1,5 +1,4 @@
-use crate::BlockAction;
-use crate::{Markdown, MarkdownError};
+use crate::{BlockAction, Markdown, MarkdownError};
 use stratalith_core::{Command, EditorEngine, Selection};
 use stratalith_document::NodeKind;
 use stratalith_document::kind;

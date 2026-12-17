@@ -1,15 +1,13 @@
 import { bindBlockDrag } from "./block-drag.js";
-import type { renderEditableDocument } from "./rich-text.js";
+import type { ReadSelection } from "./rich-text.js";
 import {
   type DocumentSelection,
   EditCommand,
+  type InputEdit,
+  type Markdown,
   blockSelectionTag,
-  type loadMarkdown,
 } from "./wasm.js";
 
-type Markdown = Awaited<ReturnType<typeof loadMarkdown>>;
-type ReadSelection = ReturnType<typeof renderEditableDocument>;
-type InputEdit = Parameters<Markdown["edit"]>;
 function sameEndpoint(
   block: number,
   offset: number,

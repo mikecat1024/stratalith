@@ -443,6 +443,8 @@ function highlightBlocks(
   }
 }
 
+export type ReadSelection = ReturnType<typeof renderEditableDocument>;
+
 /** Coordinates refer to this render only. A browser mutation never becomes an editor document. */
 export function renderEditableDocument(
   editor: HTMLElement,
