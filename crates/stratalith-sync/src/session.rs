@@ -115,7 +115,7 @@ impl<R, E> Session<R, E> {
     /// session (including its writer and counters) when replacing a connection.
     ///
     /// ```
-    /// # mod app { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/examples/register/replica.rs")); }
+    /// # mod app { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/examples/support/register.rs")); }
     /// use stratalith_sync::{Session, TargetId};
     /// let target = TargetId([1; 16]);
     /// let register = app::Register::new(1);
@@ -190,7 +190,7 @@ impl<R, E> Session<R, E> {
     /// local commit can also satisfy a pending incoming dependency.
     ///
     /// ```
-    /// # mod app { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/examples/register/replica.rs")); }
+    /// # mod app { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/examples/support/register.rs")); }
     /// use stratalith_sync::{Session, TargetId};
     /// let target = TargetId([1; 16]);
     /// let mut session = Session::new(target, [1; 16], app::Register::new(1), app::Register::apply);
@@ -231,7 +231,7 @@ impl<R, E> Session<R, E> {
     /// A permanent rejection leaves the delta out of the advertised history.
     ///
     /// ```
-    /// # mod app { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/examples/register/replica.rs")); }
+    /// # mod app { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/examples/support/register.rs")); }
     /// use stratalith_sync::{Delta, DeltaId, Session, TargetId};
     /// let target = TargetId([1; 16]);
     /// let mut alice = app::Register::new(1);
