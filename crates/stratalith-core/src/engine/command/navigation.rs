@@ -1,4 +1,9 @@
-use super::*;
+use super::{blocks, selected_endpoints};
+use crate::{
+    Affinity, BlockSpan, EditError, EditorEngine, EditorError, PositionError, Selection,
+    SelectionAction, TextBlockPosition,
+};
+use stratalith_document::TextBlock;
 
 /// Direction and unit requested by a horizontal cursor gesture.
 pub enum TextMotion {
@@ -8,7 +13,11 @@ pub enum TextMotion {
     WordRight,
 }
 
-pub(crate) fn simple_boundary(text: &str, offset: usize, motion: TextMotion) -> Option<usize> {
+pub(in crate::engine) fn simple_boundary(
+    text: &str,
+    offset: usize,
+    motion: TextMotion,
+) -> Option<usize> {
     let byte = text
         .char_indices()
         .nth(offset)
@@ -56,7 +65,7 @@ impl EditorEngine {
         &mut self,
         dispatch: Selection,
         action: SelectionAction,
-    ) -> Result<(), super::super::EditorError> {
+    ) -> Result<(), EditorError> {
         use SelectionAction::*;
         let view = self.view();
         let roots = self.document.blocks();
@@ -174,37 +183,12 @@ fn position(block: stratalith_document::NodeId, offset: usize) -> TextBlockPosit
     }
 }
 
-pub(super) fn delete_word(
-    editor: &EditorEngine,
-    selection: BlockSpan,
-    direction: Direction,
-) -> Result<Vec<EditStep>, EditError> {
-    let doc = editor.document();
-    let [start, end] = selected_endpoints(doc, selection)?;
-    let left = matches!(direction, Direction::Backward);
-    let target = if start == end
-        && let Some(edge) = within_block(editor, start, left, true)?
-    {
-        BlockSpan::new(start, edge)
-    } else {
-        selection
-    };
-    delete(doc, target, direction)
-}
-
-fn within_block(
+pub(super) fn within_block(
     editor: &EditorEngine,
     at: TextBlockPosition,
-    left: bool,
-    word: bool,
+    motion: TextMotion,
 ) -> Result<Option<TextBlockPosition>, PositionError> {
     let text = TextBlock::new(editor.document(), at.block)?.text_in_cursor_units();
-    let motion = match (left, word) {
-        (true, false) => TextMotion::Left,
-        (false, false) => TextMotion::Right,
-        (true, true) => TextMotion::WordLeft,
-        (false, true) => TextMotion::WordRight,
-    };
     Ok((editor.boundary)(&text, at.offset, motion).map(|offset| position(at.block, offset)))
 }
 
@@ -214,7 +198,13 @@ fn horizontal(
     left: bool,
     word: bool,
 ) -> Result<TextBlockPosition, PositionError> {
-    if let Some(next) = within_block(editor, at, left, word)? {
+    let motion = match (left, word) {
+        (true, false) => TextMotion::Left,
+        (false, false) => TextMotion::Right,
+        (true, true) => TextMotion::WordLeft,
+        (false, true) => TextMotion::WordRight,
+    };
+    if let Some(next) = within_block(editor, at, motion)? {
         return Ok(next);
     }
     let doc = editor.document();
@@ -243,7 +233,8 @@ fn horizontal(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use builder::{block, document, paragraph, text};
+    use crate::builder::{block, document, paragraph, text};
+    use crate::{Command, kind};
     use stratalith_macros::stratest;
 
     fn run(editor: &mut EditorEngine, command: Command) {

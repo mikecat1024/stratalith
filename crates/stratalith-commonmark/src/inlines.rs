@@ -283,3 +283,37 @@ impl InlineExtension for Emphasis {
         })
     }
 }
+
+pub struct Entity;
+pub struct InlineHtml;
+
+impl InlineExtension for Entity {
+    fn id(&self) -> &'static str {
+        "commonmark.entity"
+    }
+    fn marker(&self) -> char {
+        '&'
+    }
+    fn parse(&self, source: &str) -> Option<InlineMatch> {
+        let (text, bytes) = crate::escape::entity(source)?;
+        Some(InlineMatch {
+            bytes,
+            value: InlineValue::Node(Inline::Text(text)),
+        })
+    }
+}
+impl InlineExtension for InlineHtml {
+    fn id(&self) -> &'static str {
+        "commonmark.inline-html"
+    }
+    fn marker(&self) -> char {
+        '<'
+    }
+    fn parse(&self, source: &str) -> Option<InlineMatch> {
+        let bytes = html::inline(source)?;
+        Some(InlineMatch {
+            bytes,
+            value: InlineValue::Node(Inline::Html(source[..bytes].into())),
+        })
+    }
+}

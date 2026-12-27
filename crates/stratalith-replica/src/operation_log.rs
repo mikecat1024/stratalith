@@ -1,3 +1,5 @@
+//! Each replica retains committed operations in its own acceptance order.
+
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -70,13 +72,13 @@ impl<Id: Ord, Record> OperationLog<Id, Record> {
     /// Captures the current revision. Rejected and duplicate records do not advance it.
     ///
     /// ```
-    /// use stratalith_history::OperationLog;
+    /// use stratalith_replica::operation_log::OperationLog;
     /// let mut log = OperationLog::default();
-    /// let empty = log.head_revision();
-    ///
     /// log.try_record(1, &"opened", |_| Ok::<_, ()>(())).unwrap();
     ///
-    /// assert_ne!(log.head_revision(), empty);
+    /// let head = log.head_revision();
+    ///
+    /// assert_eq!(log.records_at(&head), Some(&["opened"][..]));
     /// ```
     pub fn head_revision(&self) -> RevisionId {
         RevisionId {
@@ -89,7 +91,7 @@ impl<Id: Ord, Record> OperationLog<Id, Record> {
     /// another log returns `None`, even when both logs contain the same records.
     ///
     /// ```
-    /// use stratalith_history::OperationLog;
+    /// use stratalith_replica::operation_log::OperationLog;
     /// let mut log = OperationLog::default();
     /// log.try_record(1, &"opened", |_| Ok::<_, ()>(())).unwrap();
     /// let opened = log.head_revision();
@@ -106,7 +108,7 @@ impl<Id: Ord, Record> OperationLog<Id, Record> {
     /// Returns successfully recorded values in local commit order.
     ///
     /// ```
-    /// use stratalith_history::OperationLog;
+    /// use stratalith_replica::operation_log::OperationLog;
     /// let mut history = OperationLog::default();
     /// history.try_record(9, &"create", |_| Ok::<_, ()>(())).unwrap();
     /// history.try_record(2, &"archive", |_| Ok::<_, ()>(())).unwrap();
@@ -122,7 +124,7 @@ impl<Id: Ord, Record> OperationLog<Id, Record> {
     /// Looks up a committed record by its original ID.
     ///
     /// ```
-    /// use stratalith_history::OperationLog;
+    /// use stratalith_replica::operation_log::OperationLog;
     /// let mut history = OperationLog::default();
     /// history.try_record(7, &"created", |_| Ok::<_, ()>(())).unwrap();
     ///
@@ -140,7 +142,7 @@ impl<Id: Ord, Record> OperationLog<Id, Record> {
     /// available for retry. The caller owns any side effects of the callback.
     ///
     /// ```
-    /// use stratalith_history::{OperationLog, RecordError};
+    /// use stratalith_replica::operation_log::{OperationLog, RecordError};
     /// let mut history = OperationLog::default();
     ///
     /// let pending = history.try_record(2, &"close", |prior| {

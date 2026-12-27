@@ -5022,7 +5022,6 @@ dependencies = [
  "stratalith-codec",
  "stratalith-crdt",
  "stratalith-document",
- "stratalith-history",
  "stratalith-replica",
 ]
 
@@ -5058,10 +5057,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "stratalith-history"
-version = "0.1.0"
-
-[[package]]
 name = "stratalith-markdown"
 version = "0.1.0"
 dependencies = [
@@ -5084,7 +5079,6 @@ name = "stratalith-replica"
 version = "0.1.0"
 dependencies = [
  "stratalith-crdt",
- "stratalith-history",
 ]
 
 [[package]]

@@ -1,10 +1,66 @@
-use super::{
-    Block, BlockContext as Context, BlockExtension, BlockParser, BlockState, Line, List,
-    ListMarker, MarkdownError, Step, marker,
+use stratalith_document::{ListKind, NodeKind};
+use stratalith_markdown_core::{
+    Block, BlockContext as Context, BlockExtension, BlockParser, BlockState, ExtensionStart, Line,
+    MarkdownError, Step,
 };
-use stratalith_document::ListKind;
 
-pub(super) struct OpenList {
+pub struct List;
+
+impl BlockExtension for List {
+    fn id(&self) -> &'static str {
+        "commonmark.list"
+    }
+    fn supports(&self, kind: &NodeKind) -> bool {
+        matches!(kind, NodeKind::List(_))
+    }
+    fn recognize(&self, _: Option<&str>, line: Line<'_>) -> Option<ExtensionStart> {
+        if line.indent() > 3 {
+            return None;
+        }
+        Some(ExtensionStart::Stream(Box::new(OpenList::new(marker(
+            line,
+        )?))))
+    }
+}
+
+struct ListMarker<'a> {
+    kind: ListKind,
+    symbol: u8,
+    indent: usize,
+    body: Line<'a>,
+}
+
+fn marker(line: Line<'_>) -> Option<ListMarker<'_>> {
+    let s = line.content();
+    let digits = s.bytes().take_while(u8::is_ascii_digit).count();
+    let symbol = *s.as_bytes().get(digits)?;
+    let kind = match (digits, symbol) {
+        (0, b'+' | b'-' | b'*') => ListKind::Bullet,
+        (1..=9, b'.' | b')') => ListKind::Ordered {
+            start: s[..digits].parse().ok()?,
+        },
+        _ => return None,
+    };
+    let prefix = line.indent() + digits + 1;
+    let after = line.skip(prefix);
+    let spaces = after.indent();
+    if spaces == 0 && !after.blank() {
+        return None;
+    }
+    let padding = if !after.blank() && (1..=4).contains(&spaces) {
+        spaces
+    } else {
+        1
+    };
+    Some(ListMarker {
+        kind,
+        symbol,
+        indent: prefix + padding,
+        body: after.skip(padding.min(spaces)),
+    })
+}
+
+struct OpenList {
     kind: ListKind,
     symbol: u8,
     completed: CompletedItems,
@@ -70,7 +126,7 @@ impl OpenItem {
 }
 
 impl OpenList {
-    pub(super) fn new(first: ListMarker<'_>) -> Self {
+    fn new(first: ListMarker<'_>) -> Self {
         Self {
             kind: first.kind,
             symbol: first.symbol,

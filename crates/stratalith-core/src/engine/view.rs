@@ -1,5 +1,5 @@
-use super::{EditorEngine, Replica};
-use crate::collaboration::tree::{BlockAnchor, Endpoint, MappedDocument};
+use super::EditorEngine;
+use crate::collaboration::{BlockAnchor, Endpoint, MappedDocument, Replica};
 use crate::{Affinity, BlockSpan, Document, NodeId, PositionError, TextBlockPosition};
 
 /// Directional endpoints retained across edits in one editor session.

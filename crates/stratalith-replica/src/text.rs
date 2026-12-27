@@ -10,8 +10,8 @@ pub use revision::{TextRevision, TextSplice};
 use std::fmt;
 use std::ops::Range;
 
+use crate::operation_log::{ApplyOutcome, OperationLog, RecordError, RevisionId};
 use crate::undo::UndoneGroups;
-use stratalith_history::{ApplyOutcome, OperationLog, RecordError, RevisionId};
 use union::UnionString;
 
 /// An operation within one writer's numbered update. The writer UUID is
@@ -307,8 +307,8 @@ impl TextReplica {
     /// use stratalith_replica::text::{
     ///     OperationId, TextReplica, TextOperation,
     /// };
-    /// use stratalith_crdt::lamport_clock::LamportClock;
-    /// use stratalith_history::ApplyOutcome;
+    /// use stratalith_crdt::LamportClock;
+    /// use stratalith_replica::operation_log::ApplyOutcome;
     ///
     /// let mut clock = LamportClock::default();
     /// let mut alice = TextReplica::default();

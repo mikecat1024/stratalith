@@ -1,9 +1,12 @@
 //! CommonMark syntax rules for the Stratalith Markdown engine.
-mod commonmark;
+mod blocks;
 mod escape;
-mod heading;
+mod html;
+mod inlines;
+mod links;
 
-pub use commonmark::*;
+pub use blocks::*;
+pub use inlines::*;
 use stratalith_markdown_core::{BlockRule, InlineRule, MarkdownBuilder, MarkdownPlugin};
 
 /// CommonMark 0.31.2 block and inline rules, including raw HTML.

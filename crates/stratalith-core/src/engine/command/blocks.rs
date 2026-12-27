@@ -1,7 +1,11 @@
-use super::*;
-use crate::{NodeId, NodeKind};
-use stratalith_document::SplitPlacement;
-use stratalith_document::kind;
+use super::{Direction, selected_endpoints};
+use crate::collaboration::MappedDocument;
+use crate::engine::{EditStep, issue_operation_id, view::caret_in};
+use crate::{
+    Affinity, BlockSpan, Document, Edit, EditError, EditorEngine, EditorError, NodeId, NodeKind,
+    Selection, TextBlockPosition, Transaction,
+};
+use stratalith_document::{SplitPlacement, TextBlock, kind};
 
 impl EditorEngine {
     /// Return the top-level blocks covered by either kind of selection, in document order.
@@ -22,7 +26,7 @@ impl EditorEngine {
     pub fn selected_block_range(
         &self,
         selection: Selection,
-    ) -> Result<std::ops::Range<usize>, super::super::EditorError> {
+    ) -> Result<std::ops::Range<usize>, EditorError> {
         let doc = &self.document;
         let [a, b] = match selection {
             Selection::Block(range) => self.view().resolve_blocks(range)?,
@@ -46,7 +50,7 @@ impl EditorEngine {
         gap: usize,
         selection: Selection,
         accepts: &impl Fn(&Document, &Document) -> bool,
-    ) -> Result<(), super::super::EditorError> {
+    ) -> Result<(), EditorError> {
         let doc = &self.document;
         let std::ops::Range { start, end } = self.selected_block_range(selection)?;
         if (start..=end).contains(&gap) {
@@ -71,8 +75,8 @@ impl EditorEngine {
         } else {
             selection
         };
-        let id = super::super::issue_operation_id(self.writer, &mut self.clock)?;
-        let before = super::super::MappedDocument::new(doc, &self.replica.ids);
+        let id = issue_operation_id(self.writer, &mut self.clock)?;
+        let before = MappedDocument::new(doc, &self.replica.ids);
         let (operation, _) = self
             .replica
             .prepare_local_patch(id, before, &after, None, None)?;
@@ -98,12 +102,10 @@ pub(super) fn replace_blocks(
         .map(Edit::RemoveNode)
         .collect();
     if fragment.is_none() {
-        let next = roots
-            .get(end + 1)
-            .and_then(|&id| super::super::view::caret_in(doc, id));
+        let next = roots.get(end + 1).and_then(|&id| caret_in(doc, id));
         let previous = roots[..start]
             .last()
-            .and_then(|&id| super::super::view::caret_in(doc, id))
+            .and_then(|&id| caret_in(doc, id))
             .map(|mut at| {
                 at.offset = TextBlock::new(doc, at.block).unwrap().cursor_len();
                 at.affinity = Affinity::Upstream;

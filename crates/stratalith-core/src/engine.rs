@@ -1,23 +1,21 @@
 mod command;
 mod error;
+mod history;
 mod snapshot;
 mod view;
-use crate::collaboration::tree::{MappedDocument, NodeMap, ROOT_PARAGRAPH, Replica};
 #[cfg(any(feature = "sync", test))]
 use crate::collaboration::{ApplyOutcome, DocumentOperation};
-use crate::collaboration::{DocumentEdit, NodeEdit, OperationId};
+use crate::collaboration::{MappedDocument, NodeMap, Replica};
 pub use command::{Command, SelectionAction, TextMotion};
 pub use error::EditorError;
-use stratalith_crdt::lamport_clock::LamportClock;
-use stratalith_document::kind;
-use stratalith_history::HistoryCommand;
-use stratalith_replica::text::TextSplice;
+use history::{HistoryCommand, UndoHistory};
+use stratalith_crdt::LamportClock;
+use stratalith_replica::text::{OperationId, TextSplice};
 pub use view::{BlockSelection, EditorView, Selection, TextSelection};
 
 use crate::{
     Affinity, BlockSpan, Document, EditError, PositionError, TextBlockPosition, Transaction,
 };
-use stratalith_history::UndoHistory;
 
 use std::time::Duration;
 
@@ -78,49 +76,7 @@ impl EditorEngine {
         document.merge_adjacent_bullet_lists();
 
         let mut clock = LamportClock::default();
-        let mut replica = Replica::default();
-        let first = document.blocks()[0];
-        let starts_with_paragraph =
-            document.node(first).unwrap().kind() == &crate::NodeKind::Paragraph(kind::Paragraph);
-        if starts_with_paragraph {
-            replica.ids.insert(first, ROOT_PARAGRAPH);
-        }
-        let id = OperationId {
-            sequence: 1,
-            ..ROOT_PARAGRAPH
-        };
-        let (mut seed, initial_node_ids) = replica.prepare_local_patch(
-            id,
-            MappedDocument::new(&Document::new(), &replica.ids),
-            &document,
-            None,
-            None,
-        )?;
-        if let DocumentEdit::Patch(edits) = &mut seed.edit {
-            if starts_with_paragraph {
-                edits.retain(|edit| {
-                    !matches!(
-                        edit,
-                        NodeEdit::Kind {
-                            node: ROOT_PARAGRAPH,
-                            ..
-                        } | NodeEdit::Place {
-                            node: ROOT_PARAGRAPH,
-                            ..
-                        }
-                    )
-                });
-            } else {
-                edits.push(NodeEdit::Remove(ROOT_PARAGRAPH));
-            }
-            if !edits.is_empty() {
-                replica
-                    .apply_to_replica_state(&seed)
-                    .expect("valid initial AST");
-                clock.observe(id.sequence);
-            }
-        }
-        replica.ids = initial_node_ids;
+        let replica = Replica::from_document(&document, &mut clock)?;
         let document = replica.ids.project(document);
         let selection = Selection::from_positions(
             &replica,
@@ -341,13 +297,9 @@ impl EditorEngine {
             .try_apply(command, |group| {
                 let undone = matches!(command, HistoryCommand::Undo);
                 let id = issue_operation_id(self.writer, &mut self.clock)?;
-                let op = self.replica.operation_with_current_dependencies(
-                    id,
-                    DocumentEdit::SetUndone {
-                        targets: group.operations.clone(),
-                        undone,
-                    },
-                );
+                let op = self
+                    .replica
+                    .prepare_set_undone(id, &group.operations, undone);
                 self.replica.apply(&mut self.document, &op)?;
                 self.selection = (if undone { group.before } else { group.after })
                     .after_projection(&self.replica, &self.document);

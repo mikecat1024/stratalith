@@ -1,7 +1,8 @@
 mod list;
 use super::html;
 use crate::escape;
-use stratalith_document::{HeadingLevel, ListKind, NodeKind};
+pub use list::List;
+use stratalith_document::{HeadingLevel, NodeKind};
 use stratalith_markdown_core::{
     Block, BlockContext, BlockExtension, BlockParser, BlockState, ExtensionStart, Line,
     MarkdownError, References, Step,
@@ -34,43 +35,6 @@ impl Fence {
     }
 }
 
-struct ListMarker<'a> {
-    kind: ListKind,
-    symbol: u8,
-    indent: usize,
-    body: Line<'a>,
-}
-
-fn marker(line: Line<'_>) -> Option<ListMarker<'_>> {
-    let s = line.content();
-    let digits = s.bytes().take_while(u8::is_ascii_digit).count();
-    let symbol = *s.as_bytes().get(digits)?;
-    let kind = match (digits, symbol) {
-        (0, b'+' | b'-' | b'*') => ListKind::Bullet,
-        (1..=9, b'.' | b')') => ListKind::Ordered {
-            start: s[..digits].parse().ok()?,
-        },
-        _ => return None,
-    };
-    let prefix = line.indent() + digits + 1;
-    let after = line.skip(prefix);
-    let spaces = after.indent();
-    if spaces == 0 && !after.blank() {
-        return None;
-    }
-    let padding = if !after.blank() && (1..=4).contains(&spaces) {
-        spaces
-    } else {
-        1
-    };
-    Some(ListMarker {
-        kind,
-        symbol,
-        indent: prefix + padding,
-        body: after.skip(padding.min(spaces)),
-    })
-}
-
 fn setext_level(line: Line<'_>) -> Option<HeadingLevel> {
     if line.indent() > 3 {
         return None;
@@ -87,7 +51,6 @@ pub struct IndentedCode;
 pub struct FencedCode;
 pub struct SetextHeading;
 pub struct BlockQuote;
-pub struct List;
 pub struct HtmlBlock;
 pub struct LinkDefinition;
 pub struct Paragraph;
@@ -127,22 +90,6 @@ impl BlockExtension for SetextHeading {
             HeadingLevel::H2 => |text| Block::Heading(HeadingLevel::H2, text),
             _ => return None,
         }))
-    }
-}
-impl BlockExtension for List {
-    fn id(&self) -> &'static str {
-        "commonmark.list"
-    }
-    fn supports(&self, kind: &NodeKind) -> bool {
-        matches!(kind, NodeKind::List(_))
-    }
-    fn recognize(&self, _: Option<&str>, line: Line<'_>) -> Option<ExtensionStart> {
-        if line.indent() > 3 {
-            return None;
-        }
-        Some(ExtensionStart::Stream(Box::new(list::OpenList::new(
-            marker(line)?,
-        ))))
     }
 }
 impl BlockExtension for BlockQuote {
@@ -310,5 +257,65 @@ impl BlockState for Html {
     }
     fn finish(self: Box<Self>, _: &mut BlockContext<'_>) -> Result<Block, MarkdownError> {
         Ok(Block::Html(self.body))
+    }
+}
+
+pub struct AtxHeading;
+pub struct ThematicBreak;
+
+const ATX_LEVELS: [HeadingLevel; 6] = [
+    HeadingLevel::H1,
+    HeadingLevel::H2,
+    HeadingLevel::H3,
+    HeadingLevel::H4,
+    HeadingLevel::H5,
+    HeadingLevel::H6,
+];
+
+fn atx_heading(line: &str) -> Option<(HeadingLevel, &str)> {
+    let body = line.trim_start_matches('#');
+    let level = *ATX_LEVELS.get((line.len() - body.len()).checked_sub(1)?)?;
+    if !body.is_empty() && !body.starts_with([' ', '\t']) {
+        return None;
+    }
+    let content = body.trim_end_matches([' ', '\t']);
+    let no_hashes = content.trim_end_matches('#');
+    let content = if no_hashes.ends_with([' ', '\t']) {
+        no_hashes
+    } else {
+        content
+    };
+    Some((level, content.trim_matches([' ', '\t'])))
+}
+
+fn is_thematic_break(line: &str) -> bool {
+    let Some(marker @ ('-' | '*' | '_')) = line.chars().next() else {
+        return false;
+    };
+    line.chars().all(|c| c == marker || matches!(c, ' ' | '\t'))
+        && line.matches(marker).count() >= 3
+}
+
+impl BlockExtension for AtxHeading {
+    fn id(&self) -> &'static str {
+        "commonmark.atx-heading"
+    }
+    fn heading_marker(&self, level: HeadingLevel) -> Option<String> {
+        Some("#".repeat(1 + ATX_LEVELS.iter().position(|v| *v == level)?))
+    }
+    fn start(&self, _previous: Option<&str>, line: &str) -> Option<ExtensionStart> {
+        let (level, text) = atx_heading(line)?;
+        Some(ExtensionStart::Emit(Block::Heading(level, text.into())))
+    }
+}
+impl BlockExtension for ThematicBreak {
+    fn id(&self) -> &'static str {
+        "commonmark.thematic-break"
+    }
+    fn thematic_break(&self) -> Option<&'static str> {
+        Some("***")
+    }
+    fn start(&self, _previous: Option<&str>, line: &str) -> Option<ExtensionStart> {
+        is_thematic_break(line).then_some(ExtensionStart::Emit(Block::Rule))
     }
 }
