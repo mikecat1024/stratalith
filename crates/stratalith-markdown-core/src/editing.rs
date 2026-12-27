@@ -1,7 +1,7 @@
 mod paste;
 mod shortcuts;
 
-use crate::{BlockAction, ExtensionStart, Markdown, MarkdownError};
+use crate::{BlockAction, ExtensionStart, InlinePlacement, Markdown, MarkdownError};
 use stratalith_core::{Command, EditorEngine, Selection, SelectionAction};
 use stratalith_document::{
     Affinity, BlockSpan, Document, Node, NodeId, NodeKind, TextBlockPosition, kind,
@@ -141,7 +141,16 @@ impl Markdown<'_> {
                     let Some(codec) = self.extensions().find(|codec| codec.id() == block.id) else {
                         return true;
                     };
-                    return codec.valid(after, node) || unchanged(before, after, node);
+                    return codec.valid(after, node)
+                        || preexisting_violation(before, after, node, |old| {
+                            !codec.valid(before, old)
+                        });
+                }
+                NodeKind::ExtensionInline(_) => {
+                    return !matches!(self.placement(after, node), InlinePlacement::Invalid)
+                        || preexisting_violation(before, after, node, |old| {
+                            matches!(self.placement(before, old), InlinePlacement::Invalid)
+                        });
                 }
                 NodeKind::Heading(heading)
                     if !self.extensions().any(|codec| {
@@ -160,6 +169,44 @@ impl Markdown<'_> {
                 .node(node.id())
                 .is_some_and(|old| old.kind() == node.kind())
         })
+    }
+
+    fn placement(&self, doc: &Document, node: &Node) -> InlinePlacement {
+        let NodeKind::ExtensionInline(atom) = node.kind() else {
+            return InlinePlacement::Anywhere;
+        };
+        self.inline_extensions()
+            .find(|rule| rule.id() == atom.id)
+            .map_or(InlinePlacement::Anywhere, |rule| rule.placement(doc, node))
+    }
+
+    fn insertion_target(
+        &self,
+        editor: &EditorEngine,
+        selection: Selection,
+        span: BlockSpan,
+    ) -> Result<Selection, MarkdownError> {
+        let at = span.focus();
+        let doc = editor.document();
+        if at.offset == 0
+            && span.anchor().offset == 0
+            && at.block == span.anchor().block
+            && let Some(first) = doc
+                .node(at.block)
+                .and_then(|block| block.children().first())
+                .and_then(|id| doc.node(*id))
+            && matches!(self.placement(doc, first), InlinePlacement::Prefix)
+        {
+            return editor
+                .view()
+                .track_selection(BlockSpan::caret(TextBlockPosition {
+                    offset: 1,
+                    affinity: Affinity::Downstream,
+                    ..at
+                }))
+                .map_err(MarkdownError::Position);
+        }
+        Ok(selection)
     }
 
     fn custom_command(
@@ -209,11 +256,20 @@ impl Markdown<'_> {
                 BlockAction::Input(text) => Command::InsertText(text.into()),
                 BlockAction::Paste(text) => self
                     .paste_command(editor, selection, text)?
-                    .unwrap_or(Command::InsertText(String::new())),
+                    .unwrap_or(Command::NoOp),
                 BlockAction::Left => Command::Select(SelectionAction::Left),
                 BlockAction::Right => Command::Select(SelectionAction::Right),
                 BlockAction::Enter => Command::Enter,
-                _ => Command::InsertText(String::new()),
+                BlockAction::Tab
+                | BlockAction::BackTab
+                | BlockAction::AppendRow
+                | BlockAction::AppendColumn
+                | BlockAction::InsertRow(_)
+                | BlockAction::InsertColumn(_)
+                | BlockAction::DeleteRow
+                | BlockAction::DeleteColumn
+                | BlockAction::MoveRow(_)
+                | BlockAction::MoveColumn(_) => Command::NoOp,
             });
         }
         let view = editor.view();
@@ -224,6 +280,15 @@ impl Markdown<'_> {
         let caret = span.focus();
         if let Some(command) = self.custom_command(doc, span, action) {
             return Ok(command);
+        }
+        if let BlockAction::Input(text) = action {
+            let target = self.insertion_target(editor, selection, span)?;
+            if target != selection {
+                return Ok(Command::ReplaceRange {
+                    target,
+                    text: text.into(),
+                });
+            }
         }
         if let Some(command) = self
             .inline_extensions()
@@ -248,8 +313,9 @@ impl Markdown<'_> {
                 });
             }
             BlockAction::Paste(text) => {
-                return paste::paste_command_with(editor, selection, text, self)
-                    .map(|cmd| cmd.unwrap_or_else(|| Command::InsertText(String::new())));
+                return Ok(self
+                    .paste_text(editor, selection, span, text)?
+                    .unwrap_or(Command::NoOp));
             }
             BlockAction::Left => return Ok(Command::Select(SelectionAction::Left)),
             BlockAction::Right => return Ok(Command::Select(SelectionAction::Right)),
@@ -261,7 +327,7 @@ impl Markdown<'_> {
             | BlockAction::DeleteColumn
             | BlockAction::MoveRow(_)
             | BlockAction::MoveColumn(_) => {
-                return Ok(Command::InsertText(String::new()));
+                return Ok(Command::NoOp);
             }
 
             BlockAction::Tab => return Ok(Command::IndentListItem),
@@ -338,6 +404,15 @@ impl Markdown<'_> {
     }
 }
 
+fn preexisting_violation(
+    before: &Document,
+    after: &Document,
+    node: &Node,
+    invalid_before: impl FnOnce(&Node) -> bool,
+) -> bool {
+    unchanged(before, after, node) && before.node(node.id()).is_some_and(invalid_before)
+}
+
 fn unchanged(before: &Document, after: &Document, node: &Node) -> bool {
     before.node(node.id()).is_some_and(|old| {
         old.parent() == node.parent()
@@ -363,4 +438,33 @@ fn plain_paragraph(doc: &Document, id: NodeId) -> Option<String> {
         text.push_str(part);
     }
     Some(text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn inapplicable_actions_and_empty_pastes_are_explicit_no_ops() {
+        let md = Markdown::builder().build().unwrap();
+        let doc = md.parse("label").unwrap();
+        let block = doc.blocks()[0];
+        let at = TextBlockPosition {
+            block,
+            offset: 0,
+            affinity: Affinity::Downstream,
+        };
+        let editor = EditorEngine::new(doc, BlockSpan::caret(at)).unwrap();
+        let blocks = editor.view().track_blocks(block, block).unwrap();
+        for (selection, action) in [
+            (blocks, BlockAction::Tab),
+            (blocks, BlockAction::Paste("")),
+            (editor.selection(), BlockAction::DeleteColumn),
+            (editor.selection(), BlockAction::Paste("")),
+        ] {
+            let command = md.command(&editor, selection, action).unwrap();
+
+            assert!(matches!(command, Command::NoOp));
+        }
+    }
 }

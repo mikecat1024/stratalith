@@ -63,6 +63,124 @@ mod tests {
     use stratalith_markdown_core::Markdown;
 
     #[test]
+    fn inserting_before_a_task_edits_the_label_and_preserves_one_marker() {
+        use stratalith_core::{Affinity, BlockSpan, EditorEngine, TextBlockPosition};
+        use stratalith_markdown_core::BlockAction;
+        let md = Markdown::builder().plugin(Gfm).build().unwrap();
+        for (action, text) in [
+            (BlockAction::Input("a"), "a"),
+            (BlockAction::Input("[] "), "[] "),
+            (BlockAction::Paste("abc"), "abc"),
+        ] {
+            let doc = md.parse("- [x] done").unwrap();
+            let block = doc
+                .walk()
+                .find(|n| n.is_kind(stratalith_document::kind::Paragraph))
+                .unwrap()
+                .id();
+            let at = TextBlockPosition {
+                block,
+                offset: 0,
+                affinity: Affinity::Downstream,
+            };
+            let mut editor = EditorEngine::new(doc, BlockSpan::caret(at)).unwrap();
+
+            let command = md.command(&editor, editor.selection(), action).unwrap();
+            editor.execute(command, editor.selection(), None).unwrap();
+            let output = md.serialize(editor.document()).unwrap();
+
+            assert!(output.starts_with("- [x] "));
+            assert_eq!(
+                editor.document().text_content(block).unwrap(),
+                format!("{text}done")
+            );
+        }
+    }
+
+    #[test]
+    fn changing_only_the_table_width_invalidates_existing_rows() {
+        use stratalith_document::{Edit, Transaction};
+        let md = Markdown::builder().plugin(Gfm).build().unwrap();
+        let doc = md.parse("| a | b |\n|---|---|").unwrap();
+        let (after, _) = Transaction::new([Edit::SetExtensionData {
+            block: doc.blocks()[0],
+            data: "-".into(),
+        }])
+        .stage(&doc)
+        .unwrap();
+
+        let accepted = md.accepts_structure(&doc, &after);
+
+        assert!(!accepted);
+    }
+
+    #[test]
+    fn an_invalid_table_can_be_left_alone_or_repaired_but_not_given_another_wrong_width() {
+        use stratalith_document::{Edit, Transaction};
+        let md = Markdown::builder().plugin(Gfm).build().unwrap();
+        let doc = md.parse("| a | b |\n|---|---|").unwrap();
+        let resize = |width: usize| {
+            Transaction::new([Edit::SetExtensionData {
+                block: doc.blocks()[0],
+                data: "-".repeat(width),
+            }])
+        };
+        let (broken, _) = resize(1).stage(&doc).unwrap();
+        for (width, expected) in [(1, true), (2, true), (3, false)] {
+            let (after, _) = resize(width).stage(&broken).unwrap();
+
+            let accepted = md.accepts_structure(&broken, &after);
+
+            assert_eq!(accepted, expected, "width {width}");
+        }
+    }
+
+    #[test]
+    fn moving_a_marker_away_from_the_start_of_its_paragraph_is_rejected() {
+        use stratalith_document::{Edit, Transaction, kind};
+        let md = Markdown::builder().plugin(Gfm).build().unwrap();
+        let doc = md.parse("- [ ] label").unwrap();
+        let paragraph = doc.walk().find(|n| n.is_kind(kind::Paragraph)).unwrap();
+        let (after, _) = Transaction::new([Edit::InsertNode {
+            id: doc.unissued_node_ids().next().unwrap(),
+            parent: Some(paragraph.id()),
+            index: 0,
+            kind: kind::Text("prefix".into()).into(),
+        }])
+        .stage(&doc)
+        .unwrap();
+
+        let accepted = md.accepts_structure(&doc, &after);
+
+        assert!(!accepted);
+    }
+
+    #[test]
+    fn pasting_a_web_url_preserves_the_selected_label() {
+        use stratalith_core::{Affinity, BlockSpan, EditorEngine, TextBlockPosition};
+        let md = Markdown::builder().plugin(Gfm).build().unwrap();
+        for url in ["https://example.com", "https://localhost"] {
+            let doc = md.parse("label").unwrap();
+            let at = |offset| TextBlockPosition {
+                block: doc.blocks()[0],
+                offset,
+                affinity: Affinity::Downstream,
+            };
+            let range = BlockSpan::new(at(0), at(5));
+            let mut editor = EditorEngine::new(doc, range).unwrap();
+
+            let command = md
+                .paste_command(&editor, editor.selection(), url)
+                .unwrap()
+                .unwrap();
+            editor.execute(command, editor.selection(), None).unwrap();
+            let output = md.serialize(editor.document()).unwrap();
+
+            assert_eq!(output, format!("[label](<{url}>)\n"));
+        }
+    }
+
+    #[test]
     fn task_inserted_by_slash_accepts_a_label_and_toggles_without_losing_it() {
         use stratalith_core::{Affinity, BlockSpan, Command, EditorEngine, TextBlockPosition};
         use stratalith_document::builder::{document, paragraph};

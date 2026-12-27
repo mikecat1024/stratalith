@@ -96,6 +96,7 @@ fn a_new_edit_after_undo_discards_redo_without_reusing_abandoned_ids() {
 #[stratalith_macros::stratest]
 #[case::backspace_at_document_start(Command::Backspace)]
 #[case::delete_at_document_end(Command::Delete)]
+#[case::no_op(Command::NoOp)]
 #[case::empty_insertion(Command::InsertText(String::new()))]
 fn no_op_preserves_redo(#[case] command: Command) {
     let doc = document([paragraph([])]).unwrap();

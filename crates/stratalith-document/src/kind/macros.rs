@@ -1,4 +1,20 @@
 macro_rules! node_kinds {
+    (blocks { $($block:ident),+ $(,)? } inlines { $($inline:ident),+ $(,)? }) => {
+        node_kinds! {
+            /// The kind and attributes of a node in the document tree.
+            #[derive(Debug, Clone, PartialEq, Eq)]
+            pub enum NodeKind { $($block),+, $($inline),+ }
+        }
+        node_kinds! {
+            #[derive(Debug, Clone, PartialEq, Eq)]
+            pub enum BlockKind of NodeKind { $($block),+ }
+        }
+        node_kinds! {
+            #[derive(Debug, Clone, PartialEq, Eq)]
+            pub enum InlineKind of NodeKind { $($inline),+ }
+        }
+    };
+
     ($(#[$meta:meta])* $vis:vis enum $subset:ident<$doc:lifetime> of $full:ident { $($member:ident),+ $(,)? }) => {
         $(#[$meta])*
         $vis enum $subset<$doc> {

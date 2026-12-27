@@ -225,18 +225,24 @@ impl BlockExtension for Tables {
             return false;
         };
         if is_table_row(root) {
-            return root.parent().and_then(|id|doc.node(id)).is_some_and(|parent|matches!(parent.kind(),NodeKind::ExtensionBlock(value) if value.id==ID && !value.data.is_empty() && value.data.len()==root.children().len()))
-            && root.children().iter().all(|id|doc.node(*id).is_some_and(|cell|matches!(cell.kind(),NodeKind::Paragraph(_))&&count_line_breaks(doc,cell)==0));
+            return root.parent().and_then(|id| doc.node(id)).is_some_and(|parent| {
+                matches!(parent.kind(), NodeKind::ExtensionBlock(value) if value.id == ID && !value.data.is_empty())
+            }) && root.children().iter().all(|id| {
+                doc.node(*id).is_some_and(|cell| {
+                    cell.is_kind(kind::Paragraph) && count_line_breaks(doc, cell) == 0
+                })
+            });
         }
         !root.children().is_empty()
             && table
                 .data
                 .bytes()
                 .all(|b| matches!(b, b'-' | b'l' | b'c' | b'r'))
-            && root
-                .children()
-                .iter()
-                .all(|id| doc.node(*id).is_some_and(is_table_row))
+            && root.children().iter().all(|id| {
+                doc.node(*id).is_some_and(|row| {
+                    is_table_row(row) && row.children().len() == table.data.len()
+                })
+            })
     }
 
     fn write(

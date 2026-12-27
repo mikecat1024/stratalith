@@ -6,7 +6,7 @@ mod view;
 #[cfg(any(feature = "sync", test))]
 use crate::collaboration::{ApplyOutcome, DocumentOperation};
 use crate::collaboration::{MappedDocument, NodeMap, Replica};
-pub use command::{Command, SelectionAction, TextMotion};
+pub use command::{Command, SelectionAction, TextMotion, is_web_url};
 pub use error::EditorError;
 use history::{HistoryCommand, UndoHistory};
 use stratalith_crdt::LamportClock;

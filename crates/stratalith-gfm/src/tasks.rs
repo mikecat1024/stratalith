@@ -4,10 +4,33 @@ use stratalith_document::{
     SplitPlacement, TextBlock, TextBlockPosition, Transaction, kind,
 };
 use stratalith_markdown_core::{
-    BlockAction, InlineExtension, InlineInput, InlineMatch, InlineValue, MarkdownError,
+    BlockAction, InlineExtension, InlineInput, InlineMatch, InlinePlacement, InlineValue,
+    MarkdownError,
 };
 
 pub(super) struct Task;
+
+enum Marker {
+    Unchecked,
+    Checked,
+}
+
+impl Marker {
+    fn parse(data: &str) -> Option<Self> {
+        match data {
+            "[ ]" => Some(Self::Unchecked),
+            "[x]" | "[X]" => Some(Self::Checked),
+            _ => None,
+        }
+    }
+
+    fn canonical(self) -> &'static str {
+        match self {
+            Self::Unchecked => "[ ]",
+            Self::Checked => "[x]",
+        }
+    }
+}
 
 impl InlineExtension for Task {
     fn id(&self) -> &'static str {
@@ -17,12 +40,28 @@ impl InlineExtension for Task {
         '['
     }
 
-    fn activate(&self, data: &str) -> Option<String> {
-        match data {
-            "[ ]" => Some("[x]".into()),
-            "[x]" | "[X]" => Some("[ ]".into()),
-            _ => None,
+    fn placement(&self, doc: &Document, node: &Node) -> InlinePlacement {
+        if let NodeKind::ExtensionInline(value) = node.kind()
+            && Marker::parse(&value.data).is_some()
+            && let Some(paragraph) = node.parent().and_then(|id| doc.node(id))
+            && paragraph.is_kind(kind::Paragraph)
+            && paragraph.children().first() == Some(&node.id())
+            && let Some(item) = paragraph.parent().and_then(|id| doc.node(id))
+            && item.is_kind(kind::ListItem)
+            && item.children().first() == Some(&paragraph.id())
+        {
+            InlinePlacement::Prefix
+        } else {
+            InlinePlacement::Invalid
         }
+    }
+
+    fn activate(&self, data: &str) -> Option<String> {
+        let toggled = match Marker::parse(data)? {
+            Marker::Unchecked => Marker::Checked,
+            Marker::Checked => Marker::Unchecked,
+        };
+        Some(toggled.canonical().into())
     }
 
     fn command(&self, doc: &Document, span: BlockSpan, action: BlockAction<'_>) -> Option<Command> {
@@ -76,9 +115,8 @@ impl InlineExtension for Task {
         }
         let marker = input.source.get(..3)?;
         let rest = &input.source[3..];
-        if !matches!(marker, "[ ]" | "[x]" | "[X]")
-            || !(rest.is_empty() || rest.starts_with(char::is_whitespace))
-        {
+        Marker::parse(marker)?;
+        if !(rest.is_empty() || rest.starts_with(char::is_whitespace)) {
             return None;
         }
         Some(InlineMatch {
@@ -90,21 +128,19 @@ impl InlineExtension for Task {
     }
 
     fn write(&self, data: &str) -> Result<String, MarkdownError> {
-        match data {
-            "[ ]" | "[x]" | "[X]" => Ok(format!("{data} ")),
-            _ => Err(MarkdownError::Unrepresentable("Invalid task marker")),
-        }
+        Marker::parse(data).ok_or(MarkdownError::Unrepresentable("Invalid task marker"))?;
+        Ok(format!("{data} "))
     }
 }
 
-fn insert_marker(id: NodeId, block: NodeId, data: &str) -> Edit {
+fn insert_marker(id: NodeId, block: NodeId, marker: Marker) -> Edit {
     Edit::InsertNode {
         id,
         parent: Some(block),
         index: 0,
         kind: kind::ExtensionInline {
             id: Task.id().into(),
-            data: data.into(),
+            data: marker.canonical().into(),
         }
         .into(),
     }
@@ -141,10 +177,9 @@ fn shortcut(
         }
     }
     prefix.push_str(tail);
-    let data = match prefix.as_str() {
-        "[]" | "[ ]" => "[ ]",
-        "[x]" | "[X]" => "[x]",
-        _ => return None,
+    let marker = match prefix.as_str() {
+        "[]" => Marker::Unchecked,
+        value => Marker::parse(value)?,
     };
     let mut edits = Vec::new();
     if at.offset > 0 {
@@ -156,7 +191,7 @@ fn shortcut(
     edits.push(insert_marker(
         doc.unissued_node_ids().next()?,
         at.block,
-        data,
+        marker,
     ));
     if wrap {
         edits.push(Edit::WrapInList {
@@ -213,7 +248,7 @@ fn append(doc: &Document, item: &Node) -> Option<Command> {
                 id: block,
                 kind: kind::Paragraph.into(),
             },
-            insert_marker(ids.next()?, block, "[ ]"),
+            insert_marker(ids.next()?, block, Marker::Unchecked),
         ]),
         caret: after_marker(block),
     })
@@ -232,7 +267,7 @@ fn split(doc: &Document, mut at: TextBlockPosition) -> Option<Command> {
         .ok()?
         .focus()
         .block;
-    let marker = insert_marker(preview.unissued_node_ids().next()?, next, "[ ]");
+    let marker = insert_marker(preview.unissued_node_ids().next()?, next, Marker::Unchecked);
     Some(Command::ApplyTransaction {
         transaction: Transaction::new([split(), marker]),
         caret: after_marker(next),

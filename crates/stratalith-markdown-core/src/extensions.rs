@@ -2,10 +2,40 @@ use crate::MarkdownError;
 use stratalith_core::Command;
 use stratalith_document::{BlockSpan, Document, Node, NodeId, NodeKind};
 
+pub enum InlinePlacement {
+    Anywhere,
+    /// A leading atom. Typing and pasting before it starts the label.
+    Prefix,
+    Invalid,
+}
+
 /// Registration order breaks ties at the same marker.
 pub trait InlineExtension {
     fn id(&self) -> &'static str;
     fn marker(&self) -> char;
+    /// Check an atom owned by this extension in its current document context.
+    ///
+    /// ```
+    /// use stratalith_document::{builder, kind};
+    /// use stratalith_markdown_core::{InlineExtension, InlinePlacement};
+    /// struct Mention;
+    /// impl InlineExtension for Mention {
+    ///     fn id(&self) -> &'static str { "mention" }
+    ///     fn marker(&self) -> char { '@' }
+    /// }
+    /// let atom = kind::ExtensionInline { id: "mention".into(), data: "alice".into() };
+    /// let doc = builder::document([builder::paragraph([builder::inline(atom, [])])])?;
+    /// let node = doc.walk().last().unwrap();
+    ///
+    /// let placement = Mention.placement(&doc, node);
+    ///
+    /// assert!(matches!(placement, InlinePlacement::Anywhere));
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    fn placement(&self, _doc: &Document, _node: &Node) -> InlinePlacement {
+        InlinePlacement::Anywhere
+    }
+
     /// Return replacement data when the user activates this atom.
     /// By default inline objects have no activation behavior.
     ///
