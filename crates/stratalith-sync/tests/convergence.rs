@@ -1,4 +1,4 @@
-#[path = "../examples/register/replica.rs"]
+#[path = "../examples/support/register.rs"]
 mod register;
 
 use register::Register;

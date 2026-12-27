@@ -1,9 +1,10 @@
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-#[path = "../sync_relay/compact.rs"]
+#[path = "../support/compact.rs"]
 mod compact;
-mod replica;
+#[path = "../support/register.rs"]
+mod register;
 
-use replica::Register;
+use register::Register;
 use stratalith_sync::{Session, TargetId};
 
 fn main() -> std::io::Result<()> {

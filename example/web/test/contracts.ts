@@ -1,10 +1,10 @@
-import { mountEditor } from "../../../packages/browser/src/index.js";
-import { attachEditor } from "../../../packages/browser/src/editor.js";
 import {
   type DocumentSelection,
   EditCommand,
+  attachEditor,
   loadMarkdown,
-} from "../../../packages/browser/src/markdown.js";
+  mountEditor,
+} from "../../../packages/browser/src/index.js";
 import { renderEditableDocument } from "../../../packages/browser/src/rich-text.js";
 import { renderExtensions, renderInline } from "../extensions.js";
 import { renderTable } from "../table.js";
@@ -459,6 +459,25 @@ async function destroyDetachesInput() {
 
   equal(element.contentEditable, "false");
   equal(element.textContent, "");
+}
+
+async function duplicateAttachmentIsRejected() {
+  const element = document.createElement("div");
+  const markdown = await loadMarkdown("./stratalith.wasm");
+  const pending = mountEditor(element, { wasmUrl: "./stratalith.wasm" });
+
+  let failure;
+  try {
+    attachEditor(element, markdown, reportError);
+  } catch (error) {
+    failure = String(error);
+  }
+  const mounted = await pending;
+
+  equal(failure, "Error: An editor is already mounted on this element");
+  mounted.destroy();
+  const next = attachEditor(element, markdown, reportError);
+  next.destroy();
 }
 
 async function remountAcceptsInput() {
@@ -1004,7 +1023,33 @@ async function keyboardContracts() {
   await tabBindings();
 }
 
+async function relayPreservesEditorOnDraftRestore() {
+  let draft = new Uint8Array();
+  const local = await loadMarkdown("./stratalith.wasm", (bytes) => {
+    draft = new Uint8Array(bytes);
+  });
+  insert(local, "draft");
+  const shared = await loadMarkdown("./stratalith-sync.wasm");
+  const peer = requireSharing(shared).joinRelay(
+    new Uint8Array(16),
+    new Uint8Array(16).fill(1),
+  );
+  insert(shared, "live");
+
+  let failure;
+  try {
+    shared.restoreDraft(draft);
+  } catch (error) {
+    failure = String(error);
+  }
+
+  equal(failure, "Error: Cannot restore a draft during a relay session");
+  equal(shared.toMarkdown().trim(), "live");
+  equal(peer.subscribe().length > 0, true);
+}
+
 async function run() {
+  await relayPreservesEditorOnDraftRestore();
   const local = await loadMarkdown("./stratalith.wasm");
   equal(local.sharing, undefined);
   await customThemeWithoutBundledStyles();
@@ -1017,6 +1062,7 @@ async function run() {
   await tableContracts();
   await headingShortcutHistory();
   await destroyDetachesInput();
+  await duplicateAttachmentIsRejected();
   await remountAcceptsInput();
   await emojiDeletion("deleteContentBackward", 5);
   await emojiDeletion("deleteContentForward", 1);

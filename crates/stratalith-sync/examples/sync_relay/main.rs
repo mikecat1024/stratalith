@@ -1,3 +1,4 @@
+#[path = "../support/compact.rs"]
 mod compact;
 mod connection;
 #[cfg(target_os = "linux")]

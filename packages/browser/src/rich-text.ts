@@ -2,7 +2,7 @@ import {
   type DocumentSelection,
   type MarkdownNode,
   blockSelectionTag,
-} from "./markdown.js";
+} from "./wasm.js";
 
 export type RenderExtensionInline = (
   node: Extract<MarkdownNode, { kind: "extensionInline" }>,
@@ -442,6 +442,8 @@ function highlightBlocks(
     }
   }
 }
+
+export type ReadSelection = ReturnType<typeof renderEditableDocument>;
 
 /** Coordinates refer to this render only. A browser mutation never becomes an editor document. */
 export function renderEditableDocument(
