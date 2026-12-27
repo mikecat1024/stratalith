@@ -99,9 +99,8 @@ impl BlockText {
             .collect()
     }
 
-    fn new(doc: &Document, id: NodeId) -> Option<Self> {
-        let node = doc.node(id)?;
-        let mut block = Self {
+    pub(super) fn empty(id: NodeId) -> Self {
+        Self {
             id,
             start: 0,
             text: String::new(),
@@ -110,7 +109,12 @@ impl BlockText {
             images: Vec::new(),
             links: Vec::new(),
             layout: None,
-        };
+        }
+    }
+
+    fn new(doc: &Document, id: NodeId) -> Option<Self> {
+        let node = doc.node(id)?;
+        let mut block = Self::empty(id);
         match node.kind() {
             NodeKind::CodeBlock(kind::CodeBlock { code, .. }) => {
                 block.push(code, false, HighlightStyle::default())
@@ -214,7 +218,9 @@ impl BlockText {
 
     pub(super) fn logical_line(&self, byte: usize) -> Range<usize> {
         let start = self.text[..byte].rfind('\n').map_or(0, |i| i + 1);
-        let end = self.text[byte..].find('\n').map_or(self.text.len(), |i| byte + i);
+        let end = self.text[byte..]
+            .find('\n')
+            .map_or(self.text.len(), |i| byte + i);
         start..end
     }
 
@@ -224,8 +230,16 @@ impl BlockText {
         {
             let bounds = layout.bounds();
             point.y += layout.line_height() * 0.5;
-            point.x = if end { bounds.right() + px(1.) } else { bounds.left() - px(1.) };
-            return self.position(layout.index_for_position(point).unwrap_or_else(|index| index));
+            point.x = if end {
+                bounds.right() + px(1.)
+            } else {
+                bounds.left() - px(1.)
+            };
+            return self.position(
+                layout
+                    .index_for_position(point)
+                    .unwrap_or_else(|index| index),
+            );
         }
         let line = self.logical_line(byte);
         self.position(if end { line.end } else { line.start })

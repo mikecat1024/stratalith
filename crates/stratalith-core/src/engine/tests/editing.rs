@@ -151,6 +151,86 @@ fn enter_inside_code_inserts_a_newline_in_the_same_block() {
     );
 }
 
+#[stratalith_macros::stratest]
+#[case::start(0)]
+#[case::middle(1)]
+#[case::end(2)]
+fn backspace_rejoins_a_just_split_list_item(#[case] offset: usize) {
+    let mut original = None;
+    let list = kind::List {
+        kind: crate::ListKind::Ordered { start: 3 },
+        tight: true,
+    };
+    let doc = document([block(
+        list,
+        [
+            block(
+                kind::ListItem,
+                [paragraph([text("前後")]).capture(&mut original)],
+            ),
+            block(kind::ListItem, [paragraph([text("末")])]),
+        ],
+    )])
+    .unwrap();
+    let at = block_position(original.unwrap(), offset);
+    let mut editor = editor_at(doc.clone(), at);
+
+    editor
+        .execute(Command::Enter, editor.selection(), None)
+        .unwrap();
+    let split = editor.document().clone();
+    editor
+        .execute(Command::Backspace, editor.selection(), None)
+        .unwrap();
+    let joined = editor.document().clone();
+    let position = editor.view().selection_positions();
+    editor
+        .execute(Command::Undo, editor.selection(), None)
+        .unwrap();
+
+    assert_eq!(tree(&joined), tree(&doc));
+    assert_eq!(position, BlockSpan::caret(at));
+    assert_eq!(tree(editor.document()), tree(&split));
+}
+
+#[stratalith_macros::stratest]
+#[case::inside_format(1)]
+#[case::between_distinct_formats(2)]
+#[case::inside_code(3)]
+#[case::between_adjacent_code_spans(4)]
+fn rejoining_a_list_preserves_inline_boundaries(#[case] offset: usize) {
+    use crate::builder::inline;
+    let mut original = None;
+    let doc = document([block(
+        kind::List {
+            kind: crate::ListKind::Bullet,
+            tight: true,
+        },
+        [block(
+            kind::ListItem,
+            [paragraph([
+                strong([inline(kind::Emphasis, [text("前後")])]),
+                inline(kind::Code("ab".into()), []),
+                inline(kind::Code("cd".into()), []),
+            ])
+            .capture(&mut original)],
+        )],
+    )])
+    .unwrap();
+    let at = block_position(original.unwrap(), offset);
+    let mut editor = editor_at(doc.clone(), at);
+
+    editor
+        .execute(Command::Enter, editor.selection(), None)
+        .unwrap();
+    editor
+        .execute(Command::Backspace, editor.selection(), None)
+        .unwrap();
+
+    assert_eq!(tree(editor.document()), tree(&doc));
+    assert_eq!(editor.view().selection_positions(), BlockSpan::caret(at));
+}
+
 #[test]
 fn enter_in_a_list_tracks_the_new_paragraph_across_different_preview_and_live_ids() {
     let mut original = None;

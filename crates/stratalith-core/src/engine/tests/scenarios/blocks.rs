@@ -604,45 +604,62 @@ use super::*;
         .at(&[0], 6),
     )],
 )]
-#[case::hard_break_exits_code_at_start(
+#[case::backspace_removes_last_newline_before_exiting_code(
+    Scenario::new([rust_code("\n")]).at(&[0], 1),
+    [
+        (Command::Backspace, Scenario::new([rust_code("")]).at(&[0], 0)),
+        (Command::Backspace, Scenario::new([paragraph([])]).at(&[0], 0)),
+        (Command::Undo, Scenario::new([rust_code("")]).at(&[0], 0)),
+        (Command::Undo, Scenario::new([rust_code("\n")]).at(&[0], 1)),
+    ],
+)]
+#[case::delete_removes_one_newline_at_a_time(
+    Scenario::new([rust_code("\n\n\n")]).at(&[0], 1),
+    [
+        (Command::Delete, Scenario::new([rust_code("\n\n")]).at(&[0], 1)),
+        (Command::Delete, Scenario::new([rust_code("\n")]).at(&[0], 1)),
+        (Command::Delete, Scenario::new([rust_code("\n")]).at(&[0], 1)),
+    ],
+)]
+#[case::blank_code_does_not_consume_adjacent_text_at_boundaries(
+    Scenario::new([paragraph([text("before")]),rust_code("\n"),paragraph([text("after")])]).at(&[1],0),
+    [(Command::Backspace,Scenario::new([paragraph([text("before")]),rust_code("\n"),paragraph([text("after")])]).at(&[1],0))],
+)]
+#[case::deleting_selected_newlines_keeps_code(
+    Scenario::new([rust_code("\n\n")]).select(&[0],0..2),
+    [(Command::Delete,Scenario::new([rust_code("")]).at(&[0],0))],
+)]
+#[case::hard_break_at_code_start(
     Scenario::new([rust_code("abc")]).at(&[0], 0),
-    [(
-        Command::InsertHardBreak,
-        Scenario::new([rust_code(""), paragraph([text("abc")])]).at(&[1], 0),
-    )],
+    [(Command::InsertHardBreak, Scenario::new([rust_code("\nabc")]).at(&[0], 1))],
 )]
-#[case::hard_break_exits_code_at_end(
+#[case::hard_break_at_code_end(
     Scenario::new([rust_code("abc")]).at(&[0], 3),
-    [(
-        Command::InsertHardBreak,
-        Scenario::new([rust_code("abc"), paragraph([])]).at(&[1], 0),
-    )],
+    [(Command::InsertHardBreak, Scenario::new([rust_code("abc\n")]).at(&[0], 4))],
 )]
-#[case::hard_break_exits_code_and_types_before_suffix(
+#[case::hard_break_in_empty_code(
+    Scenario::new([rust_code("")]).at(&[0], 0),
+    [(Command::InsertHardBreak, Scenario::new([rust_code("\n")]).at(&[0], 1))],
+)]
+#[case::hard_break_in_code_and_type_before_suffix(
     Scenario::new([rust_code("€😀b")]).at(&[0], 1),
     [
-        (
-            Command::InsertHardBreak,
-            Scenario::new([rust_code("€"), paragraph([text("😀b")])]).at(&[1], 0),
-        ),
+        (Command::InsertHardBreak, Scenario::new([rust_code("€\n😀b")]).at(&[0], 2)),
         (
             Command::InsertText("X".into()),
-            Scenario::new([rust_code("€"), paragraph([text("X😀b")])])
-                .at(&[1], 1)
+            Scenario::new([rust_code("€\nX😀b")]).at(&[0], 3)
                 .with_caret_affinity(Affinity::Upstream),
         ),
     ],
 )]
-#[case::hard_break_exits_selected_code_inside_quote(
-    Scenario::new([block(BlockKind::BlockQuote(kind::BlockQuote), [rust_code("abcde")])]).select(&[0, 0], 1..3),
+#[case::hard_break_replaces_selected_code_inside_quote(
+    Scenario::new([block(BlockKind::BlockQuote(kind::BlockQuote), [rust_code("abcde")])])
+        .select(&[0, 0], 1..3),
     [
         (
             Command::InsertHardBreak,
-            Scenario::new([block(
-                BlockKind::BlockQuote(kind::BlockQuote),
-                [rust_code("a"), paragraph([text("de")])],
-            )])
-            .at(&[0, 1], 0),
+            Scenario::new([block(BlockKind::BlockQuote(kind::BlockQuote), [rust_code("a\nde")])])
+                .at(&[0, 0], 2),
         ),
         (
             Command::Undo,
@@ -651,24 +668,14 @@ use super::*;
         ),
         (
             Command::Redo,
-            Scenario::new([block(
-                BlockKind::BlockQuote(kind::BlockQuote),
-                [rust_code("a"), paragraph([text("de")])],
-            )])
-            .at(&[0, 1], 0),
+            Scenario::new([block(BlockKind::BlockQuote(kind::BlockQuote), [rust_code("a\nde")])])
+                .at(&[0, 0], 2),
         ),
     ],
 )]
-#[case::hard_break_exits_code_preserves_line_breaks_in_suffix(
+#[case::hard_break_preserves_newlines_in_code_suffix(
     Scenario::new([rust_code("ab\ncd")]).at(&[0], 1),
-    [(
-        Command::InsertHardBreak,
-        Scenario::new([
-            rust_code("a"),
-            paragraph([text("b"), inline(InlineKind::HardBreak(kind::HardBreak), []), text("cd")]),
-        ])
-        .at(&[1], 0),
-    )],
+    [(Command::InsertHardBreak, Scenario::new([rust_code("a\nb\ncd")]).at(&[0], 2))],
 )]
 fn scenario(#[case] input: Scenario, #[case] steps: impl IntoIterator<Item = (Command, Scenario)>) {
     run(input, steps);

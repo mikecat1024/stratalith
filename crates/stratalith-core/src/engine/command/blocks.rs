@@ -233,6 +233,40 @@ pub(super) fn stage_paragraph_break(
     stage_edits_and_map_caret(base, [edit], at)
 }
 
+pub(super) fn list_split_depth(before: &Document, step: &EditStep) -> Option<usize> {
+    let block = step.after.focus().block;
+    parent_list_item(&step.document, block)?;
+    if before.node(block).is_some() {
+        return None;
+    }
+    // Only nodes spanning the cut were duplicated. Existing siblings, even
+    // identical links or adjacent code spans, keep their IDs.
+    let mut node = step.document.node(block)?;
+    let mut depth = 0;
+    while let Some(&child) = node.children().first() {
+        if before.node(child).is_some() {
+            break;
+        }
+        depth += 1;
+        node = step.document.node(child)?;
+    }
+    Some(depth)
+}
+
+pub(super) fn rejoin_list_item(
+    document: &Document,
+    at: TextBlockPosition,
+    depth: usize,
+) -> Result<Vec<EditStep>, EditError> {
+    let item =
+        parent_list_item(document, at.block).ok_or(EditError::CannotMoveListItem(at.block))?;
+    let (after, caret) =
+        stage_edits_and_map_caret(document, [Edit::JoinListItem { item, depth }], at)?;
+    let mut step = EditStep::standalone(after, BlockSpan::caret(caret));
+    step.track_suffix(at, at);
+    Ok(vec![step])
+}
+
 fn stage_edits_and_map_caret(
     document: &Document,
     edits: impl IntoIterator<Item = Edit>,
@@ -247,6 +281,66 @@ fn stage_edits_and_map_caret(
     Ok((doc, mapped))
 }
 
+// A block boundary need not be a text join. In particular, joining into a
+// code block would change its source, and joining through a table can drop cells.
+pub(super) fn remove_empty_neighbor(
+    doc: &Document,
+    at: TextBlockPosition,
+    direction: &Direction,
+) -> Option<(Document, TextBlockPosition)> {
+    let current = doc.node(at.block)?;
+    let empty = |id| {
+        doc.node(id).is_some_and(|n| n.is_kind(kind::Paragraph))
+            && TextBlock::new(doc, id).is_ok_and(|block| block.cursor_len() == 0)
+    };
+    let remove = |id, caret| {
+        let (after, _) = Transaction::new([Edit::RemoveNode(id)]).stage(doc).ok()?;
+        Some((after, caret))
+    };
+    if !empty(at.block) {
+        if matches!(current.kind(), NodeKind::CodeBlock(_))
+            && let Some(next) = adjacent_block(doc, at.block, direction)
+            && empty(next)
+        {
+            return remove(next, at);
+        }
+        return None;
+    }
+    // Only remove the current paragraph if its container retains a child.
+    let (siblings, index) = siblings_and_index(doc, at.block);
+    let forward = matches!(direction, Direction::Forward) && index + 1 < siblings.len();
+    let mut target = if forward {
+        *siblings.get(index + 1)?
+    } else {
+        *siblings[..index].last()?
+    };
+    if doc.node(target)?.is_kind(kind::Paragraph) {
+        return None;
+    }
+    while !doc.node(target)?.kind().is_text_block() {
+        let children = doc.node(target)?.children();
+        target = if forward {
+            *children.first()?
+        } else {
+            *children.last()?
+        };
+    }
+    let caret = if forward {
+        TextBlockPosition {
+            block: target,
+            offset: 0,
+            affinity: Affinity::Downstream,
+        }
+    } else {
+        TextBlockPosition {
+            block: target,
+            offset: TextBlock::new(doc, target).ok()?.cursor_len(),
+            affinity: Affinity::Upstream,
+        }
+    };
+    remove(at.block, caret)
+}
+
 pub(super) fn stage_block_exit_on_delete(
     document: &Document,
     at: TextBlockPosition,
@@ -255,19 +349,11 @@ pub(super) fn stage_block_exit_on_delete(
     let block = at.block;
     let node = document.node(block)?;
     if let NodeKind::CodeBlock(kind::CodeBlock { code, .. }) = node.kind()
-        && code.bytes().all(|byte| byte == b'\n')
+        && code.is_empty()
     {
-        let start = TextBlockPosition { offset: 0, ..at };
-        let end = TextBlockPosition {
-            offset: code.len(),
-            ..at
-        };
         return stage_edits_and_map_caret(
             document,
-            [
-                Edit::Delete(BlockSpan::new(start, end)),
-                Edit::ReplaceEmptyBlockWithParagraph(block),
-            ],
+            [Edit::ReplaceEmptyBlockWithParagraph(block)],
             at,
         )
         .ok();

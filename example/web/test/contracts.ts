@@ -392,7 +392,11 @@ async function formattedCut() {
 
 async function orderedListClipboard() {
   const { editor } = await fixture((markdown) =>
-    markdown.edit(EditCommand.Paste, markdown.current().selection, "1. First\n2. Second\n3. Third"),
+    markdown.edit(
+      EditCommand.Paste,
+      markdown.current().selection,
+      "1. First\n2. Second\n3. Third",
+    ),
   );
   const first = nodeAt(editor, "li:first-child p");
   const last = nodeAt(editor, "li:last-child p");
@@ -404,7 +408,8 @@ async function orderedListClipboard() {
   equal(copied, "1. First\n2. Second\n3. Third");
   equal(cut, "1. First\n2. Second\n3. Third");
   clipboard(editor, "paste", cut);
-  const items = () => Array.from(editor.querySelectorAll("ol > li"), (item) => item.textContent);
+  const items = () =>
+    Array.from(editor.querySelectorAll("ol > li"), (item) => item.textContent);
   const expected = ["First", "Second", "Third"];
   equal(items(), expected);
 
@@ -432,7 +437,11 @@ async function codeClipboard() {
 
 async function editAcrossCodeAndParagraph() {
   const { host, direct, editor } = await fixture((markdown) =>
-    markdown.edit(EditCommand.Paste, markdown.current().selection, "Before\n\n```rs\na😀z\n```"),
+    markdown.edit(
+      EditCommand.Paste,
+      markdown.current().selection,
+      "Before\n\n```rs\na😀z\n```",
+    ),
   );
   const paragraph = nodeAt(editor, "p");
   const code = nodeAt(editor, "pre");
@@ -592,13 +601,19 @@ async function typedTable() {
     input(editor, "insertParagraph");
   }
 
-  const headers = Array.from(editor.querySelectorAll("table th"), (cell) => cell.textContent);
+  const headers = Array.from(
+    editor.querySelectorAll("table th"),
+    (cell) => cell.textContent,
+  );
   const output = markdown.toMarkdown();
   input(editor, "historyUndo");
 
   equal(headers, ["a", "b"]);
   equal(output, "| a | b |\n| --- | --- |\n");
-  equal(Array.from(editor.querySelectorAll("p"), (node) => node.textContent), ["|a|b|", "|-|-|"]);
+  equal(
+    Array.from(editor.querySelectorAll("p"), (node) => node.textContent),
+    ["|a|b|", "|-|-|"],
+  );
   mounted.destroy();
 }
 
@@ -721,7 +736,9 @@ async function tableCellEditsPreserveGfm() {
 async function clearDocumentContainingATable() {
   for (const legacy of [false, true]) {
     let snapshot = new Uint8Array();
-    const capture = (bytes: Uint8Array) => { snapshot = new Uint8Array(bytes); };
+    const capture = (bytes: Uint8Array) => {
+      snapshot = new Uint8Array(bytes);
+    };
     const markdown = await loadMarkdown("./stratalith.wasm", capture);
     const editor = document.createElement("div");
     document.body.replaceChildren(editor);
@@ -983,6 +1000,36 @@ async function extensionStyles() {
   mounted.destroy();
 }
 
+async function pasteContracts() {
+  await structuredPaste((editor, text) => clipboard(editor, "paste", text));
+  await structuredPaste((editor, text) => input(editor, "insertFromPaste", text));
+  await longPaste("");
+  await longPaste("height: 240px; overflow: auto");
+}
+
+async function longPaste(style: string) {
+  const editor = document.createElement("div");
+  editor.style.cssText = style;
+  document.body.replaceChildren(editor);
+  const mounted = await mountEditor(editor, { wasmUrl: "./stratalith.wasm" });
+  editor.focus();
+  const line = "日本語の折り返し".repeat(12);
+  const item = `  - **見出し**\n    - ${line}\n      - ${line}\n      - ${line}\n`;
+  const source = `- 章\n${item.repeat(4)}\n`.repeat(7) + "最後の行";
+
+  clipboard(editor, "paste", source);
+
+  const caret = document.getSelection()?.getRangeAt(0).getBoundingClientRect();
+  const bounds = editor.getBoundingClientRect();
+
+  equal(editor.textContent?.endsWith("最後の行"), true);
+  equal(mounted.toMarkdown().trimEnd().endsWith("最後の行"), true);
+  equal(document.getSelection()?.focusNode?.textContent, "最後の行");
+  equal(caret && caret.top >= 0 && caret.bottom <= window.innerHeight + 1, true);
+  equal(caret && caret.top >= bounds.top && caret.bottom <= bounds.bottom + 1, true);
+  mounted.destroy();
+}
+
 async function sharedTheme() {
   const wasmUrl = "./stratalith.wasm";
   const plain = document.createElement("div");
@@ -1015,7 +1062,189 @@ async function sharedTheme() {
   first.destroy();
 }
 
+async function exitFixture() {
+  const source = ":::warning\n```\na\nb\n```\n:::";
+  const { host, editor } = await fixture((md) =>
+    md.edit(EditCommand.Paste, md.current().selection, source),
+  );
+  const press = (key: string, metaKey = false) =>
+    editor.dispatchEvent(
+      new KeyboardEvent("keydown", { key, metaKey, cancelable: true }),
+    );
+  return { host, editor, press };
+}
+
+async function previewParagraph() {
+  const { host, editor, press } = await exitFixture();
+  const before = host.current();
+
+  press("ArrowDown");
+  const inner = editor.querySelector("pre + [data-paragraph-exit]") !== null;
+  press("ArrowDown");
+  const outer = editor.querySelector(":scope > [data-paragraph-exit]") !== null;
+  press("ArrowUp");
+  const back = editor.querySelector("pre + [data-paragraph-exit]") !== null;
+  press("ArrowUp");
+  const after = host.current();
+
+  equal([inner, outer, back], [true, true, true]);
+  equal(after, before);
+  equal(editor.querySelector("[data-paragraph-exit]"), null);
+}
+
+async function commitParagraph() {
+  const { host, editor, press } = await exitFixture();
+  const before = host.current();
+  press("ArrowDown");
+  press("ArrowDown");
+
+  compose(editor, "本文");
+  const after = host.current();
+  input(editor, "historyUndo");
+  const undone = host.current();
+
+  equal(after.nodes[1], {
+    kind: "paragraph",
+    children: [{ kind: "text", value: "本文", children: [] }],
+  });
+  equal(undone.nodes, before.nodes);
+}
+
+async function explicitParagraph() {
+  const { host, press } = await exitFixture();
+
+  press("Enter", true);
+  const warning = host.current().nodes[0];
+
+  equal(
+    warning.children.map((node) => node.kind),
+    ["codeBlock", "paragraph"],
+  );
+}
+
+async function downWithinCode() {
+  const { editor, press } = await exitFixture();
+  document.getSelection()?.collapse(nodeAt(editor, "pre"), 0);
+
+  const native = press("ArrowDown");
+
+  equal(native, true);
+  equal(editor.querySelector("[data-paragraph-exit]"), null);
+}
+
+async function shareParagraph() {
+  const element = document.createElement("div");
+  document.body.replaceChildren(element);
+  const editor = await mountEditor(element, {
+    wasmUrl: "./stratalith-sync.wasm",
+    renderExtension: renderExtensions((_id, source) => source),
+  });
+  const batches: number[] = [];
+  requireSharing(editor).startSharing(new Uint8Array(16).fill(1), (batch) =>
+    batches.push(batch.length),
+  );
+  clipboard(element, "paste", ":::warning\n```\ncode\n```\n:::");
+  const initial = batches.length;
+
+  element.dispatchEvent(
+    new KeyboardEvent("keydown", { key: "ArrowDown", cancelable: true }),
+  );
+  const during = batches.length;
+  input(element, "insertText", "中");
+  const source = editor.toMarkdown();
+
+  equal(during, initial);
+  equal(batches.length, initial + 1);
+  equal(source, ":::warning\n```\ncode\n```\n\n中\n:::\n");
+  editor.destroy();
+}
+
+async function leaveTable() {
+  const editor = document.createElement("div");
+  document.body.replaceChildren(editor);
+  const md = await loadMarkdown("./stratalith.wasm");
+  md.edit(
+    EditCommand.Paste,
+    md.current().selection,
+    "| a | b |\n| --- | --- |\n| c | d |",
+  );
+  const mounted = attachEditor(editor, md, reportError, {
+    renderExtension: renderTable,
+  });
+  const down = () =>
+    editor.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "ArrowDown", cancelable: true }),
+    );
+  document.getSelection()?.collapse(nodeAt(editor, "th p"), 0);
+
+  const inHeader = down();
+  document.getSelection()?.collapse(nodeAt(editor, "td p"), 0);
+  const lastRow = down();
+  input(editor, "insertText", "after");
+
+  equal(inHeader, true);
+  equal(lastRow, false);
+  equal(
+    md.current().nodes.map((node) => node.kind),
+    ["extensionBlock", "paragraph"],
+  );
+  equal(editor.querySelector("table + p")?.textContent, "after");
+  mounted.destroy();
+}
+
+async function dismissParagraphPreview(key: string) {
+  const { host, editor, press } = await exitFixture();
+  const before = host.current();
+  press("ArrowDown");
+
+  press(key);
+  const after = host.current();
+
+  equal(editor.querySelector("[data-paragraph-exit]"), null);
+  equal(after, before);
+}
+
+async function deleteParagraphPreview(inputType: string) {
+  const { host, editor, press } = await exitFixture();
+  const before = host.current();
+  press("ArrowDown");
+
+  input(editor, inputType);
+  const after = host.current();
+
+  equal(after, before);
+  equal(editor.querySelector("[data-paragraph-exit]"), null);
+}
+
+async function deleteEmptyExit(inputType: string) {
+  const { host, editor, press } = await exitFixture();
+  const before = host.current();
+  press("Enter", true);
+  const inserted = host.current();
+
+  input(editor, inputType);
+  const after = host.current();
+  input(editor, "historyUndo");
+  const undone = host.current();
+
+  equal(after.nodes, before.nodes);
+  equal(after.selection.slice(0, 4), before.selection.slice(0, 4));
+  equal(undone.nodes, inserted.nodes);
+}
+
 async function keyboardContracts() {
+  await deleteParagraphPreview("deleteContentBackward");
+  await deleteParagraphPreview("deleteContentForward");
+  await dismissParagraphPreview("Delete");
+  await dismissParagraphPreview("Backspace");
+  await deleteEmptyExit("deleteContentBackward");
+  await deleteEmptyExit("deleteContentForward");
+  await shareParagraph();
+  await leaveTable();
+  await previewParagraph();
+  await commitParagraph();
+  await explicitParagraph();
+  await downWithinCode();
   await collapseAll("ArrowLeft", [0, 0, 0, 0]);
   await collapseAll("ArrowRight", [1, 3, 1, 3]);
   await enterBindings("insertParagraph", EditCommand.Enter);
@@ -1048,7 +1277,88 @@ async function relayPreservesEditorOnDraftRestore() {
   equal(peer.subscribe().length > 0, true);
 }
 
+async function slashFixture() {
+  const { editor, host } = await fixture(() => undefined);
+  input(editor, "insertText", "/");
+  const search = document.querySelector("input[aria-label='Slash command']");
+  if (!(search instanceof HTMLInputElement)) {
+    throw new Error("Missing slash search");
+  }
+  return { editor, host, search };
+}
+
+async function cancelSlash() {
+  const { editor, host, search } = await slashFixture();
+
+  search.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+  const result = host.toMarkdown();
+
+  equal(result, "");
+  equal(document.activeElement === editor, true);
+  equal(search.isConnected, false);
+}
+
+async function selectSlashWithArrow() {
+  const { host, search } = await slashFixture();
+
+  search.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown" }));
+  search.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" }));
+  const result = host.toMarkdown();
+
+  equal(result, "## \n");
+}
+
+async function clickSlash() {
+  const { host, search } = await slashFixture();
+  search.value = "すうしき";
+  search.dispatchEvent(new InputEvent("input"));
+  const button = search.parentElement?.querySelector("button");
+
+  button?.click();
+  const result = host.toMarkdown();
+
+  equal(result, "$$\n\n$$\n");
+}
+
+async function composeSlash() {
+  const { editor, host, search } = await slashFixture();
+  const before = host.current();
+
+  search.value = "数式　";
+  search.dispatchEvent(new InputEvent("input"));
+  search.dispatchEvent(
+    new KeyboardEvent("keydown", { key: "Enter", isComposing: true }),
+  );
+  const during = host.current();
+  search.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" }));
+  const result = host.toMarkdown();
+
+  equal(during, before);
+  equal(result, "$$\n\n$$\n");
+  equal(document.activeElement === editor, true);
+}
+
+async function slashComposition() {
+  const { editor, host } = await fixture(() => undefined);
+
+  compose(editor, "／数式　");
+  const search = document.querySelector("input[aria-label='Slash command']");
+  search?.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" }));
+  const result = host.toMarkdown();
+
+  equal(result, "$$\n\n$$\n");
+}
+
+async function slashMenuContracts() {
+  await slashComposition();
+  await composeSlash();
+  await cancelSlash();
+  await selectSlashWithArrow();
+  await clickSlash();
+}
+
 async function run() {
+  await slashMenuContracts();
   await relayPreservesEditorOnDraftRestore();
   const local = await loadMarkdown("./stratalith.wasm");
   equal(local.sharing, undefined);
@@ -1071,8 +1381,7 @@ async function run() {
   await orderedListClipboard();
   await codeClipboard();
   await editAcrossCodeAndParagraph();
-  await structuredPaste((editor, text) => clipboard(editor, "paste", text));
-  await structuredPaste((editor, text) => input(editor, "insertFromPaste", text));
+  await pasteContracts();
   await nonCancelableReplacement();
 
   await replacement((editor) => input(editor, "insertText", "€"));

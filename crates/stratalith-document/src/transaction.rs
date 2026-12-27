@@ -59,6 +59,12 @@ pub enum Edit {
     },
     IndentListItem(NodeId),
     OutdentListItem(NodeId),
+    /// Rejoin a split list item to its previous sibling, including trailing blocks.
+    /// `depth` counts split inline nodes along the seam, including the leaf.
+    JoinListItem {
+        item: NodeId,
+        depth: usize,
+    },
     /// Delete between either ordering of endpoints. Across blocks, retain the
     /// start block and append the surviving suffix. When one endpoint is in
     /// code and the other in rich text, keep the surviving blocks separate.

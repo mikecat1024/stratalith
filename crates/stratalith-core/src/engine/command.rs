@@ -69,11 +69,11 @@ pub enum Command {
     /// Deletes the selection or the preceding unit of [`TextBlockPosition`].
     /// At a block boundary, unwraps a list item or joins adjacent inline content.
     /// If the document contains only an empty heading, replaces it with an empty paragraph.
-    /// A code block containing only line breaks becomes an empty paragraph.
+    /// A code block becomes a paragraph only if it was already empty.
     Backspace,
     /// Deletes the selection or the following unit of [`TextBlockPosition`].
     /// At a block boundary, joins adjacent inline content in document order.
-    /// A code block containing only line breaks becomes an empty paragraph.
+    /// A code block becomes a paragraph only if it was already empty.
     Delete,
     /// Delete to the word navigation boundary, falling back to Backspace at block start.
     DeleteWordBackward,
@@ -82,8 +82,7 @@ pub enum Command {
     /// Replaces the selection with a paragraph split or a newline in a code block.
     /// Continues list items and moves heading or quoted suffixes into a paragraph.
     Enter,
-    /// Insert a hard break. Within one code block, move the surviving suffix
-    /// to a sibling paragraph and place the caret at its start.
+    /// Replace the selection with an inline hard break or a literal newline in code.
     InsertHardBreak,
     /// Nest the item containing the selection focus under its previous sibling.
     IndentListItem,
@@ -255,15 +254,42 @@ impl EditorEngine {
                 self.view().resolve_selection(target)?,
                 fragment,
             ),
-            Command::InsertHardBreak => insert_hard_break(&self.document, selection),
+            Command::InsertHardBreak => {
+                replace_with_break(&self.document, selection, LineBreak::Hard)
+            }
             Command::IndentListItem => {
                 move_list_item(&self.document, selection, Edit::IndentListItem)
             }
             Command::OutdentListItem => {
                 move_list_item(&self.document, selection, Edit::OutdentListItem)
             }
-            Command::Enter => replace_with_break(&self.document, selection, LineBreak::Paragraph),
-            Command::Backspace => delete(&self.document, selection, Direction::Backward),
+            Command::Enter => {
+                let steps = replace_with_break(&self.document, selection, LineBreak::Paragraph)?;
+                let split = steps
+                    .first()
+                    .and_then(|step| blocks::list_split_depth(&self.document, step));
+                let start = self.replica.operations().len();
+                self.commit_steps(dispatch, steps, accepts)?;
+                if self.replica.operations().len() > start
+                    && let Some(group) = self.history.open_group_mut()
+                {
+                    group.list_split_depth = split;
+                }
+                return Ok(());
+            }
+            Command::Backspace => {
+                match self
+                    .history
+                    .open_group_mut()
+                    .filter(|group| group.after == dispatch)
+                    .and_then(|group| group.list_split_depth)
+                {
+                    Some(depth) => {
+                        blocks::rejoin_list_item(&self.document, selection.focus(), depth)
+                    }
+                    None => delete(&self.document, selection, Direction::Backward),
+                }
+            }
             Command::Delete => delete(&self.document, selection, Direction::Forward),
             Command::DeleteWordBackward => {
                 navigation::delete_word(self, selection, Direction::Backward)
@@ -597,40 +623,6 @@ fn paste(
     }])
 }
 
-fn insert_hard_break(
-    document: &Document,
-    selection: BlockSpan,
-) -> Result<Vec<EditStep>, EditError> {
-    let [start, end] = selection.ordered_endpoints(document)?;
-    if !matches!(
-        document.node(start.block).unwrap().kind(),
-        NodeKind::CodeBlock(_)
-    ) {
-        return replace_with_break(document, selection, LineBreak::Hard);
-    }
-    let edits = if start.block == end.block {
-        vec![Edit::SplitCodeBlock(selection)]
-    } else {
-        vec![
-            Edit::Delete(selection),
-            Edit::SplitCodeBlock(BlockSpan::caret(start)),
-        ]
-    };
-    let cursor = TextBlockPosition {
-        affinity: Affinity::Downstream,
-        ..start
-    };
-    let mut step = EditStep::stage_transaction(
-        document,
-        Transaction::new(edits),
-        cursor,
-        Affinity::Downstream,
-        None,
-    )?;
-    step.track_suffix(start, end);
-    Ok(vec![step])
-}
-
 fn move_list_item(
     document: &Document,
     selection: BlockSpan,
@@ -784,6 +776,11 @@ fn delete(
             Direction::Backward => at.offset == 0,
             Direction::Forward => at.offset == TextBlock::new(document, at.block)?.cursor_len(),
         };
+        if boundary
+            && let Some((after, caret)) = blocks::remove_empty_neighbor(document, at, &direction)
+        {
+            return Ok(vec![EditStep::standalone(after, BlockSpan::caret(caret))]);
+        }
         if boundary
             && let Some(neighbor) = blocks::adjacent_block(document, at.block, &direction)
             && let Some(node) = document.node(neighbor)

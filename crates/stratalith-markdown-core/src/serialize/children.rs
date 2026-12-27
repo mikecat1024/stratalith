@@ -57,7 +57,10 @@ pub(super) fn equivalent(left: &Document, right: &Document) -> bool {
     let roots = match left.blocks() {
         [.., atom, tail]
             if left.node(*atom).is_some_and(|node| {
-                matches!(node.kind(), NodeKind::ExtensionBlock(_)) && node.children().is_empty()
+                matches!(
+                    node.kind(),
+                    NodeKind::ThematicBreak(_) | NodeKind::ExtensionBlock(_)
+                ) && node.children().is_empty()
             }) && left.node(*tail).is_some_and(|node| {
                 matches!(node.kind(), NodeKind::Paragraph(_)) && node.children().is_empty()
             }) =>
@@ -82,6 +85,16 @@ fn same_children(
             (None, None) => return true,
             (Some(Child::Text(a)), Some(Child::Text(b))) if a == b => {}
             (Some(Child::Node(a)), Some(Child::Node(b))) if a.kind() == b.kind() => {
+                // Empty containers have an editable paragraph only in the editor.
+                if matches!(a.kind(), NodeKind::ListItem(_) | NodeKind::BlockQuote(_))
+                    && b.children().is_empty()
+                    && let [only] = a.children()
+                    && left.node(*only).is_some_and(|node| {
+                        node.is_kind(kind::Paragraph) && node.children().is_empty()
+                    })
+                {
+                    continue;
+                }
                 if !same_children(left, a.children(), right, b.children()) {
                     return false;
                 }

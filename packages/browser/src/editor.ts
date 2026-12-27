@@ -1,3 +1,5 @@
+import { paragraphExit } from "./paragraph-exit.js";
+import { slashMenu } from "./slash.js";
 import { bindControls } from "./controls.js";
 import { handleKeyboardInput, inputEdit, pasteText } from "./input.js";
 import {
@@ -19,6 +21,40 @@ import {
   type Markdown,
   blockSelectionTag,
 } from "./wasm.js";
+
+// Restoring a DOM selection after a canceled paste does not scroll it into view.
+// Use the caret rectangle because a single paragraph can exceed the viewport.
+function revealPasteCaret(editor: HTMLElement) {
+  const selection = document.getSelection();
+  if (
+    !selection?.isCollapsed ||
+    !selection.rangeCount ||
+    !editor.contains(selection.focusNode)
+  ) {
+    return;
+  }
+  const range = selection.getRangeAt(0);
+  const delta = (top: number, bottom: number) => {
+    const caret = range.getBoundingClientRect();
+
+    return Math.min(0, caret.top - top) + Math.max(0, caret.bottom - bottom);
+  };
+
+  for (
+    let node: HTMLElement | null = editor;
+    node && node !== document.scrollingElement;
+    node = node.parentElement
+  ) {
+    if (
+      node.scrollHeight > node.clientHeight &&
+      /auto|scroll/.test(getComputedStyle(node).overflowY)
+    ) {
+      const top = node.getBoundingClientRect().top + node.clientTop;
+      node.scrollTop += delta(top, top + node.clientHeight);
+    }
+  }
+  window.scrollBy(0, delta(0, window.innerHeight));
+}
 
 let nextThemeId = 0;
 
@@ -45,6 +81,47 @@ function applyTheme(
   });
 }
 
+function teardownEditor(editor: HTMLElement, listeners: AbortController) {
+  const previousEditable = editor.getAttribute("contenteditable");
+
+  return () => {
+    if (listeners.signal.aborted) {
+      return;
+    }
+    listeners.abort();
+    clearBlockHighlight(editor);
+    if (previousEditable === null) {
+      editor.removeAttribute("contenteditable");
+    } else {
+      editor.setAttribute("contenteditable", previousEditable);
+    }
+  };
+}
+
+function readInput(
+  editor: HTMLElement,
+  read: ReadSelection,
+  event: InputEvent,
+  before: DocumentSelection,
+): InputEdit | null {
+  if (before[4] === blockSelectionTag) {
+    const operation = inputEdit(event, before, read);
+    if (operation) {
+      operation[4] = before;
+    }
+    return operation;
+  }
+  if (
+    (event.inputType === "deleteContentBackward" ||
+      event.inputType === "deleteContentForward" ||
+      event.inputType === "deleteContent") &&
+    selectsWholeDocument(editor)
+  ) {
+    return [EditCommand.ClearDocument, before];
+  }
+  return inputEdit(event, before, read);
+}
+
 export interface Presentation {
   renderExtension?: RenderExtensionBlock;
   renderInline?: RenderExtensionInline;
@@ -67,6 +144,8 @@ export function bindEditor(
     | undefined;
 
   const restore = ({ nodes, selection }: State, reuse = false) => {
+    exits.clear();
+    slash.close();
     hideControls();
     renderedSelection = selection;
     read = renderEditableDocument(editor, nodes, selection, reuse, {
@@ -74,45 +153,29 @@ export function bindEditor(
       renderInline,
     });
   };
-  const selectionNow = () => read(document.getSelection()) ?? renderedSelection;
-  const readInput = (
-    event: InputEvent,
-    before: DocumentSelection,
-  ): InputEdit | null => {
-    if (before[4] === blockSelectionTag) {
-      const operation = inputEdit(event, before, read);
-      if (operation) {
-        operation[4] = before;
-      }
-      return operation;
-    }
-    if (
-      (event.inputType === "deleteContentBackward" ||
-        event.inputType === "deleteContentForward" ||
-        event.inputType === "deleteContent") &&
-      selectsWholeDocument(editor)
-    ) {
-      return [EditCommand.ClearDocument, before];
-    }
-    return inputEdit(event, before, read);
-  };
+  const selectionNow = () =>
+    exits.source() ?? read(document.getSelection()) ?? renderedSelection;
   const restoreAt = (selection: DocumentSelection) =>
     restore({ ...markdown.current(), selection });
   const listeners = new AbortController();
+  const exits = paragraphExit(editor, markdown, listeners.signal);
   const listen = <EventName extends keyof HTMLElementEventMap>(
     type: EventName,
     listener: (event: HTMLElementEventMap[EventName]) => void,
   ) => editor.addEventListener(type, listener, { signal: listeners.signal });
-  const previousEditable = editor.getAttribute("contenteditable");
+
   let publish: ((operations: readonly Uint8Array[]) => void) | undefined;
   const commit = (reuse: boolean, args: InputEdit) => {
     let result;
     try {
-      result = markdown.edit(...args);
+      result = markdown.edit(...exits.redirect(args));
       if (!result) {
         return false;
       }
       restore(result, reuse);
+      if (args[0] === EditCommand.Paste) {
+        revealPasteCaret(editor);
+      }
     } catch (error) {
       showError(error);
       return false;
@@ -129,6 +192,7 @@ export function bindEditor(
 
   const edit = (...args: InputEdit) => commit(true, args);
 
+  const slash = slashMenu(editor, markdown, edit, restoreAt, listeners.signal);
   const hideControls = bindControls(
     editor,
     listeners.signal,
@@ -150,6 +214,10 @@ export function bindEditor(
     event: InputEvent,
     reuse: boolean,
   ) => {
+    if (exits.dismissDeletion(event)) {
+      // Non-cancelable input has already changed the DOM. Let the caller restore it.
+      return reuse;
+    }
     if (!operation) {
       return false;
     }
@@ -188,7 +256,11 @@ export function bindEditor(
     }
     pending = undefined;
     const before = selectionNow();
-    const operation = readInput(event, before);
+    if (!exits.source() && slash.intercept(event, before)) {
+      event.preventDefault();
+      return;
+    }
+    const operation = readInput(editor, read, event, before);
     if (event.cancelable) {
       event.preventDefault();
       applyInput(operation, event, true);
@@ -208,7 +280,7 @@ export function bindEditor(
     if (pending) {
       operation = pending.edit;
     } else {
-      operation = readInput(event, before);
+      operation = readInput(editor, read, event, before);
     }
     pending = undefined;
     if (!applyInput(operation, event, false)) {
@@ -222,6 +294,12 @@ export function bindEditor(
   listen("compositionend", (event) => {
     const current = composition;
     composition = undefined;
+    if (current && !exits.source() && /^[／/]/u.test(event.data)) {
+      restoreAt(current.before);
+      if (slash.open(current.before, event.data)) {
+        return;
+      }
+    }
     if (
       current &&
       (!event.data ||
@@ -238,6 +316,10 @@ export function bindEditor(
   });
   listen("keydown", (event) => {
     if (composition || event.isComposing) {
+      return;
+    }
+    if (exits.key(event, selectionNow(), edit)) {
+      event.preventDefault();
       return;
     }
     handleKeyboardInput(event, editor, selectionNow, edit);
@@ -261,18 +343,7 @@ export function bindEditor(
       event.preventDefault();
     }
   });
-  const destroy = () => {
-    if (listeners.signal.aborted) {
-      return;
-    }
-    listeners.abort();
-    clearBlockHighlight(editor);
-    if (previousEditable === null) {
-      editor.removeAttribute("contenteditable");
-    } else {
-      editor.setAttribute("contenteditable", previousEditable);
-    }
-  };
+  const destroy = teardownEditor(editor, listeners);
   try {
     applyTheme(editor, theme, listeners.signal);
     editor.setAttribute("contenteditable", "true");

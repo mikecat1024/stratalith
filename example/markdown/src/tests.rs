@@ -358,3 +358,204 @@ fn shared_presentations_keep_extension_instances_distinct() {
         assert!(root.is_none());
     }
 }
+
+#[test]
+fn slash_entries_insert_blocks_in_one_undo_step() {
+    use stratalith_core::{Command, EditorEngine};
+    use stratalith_document::builder::{document, paragraph};
+    let md = super::dialect();
+    for entry in md.search_slash("") {
+        let doc = document([paragraph([])]).unwrap();
+        let at = TextBlockPosition {
+            block: doc.blocks()[0],
+            offset: 0,
+            affinity: Affinity::Downstream,
+        };
+        let mut editor = EditorEngine::new(doc, BlockSpan::caret(at)).unwrap();
+        let selection = editor.selection();
+        let command = md
+            .slash_command(&editor, selection, entry.name)
+            .unwrap()
+            .unwrap();
+
+        editor
+            .execute_with_structure_check(command, selection, None, |before, after| {
+                md.accepts_structure(before, after)
+            })
+            .unwrap();
+        let inserted = editor.document().walk().next().unwrap().kind().clone();
+        let output = md.serialize(editor.document()).expect(entry.name);
+        editor
+            .execute(Command::Undo, editor.selection(), None)
+            .unwrap();
+
+        assert!(!output.is_empty());
+        assert!(
+            !matches!(inserted, NodeKind::Paragraph(_)),
+            "{}",
+            entry.name
+        );
+        assert_eq!(editor.document().walk().count(), 1);
+        assert_eq!(editor.view().selection_positions(), BlockSpan::caret(at));
+    }
+}
+
+#[test]
+fn todo_marker_survives_export() {
+    let md = super::dialect();
+    let doc = md.parse("- [ ] Read\n- [x] Write").unwrap();
+
+    let source = md.serialize(&doc).unwrap();
+
+    assert_eq!(source, "- [ ] Read\n- [x] Write\n");
+}
+
+#[test]
+fn paragraph_exits_skip_fixed_structure_and_preserve_nested_containers() {
+    use stratalith_markdown::ParagraphIntent;
+    let md = super::dialect();
+    for source in [
+        "$$\nx\n$$",
+        "```mermaid\na --> b\n```",
+        "| a | b |\n| --- | --- |\n| c | d |",
+        "> nested",
+        "- list",
+    ] {
+        let doc = md.parse(&format!(":::note\n{source}\n:::")).unwrap();
+        let root = doc.blocks()[0];
+        let child = doc.node(root).unwrap().children()[0];
+        let block = doc
+            .walk()
+            .filter(|node| matches!(node.kind(), NodeKind::CodeBlock(_) | NodeKind::Paragraph(_)))
+            .last()
+            .unwrap()
+            .id();
+
+        let stops = (0..3)
+            .filter_map(|level| {
+                md.paragraph_exit(&doc, block, ParagraphIntent::Down(level), "")
+                    .map(|exit| exit.after)
+            })
+            .collect::<Vec<_>>();
+
+        assert_eq!(stops, [child, root], "{source}");
+    }
+}
+
+#[test]
+fn paragraph_shortcut_inserts_between_existing_siblings() {
+    use stratalith_core::EditorEngine;
+    use stratalith_markdown::ParagraphIntent;
+    let md = super::dialect();
+    let doc = md.parse("# first\n\nlast").unwrap();
+    let block = doc.blocks()[0];
+    let at = TextBlockPosition {
+        block,
+        offset: 2,
+        affinity: Affinity::Downstream,
+    };
+    let mut editor = EditorEngine::new(doc, BlockSpan::caret(at)).unwrap();
+
+    let preview = md.paragraph_exit(editor.document(), block, ParagraphIntent::Down(0), "");
+    let exit = md
+        .paragraph_exit(editor.document(), block, ParagraphIntent::Insert, "段落")
+        .unwrap();
+    editor
+        .execute(exit.command, editor.selection(), None)
+        .unwrap();
+    let result = md.serialize(editor.document()).unwrap();
+
+    assert!(preview.is_none());
+    assert_eq!(result, "# first\n\n段落\n\nlast\n");
+    assert_eq!(editor.view().selection_positions().focus().offset, 2);
+}
+
+#[test]
+fn deleting_exit_paragraph_preserves_previous_subtree_and_restores_caret() {
+    use stratalith_core::{Command, EditorEngine};
+    use stratalith_markdown::{BlockAction, ParagraphIntent};
+    let md = super::dialect();
+    for source in [
+        ":::warning\n```\n日本語😀\n```\n:::",
+        "```rs\na\nb\n```",
+        "$$\nx\n$$",
+        "```mermaid\na --> b\n```",
+        "| a | b |\n| --- | --- |\n| c | d |",
+        "> quoted",
+        "- nested",
+        "# title",
+    ] {
+        for action in [BlockAction::Backspace, BlockAction::Delete] {
+            let doc = md.parse(source).unwrap();
+            let before = md.serialize(&doc).unwrap();
+            let block = doc
+                .walk()
+                .filter(|node| node.kind().is_text_block())
+                .last()
+                .unwrap()
+                .id();
+            let offset = stratalith_document::TextBlock::new(&doc, block)
+                .unwrap()
+                .cursor_len();
+            let caret = TextBlockPosition {
+                block,
+                offset,
+                affinity: Affinity::Upstream,
+            };
+            let mut editor = EditorEngine::new(doc, BlockSpan::caret(caret)).unwrap();
+            let exit = md
+                .paragraph_exit(editor.document(), block, ParagraphIntent::Insert, "")
+                .unwrap();
+            editor
+                .execute(exit.command, editor.selection(), None)
+                .unwrap();
+            let inserted = editor.snapshot();
+            let delete = md.command(&editor, editor.selection(), action).unwrap();
+
+            editor
+                .execute_with_structure_check(delete, editor.selection(), None, |a, b| {
+                    md.accepts_structure(a, b)
+                })
+                .unwrap();
+            let after = md.serialize(editor.document());
+            let focus = editor.view().selection_positions().focus();
+            editor
+                .execute(Command::Undo, editor.selection(), None)
+                .unwrap();
+            let undone = editor.snapshot();
+
+            assert_eq!(focus.block, block, "{source}");
+            assert_eq!(focus.offset, offset, "{source}");
+            assert_eq!(after.unwrap(), before);
+            assert_eq!(undone, inserted);
+        }
+    }
+}
+
+#[test]
+fn forward_delete_at_code_end_removes_only_following_empty_paragraph() {
+    use stratalith_core::{Command, EditorEngine};
+    use stratalith_markdown::ParagraphIntent;
+    let md = super::dialect();
+    let doc = md.parse(":::warning\n```\nfoo\n```\n:::").unwrap();
+    let block = doc.node(doc.blocks()[0]).unwrap().children()[0];
+    let at = TextBlockPosition {
+        block,
+        offset: 4,
+        affinity: Affinity::Upstream,
+    };
+    let mut editor = EditorEngine::new(doc, BlockSpan::caret(at)).unwrap();
+    let before = editor.snapshot();
+    let exit = md
+        .paragraph_exit(editor.document(), block, ParagraphIntent::Insert, "")
+        .unwrap();
+    editor
+        .execute(exit.command, editor.selection(), None)
+        .unwrap();
+    let target = editor.view().track_selection(BlockSpan::caret(at)).unwrap();
+
+    editor.execute(Command::Delete, target, None).unwrap();
+    let after = editor.snapshot();
+
+    assert_eq!(after, before);
+}

@@ -11,6 +11,12 @@ pub(super) struct Composition {
 
 impl Editor {
     fn plain_text(&self) -> String {
+        if self.preview.is_some() {
+            return String::new();
+        }
+        if let Some(menu) = &self.slash {
+            return menu.query.clone();
+        }
         self.rows
             .iter()
             .map(|row| row.text.as_str())
@@ -18,7 +24,7 @@ impl Editor {
             .join("\n")
     }
 
-    fn input_text(&self) -> String {
+    pub(super) fn input_text(&self) -> String {
         let mut text = self.plain_text();
         if let Some(mark) = &self.composition {
             text.replace_range(mark.target.clone(), &mark.text);
@@ -67,15 +73,27 @@ impl Editor {
         a.min(b)..a.max(b)
     }
 
+    fn input_selection(&self) -> Range<usize> {
+        if self.preview.is_some() {
+            return 0..0;
+        }
+        if let Some(menu) = &self.slash {
+            let end = menu.query.len();
+            end..end
+        } else {
+            self.selected_bytes()
+        }
+    }
+
     fn replacement(&self, range: Option<Range<usize>>, new: &str) -> (Range<usize>, String, usize) {
         if range.is_none() && self.composition.is_none() {
-            return (self.selected_bytes(), new.into(), 0);
+            return (self.input_selection(), new.into(), 0);
         }
         let text = self.input_text();
         let requested = range.map(|r| byte_for_utf16(&text, r.start)..byte_for_utf16(&text, r.end));
         let Some(mark) = &self.composition else {
             return (
-                requested.unwrap_or_else(|| self.selected_bytes()),
+                requested.unwrap_or_else(|| self.input_selection()),
                 new.into(),
                 0,
             );
@@ -96,6 +114,35 @@ impl Editor {
     }
 
     fn commit(&mut self, range: Range<usize>, text: String) {
+        if self.preview.is_some() {
+            self.composition = None;
+            if !text.is_empty() {
+                self.insert_exit(&text);
+            }
+            return;
+        }
+        if let Some(menu) = &mut self.slash {
+            menu.query.replace_range(range, &text);
+            menu.index = 0;
+            menu.scroll.scroll_to_item(0);
+            self.composition = None;
+            return;
+        }
+        if let Some(query) = text.strip_prefix(['/', '／'])
+            && self.markdown.search_slash(query).next().is_some()
+            && range == self.selected_bytes()
+            && self
+                .markdown
+                .can_slash(&self.engine, self.engine.selection())
+        {
+            self.controls.clear();
+            self.composition = None;
+            self.slash = Some(slash::Menu {
+                query: query.into(),
+                ..Default::default()
+            });
+            return;
+        }
         let target = if range == self.selected_bytes() {
             self.engine.selection()
         } else {
@@ -145,6 +192,8 @@ impl EntityInputHandler for Editor {
                 m.target.start + m.selected.start..m.target.start + m.selected.end,
                 false,
             )
+        } else if self.slash.is_some() || self.preview.is_some() {
+            (self.input_selection(), false)
         } else {
             let sel = self.engine.view().selection_positions();
             (
@@ -179,7 +228,12 @@ impl EntityInputHandler for Editor {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if range.is_none() && self.composition.is_none() {
+        if range.is_none()
+            && self.composition.is_none()
+            && self.preview.is_none()
+            && self.slash.is_none()
+            && !new.starts_with(['/', '／'])
+        {
             self.action(self.engine.selection(), BlockAction::Input(new));
         } else {
             let (target, text, _) = self.replacement(range, new);
@@ -218,7 +272,16 @@ impl EntityInputHandler for Editor {
     ) -> Option<Bounds<Pixels>> {
         let text = self.input_text();
         let byte = byte_for_utf16(&text, range.start);
-        let (pos, delta) = if let Some(m) = &self.composition
+        if let Some(preview) = &self.preview {
+            let layout = preview.layout.as_ref()?;
+            return Some(Bounds::new(
+                layout.position_for_index(byte)?,
+                size(px(1.), layout.line_height()),
+            ));
+        }
+        let (pos, delta) = if self.slash.is_some() {
+            (self.engine.view().selection_positions().focus(), 0)
+        } else if let Some(m) = &self.composition
             && byte >= m.target.start
         {
             let end = m.target.start + m.text.len();
@@ -244,6 +307,9 @@ impl EntityInputHandler for Editor {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<usize> {
+        if self.slash.is_some() || self.preview.is_some() {
+            return None;
+        }
         let byte = self.global_byte(self.hit(p)?);
         Some(self.plain_text()[..byte].encode_utf16().count())
     }

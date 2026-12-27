@@ -4,6 +4,7 @@ use stratalith_document::{BlockSpan, Document};
 
 /// The selected block and inline rules, in matching order.
 pub struct Markdown<'a> {
+    pub(crate) slashes: Vec<crate::SlashCommand>,
     pub(crate) blocks: Vec<RegisteredBlock<'a>>,
     pub(crate) inlines: Vec<RegisteredInline<'a>>,
 }
@@ -37,6 +38,19 @@ impl<'a> Markdown<'a> {
     }
 
     pub(crate) fn validated(self) -> Result<Self, MarkdownError> {
+        let mut names = std::collections::HashSet::new();
+        for entry in &self.slashes {
+            if entry.name.is_empty()
+                || entry.name.contains(char::is_whitespace)
+                || entry.name.contains(char::is_control)
+                || entry.label.contains(char::is_control)
+                || !names.insert(entry.name.to_lowercase())
+            {
+                return Err(MarkdownError::Unrepresentable(
+                    "Invalid or duplicate slash command",
+                ));
+            }
+        }
         let mut ids = std::collections::HashSet::new();
         for id in self
             .extensions()

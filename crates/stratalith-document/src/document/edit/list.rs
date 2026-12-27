@@ -112,6 +112,37 @@ impl Document {
         Ok(next)
     }
 
+    pub(super) fn join_list_item(
+        &mut self,
+        item: NodeId,
+        depth: usize,
+    ) -> Result<super::Change, EditError> {
+        self.item_list(item)?;
+        let missing = EditError::CannotMoveListItem(item);
+        let Some(&previous) = self.surrounding_siblings(item).0.last() else {
+            return Err(missing);
+        };
+        let (Some(&left), Some(&right)) = (
+            self.live(previous).children.last(),
+            self.live(item).children.first(),
+        ) else {
+            return Err(missing);
+        };
+        self.require_inline_block(left)?;
+        self.require_paragraph(right)?;
+        let offset = super::TextBlock::new(self, left)?.cursor_len();
+        self.rejoin_inlines(left, right, depth)?;
+        self.join_contents(left, right);
+        self.normalize(left);
+        self.move_suffix(item, 0, previous);
+        self.remove_node(item)?;
+        Ok(super::Change::Join {
+            left,
+            right,
+            offset,
+        })
+    }
+
     pub(super) fn unwrap_list_item(&mut self, item: NodeId) -> Result<(), EditError> {
         self.item_list(item)?;
         self.lift(item)?;
