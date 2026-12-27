@@ -82,11 +82,10 @@ fn item(kind: ListKind, depth: usize, index: usize, body: Div) -> Div {
         // Move the body below the marker when another indent would leave
         // less than a short line of text in the available width.
         .child(
-            div()
+            body.w_auto()
                 .flex_grow()
                 .flex_basis(px(STYLES.body.size * 8.))
-                .min_w_0()
-                .child(body),
+                .min_w_0(),
         )
 }
 

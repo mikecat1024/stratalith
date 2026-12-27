@@ -156,6 +156,9 @@ impl Editor {
         {
             RelayReply::Received(report) => {
                 if report.applied > 0 {
+                    if self.preview.take().is_some() {
+                        self.composition = None;
+                    }
                     self.controls.clear();
                     self.rows = BlockText::rows(peer.session.replica.document());
                     self.vertical_origin = None;

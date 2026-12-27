@@ -1,10 +1,12 @@
 mod images;
 mod input;
 mod notes;
+mod paragraph_exit;
 mod presentation;
 #[cfg(feature = "sync")]
 mod relay;
 mod save;
+mod slash;
 mod text;
 mod toolbar;
 
@@ -53,14 +55,14 @@ impl EditingSession {
     fn edit(
         &mut self,
         command: Command,
-        now: std::time::Duration,
+        now: Option<std::time::Duration>,
         markdown: &Markdown<'_>,
     ) -> Result<bool, String> {
         let selection = self.selection();
         #[cfg(feature = "sync")]
         let shared = matches!(self, Self::Shared(_));
         let operations = self
-            .execute_with_structure_check(command, selection, Some(now), |before, after| {
+            .execute_with_structure_check(command, selection, now, |before, after| {
                 markdown.accepts_structure(before, after)
             })
             .map_err(|e| e.to_string())?;
@@ -86,6 +88,8 @@ struct Editor {
     draft: Option<save::Autosave>,
     draft_status: String,
     saving: bool,
+    preview: Option<paragraph_exit::Preview>,
+    slash: Option<slash::Menu>,
     composition: Option<input::Composition>,
     scroll: ScrollHandle,
     controls: toolbar::Controls,
@@ -148,6 +152,8 @@ impl Editor {
             started: Instant::now(),
             message: None,
             saving: false,
+            preview: None,
+            slash: None,
             composition: None,
             scroll: ScrollHandle::new(),
             controls: toolbar::Controls::default(),
@@ -164,14 +170,17 @@ impl Editor {
     }
 
     fn edit(&mut self, command: Command) {
+        self.edit_at(command, Some(self.started.elapsed()));
+    }
+
+    fn edit_at(&mut self, command: Command, now: Option<std::time::Duration>) {
         self.controls.clear();
+        self.preview = None;
+        self.slash = None;
         self.composition = None;
         self.vertical_origin = None;
         self.reveal = matches!(command, Command::MoveCaret(_) | Command::Select(_));
-        match self
-            .engine
-            .edit(command, self.started.elapsed(), &self.markdown)
-        {
+        match self.engine.edit(command, now, &self.markdown) {
             Ok(changed) => {
                 self.message = None;
                 if changed {
@@ -188,6 +197,7 @@ impl Editor {
 
     fn select(&mut self, pos: TextBlockPosition, extend: bool) {
         self.vertical_origin = None;
+        self.preview = None;
         let anchor = if extend {
             self.engine.view().selection_positions().anchor()
         } else {
@@ -251,6 +261,16 @@ impl Editor {
             "up" | "down" => self.vertical_position(index, pos, origin, key == "up"),
             _ => pos,
         };
+        if key == "down"
+            && !shift
+            && !word
+            && !edge
+            && next == pos
+            && selection.anchor() == pos
+            && self.preview_exit(0)
+        {
+            return;
+        }
         self.select(next, shift);
         if vertical {
             self.vertical_origin = Some(origin);
@@ -332,7 +352,8 @@ impl Editor {
             .markdown
             .paste_command(&self.engine, self.engine.selection(), text)
         {
-            Ok(Some(command)) => self.edit(command),
+            // A plain paste uses ReplaceRange, but must not join adjacent typing.
+            Ok(Some(command)) => self.edit_at(command, None),
             Ok(None) => (),
             Err(error) => self.message = Some(error.to_string()),
         }
@@ -340,6 +361,14 @@ impl Editor {
 
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if self.composition.is_some() {
+            return;
+        }
+        if self.slash.is_some() {
+            if self.slash_key(event, cx) {
+                window.prevent_default();
+                cx.stop_propagation();
+                cx.notify();
+            }
             return;
         }
         let key = event.keystroke.key.as_str();
@@ -358,7 +387,24 @@ impl Editor {
         };
         let sel = self.engine.view().selection_positions();
         let target = self.engine.selection();
+        if mods.shift && matches!(key, "left" | "right" | "up" | "down") {
+            self.preview = None;
+        }
+        if self.preview_key(key, shortcut, cx) {
+            window.prevent_default();
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
         match (key, shortcut) {
+            ("enter", true)
+                if !mods.shift
+                    && !mods.alt
+                    && matches!(target, Selection::Text(_))
+                    && sel.anchor() == sel.focus() =>
+            {
+                self.insert_exit("")
+            }
             ("s", true) if !mods.shift && !mods.alt => {
                 if !event.is_held {
                     self.save_markdown(cx);
@@ -488,6 +534,7 @@ impl Editor {
         window: &Window,
     ) -> Div {
         let start = self.rows[index].start;
+        let preview_row = self.preview.is_some() && selection.caret.is_some();
         let row = &mut self.rows[index];
         let len = row.text.len();
         let local = |byte: usize| byte.saturating_sub(start).min(len);
@@ -516,7 +563,10 @@ impl Editor {
             .caret
             .filter(|focus| row.id == focus.block)
             .map(|focus| row.boundaries[focus.offset]);
-        if let Some(mark) = &self.composition {
+        if let Some(mark) = &self.composition
+            && self.slash.is_none()
+            && (self.preview.is_none() || preview_row)
+        {
             let replaced = local(mark.target.start)..local(mark.target.end);
             let first = (start..=start + len).contains(&mark.target.start);
             if first || !replaced.is_empty() {
@@ -607,19 +657,19 @@ impl Editor {
         let kind = node.kind();
         assert!(kind.is_block(), "expected a block");
         use presentation::{frame, rule};
-        let container = div().w_full();
         match kind {
             NodeKind::Paragraph(_) | NodeKind::Heading(_) | NodeKind::CodeBlock(_) => {
                 let placeholder = matches!(kind, NodeKind::Paragraph(_))
                     && doc.blocks() == [id]
                     && self.rows[*next].text.is_empty();
-                let mut block = match kind {
-                    NodeKind::Heading(h) => frame(container, STYLES.headings[h.level as usize]),
-                    NodeKind::CodeBlock(_) => frame(container, STYLES.code),
-                    _ => container,
+                let style = match kind {
+                    NodeKind::Heading(h) => Some(STYLES.headings[h.level as usize]),
+                    NodeKind::CodeBlock(_) => Some(STYLES.code),
+                    _ => None,
                 };
-                let text = self.text_element(*next, selection, placeholder, foreground, window);
-                block = block.child(text);
+                let mut block = self
+                    .text_element(*next, selection, placeholder, foreground, window)
+                    .when_some(style, frame);
                 for url in &self.rows[*next].images {
                     block = block.child(img(url.clone()).max_w_full());
                 }
@@ -628,7 +678,7 @@ impl Editor {
             }
             NodeKind::ThematicBreak(_) => rule(),
             NodeKind::BlockHtml(kind::BlockHtml(value)) => {
-                frame(container, STYLES.code).child(value.clone())
+                frame(div().w_full(), STYLES.code).child(value.clone())
             }
             _ => {
                 let mut group = presentation::Group::new(doc, id);
@@ -653,6 +703,17 @@ impl Editor {
                         window,
                     );
                     group = group.child(list_depth, i, body);
+                    if self
+                        .preview
+                        .as_ref()
+                        .is_some_and(|preview| preview.after == child)
+                    {
+                        group = group.child(
+                            list_depth,
+                            i + 1,
+                            self.preview_element(foreground, window),
+                        );
+                    }
                 }
                 if let Some((table, row)) = measurement {
                     self.controls.measure_table(group.element, table, row)
@@ -672,16 +733,17 @@ impl Render for Editor {
         );
         let palette = if dark { &STYLES.dark } else { &STYLES.light };
         let foreground = rgba(palette.foreground).into();
+        let slash_panel = self.slash_panel(palette.background, cx);
         let page = &STYLES.page;
         let padding = (window.viewport_size().height * page.viewport_fraction)
             .clamp(px(page.min_padding), px(page.max_padding));
+        // Resolve the page width on the horizontal flex axis before measuring
+        // its height. Otherwise wrapping can outgrow the scrollable area.
         let mut column = div()
-            .w_full()
+            .flex_1()
+            .min_w_0()
             .max_w(px(STYLES.page.width))
-            .flex_shrink_0()
-            .flex()
-            .flex_col()
-            .gap(px(STYLES.gap))
+            .block()
             .py(padding)
             .children(self.message.clone());
         self.controls.begin_frame();
@@ -692,7 +754,7 @@ impl Render for Editor {
         let bytes = self.selected_bytes();
         let selected = self.selected_roots();
         let selection = RenderSelection {
-            caret: (selected.is_none() && bytes.is_empty())
+            caret: (self.preview.is_none() && selected.is_none() && bytes.is_empty())
                 .then(|| self.engine.view().selection_positions().focus()),
             bytes,
         };
@@ -704,7 +766,11 @@ impl Render for Editor {
             .into_iter()
             .enumerate()
         {
-            let block = self.block(id, 0, &mut next, &selection, foreground, window);
+            let block = self
+                .block(id, 0, &mut next, &selection, foreground, window)
+                .when(index > 0 || self.message.is_some(), |block| {
+                    block.mt(px(STYLES.gap))
+                });
             column = column.child(
                 block.when(
                     self.composition.is_none()
@@ -714,6 +780,13 @@ impl Render for Editor {
                     |block| block.bg(rgba(STYLES.selection)),
                 ),
             );
+            if self
+                .preview
+                .as_ref()
+                .is_some_and(|preview| preview.after == id)
+            {
+                column = column.child(self.preview_element(foreground, window).mt(px(STYLES.gap)));
+            }
         }
         let reveal_block = if self.reveal
             && let Selection::Block(range) = self.engine.selection()
@@ -739,8 +812,8 @@ impl Render for Editor {
         let editor = div()
             .id("editor")
             .flex()
-            .flex_col()
-            .items_center()
+            .justify_center()
+            .items_start()
             .flex_1()
             .min_h_0()
             .relative()
@@ -756,6 +829,13 @@ impl Render for Editor {
                 MouseButton::Left,
                 cx.listener(|view, event: &MouseDownEvent, window, cx| {
                     window.focus(&view.focus);
+                    if view.preview.is_some() {
+                        view.finish_composition();
+                        view.preview = None;
+                    }
+                    if view.slash.take().is_some() {
+                        view.composition = None;
+                    }
                     if view.composition.is_none() && view.controls.down(event.position) {
                         cx.notify();
                         return;
@@ -861,6 +941,7 @@ impl Render for Editor {
             .bg(rgba(palette.background))
             .text_color(foreground)
             .child(editor)
+            .children(slash_panel)
             .child(
                 div()
                     .flex()

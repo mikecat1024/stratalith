@@ -138,6 +138,10 @@ function renderNode(node: MarkdownNode, inline?: RenderExtensionInline): Node {
       const pre = document.createElement("pre");
       pre.dataset.codeBlock = "";
       pre.textContent = node.value;
+      // Keep the final empty line reachable by native caret movement.
+      if (node.value.endsWith("\n")) {
+        pre.append(document.createElement("br"));
+      }
       if (node.language !== null) {
         pre.dataset.language = node.language;
       }
@@ -391,6 +395,7 @@ function nativePoints(selection: Selection | StaticRange) {
 }
 
 interface RenderedRoot {
+  elements: HTMLElement[];
   key: string;
   element: Node;
   firstIndex: number;
@@ -399,6 +404,22 @@ interface RenderedRoot {
 }
 
 const renderedRoots = new WeakMap<HTMLElement, RenderedRoot[]>();
+
+export function renderedBlock(editor: HTMLElement, index: number) {
+  const root = renderedRoots
+    .get(editor)
+    ?.find((item) => index >= item.firstIndex && index < item.nextIndex);
+  return root?.elements[index - root.firstIndex];
+}
+
+export function lastEditableLine(editor: HTMLElement, leaf: HTMLElement) {
+  const last = renderedRoots.get(editor)?.at(-1)?.leaves.at(-1);
+  return (
+    last?.element === leaf ||
+    !last ||
+    last.element.getBoundingClientRect().top < leaf.getBoundingClientRect().bottom
+  );
+}
 
 export function rootAtHeight(editor: HTMLElement, clientY: number) {
   const index = blockAtHeight(editor, clientY);
@@ -468,11 +489,14 @@ export function renderEditableDocument(
   const blocks = new Map<Node, RenderedBlock>();
   const byIndex = new Map<number, RenderedBlock>();
   let nextIndex = 0;
+  let elements: HTMLElement[] = [];
   const visit = (node: MarkdownNode, element: Node): HTMLElement => {
     if (!(element instanceof HTMLElement)) {
       throw new Error("Missing rendered block");
     }
     const index = nextIndex++;
+    const local = elements.length;
+    elements.push(element);
     if (
       node.kind === "extensionBlock" ||
       (["quote", "ordered", "bullet", "item"].includes(node.kind) &&
@@ -485,6 +509,7 @@ export function renderEditableDocument(
         return element;
       }
       const rendered = renderExtension?.(node, children) ?? element;
+      elements[local] = rendered;
       markExtension(rendered, node);
       if (rendered !== element) {
         element.replaceWith(rendered);
@@ -526,8 +551,10 @@ export function renderEditableDocument(
     } else {
       editor.appendChild(element);
     }
+    elements = [];
     const root = visit(node, element);
     roots.push({
+      elements,
       key,
       element: root,
       firstIndex,

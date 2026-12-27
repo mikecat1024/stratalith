@@ -49,6 +49,7 @@ pub trait MarkdownPlugin<'a> {
 /// Validation runs once, after all plugins and individual rules are registered.
 #[must_use]
 pub struct MarkdownBuilder<'a> {
+    pub(crate) slashes: Vec<crate::SlashCommand>,
     blocks: Vec<RegisteredBlock<'a>>,
     inlines: Vec<RegisteredInline<'a>>,
 }
@@ -68,6 +69,7 @@ impl<'a> Markdown<'a> {
     /// ```
     pub fn builder() -> MarkdownBuilder<'a> {
         MarkdownBuilder {
+            slashes: Vec::new(),
             blocks: Vec::new(),
             inlines: Vec::new(),
         }
@@ -190,6 +192,7 @@ impl<'a> MarkdownBuilder<'a> {
     /// ```
     pub fn build(self) -> Result<Markdown<'a>, MarkdownError> {
         Markdown {
+            slashes: self.slashes,
             blocks: self.blocks,
             inlines: self.inlines,
         }

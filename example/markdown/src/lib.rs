@@ -12,7 +12,7 @@ mod objects;
 /// assert_eq!(dialect().serialize(&document).unwrap(), "[[Help]]\n");
 /// ```
 pub fn dialect() -> stratalith_markdown::Markdown<'static> {
-    use stratalith_markdown::{Markdown, plugins::CommonMark};
+    use stratalith_markdown::{Markdown, SlashAction, SlashCommand, plugins::CommonMark};
     Markdown::builder()
         .block(objects::MERMAID)
         .block(objects::DISPLAY)
@@ -22,6 +22,24 @@ pub fn dialect() -> stratalith_markdown::Markdown<'static> {
         .inline(objects::MATH)
         .plugin(CommonMark)
         .block(tables::Tables)
+        .slash(SlashCommand {
+            name: "table",
+            label: "表",
+            keywords: "table テーブル ひょう",
+            action: SlashAction::Paste("| | |\n| --- | --- |\n| | |"),
+        })
+        .slash(SlashCommand {
+            name: "math",
+            label: "数式",
+            keywords: "math すうしき latex 公式",
+            action: SlashAction::Paste("$$\n\n$$"),
+        })
+        .slash(SlashCommand {
+            name: "mermaid",
+            label: "Mermaid 図",
+            keywords: "フローチャート diagram 図表",
+            action: SlashAction::Paste("```mermaid\n\n```"),
+        })
         .build()
         .expect("valid example syntax")
 }

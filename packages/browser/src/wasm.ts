@@ -148,6 +148,8 @@ class TreeReader {
 interface MarkdownExports extends WebAssembly.Exports {
   memory: WebAssembly.Memory;
   prepare_markdown_input(length: number): number;
+  paragraph_exit(block: number, level: number): number;
+  search_slash(...selection: DocumentSelection): number;
   document_markdown(): number;
   selected_markdown(...arguments_: [...DocumentSelection, number]): number;
   edit_rich_text(
@@ -173,6 +175,8 @@ function isMarkdownApi(api: WebAssembly.Exports): api is MarkdownExports & {
       typeof api.initialize_markdown === "function") &&
     [
       "prepare_markdown_input",
+      "paragraph_exit",
+      "search_slash",
       "document_markdown",
       "selected_markdown",
       "edit_rich_text",
@@ -255,6 +259,9 @@ export const EditCommand = {
   ExtendWordRight: 40,
   TryExtensionLeft: 41,
   TryExtensionRight: 42,
+  Slash: 43,
+  InsertParagraphAfter: 44,
+  CommitParagraph: 45,
 } as const;
 
 export type EditCommand = (typeof EditCommand)[keyof typeof EditCommand];
@@ -381,6 +388,22 @@ export async function loadMarkdown(
   }
   return {
     theme,
+    paragraphExit(block: number, level: number) {
+      return api.paragraph_exit(block, level) - 1;
+    },
+    searchSlash(selection: DocumentSelection, query: string) {
+      const result = decoder.decode(
+        convert(encoder.encode(query), () => api.search_slash(...selection)),
+      );
+
+      if (!result) {
+        return [];
+      }
+      return result.split("\n").map((row) => {
+        const [name, label] = row.split("\t");
+        return { name, label };
+      });
+    },
     preview(this: void, id: string, source: string) {
       if (!api.preview_block) {
         return source;

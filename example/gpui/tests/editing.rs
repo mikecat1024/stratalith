@@ -20,6 +20,16 @@ mod editor {
                 ("delete-word", delete_word),
                 ("line-navigation", line_navigation),
                 ("heading", heading_shortcut),
+                ("slash", slash_math),
+                ("insert-after-quote", insert_after_quote),
+                ("blank-note-code", blank_note_code),
+                ("typed-note-code", typed_note_code),
+                ("code-enter-keys", code_enter_keys),
+                ("paste-history", paste_history),
+                ("extend-preview", extend_preview),
+                ("rejoin-list", rejoin_list),
+                ("erase-exit", erase_exit),
+                ("dismiss-exit", dismiss_exit),
                 ("autosave", autosave_edits),
                 ("autosave", check_reopened_draft),
             ] {
@@ -42,6 +52,10 @@ mod editor {
                     })
                     .unwrap();
             }
+            for width in [550., 1200.] {
+                long_paste_reveals_last_line(cx, width);
+            }
+            paragraph_preview(cx);
             block_navigation_scrolls(cx);
             floating_controls(cx);
             shared_table_layout(cx);
@@ -51,6 +65,196 @@ mod editor {
             println!("GPUI editing and draft recovery scenarios passed");
             cx.quit();
         });
+    }
+
+    fn paragraph_preview(cx: &mut App) {
+        let options = WindowOptions {
+            show: false,
+            focus: false,
+            ..WindowOptions::default()
+        };
+        let handle = cx
+            .open_window(options, |window, cx| {
+                cx.new(|cx| {
+                    let mut editor = Editor::with_session(
+                        EditingSession::Local(Editor::empty_engine()),
+                        None,
+                        String::new(),
+                        window,
+                        cx,
+                    );
+                    editor.paste(":::warning\n```\na\nb\n```\n:::");
+                    editor
+                })
+            })
+            .unwrap();
+        let before = handle
+            .update(cx, |view, _, _| view.engine.snapshot())
+            .unwrap();
+
+        for key in ["down", "down", "up"] {
+            handle
+                .update(cx, |view, window, cx| press(view, key, window, cx))
+                .unwrap();
+            cx.update_window(handle.into(), |_, window, cx| window.draw(cx).clear())
+                .unwrap();
+        }
+        handle
+            .update(cx, |view, window, cx| {
+                let preview = view.preview.as_ref().unwrap();
+                let level = preview.level;
+                let layout = preview.layout.as_ref().unwrap().bounds();
+                let during = view.engine.snapshot();
+                view.replace_and_mark_text_in_range(None, "ほんぶん", None, window, cx);
+                view.replace_text_in_range(None, "本文", window, cx);
+                let source = view.markdown.serialize(view.engine.document()).unwrap();
+                press(view, "ctrl-z", window, cx);
+                let undone = view.markdown.serialize(view.engine.document()).unwrap();
+
+                assert_eq!(during, before);
+                assert_eq!(level, 0);
+                assert!(layout.size.height > px(0.));
+                assert!(source.ends_with("\n\n本文\n:::\n"), "{source}");
+                assert_eq!(undone, ":::warning\n```\na\nb\n```\n:::\n");
+                window.remove_window();
+            })
+            .unwrap();
+    }
+
+    fn blank_note_code(view: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
+        view.paste(":::note\nasdf\n\n```rs\n\n```\n:::");
+        let before = view.engine.snapshot();
+
+        press(view, "delete", window, cx);
+        let at_end = view.engine.snapshot();
+        press(view, "backspace", window, cx);
+        let after = view.markdown.serialize(view.engine.document()).unwrap();
+        press(view, "ctrl-z", window, cx);
+        let undone = view.engine.snapshot();
+
+        assert_eq!(at_end, before);
+        assert_eq!(after, ":::note\nasdf\n\n```rs\n```\n:::\n");
+        assert_eq!(undone, before);
+    }
+
+    fn typed_note_code(view: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
+        view.paste(":::note\nasdf\n\n```\n```\n:::");
+        press(view, "enter", window, cx);
+        press(view, "enter", window, cx);
+        press(view, "left", window, cx);
+
+        press(view, "delete", window, cx);
+        view.replace_text_in_range(None, "日本語", window, cx);
+        let focus = view.engine.view().selection_positions().focus();
+        let doc = view.engine.document();
+
+        assert!(
+            matches!(doc.node(focus.block).unwrap().kind(), NodeKind::CodeBlock(code) if code.code=="\n日本語")
+        );
+        assert_eq!(focus.offset, 4);
+        assert_eq!(view.rows[0].text, "asdf");
+    }
+
+    fn code_enter_keys(view: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
+        view.paste(":::note\n```rs\n```\n:::");
+        view.replace_text_in_range(None, "前後", window, cx);
+        press(view, "left", window, cx);
+        let before = view.engine.view().selection_positions().focus();
+
+        press(view, "shift-enter", window, cx);
+        let inside = view.engine.view().selection_positions().focus();
+        press(view, "ctrl-enter", window, cx);
+        view.replace_text_in_range(None, "次", window, cx);
+        let doc = view.engine.document();
+        let code = doc.node(before.block).unwrap();
+        let next = doc
+            .node(view.engine.view().selection_positions().focus().block)
+            .unwrap();
+
+        assert_eq!(inside.block, before.block);
+        assert_eq!(inside.offset, 2);
+        assert!(matches!(code.kind(), NodeKind::CodeBlock(value)
+            if value.code == "前\n後" && value.language.as_deref() == Some("rs")));
+        assert_eq!(code.parent(), next.parent());
+        assert!(matches!(next.kind(), NodeKind::Paragraph(_)));
+        assert_eq!(view.rows[1].text, "次");
+    }
+
+    fn paste_history(view: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
+        view.replace_text_in_range(None, "前", window, cx);
+        view.paste("貼付");
+        view.replace_text_in_range(None, "後", window, cx);
+
+        press(view, "ctrl-z", window, cx);
+        let pasted = view.rows[0].text.clone();
+        press(view, "ctrl-z", window, cx);
+        let original = view.rows[0].text.clone();
+        press(view, "ctrl-shift-z", window, cx);
+
+        assert_eq!(pasted, "前貼付");
+        assert_eq!(original, "前");
+        assert_eq!(view.rows[0].text, "前貼付");
+    }
+
+    fn extend_preview(view: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
+        view.paste(":::note\n```rs\n```\n:::");
+        view.replace_text_in_range(None, "前後", window, cx);
+        press(view, "down", window, cx);
+        assert!(view.preview.is_some());
+
+        press(view, "shift-left", window, cx);
+        let range = view.engine.view().selection_positions();
+        view.replace_text_in_range(None, "次", window, cx);
+
+        assert_eq!((range.anchor().offset, range.focus().offset), (2, 1));
+        assert_eq!(view.rows[0].text, "前次");
+    }
+
+    fn rejoin_list(view: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
+        let source = "- 先\n- 前後\n  - 子\n- 末\n";
+        view.paste(source);
+        view.select(view.rows[1].position("前".len()), false);
+        press(view, "enter", window, cx);
+        press(view, "backspace", window, cx);
+
+        assert_eq!(
+            view.markdown.serialize(view.engine.document()).unwrap(),
+            source
+        );
+        assert_eq!(view.engine.view().selection_positions().focus().offset, 1);
+    }
+
+    fn erase_exit(view: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
+        view.paste(":::warning\n```\n日本語😀\n```\n:::");
+        let before = view.engine.snapshot();
+        press(view, "ctrl-enter", window, cx);
+
+        press(view, "backspace", window, cx);
+        let after = view.engine.snapshot();
+
+        assert_eq!(after, before);
+    }
+
+    fn dismiss_exit(view: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
+        view.paste(":::warning\n```\ncode\n```\n:::");
+        let before = view.engine.snapshot();
+        press(view, "down", window, cx);
+
+        press(view, "delete", window, cx);
+        let after = view.engine.snapshot();
+
+        assert!(view.preview.is_none());
+        assert_eq!(after, before);
+    }
+
+    fn insert_after_quote(view: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
+        view.paste("> first");
+
+        press(view, "ctrl-enter", window, cx);
+        view.replace_text_in_range(None, "next", window, cx);
+        let source = view.markdown.serialize(view.engine.document()).unwrap();
+
+        assert_eq!(source, "> first\n\nnext\n");
     }
 
     fn block_navigation_scrolls(cx: &mut App) {
@@ -309,6 +513,59 @@ mod editor {
         handle
             .update(cx, |view, window, _| {
                 assert_eq!(view.selected_roots(), Some(0..2));
+                window.remove_window();
+            })
+            .unwrap();
+    }
+
+    fn long_paste_reveals_last_line(cx: &mut App, width: f32) {
+        let text = "日本語の折り返し".repeat(12);
+        let mut source = String::from("# 目次\n\n|章|時間|\n|---|---|\n|概要|2分|\n\n");
+        for chapter in 0..7 {
+            source.push_str(&format!("- 章{chapter}\n"));
+            for _ in 0..4 {
+                source.push_str(&format!("  - **見出し**\n    - {text}\n      - {text}\n      - [資料](https://example.com) {text}\n      - {text}\n"));
+            }
+            source.push('\n');
+        }
+        source.push_str("      - 最後の行");
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                point(px(0.), px(0.)),
+                size(px(width), px(500.)),
+            ))),
+            show: false,
+            focus: false,
+            ..WindowOptions::default()
+        };
+
+        let handle = cx
+            .open_window(options, |window, cx| {
+                cx.new(|cx| {
+                    let mut editor = Editor::with_session(
+                        EditingSession::Local(Editor::empty_engine()),
+                        None,
+                        String::new(),
+                        window,
+                        cx,
+                    );
+                    editor.paste(&source);
+                    editor
+                })
+            })
+            .unwrap();
+        cx.update_window(handle.into(), |_, window, cx| window.draw(cx).clear())
+            .unwrap();
+
+        handle
+            .update(cx, |view, window, _| {
+                let last = view.rows.last().unwrap();
+                let bounds = last.layout.as_ref().unwrap().bounds();
+                let viewport = view.scroll.bounds();
+
+                assert_eq!(last.text, "最後の行");
+                assert!(bounds.bottom() <= viewport.bottom() + px(1.), "{bounds:?}");
+                assert!(bounds.top() >= viewport.top(), "{bounds:?}");
                 window.remove_window();
             })
             .unwrap();
@@ -709,6 +966,21 @@ mod editor {
         assert_eq!(view.engine.view().selection_positions().focus().offset, 15);
         press(view, "up", window, cx);
         assert_eq!(view.engine.view().selection_positions().focus().offset, 8);
+    }
+
+    fn slash_math(view: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
+        view.replace_text_in_range(None, "/", window, cx);
+        view.replace_and_mark_text_in_range(None, "すうしき", None, window, cx);
+
+        press(view, "enter", window, cx);
+        let unchanged = view.engine.document().walk().count();
+        view.replace_text_in_range(None, "数式　", window, cx);
+        press(view, "enter", window, cx);
+        let source = view.markdown.serialize(view.engine.document()).unwrap();
+
+        assert_eq!(unchanged, 1);
+        assert_eq!(source, "$$\n\n$$\n");
+        assert!(view.slash.is_none());
     }
 
     fn heading_shortcut(view: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {

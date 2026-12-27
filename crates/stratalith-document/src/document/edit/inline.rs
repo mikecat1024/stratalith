@@ -216,6 +216,39 @@ impl Document {
         Ok((parent, cut))
     }
 
+    pub(super) fn rejoin_inlines(
+        &mut self,
+        mut left: NodeId,
+        mut right: NodeId,
+        depth: usize,
+    ) -> Result<(), EditError> {
+        let mut pairs = Vec::new();
+        for _ in 0..depth {
+            left = *self
+                .live(left)
+                .children
+                .last()
+                .ok_or(EditError::IncompatibleBlockContents)?;
+            right = *self
+                .live(right)
+                .children
+                .first()
+                .ok_or(EditError::IncompatibleBlockContents)?;
+            match (&self.live(left).kind, &self.live(right).kind) {
+                (NodeKind::Text(_), NodeKind::Text(_)) | (NodeKind::Code(_), NodeKind::Code(_)) => {
+                }
+                (a @ (NodeKind::Strong(_) | NodeKind::Emphasis(_) | NodeKind::Link(_)), b)
+                    if a == b => {}
+                _ => return Err(EditError::IncompatibleBlockContents),
+            }
+            pairs.push((left, right));
+        }
+        for (left, right) in pairs.into_iter().rev() {
+            self.join_contents(left, right);
+        }
+        Ok(())
+    }
+
     /// Normalize the edited inline tree bottom-up, leaving opaque image
     /// descriptions untouched. The left text keeps its ID when merging.
     pub(super) fn normalize(&mut self, block: NodeId) {

@@ -149,6 +149,39 @@ extern "C" fn edit_rich_text(
                     }
                     command
                 }
+                43 => {
+                    let name = std::str::from_utf8(input).map_err(|e| e.to_string())?;
+                    let Some(command) =
+                        with_markdown(|md| md.slash_command(editor, dispatch, name))
+                            .map_err(|error| error.to_string())?
+                    else {
+                        return Ok(Vec::new());
+                    };
+                    command
+                }
+                44 | 45 => {
+                    use stratalith_markdown::ParagraphIntent;
+                    if anchor != focus || start != end || affinity > 3 {
+                        return Ok(Vec::new());
+                    }
+                    let caret = editor
+                        .view()
+                        .resolve_selection(dispatch)
+                        .map_err(|e| e.to_string())?
+                        .focus();
+                    let intent = if op == 44 {
+                        ParagraphIntent::Insert
+                    } else {
+                        ParagraphIntent::Down(gap)
+                    };
+                    let text = std::str::from_utf8(input).map_err(|e| e.to_string())?;
+                    let Some(stop) = with_markdown(|md| {
+                        md.paragraph_exit(editor.document(), caret.block, intent, text)
+                    }) else {
+                        return Ok(Vec::new());
+                    };
+                    stop.command
+                }
                 _ => return Err("Unknown rich-text command".into()),
             };
             moved_caret = matches!(command, Command::MoveCaret(_) | Command::Select(_));
@@ -186,4 +219,52 @@ extern "C" fn edit_rich_text(
         (true, false) => 1,
         (true, true) => 2,
     }
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn search_slash(
+    anchor: usize,
+    start: usize,
+    focus: usize,
+    end: usize,
+    affinity: usize,
+) -> bool {
+    convert(|input| {
+        with_editor(|editor| {
+            let selection = tracked(editor, [anchor, start, focus, end, affinity])?;
+            let query = std::str::from_utf8(input).map_err(|e| e.to_string())?;
+            with_markdown(|md| {
+                if !md.can_slash(editor, selection) {
+                    return Ok(Vec::new());
+                }
+                Ok(md
+                    .search_slash(query)
+                    .map(|item| format!("{}\t{}", item.name, item.label))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+                    .into_bytes())
+            })
+        })
+    })
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn paragraph_exit(block: usize, level: usize) -> usize {
+    with_editor(|editor| {
+        let doc = editor.document();
+        let blocks = || doc.walk().filter(|n| n.kind().is_block());
+        let Some(node) = blocks().nth(block) else {
+            return 0;
+        };
+        with_markdown(|md| {
+            md.paragraph_exit(
+                doc,
+                node.id(),
+                stratalith_markdown::ParagraphIntent::Down(level),
+                "",
+            )
+        })
+        .and_then(|stop| blocks().position(|n| n.id() == stop.after))
+        .map_or(0, |index| index + 1)
+    })
 }

@@ -5,14 +5,17 @@
 mod builder;
 mod editing;
 mod error;
+mod exits;
 mod extensions;
 mod markdown;
 mod parser;
 mod punctuation;
 mod serialize;
+mod slash;
 
 pub use builder::{MarkdownBuilder, MarkdownPlugin};
 pub use error::MarkdownError;
+pub use exits::{ParagraphExit, ParagraphIntent};
 pub use extensions::{
     BlockAction, BlockExtension, BlockRule, BlockWriter, ExtensionBlock, ExtensionChild,
     ExtensionStart, InlineExtension, InlineMatch, InlineRule, InlineValue, OpenExtension,
@@ -23,3 +26,4 @@ pub use parser::{
     Line, LinkTarget, ParsedAtom, References, ResolvedSpan, Span, Step,
 };
 pub use punctuation::is_punctuation;
+pub use slash::{SlashAction, SlashCommand};

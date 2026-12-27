@@ -190,18 +190,94 @@ def check_delete_empty_code_block(page: Page, url: str, key: str) -> None:
     assert page.evaluate("getSelection().focusNode.nodeName") == "P"
 
 
-def check_delete_blank_code_block(page: Page, url: str, key: str) -> None:
-    paste_document(page, url, "Before\n\n```rs\n\n```\n\nAfter")
+def check_delete_blank_code_block(
+    page: Page, url: str, key: str, offset: int, expected: str
+) -> None:
+    paste_document(page, url, ":::note\nasdf\n\n```rs\n\n```\n:::")
     editor = page.locator("#editor")
-    code = editor.locator("pre")
+    code = editor.locator("aside pre")
     assert code.text_content() == "\n"
-    code.click()
+    code.evaluate(
+        "(node, offset) => getSelection().collapse(node.firstChild, offset)", offset
+    )
 
     page.keyboard.press(key)
 
-    expect(code).to_have_count(0)
-    expect(editor.locator("h1")).to_have_text("Before")
-    expect(editor.locator("p").last).to_have_text("After")
+    expect(code).to_have_count(1)
+    assert code.text_content() == expected
+    expect(code).to_have_attribute("data-language", "rs")
+    expect(editor.locator("aside p")).to_have_text("asdf")
+    assert code.evaluate("(node) => node.contains(getSelection().focusNode)")
+
+
+def check_typed_blank_code(page: Page, url: str) -> None:
+    paste_document(page, url, ":::note\nasdf\n\n```\n```\n:::")
+    code = page.locator("#editor aside pre")
+    code.click()
+    page.keyboard.press("Enter")
+    page.keyboard.press("Enter")
+    page.keyboard.press("ArrowLeft")
+
+    page.keyboard.press("Delete")
+    page.keyboard.insert_text("日本語")
+
+    assert code.text_content() == "\n日本語"
+    expect(page.locator("#editor aside p")).to_have_text("asdf")
+
+
+def check_preview_selection(page: Page, url: str, key: str) -> None:
+    paste_document(page, url, ":::note\n```rs\n前後\n```\n:::")
+    code = page.locator("#editor aside pre")
+    code.evaluate("(node) => getSelection().collapse(node.firstChild, 3)")
+    page.keyboard.press("ArrowDown")
+    preview = page.locator("[data-paragraph-exit]")
+    expect(preview).to_have_count(1)
+
+    page.keyboard.press(key)
+
+    expect(preview).to_have_count(0)
+    assert code.text_content() == "前後\n"
+    assert code.evaluate("(node) => node.contains(getSelection().anchorNode)")
+    assert page.evaluate("!getSelection().isCollapsed") == (
+        key in {"Shift+ArrowLeft", "Shift+ArrowUp"}
+    )
+
+
+def check_rejoin_list(page: Page, url: str) -> None:
+    paste_document(page, url, "- 先\n- 前後\n  - 子\n- 末")
+    editor = page.locator("#editor")
+    item = editor.locator("p", has_text="前後")
+    item.evaluate("(node) => getSelection().collapse(node.firstChild, 1)")
+    before = editor.inner_html()
+    page.keyboard.press("Enter")
+    split = editor.inner_html()
+    assert split != before
+
+    page.keyboard.press("Backspace")
+
+    assert editor.inner_html() == before
+    assert page.evaluate("getSelection().focusOffset") == 1
+    page.keyboard.press("ControlOrMeta+z")
+    assert editor.inner_html() == split
+    page.keyboard.press("ControlOrMeta+Shift+z")
+    assert editor.inner_html() == before
+
+
+def check_code_enter_keys(page: Page, url: str) -> None:
+    paste_document(page, url, ":::note\n```rs\n前後\n```\n:::")
+    code = page.locator("#editor aside pre")
+    code.evaluate("(node) => getSelection().collapse(node.firstChild, 1)")
+
+    page.keyboard.press("Shift+Enter")
+    assert code.text_content() == "前\n後\n"
+    assert code.evaluate("(node) => node.contains(getSelection().focusNode)")
+    assert page.evaluate("getSelection().focusOffset") == 2
+    page.keyboard.press("ControlOrMeta+Enter")
+    page.keyboard.insert_text("次")
+
+    assert code.text_content() == "前\n後\n"
+    expect(code).to_have_attribute("data-language", "rs")
+    expect(page.locator("#editor aside pre + p")).to_have_text("次")
 
 
 def check_delete_saved_cell(page: Page, url: str, key: str) -> None:
@@ -379,6 +455,56 @@ def check_typed_callout(page: Page, url: str) -> None:
     expect(editor.locator("aside[data-callout=warning] p")).to_have_text("Caution")
 
 
+def check_saved_exit(page: Page, url: str, key: str) -> None:
+    paste_document(
+        page,
+        url,
+        "# こんにちは\n\n:::warning\n```\n中にも色々入れられるのいいね\n```\n:::",
+    )
+    editor = page.locator("#editor")
+    code = editor.locator("aside pre")
+    code.click()
+    page.keyboard.press("ControlOrMeta+Enter")
+    blank = editor.locator("aside pre + p")
+    expect(blank).to_be_visible()
+    expect(page.locator("#draft-status")).to_have_text("Saved locally")
+    page.reload()
+    blank.click()
+    before = code.text_content()
+
+    page.keyboard.press(key)
+
+    expect(blank).to_have_count(0)
+    assert code.text_content() == before
+    assert code.evaluate("(node) => node.contains(getSelection().focusNode)")
+
+
+def check_erase_exit_text(page: Page, url: str) -> None:
+    paste_document(page, url, ":::warning\n```\ncode\n```\n:::")
+    code = page.locator("#editor aside pre")
+    code.evaluate("(node) => getSelection().collapse(node.firstChild, 4)")
+    page.keyboard.press("ArrowDown")
+    assert code.evaluate("(node) => node.contains(getSelection().focusNode)")
+    assert (
+        code.evaluate("""(node) => {
+        const prefix = getSelection().getRangeAt(0).cloneRange();
+        prefix.setStart(node, 0);
+        return prefix.toString();
+    }""")
+        == "code\n"
+    )
+    page.keyboard.press("ArrowDown")
+    page.keyboard.insert_text("文")
+    blank = page.locator("#editor aside pre + p")
+    expect(blank).to_have_text("文")
+
+    page.keyboard.press("Backspace")
+    page.keyboard.press("Backspace")
+
+    expect(blank).to_have_count(0)
+    expect(code).to_have_text("code")
+
+
 def check_leave_callout(page: Page, url: str) -> None:
     paste_document(page, url, ":::note\nInside\n:::")
     editor = page.locator("#editor")
@@ -497,6 +623,9 @@ def main() -> None:
                     check_diagram_preview,
                     check_typed_callout,
                     check_leave_callout,
+                    partial(check_saved_exit, key="Backspace"),
+                    partial(check_saved_exit, key="Delete"),
+                    check_erase_exit_text,
                     check_left_across_cells,
                     check_back_tab_across_rows,
                     partial(check_delete_saved_cell, key="Backspace"),
@@ -504,8 +633,37 @@ def main() -> None:
                     check_caret_navigation,
                     partial(check_delete_empty_code_block, key="Backspace"),
                     partial(check_delete_empty_code_block, key="Delete"),
-                    partial(check_delete_blank_code_block, key="Backspace"),
-                    partial(check_delete_blank_code_block, key="Delete"),
+                    partial(
+                        check_delete_blank_code_block,
+                        key="Backspace",
+                        offset=1,
+                        expected="",
+                    ),
+                    partial(
+                        check_delete_blank_code_block,
+                        key="Delete",
+                        offset=0,
+                        expected="",
+                    ),
+                    partial(
+                        check_delete_blank_code_block,
+                        key="Backspace",
+                        offset=0,
+                        expected="\n",
+                    ),
+                    partial(
+                        check_delete_blank_code_block,
+                        key="Delete",
+                        offset=1,
+                        expected="\n",
+                    ),
+                    check_typed_blank_code,
+                    check_code_enter_keys,
+                    check_rejoin_list,
+                    partial(check_preview_selection, key="Shift+ArrowLeft"),
+                    partial(check_preview_selection, key="Shift+ArrowUp"),
+                    partial(check_preview_selection, key="Shift+ArrowRight"),
+                    partial(check_preview_selection, key="Shift+ArrowDown"),
                 ):
                     with browser.new_context() as context:
                         check(

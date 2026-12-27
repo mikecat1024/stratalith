@@ -427,6 +427,7 @@ impl EditorEngine {
                 before: before_anchors,
                 after,
                 last_typing_at: typing_at,
+                list_split_depth: None,
             });
         }
         self.selection = after;
@@ -440,6 +441,8 @@ struct CommandPreview {
 }
 
 struct EditGroup {
+    // Number of inline ancestors split along with the list item, including the leaf.
+    list_split_depth: Option<usize>,
     operations: Vec<OperationId>,
     before: Selection,
     after: Selection,

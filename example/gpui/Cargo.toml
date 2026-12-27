@@ -19,3 +19,10 @@ stratalith-websocket-client = { path = "../../crates/stratalith-websocket-client
 [[test]]
 name = "editing"
 harness = false
+
+# Keep layout and painting responsive when running the example with cargo run.
+[profile.dev.package.gpui]
+opt-level = 1
+
+[profile.dev.package.taffy]
+opt-level = 1

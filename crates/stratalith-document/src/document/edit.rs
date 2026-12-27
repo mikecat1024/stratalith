@@ -187,6 +187,9 @@ impl Document {
             }
             Edit::IndentListItem(item) => self.indent_item(item)?,
             Edit::OutdentListItem(item) => self.outdent_item(item)?,
+            Edit::JoinListItem { item, depth } => {
+                cursor_position_changes.push(self.join_list_item(item, depth)?);
+            }
             Edit::Delete(selection) => self.delete_selection(selection, cursor_position_changes)?,
             Edit::SplitParagraph(at) => {
                 self.require_paragraph(at.block)?;
