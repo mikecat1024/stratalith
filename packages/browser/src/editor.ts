@@ -124,6 +124,7 @@ function readInput(
 
 export interface Presentation {
   renderExtension?: RenderExtensionBlock;
+  /** Set data-activate-inline on the returned element to dispatch clicks to its rule. */
   renderInline?: RenderExtensionInline;
   /** Use false for plain rendering, or supply trusted nested CSS rules. */
   theme?: string | false;
@@ -339,7 +340,24 @@ export function bindEditor(
     }
   });
   listen("click", (event) => {
-    if (event.target instanceof Element && event.target.closest("a")) {
+    if (!(event.target instanceof Element)) {
+      return;
+    }
+    const atom = event.target.closest("[data-extension-inline][data-activate-inline]");
+    if (atom && editor.contains(atom)) {
+      // Only the committed document should determine the rendered control state.
+      event.preventDefault();
+      if (composition) {
+        return;
+      }
+      const range = document.createRange();
+      range.setStartBefore(atom);
+      range.collapse(true);
+      const target = read(new StaticRange(range));
+      if (target && edit(EditCommand.ActivateInline, target)) {
+        editor.focus({ preventScroll: true });
+      }
+    } else if (event.target.closest("a")) {
       event.preventDefault();
     }
   });

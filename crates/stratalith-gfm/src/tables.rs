@@ -5,9 +5,9 @@ use stratalith_document::{
     Affinity, BlockSpan, Document, Edit, Node, NodeId, NodeKind, TextBlockPosition, Transaction,
     kind,
 };
-use stratalith_markdown::{
+use stratalith_markdown_core::{
     BlockAction, BlockExtension, BlockWriter, ExtensionBlock, ExtensionChild, ExtensionStart,
-    MarkdownError, OpenExtension,
+    MarkdownError, OpenExtension, exit_block,
 };
 use stratalith_view::{BlockPresentation, BlockStyle, InlineStyle, Padding, Rule, Stroke, Theme};
 
@@ -121,7 +121,7 @@ impl BlockExtension for Tables {
             && row.children() == [focus.block]
             && doc.node(focus.block)?.children().is_empty()
         {
-            return super::exit_block(doc, table, Some(table.id()));
+            return exit_block(doc, table, Some(table.id()));
         }
         let length = stratalith_document::TextBlock::new(doc, focus.block)
             .ok()?
@@ -131,7 +131,7 @@ impl BlockExtension for Tables {
             && row.children().last() == Some(&focus.block)
             && table.children().last() == Some(&row.id())
         {
-            return super::exit_block(doc, table, None);
+            return exit_block(doc, table, None);
         }
         let action = match action {
             BlockAction::Left if focus.offset == 0 => BlockAction::BackTab,

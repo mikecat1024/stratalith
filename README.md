@@ -25,6 +25,39 @@ relay's SQLite database, and both clients start on the same shared note.
 Use **Export Markdown** to save a separate Markdown file. Run `task --list`
 for build and test commands.
 
+## Use GitHub Flavored Markdown
+
+Both example editors use the [Gfm plugin](crates/stratalith-gfm). It includes
+CommonMark and adds tables, task list markers, strikethrough and automatic
+links for HTTP(S) URLs, www addresses and email addresses.
+
+```rust
+use stratalith_markdown::{Markdown, plugins::Gfm};
+
+let md = Markdown::builder().plugin(Gfm).build()?;
+let doc = md.parse("- [x] ~~Draft~~")?;
+let output = md.serialize(&doc)?;
+
+assert_eq!(output, "- [x] ~~Draft~~\n");
+```
+
+The default Cargo features expose `Gfm`. The convenience functions in
+`stratalith_markdown` still use CommonMark. Register `Gfm` once on a new
+builder, since it already registers `CommonMark`. The editor treats each
+task marker and each struck passage as one inline object. Markdown inside
+a struck passage stays literal.
+
+### Edit task lists
+
+Type `[]` followed by a space at the start of a paragraph, or choose
+`/todo`. Press Enter to continue with an unchecked task. Tab nests it under
+the previous item and Shift+Tab moves it up one level. On an empty task,
+Enter moves up one level or ends the list at the top level.
+
+Click a checkbox or press Cmd+Enter on macOS or Ctrl+Enter on other platforms
+to toggle the current task. Completed labels appear muted and struck through.
+Each child keeps its own completion state.
+
 ## Share a theme
 
 Both examples enable the `theme` feature. Run `task demo` to see the shared
@@ -33,7 +66,7 @@ editors. [Theme::styles](crates/stratalith-view/src/styles.rs) resolves the
 styles for each element. GPUI applies them to native elements and the browser
 loads nested CSS from Wasm. Each platform measures text and handles input.
 
-The examples also share [Markdown extensions](example/markdown) for tables,
+The examples also share [Markdown extensions](example/markdown) for
 callouts, wiki links, math, Mermaid and page breaks. The Mermaid preview shows
 simple edges as text. The source stays editable.
 

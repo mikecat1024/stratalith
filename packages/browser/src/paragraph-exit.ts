@@ -99,7 +99,11 @@ export function paragraphExit(
       return false;
     }
     if (event.metaKey || event.ctrlKey) {
-      return event.key === "Enter" && edit(EditCommand.InsertParagraphAfter, source);
+      return (
+        event.key === "Enter" &&
+        (edit(EditCommand.ActivateLeadingInline, source) ||
+          edit(EditCommand.InsertParagraphAfter, source))
+      );
     }
     return event.key === "ArrowDown" && lastLine(editor, source[2]) && show(source, 0);
   };

@@ -2,6 +2,7 @@
 
 mod callouts;
 mod objects;
+use stratalith_markdown::{exit_block, plugins::Gfm};
 
 /// ```
 /// use stratalith_example_markdown::dialect;
@@ -12,7 +13,7 @@ mod objects;
 /// assert_eq!(dialect().serialize(&document).unwrap(), "[[Help]]\n");
 /// ```
 pub fn dialect() -> stratalith_markdown::Markdown<'static> {
-    use stratalith_markdown::{Markdown, SlashAction, SlashCommand, plugins::CommonMark};
+    use stratalith_markdown::{Markdown, SlashAction, SlashCommand};
     Markdown::builder()
         .block(objects::MERMAID)
         .block(objects::DISPLAY)
@@ -20,14 +21,7 @@ pub fn dialect() -> stratalith_markdown::Markdown<'static> {
         .block(callouts::Callouts)
         .inline(objects::WIKI)
         .inline(objects::MATH)
-        .plugin(CommonMark)
-        .block(tables::Tables)
-        .slash(SlashCommand {
-            name: "table",
-            label: "表",
-            keywords: "table テーブル ひょう",
-            action: SlashAction::Paste("| | |\n| --- | --- |\n| | |"),
-        })
+        .plugin(Gfm)
         .slash(SlashCommand {
             name: "math",
             label: "数式",
@@ -42,36 +36,6 @@ pub fn dialect() -> stratalith_markdown::Markdown<'static> {
         })
         .build()
         .expect("valid example syntax")
-}
-mod tables;
-
-fn exit_block(
-    doc: &stratalith_document::Document,
-    node: &stratalith_document::Node,
-    remove: Option<stratalith_document::NodeId>,
-) -> Option<stratalith_core::Command> {
-    use stratalith_document::{Affinity, Edit, TextBlockPosition, Transaction, kind};
-    let parent = node.parent();
-    let siblings = parent
-        .and_then(|id| doc.node(id))
-        .map_or(doc.blocks(), |parent| parent.children());
-    let index = siblings.iter().position(|id| *id == node.id())?;
-    let block = doc.unissued_node_ids().next()?;
-    Some(stratalith_core::Command::ApplyTransaction {
-        transaction: Transaction::new(remove.into_iter().map(Edit::RemoveNode).chain([
-            Edit::InsertNode {
-                id: block,
-                parent,
-                index: index + usize::from(remove != Some(node.id())),
-                kind: kind::Paragraph.into(),
-            },
-        ])),
-        caret: TextBlockPosition {
-            block,
-            offset: 0,
-            affinity: Affinity::Downstream,
-        },
-    })
 }
 
 #[cfg(test)]
@@ -133,7 +97,7 @@ pub fn styles(theme: &stratalith_view::Theme) -> stratalith_view::ExtensionStyle
     callouts::Callouts.block_styles(theme, &mut rules.blocks);
     objects::DISPLAY.block_styles(theme, &mut rules.blocks);
     objects::MERMAID.block_styles(theme, &mut rules.blocks);
-    tables::Tables.block_styles(theme, &mut rules.blocks);
+    Gfm.block_styles(theme, &mut rules.blocks);
     objects::WIKI.inline_styles(theme, &mut rules.inlines);
     objects::MATH.inline_styles(theme, &mut rules.inlines);
     rules

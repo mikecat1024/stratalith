@@ -965,6 +965,69 @@ async function customThemeWithoutBundledStyles() {
   editor.destroy();
 }
 
+async function gfmListRendering() {
+  const markdown = await loadMarkdown("./stratalith.wasm");
+  const editor = document.createElement("div");
+  document.body.replaceChildren(editor);
+  const source = "- [X] ~~draft~~\n- [ ] www.example.org";
+
+  markdown.edit(EditCommand.Paste, markdown.current().selection, source);
+  const mounted = attachEditor(editor, markdown, reportError, { renderInline });
+
+  equal(editor.querySelectorAll("li input:enabled:checked").length, 1);
+  equal(editor.querySelectorAll("li input:enabled:not(:checked)").length, 1);
+  equal(editor.querySelector("li del")?.textContent, "draft");
+  equal(editor.querySelector("li a")?.getAttribute("href"), "http://www.example.org");
+  mounted.destroy();
+}
+
+async function taskClipboard() {
+  const markdown = await loadMarkdown("./stratalith.wasm");
+  const editor = document.createElement("div");
+  document.body.replaceChildren(editor);
+  const source = "- [x] parent\n  - [ ] child";
+  markdown.edit(EditCommand.Paste, markdown.current().selection, source);
+  const mounted = attachEditor(editor, markdown, reportError, { renderInline });
+  const [first, last] = editor.querySelectorAll("li > p");
+  document.getSelection()?.setBaseAndExtent(first, 0, last, last.childNodes.length);
+
+  const copied = clipboard(editor, "copy");
+  const cut = clipboard(editor, "cut");
+  clipboard(editor, "paste", copied);
+
+  equal(copied, source);
+  equal(cut, source);
+  equal(markdown.toMarkdown(), source + "\n");
+  mounted.destroy();
+}
+
+async function toggleTask() {
+  const markdown = await loadMarkdown("./stratalith.wasm");
+  const editor = document.createElement("div");
+  document.body.replaceChildren(editor);
+  const source = "- [X] first\n- [ ] **second**\n";
+  markdown.edit(EditCommand.Paste, markdown.current().selection, source);
+  const mounted = attachEditor(editor, markdown, reportError, { renderInline });
+  const second = () => editor.querySelectorAll<HTMLInputElement>("li input")[1];
+
+  second().click();
+  const checked = second().checked;
+  const saved = markdown.toMarkdown();
+  input(editor, "historyUndo");
+  const undone = markdown.toMarkdown();
+  input(editor, "historyRedo");
+  const redone = markdown.toMarkdown();
+  second().click();
+
+  equal(checked, true);
+  equal(saved, "- [X] first\n- [x] **second**\n");
+  equal(undone, source);
+  equal(redone, saved);
+  equal(second().checked, false);
+  equal(markdown.toMarkdown(), source);
+  mounted.destroy();
+}
+
 async function extensionStyles() {
   const markdown = await loadMarkdown("./stratalith.wasm");
   const editor = document.createElement("div");
@@ -1357,14 +1420,21 @@ async function slashMenuContracts() {
   await clickSlash();
 }
 
+async function presentationContracts() {
+  await customThemeWithoutBundledStyles();
+  await sharedTheme();
+  await extensionStyles();
+  await gfmListRendering();
+  await toggleTask();
+  await taskClipboard();
+}
+
 async function run() {
   await slashMenuContracts();
   await relayPreservesEditorOnDraftRestore();
   const local = await loadMarkdown("./stratalith.wasm");
   equal(local.sharing, undefined);
-  await customThemeWithoutBundledStyles();
-  await sharedTheme();
-  await extensionStyles();
+  await presentationContracts();
   await sharedShortcutPublishesEveryLocalOperation();
   await remoteSplitPreservesCaret();
 

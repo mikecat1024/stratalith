@@ -30,6 +30,23 @@
   #status { margin: 0; padding: 1rem var(--gutter); }
   #editor[contenteditable="true"]:has(> p:only-child > br:only-child)::before { position: absolute; content: attr(data-placeholder); color: var(--stratalith-placeholder); pointer-events: none; }
   #editor table { border-collapse: collapse; }
+  #editor input[data-extension-inline="gfm.task"] {
+    inline-size: 24px;
+    block-size: 24px;
+    vertical-align: middle;
+    margin: 0;
+    margin-inline-end: 10px;
+    cursor: pointer;
+    accent-color: #387aca;
+  }
+  #editor ul > li:has(> p:first-child > input[data-extension-inline="gfm.task"]:first-child) {
+    list-style-type: none;
+    & > p:first-child > input:first-child { margin-inline-start: -34px; }
+  }
+  #editor li > p:has(> input[data-extension-inline="gfm.task"]:checked) {
+    color: color-mix(in srgb, currentColor 55%, Canvas);
+    text-decoration: line-through;
+  }
   #editor aside > [data-extension-part="title"]::before { content: attr(data-extension-data); text-transform: capitalize; }
   #editor:has(> [data-block-selected]) { outline: none; }
   #editor > [data-block-selected] { position: relative; }

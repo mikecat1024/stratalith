@@ -93,6 +93,7 @@ struct Editor {
     composition: Option<input::Composition>,
     scroll: ScrollHandle,
     controls: toolbar::Controls,
+    pressing_task: bool,
     reveal: bool,
     vertical_origin: Option<TextBlockPosition>,
 }
@@ -157,6 +158,7 @@ impl Editor {
             composition: None,
             scroll: ScrollHandle::new(),
             controls: toolbar::Controls::default(),
+            pressing_task: false,
             reveal: false,
             vertical_origin: None,
         }
@@ -235,6 +237,36 @@ impl Editor {
             }
         }
         nearest.map(|(_, p)| p)
+    }
+
+    fn activate_task(&mut self, row: usize, point: Point<Pixels>) -> bool {
+        let row = &self.rows[row];
+        if row.task.is_none() {
+            return false;
+        }
+        let Some(layout) = &row.layout else {
+            return false;
+        };
+        let Some(left) = layout.position_for_index(0) else {
+            return false;
+        };
+        if point.x < left.x
+            || point.x >= left.x + px(presentation::CHECKBOX_SIZE)
+            || point.y < left.y
+            || point.y >= left.y + layout.line_height()
+        {
+            return false;
+        }
+        let at = row.position(row.boundaries[1]);
+        let Some(command) = self
+            .markdown
+            .activate_leading_inline(self.engine.document(), at)
+        else {
+            return false;
+        };
+        self.select(at, false);
+        self.edit(command);
+        true
     }
 
     fn navigate(&mut self, key: &str, shift: bool, edge: bool, word: bool) {
@@ -403,7 +435,14 @@ impl Editor {
                     && matches!(target, Selection::Text(_))
                     && sel.anchor() == sel.focus() =>
             {
-                self.insert_exit("")
+                if let Some(command) = self
+                    .markdown
+                    .activate_leading_inline(self.engine.document(), sel.focus())
+                {
+                    self.edit(command);
+                } else {
+                    self.insert_exit("")
+                }
             }
             ("s", true) if !mods.shift && !mods.alt => {
                 if !event.is_held {
@@ -604,6 +643,9 @@ impl Editor {
         let layout = styled.layout().clone();
         row.layout = Some(layout.clone());
         let mut element = div().relative().w_full().child(EditorText(styled));
+        if let Some(checked) = row.task {
+            element = element.child(presentation::checkbox(checked, foreground));
+        }
         if let Some(caret) = caret
             && self.focus.is_focused(window)
         {
@@ -694,6 +736,14 @@ impl Editor {
                 };
                 let children = node.children().to_vec();
                 for (i, child) in children.into_iter().enumerate() {
+                    let task = self.rows.get(*next).is_some_and(|row| {
+                        row.task.is_some()
+                            && self
+                                .engine
+                                .document()
+                                .node(child)
+                                .is_some_and(|item| item.children().first() == Some(&row.id))
+                    });
                     let body = self.block(
                         child,
                         group.child_depth(list_depth),
@@ -702,7 +752,7 @@ impl Editor {
                         foreground,
                         window,
                     );
-                    group = group.child(list_depth, i, body);
+                    group = group.child(list_depth, i, body, task);
                     if self
                         .preview
                         .as_ref()
@@ -712,6 +762,7 @@ impl Editor {
                             list_depth,
                             i + 1,
                             self.preview_element(foreground, window),
+                            false,
                         );
                     }
                 }
@@ -828,6 +879,7 @@ impl Render for Editor {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|view, event: &MouseDownEvent, window, cx| {
+                    view.pressing_task = false;
                     window.focus(&view.focus);
                     if view.preview.is_some() {
                         view.finish_composition();
@@ -845,7 +897,13 @@ impl Render for Editor {
                     if let Some(pos) = pos
                         && pos.to_node_position(view.engine.document()).is_ok()
                     {
-                        let row = &view.rows[view.row_index(pos)];
+                        let index = view.row_index(pos);
+                        if view.activate_task(index, event.position) {
+                            view.pressing_task = true;
+                            cx.notify();
+                            return;
+                        }
+                        let row = &view.rows[index];
                         if (event.modifiers.platform || event.modifiers.control)
                             && let Some((_, url)) = row
                                 .links
@@ -877,6 +935,9 @@ impl Render for Editor {
                 }),
             )
             .on_mouse_move(cx.listener(|view, event: &MouseMoveEvent, _, cx| {
+                if view.pressing_task && event.dragging() {
+                    return;
+                }
                 if view.controls.pressed() || !event.dragging() {
                     if view.composition.is_none()
                         && view.move_control(event.position, event.dragging())
@@ -891,6 +952,7 @@ impl Render for Editor {
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|view, event: &MouseUpEvent, _, cx| {
+                    view.pressing_task = false;
                     if view.controls.pressed() {
                         view.release_control(event.position);
                         cx.notify();
@@ -900,6 +962,7 @@ impl Render for Editor {
             .on_mouse_up_out(
                 MouseButton::Left,
                 cx.listener(|view, _, _, cx| {
+                    view.pressing_task = false;
                     if view.controls.clear() {
                         cx.notify();
                     }

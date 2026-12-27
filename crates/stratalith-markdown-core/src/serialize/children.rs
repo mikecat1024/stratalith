@@ -53,14 +53,15 @@ pub(super) fn children<'a>(
 }
 
 pub(super) fn equivalent(left: &Document, right: &Document) -> bool {
-    // Pasting an atomic block at EOF leaves a caret paragraph that has no Markdown spelling.
+    // Leaving a list or pasting an atomic block at EOF creates an empty caret paragraph.
     let roots = match left.blocks() {
-        [.., atom, tail]
-            if left.node(*atom).is_some_and(|node| {
-                matches!(
-                    node.kind(),
-                    NodeKind::ThematicBreak(_) | NodeKind::ExtensionBlock(_)
-                ) && node.children().is_empty()
+        [.., previous, tail]
+            if left.node(*previous).is_some_and(|node| {
+                matches!(node.kind(), NodeKind::List(_))
+                    || matches!(
+                        node.kind(),
+                        NodeKind::ThematicBreak(_) | NodeKind::ExtensionBlock(_)
+                    ) && node.children().is_empty()
             }) && left.node(*tail).is_some_and(|node| {
                 matches!(node.kind(), NodeKind::Paragraph(_)) && node.children().is_empty()
             }) =>

@@ -6,6 +6,53 @@ use stratalith_document::{BlockSpan, Document, Node, NodeId, NodeKind};
 pub trait InlineExtension {
     fn id(&self) -> &'static str;
     fn marker(&self) -> char;
+    /// Return replacement data when the user activates this atom.
+    /// By default inline objects have no activation behavior.
+    ///
+    /// ```
+    /// use stratalith_markdown_core::InlineExtension;
+    /// struct Mention;
+    /// impl InlineExtension for Mention {
+    ///     fn id(&self) -> &'static str { "mention" }
+    ///     fn marker(&self) -> char { '@' }
+    /// }
+    ///
+    /// let replacement = Mention.activate("alice");
+    ///
+    /// assert!(replacement.is_none());
+    /// ```
+    fn activate(&self, _data: &str) -> Option<String> {
+        None
+    }
+    /// Handle typing shortcuts and editing around an inline object.
+    /// Enclosing block extensions take priority.
+    ///
+    /// ```
+    /// use stratalith_document::{Affinity, BlockSpan, TextBlockPosition, builder};
+    /// use stratalith_markdown_core::{BlockAction, InlineExtension};
+    /// struct Mention;
+    /// impl InlineExtension for Mention {
+    ///     fn id(&self) -> &'static str { "mention" }
+    ///     fn marker(&self) -> char { '@' }
+    /// }
+    /// let doc = builder::document([builder::paragraph([])])?;
+    /// let span = BlockSpan::caret(TextBlockPosition {
+    ///     block: doc.blocks()[0], offset: 0, affinity: Affinity::Downstream,
+    /// });
+    ///
+    /// let command = Mention.command(&doc, span, BlockAction::Enter);
+    ///
+    /// assert!(command.is_none());
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    fn command(
+        &self,
+        _doc: &Document,
+        _span: BlockSpan,
+        _action: BlockAction<'_>,
+    ) -> Option<Command> {
+        None
+    }
     fn matches_marker(&self, c: char) -> bool {
         self.marker() == c
     }
@@ -14,6 +61,24 @@ pub trait InlineExtension {
     }
     fn escapes_punctuation(&self) -> bool {
         false
+    }
+    /// Return true to backslash-escape this ASCII punctuation in literal text.
+    /// A contextual rule can protect punctuation inside a token such as a URL.
+    ///
+    /// ```
+    /// use stratalith_markdown_core::InlineExtension;
+    /// struct Tag;
+    /// impl InlineExtension for Tag {
+    ///     fn id(&self) -> &'static str { "tag" }
+    ///     fn marker(&self) -> char { '#' }
+    /// }
+    ///
+    /// let escaped = Tag.escape_literal("a#", 1);
+    ///
+    /// assert!(!escaped);
+    /// ```
+    fn escape_literal(&self, text: &str, offset: usize) -> bool {
+        text[offset..].starts_with(self.marker()) && self.parse(&text[offset..]).is_some()
     }
     /// Contextual rules can inspect adjacent text and cache searches within this paragraph.
     fn scan(&self, input: &mut crate::InlineInput<'_>) -> Option<InlineMatch> {

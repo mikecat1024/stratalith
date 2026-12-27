@@ -311,18 +311,7 @@ impl Renderer<'_, '_> {
             let body = self.blocks(self.node(item).children(), separator, depth)?;
             let mut lines = body.split('\n');
             let first = lines.next().unwrap();
-            // Keep task markers readable by Markdown clients that support checklists.
-            let mut line = first;
-            for (escaped, marker) in [(r"\[ \]", "[ ]"), (r"\[x\]", "[x]"), (r"\[X\]", "[X]")] {
-                if let Some(rest) = first.strip_prefix(escaped)
-                    && (rest.is_empty() || rest.starts_with(' '))
-                {
-                    out.push_str(marker);
-                    line = rest;
-                    break;
-                }
-            }
-            out.push_str(line);
+            out.push_str(first);
             for line in lines {
                 out.push('\n');
                 if !line.is_empty() {

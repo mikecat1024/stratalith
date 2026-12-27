@@ -1,0 +1,12 @@
+[package]
+name = "stratalith-gfm"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+stratalith-commonmark.workspace = true
+stratalith-core.workspace = true
+stratalith-document.workspace = true
+stratalith-markdown-core.workspace = true
+stratalith-view.workspace = true

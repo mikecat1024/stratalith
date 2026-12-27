@@ -6,6 +6,22 @@ import {
 import { renderTable } from "./table.js";
 
 export const renderInline: RenderExtensionInline = (node) => {
+  if (node.id === "gfm.strikethrough") {
+    const element = document.createElement("del");
+    element.textContent = node.data;
+    return element;
+  }
+  if (node.id === "gfm.task") {
+    const checkbox = document.createElement("input");
+    checkbox.type = "checkbox";
+    checkbox.dataset.activateInline = "";
+    // Prevent a press from starting a text selection. The click still activates the task.
+    checkbox.addEventListener("mousedown", (event) => event.preventDefault());
+    checkbox.setAttribute("aria-label", "タスクの完了");
+    checkbox.checked = node.data !== "[ ]";
+    return checkbox;
+  }
+
   if (node.id !== "example.wiki" && node.id !== "example.math") {
     return undefined;
   }

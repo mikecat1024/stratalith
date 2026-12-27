@@ -1,13 +1,11 @@
-use super::tables::Tables;
 use stratalith_document::{Affinity, BlockSpan, NodeKind, TextBlockPosition, binary};
-use stratalith_markdown::{Markdown, MarkdownError, plugins::CommonMark};
+use stratalith_markdown::{
+    Markdown, MarkdownError,
+    plugins::{CommonMark, Gfm},
+};
 
 fn tables() -> Markdown<'static> {
-    Markdown::builder()
-        .plugin(CommonMark)
-        .block(Tables)
-        .build()
-        .unwrap()
+    Markdown::builder().plugin(Gfm).build().unwrap()
 }
 
 // Cases adapted from the GFM table spec and cmark-gfm's test/extensions.txt.
@@ -83,9 +81,8 @@ fn writing_a_table_without_its_codec_reports_the_extension_id() {
 #[test]
 fn a_custom_block_and_a_gfm_table_share_the_same_codec_registry() {
     let options = Markdown::builder()
-        .plugin(CommonMark)
         .block(super::callouts::Callouts)
-        .block(Tables)
+        .plugin(Gfm)
         .build()
         .unwrap();
     let source = ":::note\nRead **this**.\n:::\n\n| a |\n| --- |\n";
@@ -103,9 +100,8 @@ fn a_custom_block_and_a_gfm_table_share_the_same_codec_registry() {
 #[test]
 fn callout_preserves_preceding_text_nested_blocks_and_following_sibling() {
     let md = Markdown::builder()
-        .plugin(CommonMark)
         .block(super::callouts::Callouts)
-        .block(Tables)
+        .plugin(Gfm)
         .build()
         .unwrap();
     let source =

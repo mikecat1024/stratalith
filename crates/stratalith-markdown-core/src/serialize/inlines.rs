@@ -114,9 +114,10 @@ fn write_text(
             && ((first && ">-+~=".contains(c))
                 || (i == digits && (1..=9).contains(&digits) && ".)".contains(c)));
         if block_marker
-            || md
-                .inline_extensions()
-                .any(|codec| codec.marker() == c && codec.parse(&text[i..]).is_some())
+            || c.is_ascii_punctuation()
+                && md
+                    .inline_extensions()
+                    .any(|codec| codec.escape_literal(text, i))
             || "\\`*_[]!#<&".contains(c)
         {
             out.push('\\');

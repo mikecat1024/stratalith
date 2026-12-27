@@ -109,3 +109,45 @@ fn insert_paragraph(block: NodeId, insert: Edit, text: &str) -> Command {
         caret,
     }
 }
+
+/// Move to a new paragraph after a container, optionally removing its empty
+/// final child or replacing the entire container in the same undo step.
+///
+/// ```
+/// use stratalith_document::builder::{document, paragraph};
+/// use stratalith_markdown_core::exit_block;
+/// let doc = document([paragraph([])])?;
+/// let node = doc.node(doc.blocks()[0]).unwrap();
+///
+/// let command = exit_block(&doc, node, None);
+///
+/// assert!(command.is_some());
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+pub fn exit_block(
+    doc: &Document,
+    node: &stratalith_document::Node,
+    remove: Option<NodeId>,
+) -> Option<Command> {
+    let parent = node.parent();
+    let siblings = parent
+        .and_then(|id| doc.node(id))
+        .map_or(doc.blocks(), |parent| parent.children());
+    let index = siblings.iter().position(|id| *id == node.id())?;
+    let block = doc.unissued_node_ids().next()?;
+    Some(Command::ApplyTransaction {
+        transaction: Transaction::new(remove.into_iter().map(Edit::RemoveNode).chain([
+            Edit::InsertNode {
+                id: block,
+                parent,
+                index: index + usize::from(remove != Some(node.id())),
+                kind: kind::Paragraph.into(),
+            },
+        ])),
+        caret: TextBlockPosition {
+            block,
+            offset: 0,
+            affinity: Affinity::Downstream,
+        },
+    })
+}

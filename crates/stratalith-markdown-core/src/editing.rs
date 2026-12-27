@@ -8,6 +8,77 @@ use stratalith_document::{
 };
 
 impl Markdown<'_> {
+    /// Activate a leading marker from the keyboard, keeping the caret in its label.
+    ///
+    /// ```
+    /// use stratalith_document::{Affinity, TextBlockPosition};
+    /// use stratalith_markdown_core::Markdown;
+    /// let md = Markdown::builder().build()?;
+    /// let doc = md.parse("text")?;
+    /// let at = TextBlockPosition { block: doc.blocks()[0], offset: 2, affinity: Affinity::Downstream };
+    ///
+    /// let command = md.activate_leading_inline(&doc, at);
+    ///
+    /// assert!(command.is_none());
+    /// # Ok::<(), stratalith_markdown_core::MarkdownError>(())
+    /// ```
+    pub fn activate_leading_inline(
+        &self,
+        doc: &Document,
+        caret: TextBlockPosition,
+    ) -> Option<Command> {
+        let mut command = self.activate_inline(doc, TextBlockPosition { offset: 0, ..caret })?;
+        if caret.offset > 0
+            && let Command::ApplyTransaction { caret: target, .. } = &mut command
+        {
+            *target = caret;
+        }
+        Some(command)
+    }
+
+    /// Activate the atom immediately after `at` as a single undoable edit.
+    /// Ordinary text and extensions without an action return `None`.
+    ///
+    /// ```
+    /// use stratalith_document::{Affinity, TextBlockPosition};
+    /// use stratalith_markdown_core::Markdown;
+    /// let md = Markdown::builder().build()?;
+    /// let doc = md.parse("plain")?;
+    /// let at = TextBlockPosition { block: doc.blocks()[0], offset: 0, affinity: Affinity::Downstream };
+    ///
+    /// let command = md.activate_inline(&doc, at);
+    ///
+    /// assert!(command.is_none());
+    /// # Ok::<(), stratalith_markdown_core::MarkdownError>(())
+    /// ```
+    pub fn activate_inline(&self, doc: &Document, mut at: TextBlockPosition) -> Option<Command> {
+        use stratalith_document::{Edit, Transaction};
+        at.affinity = Affinity::Downstream;
+        let position = at.to_node_position(doc).ok()?;
+        if position.node_offset() != 0 {
+            return None;
+        }
+        let node = doc.node(position.node())?;
+        let NodeKind::ExtensionInline(value) = node.kind() else {
+            return None;
+        };
+        let rule = self
+            .inline_extensions()
+            .find(|rule| rule.id() == value.id)?;
+        let data = rule.activate(&value.data)?;
+        Some(Command::ApplyTransaction {
+            transaction: Transaction::new([Edit::SetExtensionData {
+                block: node.id(),
+                data,
+            }]),
+            caret: TextBlockPosition {
+                offset: at.offset + 1,
+                affinity: Affinity::Upstream,
+                ..at
+            },
+        })
+    }
+
     /// Copy whole roots as Markdown, preserving structural blocks even if they contain no text.
     ///
     /// ```
@@ -152,6 +223,12 @@ impl Markdown<'_> {
         let doc = editor.document();
         let caret = span.focus();
         if let Some(command) = self.custom_command(doc, span, action) {
+            return Ok(command);
+        }
+        if let Some(command) = self
+            .inline_extensions()
+            .find_map(|rule| rule.command(doc, span, action))
+        {
             return Ok(command);
         }
         match action {

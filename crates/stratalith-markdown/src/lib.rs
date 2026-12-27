@@ -1,7 +1,9 @@
 //! Configure Markdown syntax for parsing, editing and serialization.
 //!
 //! The default `commonmark` feature provides [CommonMark](https://commonmark.org/)
-//! rules and convenience functions. Disable default features to use only your
+//! rules and convenience functions. The default `gfm` feature also exposes
+//! `plugins::Gfm`, which registers CommonMark and GitHub extensions together.
+//! Disable default features to use only your
 //! own rules. In either configuration, [Markdown::from_rules] uses exactly the
 //! rules supplied by the caller.
 #![cfg_attr(
@@ -26,6 +28,8 @@ pub use stratalith_markdown_core::*;
 #[cfg(feature = "commonmark")]
 pub mod plugins {
     pub use stratalith_commonmark::CommonMark;
+    #[cfg(feature = "gfm")]
+    pub use stratalith_gfm::Gfm;
 }
 
 #[cfg(feature = "commonmark")]
