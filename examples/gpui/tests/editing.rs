@@ -62,7 +62,7 @@ mod editor {
             block_navigation_scrolls(cx);
             floating_controls(cx);
             shared_table_layout(cx);
-            for width in [810., 1320.] {
+            for width in [810., 990., 1100., 1200., 1320., 1440., 1600., 1920.] {
                 wrapped_table_rows_align(cx, width);
             }
             nested_list_first_frame(cx);
@@ -689,7 +689,7 @@ mod editor {
             "| --- | --- | --- |\n",
             "| service.platform.example.com | No | 次回の更新に合わせて設定の変更を実施予定 |\n",
             "| example.com | Yes | |\n",
-            "| search.platform.example.com | No | 次回の更新に合わせて設定の変更を実施予定 |\n",
+            "| search.platform.example.com | No | IP アドレス制限と WAF の追加 |\n",
             "| document-preview-api.platform.example.com | No | 次回の更新に合わせて設定の変更を実施予定 |\n",
             "| dev.document-preview-api.platform.example.com | No | |\n",
             "| foo.platform.example.com | Yes | |\n",
@@ -734,29 +734,53 @@ mod editor {
             })
             .unwrap();
 
+        let check_layout = |cx: &mut App, expected: &str| {
+            handle
+                .update(cx, |pane, _, cx| {
+                    let view = pane.0.read(cx);
+                    assert_eq!(view.rows.len(), 30);
+                    assert_eq!(view.rows[11].text, expected);
+                    for (cell, next) in view.rows.iter().zip(view.rows.iter().skip(3)) {
+                        let layout = cell.layout.as_ref().unwrap();
+                        let below = next.layout.as_ref().unwrap().bounds();
+
+                        let bounds = layout.bounds();
+                        let end = layout.position_for_index(cell.text.len()).unwrap();
+
+                        assert_eq!(bounds.left(), below.left());
+                        assert_eq!(bounds.size.width, below.size.width);
+                        assert!(
+                            end.y + layout.line_height() <= below.top(),
+                            "{end:?} {below:?}"
+                        );
+                    }
+                })
+                .unwrap();
+        };
+
         cx.update_window(handle.into(), |_, window, cx| {
             window.draw(cx).clear();
         })
         .unwrap();
 
+        check_layout(cx, "IP アドレス制限と WAF の追加");
+
         handle
             .update(cx, |pane, window, cx| {
-                let view = pane.0.read(cx);
-                assert_eq!(view.rows.len(), 30);
-                for (cell, next) in view.rows.iter().zip(view.rows.iter().skip(3)) {
-                    let layout = cell.layout.as_ref().unwrap();
-                    let below = next.layout.as_ref().unwrap().bounds();
+                pane.0.update(cx, |view, cx| {
+                    view.select(view.rows[11].position(usize::MAX), false);
+                    view.replace_text_in_range(None, "すること", window, cx);
+                });
+            })
+            .unwrap();
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.draw(cx).clear();
+        })
+        .unwrap();
 
-                    let bounds = layout.bounds();
-                    let end = layout.position_for_index(cell.text.len()).unwrap();
-
-                    assert_eq!(bounds.left(), below.left());
-                    assert_eq!(bounds.size.width, below.size.width);
-                    assert!(
-                        end.y + layout.line_height() <= below.top(),
-                        "{end:?} {below:?}"
-                    );
-                }
+        check_layout(cx, "IP アドレス制限と WAF の追加すること");
+        handle
+            .update(cx, |_, window, _| {
                 window.remove_window();
             })
             .unwrap();
