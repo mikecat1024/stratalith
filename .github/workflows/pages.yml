@@ -13,8 +13,8 @@ on:
       - 'examples/markdown/**'
       - '!examples/web/test/**'
       - '!examples/web/tsconfig.json'
-      - 'packages/deltalith/crates/crdt/**'
-      - 'packages/deltalith/crates/replica/**'
+      - 'packages/deltalith/crates/deltalith-crdt/**'
+      - 'packages/deltalith/crates/deltalith-replica/**'
       - '!packages/stratalith/**/tests/**'
       - '!packages/stratalith/**/benches/**'
   workflow_dispatch:

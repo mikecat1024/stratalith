@@ -11,9 +11,9 @@ sync = ["stratalith/sync", "dep:fluxlith-client"]
 
 [dependencies]
 gpui = { version = "0.2.2", features = ["runtime_shaders"] }
-stratalith = { path = "../../packages/stratalith/crates/api", features = ["markdown", "theme"] }
+stratalith = { path = "../../packages/stratalith/crates/stratalith", features = ["markdown", "theme"] }
 stratalith-example-markdown = { path = "../markdown" }
-fluxlith-client = { path = "../../packages/fluxlith/crates/client", optional = true }
+fluxlith-client = { path = "../../packages/fluxlith/crates/fluxlith-client", optional = true }
 
 # GPUI runs the native event loop on the process's main thread.
 [[test]]

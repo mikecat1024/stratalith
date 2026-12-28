@@ -33,7 +33,7 @@ for build and test commands.
 
 ## Use GitHub Flavored Markdown
 
-Both example editors use the [Gfm plugin](packages/stratalith/crates/gfm). It includes
+Both example editors use the [Gfm plugin](packages/stratalith/crates/stratalith-gfm). It includes
 CommonMark and adds tables, task list markers, strikethrough and automatic
 links for HTTP(S) URLs, www addresses and email addresses.
 
@@ -68,7 +68,7 @@ Each child keeps its own completion state.
 
 Both examples enable the `theme` feature. Run `task demo` to see the shared
 typography, spacing, quote borders, code backgrounds and link colors in both
-editors. [Theme::styles](packages/stratalith/crates/view/src/styles.rs) resolves the
+editors. [Theme::styles](packages/stratalith/crates/stratalith-view/src/styles.rs) resolves the
 styles for each element. GPUI applies them to native elements and the browser
 loads nested CSS from Wasm. Each platform measures text and handles input.
 
@@ -77,10 +77,10 @@ callouts, wiki links, math, Mermaid and page breaks. The Mermaid preview shows
 simple edges as text. The source stays editable.
 
 Syntax registration in [dialect](examples/markdown/src/lib.rs) works on its own.
-For shared styling, implement [`BlockPresentation` or `InlinePresentation`](packages/stratalith/crates/view/src/extensions.rs)
+For shared styling, implement [`BlockPresentation` or `InlinePresentation`](packages/stratalith/crates/stratalith-view/src/extensions.rs)
 alongside the syntax or on a separate type. Collect the rules in
 [`examples/markdown::styles`](examples/markdown/src/lib.rs). A
-[`Rule`](packages/stratalith/crates/view/src/extensions.rs) matches an extension ID,
+[`Rule`](packages/stratalith/crates/stratalith-view/src/extensions.rs) matches an extension ID,
 an optional exact data value and an optional part such as a table header.
 The last matching rule wins. GPUI resolves the rules during rendering.
 Wasm compiles the same rules to CSS. The browser marks extension roots
@@ -98,6 +98,6 @@ CSS such as `theme: "font-size: 18px; & h1 { font-size: 32px; }"`.
 
 The [browser adapter](packages/stratalith/browser/src/index.ts) and
 [GPUI example](examples/gpui) show how to bind platform input. The
-[Rust crate](packages/stratalith/crates/api) declares the optional Markdown and sync features.
-The [relay](packages/deltalith/crates/relay) and [two-replica demo](packages/deltalith/crates/relay/examples/sync_editors)
+[Rust crate](packages/stratalith/crates/stratalith) declares the optional Markdown and sync features.
+The [relay](packages/deltalith/crates/deltalith-relay) and [two-replica demo](packages/deltalith/crates/deltalith-relay/examples/sync_editors)
 show how to exchange edits over WebSocket.

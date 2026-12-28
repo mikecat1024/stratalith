@@ -23,7 +23,7 @@ SOFTWARE.
 CommonMark test examples
 ------------------------
 
-The CommonMark examples in packages/stratalith/crates/markdown/tests/common_mark.rs
+The CommonMark examples in packages/stratalith/crates/stratalith-markdown/tests/common_mark.rs
 are licensed under Creative Commons Attribution-ShareAlike 4.0 International
 (CC BY-SA 4.0). They were adapted from the CommonMark 0.31.2 JSON test cases
 by John MacFarlane and contributors.
