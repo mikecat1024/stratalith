@@ -1,0 +1,15 @@
+[package]
+name = "deltalith-relay"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+deltalith-store = { workspace = true, features = ["sqlite"] }
+deltalith.workspace = true
+fluxlith-server.workspace = true
+
+[dev-dependencies]
+stratalith = { workspace = true, features = ["sync"] }
+fluxlith-client.workspace = true

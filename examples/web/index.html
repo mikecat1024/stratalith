@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Stratalith Editor</title>
+<style>
+  :root { color-scheme: light dark; font-family: Inter, system-ui, sans-serif; }
+  body { margin: 0; display: grid; grid-template-columns: minmax(10rem, 15rem) minmax(0, 1fr); }
+  body > aside { background: color-mix(in srgb, CanvasText 5%, Canvas); border-inline-end: 1px solid color-mix(in srgb, CanvasText 12%, Canvas); }
+  nav { position: sticky; top: 0; box-sizing: border-box; max-height: 100dvh; overflow: auto; padding: 1rem .75rem; }
+  nav button { display: block; width: 100%; border: 0; border-radius: .35rem; background: transparent; color: inherit; font: inherit; text-align: start; padding: .45rem .65rem; cursor: pointer; overflow-wrap: anywhere; }
+  nav button:hover, nav [aria-current="page"] { background: color-mix(in srgb, CanvasText 10%, Canvas); }
+  #new-note { font-weight: 600; margin-bottom: .45rem; }
+  @media (max-width: 38rem) {
+    body { grid-template-columns: minmax(0, 1fr); }
+    nav { position: static; max-height: 12rem; }
+    body > aside { border-inline-end: 0; }
+  }
+  main { --gutter: max(3rem, calc((100% - 42rem) / 2)); min-height: 100dvh; display: flex; flex-direction: column; }
+  #editor {
+    container-type: inline-size;
+    box-sizing: border-box;
+    flex: 1;
+    padding-block: var(--stratalith-padding);
+    padding-inline: max(var(--stratalith-gutter), calc((100% - var(--stratalith-width)) / 2));
+    overflow-wrap: anywhere;
+    white-space: pre-wrap;
+    outline-offset: -2px;
+  }
+  #status { margin: 0; padding: 1rem var(--gutter); }
+  #editor[contenteditable="true"]:has(> p:only-child > br:only-child)::before { position: absolute; content: attr(data-placeholder); color: var(--stratalith-placeholder); pointer-events: none; }
+  #editor table { border-collapse: collapse; }
+  #editor input[data-extension-inline="gfm.task"] {
+    inline-size: 24px;
+    block-size: 24px;
+    vertical-align: middle;
+    margin: 0;
+    margin-inline-end: 10px;
+    cursor: pointer;
+    accent-color: #387aca;
+  }
+  #editor ul > li:has(> p:first-child > input[data-extension-inline="gfm.task"]:first-child) {
+    list-style-type: none;
+    & > p:first-child > input:first-child { margin-inline-start: -34px; }
+  }
+  #editor li > p:has(> input[data-extension-inline="gfm.task"]:checked) {
+    color: color-mix(in srgb, currentColor 55%, Canvas);
+    text-decoration: line-through;
+  }
+  #editor aside > [data-extension-part="title"]::before { content: attr(data-extension-data); text-transform: capitalize; }
+  #editor:has(> [data-block-selected]) { outline: none; }
+  #editor > [data-block-selected] { position: relative; }
+  #editor > [data-block-selected]::after {
+    content: "";
+    position: absolute;
+    pointer-events: none;
+    inset: 0 -5px;
+    border-radius: 4px;
+    background: light-dark(rgb(35 131 226 / 15%), rgb(82 156 255 / 24%));
+  }
+  #editor > :is(aside, blockquote)[data-block-selected]::after { inset-inline-start: calc(-5px - .2rem); }
+  #editor > table[data-block-selected]::after {
+    inset: 0 -4px 0 -6px;
+    min-inline-size: calc(100cqi + 10px);
+  }
+  #editor > hr[data-block-selected] { overflow: visible; }
+  #editor > hr[data-block-selected]::after { inset-block: -7px; }
+  #editor:has(> [data-block-selected])::selection,
+  #editor > [data-block-selected]::selection,
+  #editor > [data-block-selected] *::selection { background: transparent; color: inherit; }
+  @media (forced-colors: active) {
+    #editor > [data-block-selected]::after { outline: 2px solid Highlight; }
+  }
+  .editor-controls { position: fixed; inset: 0; pointer-events: none; z-index: 3; }
+  .editor-controls :is(button, input, .table-menu) {
+    pointer-events: auto; background: Canvas; color: CanvasText; border-radius: 5px;
+    border: 1px solid color-mix(in srgb, CanvasText 18%, Canvas);
+    font: 13px system-ui; box-sizing: border-box;
+  }
+  .editor-controls button { width: 20px; height: 20px; padding: 0; cursor: pointer; }
+  .editor-controls button.drag-handle { cursor: grab; }
+  .editor-controls button:hover { background: color-mix(in srgb, Highlight 14%, Canvas); }
+  .editor-controls input { width: 9rem; padding: 3px 8px; }
+  .table-menu { padding: 4px; box-shadow: 0 3px 12px #0002; }
+  .table-menu button { display: block; width: 100%; text-align: left; border: 0; height: auto; padding: 6px 10px; }
+  .table-menu button:disabled { opacity: .45; }
+  #editor th, #editor td { min-width: 3rem; text-align: start; }
+  footer { margin-inline: var(--gutter); padding-bottom: 1rem; display: flex; align-items: baseline; gap: 1rem; font-size: .875rem; }
+  footer details { flex: 1; min-width: 0; }
+  footer summary { cursor: pointer; }
+  footer a { color: inherit; }
+  #source { white-space: pre-wrap; overflow-wrap: anywhere; tab-size: 4; }
+</style>
+<aside>
+  <nav aria-label="Notes">
+    <button id="new-note" type="button" disabled>+ New note</button>
+    <div id="notes"></div>
+  </nav>
+</aside>
+<main>
+  <p id="status" role="status">Loading…</p>
+  <div id="editor" role="textbox" aria-label="Visual editor" aria-multiline="true"
+       data-placeholder="Start typing. Type # followed by a space for a heading, or **text** for bold."></div>
+  <footer>
+    <details>
+      <summary>Markdown</summary>
+      <pre id="source"></pre>
+    </details>
+    <span id="draft-status" role="status"></span>
+    <button id="save" type="button" disabled>Export Markdown</button>
+    <a href="https://github.com/mikecat1024/stratalith">GitHub</a>
+  </footer>
+</main>
+<script type="module" src="./examples/web/main.js"></script>
+</html>

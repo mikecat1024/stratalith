@@ -1,0 +1,13 @@
+**
+!Cargo.toml
+!Cargo.lock
+!packages/
+!packages/**
+!examples/
+!examples/epoll/
+!examples/epoll/benchmark*.py
+!examples/markdown/
+!examples/markdown/**
+!examples/web/
+!examples/web/wasm/
+!examples/web/wasm/**

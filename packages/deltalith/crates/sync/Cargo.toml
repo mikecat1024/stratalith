@@ -1,0 +1,16 @@
+[package]
+name = "deltalith"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+deltalith-store.workspace = true
+
+[dev-dependencies]
+stratalith = { workspace = true, features = ["sync"] }
+deltalith-crdt.workspace = true
+
+[target.'cfg(any(target_os = "macos", target_os = "linux"))'.dev-dependencies]
+deltalith-store = { workspace = true, features = ["sqlite"] }
