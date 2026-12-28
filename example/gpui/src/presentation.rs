@@ -224,7 +224,7 @@ impl Group {
                             && let NodeKind::ExtensionBlock(t) = table.kind()
                             && t.id == ext.id
                         {
-                            block = block.flex_row();
+                            block = block.grid().grid_cols(node.children().len() as u16);
                             let header = table.children().first() == Some(&id);
                             children = Children::Cells {
                                 alignment: t.data.clone(),
@@ -236,6 +236,9 @@ impl Group {
                                 )
                                 .unwrap_or_default(),
                             };
+                        } else {
+                            // Resolve the table width before measuring wrapped text in each row.
+                            block = block.block();
                         }
                     }
                     _ => (),
@@ -268,7 +271,7 @@ impl Group {
                     Some(b'r') => TextAlign::Right,
                     _ => TextAlign::Left,
                 };
-                frame(div().flex_1().min_w_0().text_align(align), *style).child(body)
+                frame(div().min_w_0().text_align(align), *style).child(body)
             }
         };
         let gap = self.list_gap.filter(|_| index > 0);
