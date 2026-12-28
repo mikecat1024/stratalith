@@ -67,12 +67,6 @@ impl<'a> MarkdownPlugin<'a> for CommonMark {
                 action: SlashAction::List(ListKind::Ordered { start: 1 }),
             })
             .slash(SlashCommand {
-                name: "todo",
-                label: "チェックリスト",
-                keywords: "task タスク checkbox",
-                action: SlashAction::Paste("- [ ] "),
-            })
-            .slash(SlashCommand {
                 name: "quote",
                 label: "引用",
                 keywords: "blockquote いんよう",

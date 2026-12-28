@@ -6,7 +6,7 @@ mod engine;
 
 pub use engine::{
     BlockSelection, Command, EditorEngine, EditorError, EditorView, Selection, SelectionAction,
-    TextMotion, TextSelection,
+    TextMotion, TextSelection, is_web_url,
 };
 pub use stratalith_document::{
     Affinity, BlockKind, BlockSpan, Document, HeadingLevel, InlineKind, ListKind, NodeId, NodeKind,

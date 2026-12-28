@@ -21,6 +21,8 @@ mod editor {
                 ("line-navigation", line_navigation),
                 ("heading", heading_shortcut),
                 ("slash", slash_math),
+                ("nested-tasks", nested_tasks),
+                ("task-clipboard", task_clipboard),
                 ("insert-after-quote", insert_after_quote),
                 ("blank-note-code", blank_note_code),
                 ("typed-note-code", typed_note_code),
@@ -56,6 +58,7 @@ mod editor {
                 long_paste_reveals_last_line(cx, width);
             }
             paragraph_preview(cx);
+            toggle_task(cx);
             block_navigation_scrolls(cx);
             floating_controls(cx);
             shared_table_layout(cx);
@@ -65,6 +68,61 @@ mod editor {
             println!("GPUI editing and draft recovery scenarios passed");
             cx.quit();
         });
+    }
+
+    fn toggle_task(cx: &mut App) {
+        let source = "- [X] done\n- [ ] next\n- plain\n";
+        let options = WindowOptions {
+            show: false,
+            focus: false,
+            ..WindowOptions::default()
+        };
+        let handle = cx
+            .open_window(options, |window, cx| {
+                cx.new(|cx| {
+                    let mut editor = Editor::with_session(
+                        EditingSession::Local(Editor::empty_engine()),
+                        None,
+                        String::new(),
+                        window,
+                        cx,
+                    );
+                    editor.paste(source);
+                    editor
+                })
+            })
+            .unwrap();
+        handle
+            .update(cx, |view, window, _| {
+                let row = &view.rows[1];
+                let layout = row.layout.as_ref().unwrap();
+                let mut point = layout.position_for_index(0).unwrap();
+                let label = layout.position_for_index(row.boundaries[1]).unwrap();
+                let plain = view.rows[2]
+                    .layout
+                    .as_ref()
+                    .unwrap()
+                    .position_for_index(0)
+                    .unwrap();
+                point.y += layout.line_height() * 0.5;
+                point.x += px(22.);
+
+                let outside = view.activate_task(1, gpui::point(point.x + px(4.), point.y));
+                let toggled = view.activate_task(1, point);
+                let selection = view.engine.view().selection_positions();
+                let output = view.markdown.serialize(view.engine.document()).unwrap();
+                view.edit(Command::Undo);
+                let undone = view.markdown.serialize(view.engine.document()).unwrap();
+
+                assert!(!outside);
+                assert!(toggled);
+                assert_eq!(selection.anchor(), selection.focus());
+                assert!((label.x - plain.x).abs() < px(1.), "{label:?} {plain:?}");
+                assert_eq!(output, "- [X] done\n- [x] next\n- plain\n");
+                assert_eq!(undone, source);
+                window.remove_window();
+            })
+            .unwrap();
     }
 
     fn paragraph_preview(cx: &mut App) {
@@ -966,6 +1024,65 @@ mod editor {
         assert_eq!(view.engine.view().selection_positions().focus().offset, 15);
         press(view, "up", window, cx);
         assert_eq!(view.engine.view().selection_positions().focus().offset, 8);
+    }
+
+    fn task_clipboard(view: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
+        let source = "- [x] 親\n  - [ ] 子";
+        view.paste(source);
+        view.select(view.rows[0].position(0), false);
+        view.select(view.rows[1].position(usize::MAX), true);
+
+        press(view, "ctrl-c", window, cx);
+        let copied = cx.read_from_clipboard().and_then(|item| item.text());
+        view.edit(Command::ClearDocument);
+        press(view, "ctrl-v", window, cx);
+        let output = view.markdown.serialize(view.engine.document()).unwrap();
+
+        assert_eq!(copied.as_deref(), Some(source));
+        assert_eq!(output.trim_end(), source);
+    }
+
+    fn nested_tasks(view: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
+        view.replace_text_in_range(None, "[]", window, cx);
+
+        view.replace_text_in_range(None, " ", window, cx);
+        view.replace_text_in_range(None, "親", window, cx);
+        press(view, "ctrl-enter", window, cx);
+        press(view, "enter", window, cx);
+        press(view, "tab", window, cx);
+        view.replace_text_in_range(None, "子", window, cx);
+        press(view, "enter", window, cx);
+        view.replace_text_in_range(None, "次の子", window, cx);
+        press(view, "enter", window, cx);
+        press(view, "enter", window, cx);
+        view.replace_text_in_range(None, "次の親", window, cx);
+        press(view, "enter", window, cx);
+        press(view, "enter", window, cx);
+        view.replace_text_in_range(None, "本文", window, cx);
+        let source = view.markdown.serialize(view.engine.document()).unwrap();
+
+        assert_eq!(
+            source,
+            "- [x] 親\n  - [ ] 子\n  - [ ] 次の子\n- [ ] 次の親\n\n本文\n"
+        );
+        assert!(
+            view.rows[0]
+                .styles
+                .last()
+                .unwrap()
+                .1
+                .strikethrough
+                .is_some()
+        );
+        assert!(
+            view.rows[1]
+                .styles
+                .last()
+                .unwrap()
+                .1
+                .strikethrough
+                .is_none()
+        );
     }
 
     fn slash_math(view: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {

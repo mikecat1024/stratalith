@@ -41,6 +41,7 @@ pub enum Edit {
         count: usize,
         gap: usize,
     },
+    /// Update a block or inline extension without changing its identity or cursor length.
     SetExtensionData {
         block: NodeId,
         data: String,

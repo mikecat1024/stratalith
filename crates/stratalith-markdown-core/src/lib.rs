@@ -15,10 +15,11 @@ mod slash;
 
 pub use builder::{MarkdownBuilder, MarkdownPlugin};
 pub use error::MarkdownError;
-pub use exits::{ParagraphExit, ParagraphIntent};
+pub use exits::{ParagraphExit, ParagraphIntent, exit_block};
 pub use extensions::{
     BlockAction, BlockExtension, BlockRule, BlockWriter, ExtensionBlock, ExtensionChild,
-    ExtensionStart, InlineExtension, InlineMatch, InlineRule, InlineValue, OpenExtension,
+    ExtensionStart, InlineExtension, InlineMatch, InlinePlacement, InlineRule, InlineValue,
+    OpenExtension,
 };
 pub use markdown::Markdown;
 pub use parser::{

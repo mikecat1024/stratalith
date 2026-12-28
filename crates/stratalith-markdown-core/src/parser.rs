@@ -27,7 +27,7 @@ pub(crate) fn parse_inline_shortcut(
     rules: &[crate::builder::RegisteredInline<'_>],
 ) -> Result<Option<ParsedAtom>, MarkdownError> {
     Ok(
-        match inlines::parse_with(source, &References::default(), 0, rules)?.pop() {
+        match inlines::parse_with(source, &References::default(), 0, false, rules)?.pop() {
             Some(syntax::Inline::Extension(value)) => Some(value),
             _ => None,
         },

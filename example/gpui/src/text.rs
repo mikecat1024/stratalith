@@ -77,6 +77,7 @@ impl Element for EditorText {
 /// raw HTML each occupy one engine unit even when their labels span many bytes.
 pub(super) struct BlockText {
     pub(super) id: NodeId,
+    pub(super) task: Option<bool>,
     pub(super) start: usize,
     pub(super) text: String,
     pub(super) boundaries: Vec<usize>,
@@ -102,6 +103,7 @@ impl BlockText {
     pub(super) fn empty(id: NodeId) -> Self {
         Self {
             id,
+            task: None,
             start: 0,
             text: String::new(),
             boundaries: vec![0],
@@ -122,6 +124,15 @@ impl BlockText {
             NodeKind::Paragraph(_) | NodeKind::Heading(_) => {
                 for &child in node.children() {
                     block.inline(doc, child, HighlightStyle::default());
+                }
+                if block.task == Some(true) {
+                    for (_, style) in block.styles.iter_mut().skip(1) {
+                        style.color = Some(gpui::rgba(STYLES.placeholder).into());
+                        style.strikethrough = Some(gpui::StrikethroughStyle {
+                            thickness: px(1.5),
+                            ..Default::default()
+                        });
+                    }
                 }
             }
             _ => return None,
@@ -155,6 +166,17 @@ impl BlockText {
             | NodeKind::BlockHtml(_)
             | NodeKind::CodeBlock(_) => return,
             NodeKind::ExtensionInline(value) => {
+                if value.id == "gfm.task" && self.text.is_empty() {
+                    self.task = Some(value.data != "[ ]");
+                    // Reserve two ems for the checkbox and gap as one caret step.
+                    return self.push("\u{2003}\u{2003}", true, style);
+                }
+                if value.id == "gfm.strikethrough" {
+                    style.strikethrough = Some(gpui::StrikethroughStyle {
+                        thickness: px(1.),
+                        ..Default::default()
+                    });
+                }
                 let label = if value.data.is_empty() {
                     &value.id
                 } else {

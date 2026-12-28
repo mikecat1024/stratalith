@@ -262,6 +262,8 @@ export const EditCommand = {
   Slash: 43,
   InsertParagraphAfter: 44,
   CommitParagraph: 45,
+  ActivateInline: 46,
+  ActivateLeadingInline: 47,
 } as const;
 
 export type EditCommand = (typeof EditCommand)[keyof typeof EditCommand];

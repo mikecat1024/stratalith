@@ -115,7 +115,7 @@ impl ParsedBlocks {
         self,
         codecs: &[crate::builder::RegisteredInline<'_>],
     ) -> Result<Document, MarkdownError> {
-        let roots = build_blocks(self.roots, &self.references, 0, codecs)?;
+        let roots = build_blocks(self.roots, &self.references, 0, false, codecs)?;
         Ok(builder::document(roots)?)
     }
 }
@@ -124,30 +124,36 @@ fn build_blocks(
     blocks: Vec<Block>,
     refs: &References,
     depth: usize,
+    list_item: bool,
     codecs: &[crate::builder::RegisteredInline<'_>],
 ) -> Result<Vec<builder::NodeBuilder<'static, BlockKind>>, MarkdownError> {
     crate::error::check_depth(depth)?;
     blocks
         .into_iter()
-        .map(|block| {
+        .enumerate()
+        .map(|(index, block)| {
             Ok(match block {
                 Block::Paragraph(text) => builder::paragraph(build_inlines(inlines::parse_with(
-                    &text, refs, depth, codecs,
+                    &text,
+                    refs,
+                    depth,
+                    list_item && index == 0,
+                    codecs,
                 )?)),
                 Block::Heading(level, text) => builder::text_block(
                     kind::Heading { level },
-                    build_inlines(inlines::parse_with(&text, refs, depth, codecs)?),
+                    build_inlines(inlines::parse_with(&text, refs, depth, false, codecs)?),
                 ),
                 Block::Quote(blocks) => builder::block(
                     kind::BlockQuote,
-                    build_blocks(blocks, refs, depth + 1, codecs)?,
+                    build_blocks(blocks, refs, depth + 1, false, codecs)?,
                 ),
                 Block::List { kind, tight, items } => {
                     let mut children = Vec::with_capacity(items.len());
                     for item in items {
                         children.push(builder::block(
                             kind::ListItem,
-                            build_blocks(item, refs, depth + 1, codecs)?,
+                            build_blocks(item, refs, depth + 1, true, codecs)?,
                         ));
                     }
                     builder::block(kind::List { kind, tight }, children)
@@ -166,7 +172,7 @@ fn build_blocks(
                         id: id.into(),
                         data,
                     },
-                    build_blocks(children, refs, depth + 1, codecs)?,
+                    build_blocks(children, refs, depth + 1, false, codecs)?,
                 ),
             })
         })

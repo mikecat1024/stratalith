@@ -61,6 +61,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "stratalith-gfm"
+version = "0.1.0"
+dependencies = [
+ "stratalith-commonmark",
+ "stratalith-core",
+ "stratalith-document",
+ "stratalith-markdown-core",
+ "stratalith-view",
+]
+
+[[package]]
 name = "stratalith-macros"
 version = "0.1.0"
 
@@ -71,6 +82,7 @@ dependencies = [
  "stratalith-commonmark",
  "stratalith-core",
  "stratalith-document",
+ "stratalith-gfm",
  "stratalith-macros",
  "stratalith-markdown-core",
 ]

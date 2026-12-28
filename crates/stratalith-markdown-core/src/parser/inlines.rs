@@ -11,6 +11,10 @@ use std::collections::HashMap;
 pub struct InlineInput<'a> {
     pub source: &'a str,
     pub offset: usize,
+    /// True only at the beginning of the first paragraph of a list item.
+    pub list_item_start: bool,
+    /// An exclusive span opener precedes the current position.
+    pub inside_link: bool,
     cache: &'a mut HashMap<TypeId, Box<dyn Any>>,
     pub references: &'a References,
 }
@@ -81,12 +85,14 @@ pub(super) fn parse_with(
     source: &str,
     refs: &References,
     depth: usize,
+    list_item: bool,
     codecs: &[crate::builder::RegisteredInline<'_>],
 ) -> Result<Vec<Inline>, MarkdownError> {
     let mut pieces = Vec::new();
     let mut pending = Vec::<Pending>::new();
     let mut cache = HashMap::new();
     let mut offset = 0;
+    let mut plain_start = 0;
     while offset < source.len() {
         let start = offset;
         let rest = &source[start..];
@@ -98,6 +104,10 @@ pub(super) fn parse_with(
             let found = rule.scan(&mut InlineInput {
                 source,
                 offset: start,
+                list_item_start: list_item && start == 0,
+                inside_link: pending
+                    .last()
+                    .is_some_and(|open| open.active && open.span.exclusive),
                 cache: &mut cache,
                 references: refs,
             })?;
@@ -110,10 +120,14 @@ pub(super) fn parse_with(
                 .find(|(_, c)| codecs.iter().any(|r| r.matches_marker(*c)))
                 .map_or(rest.len(), |(n, _)| n);
             offset = start + n;
-            pieces.push(Piece::Node(Inline::Text(rest[..n].into())));
             continue;
         };
+        // A rule can probe every letter of a word. Allocate the literal run once.
+        if plain_start < start {
+            pieces.push(Piece::Node(Inline::Text(source[plain_start..start].into())));
+        }
         offset = start + bytes;
+        plain_start = offset;
         let literal = || Inline::Text(rest[..bytes].into());
         let node = match value {
             InlineValue::Node(node) => node,
@@ -156,6 +170,7 @@ pub(super) fn parse_with(
                     )?;
                     pieces.pop();
                     offset += resolved.suffix_bytes;
+                    plain_start = offset;
                     if open.span.exclusive {
                         invalidate(&mut pending)
                     }
@@ -170,6 +185,9 @@ pub(super) fn parse_with(
             }
         };
         pieces.push(Piece::Node(node));
+    }
+    if plain_start < source.len() {
+        pieces.push(Piece::Node(Inline::Text(source[plain_start..].into())));
     }
     Ok(delimiters::resolve(pieces, depth)?.into_nodes())
 }

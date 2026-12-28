@@ -5,9 +5,9 @@ use stratalith_document::{
     Affinity, BlockSpan, Document, Edit, Node, NodeId, NodeKind, TextBlockPosition, Transaction,
     kind,
 };
-use stratalith_markdown::{
+use stratalith_markdown_core::{
     BlockAction, BlockExtension, BlockWriter, ExtensionBlock, ExtensionChild, ExtensionStart,
-    MarkdownError, OpenExtension,
+    MarkdownError, OpenExtension, exit_block,
 };
 use stratalith_view::{BlockPresentation, BlockStyle, InlineStyle, Padding, Rule, Stroke, Theme};
 
@@ -121,7 +121,7 @@ impl BlockExtension for Tables {
             && row.children() == [focus.block]
             && doc.node(focus.block)?.children().is_empty()
         {
-            return super::exit_block(doc, table, Some(table.id()));
+            return exit_block(doc, table, Some(table.id()));
         }
         let length = stratalith_document::TextBlock::new(doc, focus.block)
             .ok()?
@@ -131,7 +131,7 @@ impl BlockExtension for Tables {
             && row.children().last() == Some(&focus.block)
             && table.children().last() == Some(&row.id())
         {
-            return super::exit_block(doc, table, None);
+            return exit_block(doc, table, None);
         }
         let action = match action {
             BlockAction::Left if focus.offset == 0 => BlockAction::BackTab,
@@ -225,18 +225,24 @@ impl BlockExtension for Tables {
             return false;
         };
         if is_table_row(root) {
-            return root.parent().and_then(|id|doc.node(id)).is_some_and(|parent|matches!(parent.kind(),NodeKind::ExtensionBlock(value) if value.id==ID && !value.data.is_empty() && value.data.len()==root.children().len()))
-            && root.children().iter().all(|id|doc.node(*id).is_some_and(|cell|matches!(cell.kind(),NodeKind::Paragraph(_))&&count_line_breaks(doc,cell)==0));
+            return root.parent().and_then(|id| doc.node(id)).is_some_and(|parent| {
+                matches!(parent.kind(), NodeKind::ExtensionBlock(value) if value.id == ID && !value.data.is_empty())
+            }) && root.children().iter().all(|id| {
+                doc.node(*id).is_some_and(|cell| {
+                    cell.is_kind(kind::Paragraph) && count_line_breaks(doc, cell) == 0
+                })
+            });
         }
         !root.children().is_empty()
             && table
                 .data
                 .bytes()
                 .all(|b| matches!(b, b'-' | b'l' | b'c' | b'r'))
-            && root
-                .children()
-                .iter()
-                .all(|id| doc.node(*id).is_some_and(is_table_row))
+            && root.children().iter().all(|id| {
+                doc.node(*id).is_some_and(|row| {
+                    is_table_row(row) && row.children().len() == table.data.len()
+                })
+            })
     }
 
     fn write(

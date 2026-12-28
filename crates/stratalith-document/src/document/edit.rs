@@ -117,10 +117,11 @@ impl Document {
             }
             Edit::SetExtensionData { block, data } => {
                 self.node(block).ok_or(DocumentError::NodeNotFound(block))?;
-                let NodeKind::ExtensionBlock(extension) = &mut self.live_mut(block).kind else {
-                    return Err(EditError::IncompatibleBlockContents);
-                };
-                extension.data = data;
+                match &mut self.live_mut(block).kind {
+                    NodeKind::ExtensionBlock(extension) => extension.data = data,
+                    NodeKind::ExtensionInline(extension) => extension.data = data,
+                    _ => return Err(EditError::IncompatibleBlockContents),
+                }
             }
             Edit::RemoveNode(id) => {
                 if let Ok(at) = self.offset_in_text_block(id)

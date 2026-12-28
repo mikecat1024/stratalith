@@ -243,6 +243,88 @@ def check_preview_selection(page: Page, url: str, key: str) -> None:
     )
 
 
+def check_task_typing(page: Page, url: str) -> None:
+    page.goto(url)
+    page.get_by_role("button", name="New note").click()
+    expect(page.get_by_role("button", name="Untitled")).to_have_attribute(
+        "aria-current", "page"
+    )
+    editor = page.locator("#editor")
+    tasks = editor.get_by_role("checkbox")
+
+    page.keyboard.type("[] ")
+    page.keyboard.insert_text("親")
+    page.keyboard.press("ControlOrMeta+Enter")
+    page.keyboard.press("Enter")
+    page.keyboard.press("Tab")
+    page.keyboard.insert_text("子")
+    page.keyboard.press("Enter")
+    page.keyboard.insert_text("次の子")
+    page.keyboard.press("Enter")
+    page.keyboard.press("Shift+Tab")
+    page.keyboard.insert_text("次の親")
+    page.keyboard.press("Enter")
+    page.keyboard.press("Enter")
+    page.keyboard.insert_text("本文")
+
+    expect(tasks).to_have_count(4)
+    expect(tasks.first).to_be_checked()
+    expect(tasks.nth(1)).not_to_be_checked()
+    expect(editor.locator(":scope > ul > li > p")).to_have_text(["親", "次の親"])
+    children = editor.locator("ul ul > li > p")
+    expect(children).to_have_text(["子", "次の子"])
+    expect(children.first).to_have_css("text-decoration-line", "none")
+    expect(editor.locator("li > p").first).to_have_css(
+        "text-decoration-line", "line-through"
+    )
+    expect(editor.locator(":scope > p")).to_have_text("本文")
+
+
+def check_task_selection(page: Page, url: str) -> None:
+    page.goto(url)
+    page.get_by_role("button", name="New note").click()
+    expect(page.get_by_role("button", name="Untitled")).to_have_attribute(
+        "aria-current", "page"
+    )
+    editor = page.locator("#editor")
+    page.keyboard.type("[] task")
+    label = editor.locator("li > p")
+    checkbox = editor.get_by_role("checkbox")
+    bounds = checkbox.bounding_box()
+    assert bounds
+    page.mouse.move(bounds["x"] + 6, bounds["y"] + 12)
+
+    page.mouse.down()
+    page.mouse.move(bounds["x"] + 18, bounds["y"] + 12, steps=4)
+    during_press = page.evaluate("getSelection().isCollapsed")
+    page.mouse.up()
+
+    assert during_press
+    assert page.evaluate("getSelection().isCollapsed")
+    expect(checkbox).to_be_checked()
+    expect(label).to_have_text("task")
+
+
+def check_task_markers(page: Page, url: str) -> None:
+    paste_document(
+        page, url, "- plain\n- [ ] task\n  - nested\n- [x] done\n\n1. [ ] numbered"
+    )
+    editor = page.locator("#editor")
+    items = editor.locator(":scope > ul > li")
+    checkbox = items.nth(1).get_by_role("checkbox")
+
+    checkbox.click(position={"x": 21, "y": 12})
+
+    expect(checkbox).to_be_checked()
+    expect(checkbox).to_have_css("width", "24px")
+    expect(checkbox).to_have_css("height", "24px")
+    expect(items.first).not_to_have_css("list-style-type", "none")
+    expect(items.nth(1)).to_have_css("list-style-type", "none")
+    expect(items.nth(2)).to_have_css("list-style-type", "none")
+    expect(items.nth(1).locator("li")).not_to_have_css("list-style-type", "none")
+    expect(editor.locator("ol > li")).to_have_css("list-style-type", "decimal")
+
+
 def check_rejoin_list(page: Page, url: str) -> None:
     paste_document(page, url, "- 先\n- 前後\n  - 子\n- 末")
     editor = page.locator("#editor")
@@ -660,6 +742,9 @@ def main() -> None:
                     check_typed_blank_code,
                     check_code_enter_keys,
                     check_rejoin_list,
+                    check_task_markers,
+                    check_task_selection,
+                    check_task_typing,
                     partial(check_preview_selection, key="Shift+ArrowLeft"),
                     partial(check_preview_selection, key="Shift+ArrowUp"),
                     partial(check_preview_selection, key="Shift+ArrowRight"),

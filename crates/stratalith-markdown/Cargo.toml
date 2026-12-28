@@ -5,10 +5,12 @@ edition.workspace = true
 license.workspace = true
 
 [features]
-default = ["commonmark"]
+default = ["commonmark", "gfm"]
 commonmark = ["dep:stratalith-commonmark", "dep:stratalith-core", "dep:stratalith-document"]
+gfm = ["commonmark", "dep:stratalith-gfm"]
 
 [dependencies]
+stratalith-gfm = { workspace = true, optional = true }
 stratalith-markdown-core.workspace = true
 stratalith-commonmark = { workspace = true, optional = true }
 stratalith-document = { workspace = true, optional = true }

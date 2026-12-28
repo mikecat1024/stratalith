@@ -108,19 +108,8 @@ pub struct Image {
 }
 
 node_kinds! {
-    /// The kind and attributes of a node in the document tree.
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    pub enum NodeKind {
-        Paragraph, BlockQuote, List, ListItem, ThematicBreak, BlockHtml, Heading, CodeBlock,
-        Text, Code, SoftBreak, HardBreak, InlineHtml, Strong, Emphasis, Link, Image, ExtensionBlock, ExtensionInline,
-    }
-}
-
-node_kinds! {
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    pub enum BlockKind of NodeKind {
-        Paragraph, BlockQuote, List, ListItem, ThematicBreak, BlockHtml, Heading, CodeBlock, ExtensionBlock,
-    }
+    blocks { Paragraph, BlockQuote, List, ListItem, ThematicBreak, BlockHtml, Heading, CodeBlock, ExtensionBlock }
+    inlines { Text, Code, SoftBreak, HardBreak, InlineHtml, Strong, Emphasis, Link, Image, ExtensionInline }
 }
 
 node_kinds! {
@@ -132,13 +121,6 @@ node_kinds! {
 node_kinds! {
     pub(crate) enum TextBlockKind of BlockKind {
         Paragraph, Heading, CodeBlock,
-    }
-}
-
-node_kinds! {
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    pub enum InlineKind of NodeKind {
-        Text, Code, SoftBreak, HardBreak, InlineHtml, Strong, Emphasis, Link, Image, ExtensionInline,
     }
 }
 

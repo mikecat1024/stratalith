@@ -34,6 +34,8 @@ pub enum SelectionAction {
 }
 
 pub enum Command {
+    /// Leave the document, selection and history untouched.
+    NoOp,
     Select(SelectionAction),
     MoveBlocksUp,
     MoveBlocksDown,
@@ -161,6 +163,7 @@ impl EditorEngine {
         accepts: &impl Fn(&Document, &Document) -> bool,
     ) -> Result<(), super::EditorError> {
         match command {
+            Command::NoOp => return Ok(()),
             Command::Select(action) => return self.apply_selection(dispatch, action),
             Command::MoveBlocksTo(gap) => return self.move_blocks(gap, dispatch, accepts),
             Command::MoveBlocksUp | Command::MoveBlocksDown => {
@@ -216,13 +219,25 @@ impl EditorEngine {
                             .track_selection(self.view().block_caret(focus))?,
                     )?);
                 }
-                _ => return Ok(()),
+                Command::InsertText(_)
+                | Command::ReplaceRange { .. }
+                | Command::Paste { .. }
+                | Command::ApplyTransaction { .. }
+                | Command::InsertHardBreak
+                | Command::IndentListItem
+                | Command::OutdentListItem => return Ok(()),
+                Command::NoOp
+                | Command::Select(_)
+                | Command::MoveBlocksUp
+                | Command::MoveBlocksDown
+                | Command::MoveBlocksTo(_) => unreachable!(),
             };
             return self.commit_steps(dispatch, steps, accepts);
         }
         let selection = self.view().resolve_selection(dispatch)?;
         let steps = match command {
-            Command::Select(_)
+            Command::NoOp
+            | Command::Select(_)
             | Command::MoveBlocksUp
             | Command::MoveBlocksDown
             | Command::MoveBlocksTo(_) => unreachable!(),
@@ -531,7 +546,17 @@ impl TextInput {
     }
 }
 
-fn is_web_url(text: &str) -> bool {
+/// A single HTTP(S) URL eligible to become the destination of a selected label.
+///
+/// ```
+/// use stratalith_core::is_web_url;
+/// let input = "https://localhost:8080";
+///
+/// let eligible = is_web_url(input);
+///
+/// assert!(eligible);
+/// ```
+pub fn is_web_url(text: &str) -> bool {
     let Some((scheme, rest)) = text.split_once("://") else {
         return false;
     };

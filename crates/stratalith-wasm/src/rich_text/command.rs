@@ -182,6 +182,26 @@ extern "C" fn edit_rich_text(
                     };
                     stop.command
                 }
+                46 | 47 => {
+                    if anchor != focus || start != end || affinity > 3 {
+                        return Ok(Vec::new());
+                    }
+                    let caret = editor
+                        .view()
+                        .resolve_selection(dispatch)
+                        .map_err(|error| error.to_string())?
+                        .focus();
+                    let Some(command) = with_markdown(|md| {
+                        if op == 47 {
+                            md.activate_leading_inline(editor.document(), caret)
+                        } else {
+                            md.activate_inline(editor.document(), caret)
+                        }
+                    }) else {
+                        return Ok(Vec::new());
+                    };
+                    command
+                }
                 _ => return Err("Unknown rich-text command".into()),
             };
             moved_caret = matches!(command, Command::MoveCaret(_) | Command::Select(_));

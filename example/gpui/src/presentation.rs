@@ -61,9 +61,36 @@ pub(super) fn rule() -> Div {
         .bg(rgba(STYLES.rule.color))
 }
 
-fn item(kind: ListKind, depth: usize, index: usize, body: Div) -> Div {
+pub(super) const CHECKBOX_SIZE: f32 = 24.;
+
+pub(super) fn checkbox(checked: bool, foreground: Hsla) -> Div {
+    let accent = rgba(THEME.link_color);
+    div()
+        .absolute()
+        .left_0()
+        .top(px((STYLES.body.line_height - CHECKBOX_SIZE) / 2.))
+        .size(px(CHECKBOX_SIZE))
+        .rounded(px(4.))
+        .cursor_pointer()
+        .when(!checked, |el| el.border_2().border_color(foreground))
+        .when(checked, |el| {
+            el.bg(accent)
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_color(white())
+                .text_size(px(19.))
+                .line_height(px(CHECKBOX_SIZE))
+                .child("✓")
+        })
+}
+
+fn item(kind: ListKind, depth: usize, index: usize, body: Div, task: bool) -> Div {
     let list = &STYLES.list;
     let marker = match kind {
+        ListKind::Bullet if task => {
+            return body.pl(px((list.indent - 2. * STYLES.body.size).max(0.)));
+        }
         ListKind::Bullet => list.bullets[depth.min(list.bullets.len() - 1)].to_string(),
         ListKind::Ordered { start } => format!("{}.", start as usize + index),
     };
@@ -111,6 +138,7 @@ pub(super) fn vertical_step(doc: &Document, id: NodeId, up: bool) -> Option<usiz
 
 enum Children {
     Blocks,
+    Task,
     List(ListKind),
     Cells {
         alignment: String,
@@ -148,6 +176,13 @@ impl Group {
             NodeKind::ListItem(_) => {
                 let tight =
                     matches!(parent.map(|n| n.kind()), Some(NodeKind::List(list)) if list.tight);
+                if matches!(parent.map(|n| n.kind()), Some(NodeKind::List(list)) if list.kind == ListKind::Bullet)
+                    && let Some(first) = node.children().first().and_then(|id| doc.node(*id))
+                    && let Some(marker) = first.children().first().and_then(|id| doc.node(*id))
+                    && matches!(marker.kind(), NodeKind::ExtensionInline(value) if value.id == "gfm.task")
+                {
+                    children = Children::Task;
+                }
                 list_gap = Some(spacing(tight));
             }
             NodeKind::ExtensionBlock(ext) => {
@@ -221,10 +256,12 @@ impl Group {
         depth + usize::from(matches!(self.children, Children::List(_)))
     }
 
-    pub(super) fn child(mut self, depth: usize, index: usize, body: Div) -> Self {
+    pub(super) fn child(mut self, depth: usize, index: usize, body: Div, task: bool) -> Self {
         let child = match &self.children {
             Children::Blocks => body,
-            Children::List(kind) => item(*kind, depth, index, body),
+            Children::Task if index == 0 => body,
+            Children::Task => div().pl(px(2. * STYLES.body.size)).child(body),
+            Children::List(kind) => item(*kind, depth, index, body, task),
             Children::Cells { alignment, style } => {
                 let align = match alignment.as_bytes().get(index) {
                     Some(b'c') => TextAlign::Center,
