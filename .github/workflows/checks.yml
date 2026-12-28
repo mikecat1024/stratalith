@@ -31,7 +31,7 @@ jobs:
               any($workspace.packages[];
                   .name == "stratalith-commonmark" and all(.dependencies[]; .name != "stratalith-markdown")) and
               any($workspace.packages[];
-                  .name == "stratalith-websocket" and all(.dependencies[]; .kind != null))'
+                  .name == "fluxlith" and all(.dependencies[]; .kind != null))'
       - run: cargo test --locked -p stratalith-markdown --no-default-features
       - run: cargo test --locked --workspace --all-features
       - run: cargo check --locked -p stratalith --no-default-features

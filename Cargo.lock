@@ -3,14 +3,68 @@
 version = 4
 
 [[package]]
+name = "deltalith"
+version = "0.1.0"
+dependencies = [
+ "deltalith-crdt",
+ "deltalith-store",
+ "stratalith",
+]
+
+[[package]]
+name = "deltalith-crdt"
+version = "0.1.0"
+
+[[package]]
+name = "deltalith-relay"
+version = "0.1.0"
+dependencies = [
+ "deltalith",
+ "deltalith-store",
+ "fluxlith-client",
+ "fluxlith-server",
+ "stratalith",
+]
+
+[[package]]
+name = "deltalith-replica"
+version = "0.1.0"
+dependencies = [
+ "deltalith-crdt",
+]
+
+[[package]]
+name = "deltalith-store"
+version = "0.1.0"
+
+[[package]]
+name = "fluxlith"
+version = "0.1.0"
+
+[[package]]
+name = "fluxlith-client"
+version = "0.1.0"
+dependencies = [
+ "fluxlith",
+ "fluxlith-server",
+]
+
+[[package]]
+name = "fluxlith-server"
+version = "0.1.0"
+dependencies = [
+ "fluxlith",
+]
+
+[[package]]
 name = "stratalith"
 version = "0.1.0"
 dependencies = [
+ "deltalith",
  "stratalith-core",
  "stratalith-document",
  "stratalith-macros",
  "stratalith-markdown",
- "stratalith-sync",
  "stratalith-view",
  "unicode-segmentation",
 ]
@@ -32,16 +86,12 @@ dependencies = [
 name = "stratalith-core"
 version = "0.1.0"
 dependencies = [
+ "deltalith-crdt",
+ "deltalith-replica",
  "stratalith-codec",
- "stratalith-crdt",
  "stratalith-document",
  "stratalith-macros",
- "stratalith-replica",
 ]
-
-[[package]]
-name = "stratalith-crdt"
-version = "0.1.0"
 
 [[package]]
 name = "stratalith-document"
@@ -96,28 +146,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "stratalith-replica"
-version = "0.1.0"
-dependencies = [
- "stratalith-crdt",
-]
-
-[[package]]
-name = "stratalith-store"
-version = "0.1.0"
-
-[[package]]
-name = "stratalith-sync"
-version = "0.1.0"
-dependencies = [
- "stratalith",
- "stratalith-crdt",
- "stratalith-store",
- "stratalith-websocket-client",
- "stratalith-websocket-server",
-]
-
-[[package]]
 name = "stratalith-view"
 version = "0.1.0"
 
@@ -125,32 +153,13 @@ version = "0.1.0"
 name = "stratalith-wasm"
 version = "0.1.0"
 dependencies = [
+ "deltalith",
  "stratalith",
  "stratalith-core",
  "stratalith-document",
  "stratalith-example-markdown",
  "stratalith-markdown",
- "stratalith-sync",
  "stratalith-view",
-]
-
-[[package]]
-name = "stratalith-websocket"
-version = "0.1.0"
-
-[[package]]
-name = "stratalith-websocket-client"
-version = "0.1.0"
-dependencies = [
- "stratalith-websocket",
- "stratalith-websocket-server",
-]
-
-[[package]]
-name = "stratalith-websocket-server"
-version = "0.1.0"
-dependencies = [
- "stratalith-websocket",
 ]
 
 [[package]]

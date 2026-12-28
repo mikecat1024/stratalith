@@ -12,11 +12,11 @@ services:
         read_only: true
         bind:
           create_host_path: false
-      - ./example/web/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./examples/web/nginx.conf:/etc/nginx/conf.d/default.conf:ro
   relay:
     build:
       context: .
-      dockerfile: example/epoll/Dockerfile
+      dockerfile: examples/epoll/Dockerfile
     ports:
       - "127.0.0.1:9001:9001"
     volumes:
