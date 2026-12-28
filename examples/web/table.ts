@@ -1,7 +1,7 @@
 import {
   type RenderExtensionBlock,
   markExtension,
-} from "../../packages/stratalith/browser/src/index.js";
+} from "../../browser/src/index.js";
 
 const alignments: Readonly<Record<string, string>> = {
   l: "left",

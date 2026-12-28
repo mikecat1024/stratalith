@@ -8,9 +8,9 @@ Stratalith is a Rust engine for WYSIWYG Markdown editing.
 
 ## Workspace
 
-- [Stratalith](packages/stratalith) implements WYSIWYG Markdown editing for browser and native hosts.
-- [Deltalith](packages/deltalith) provides replicated text, synchronization and a SQLite relay.
-- [Fluxlith](packages/fluxlith) provides the WebSocket protocol, client and server.
+- [Stratalith](crates/stratalith) implements WYSIWYG Markdown editing for browser and native hosts.
+- [Deltalith](crates/deltalith) provides replicated text, synchronization and a SQLite relay.
+- [Fluxlith](crates/fluxlith) provides the WebSocket protocol, client and server.
 
 ## Run the editors
 
@@ -33,7 +33,7 @@ for build and test commands.
 
 ## Use GitHub Flavored Markdown
 
-Both example editors use the [Gfm plugin](packages/stratalith/crates/stratalith-gfm). It includes
+Both example editors use the [Gfm plugin](crates/stratalith-gfm). It includes
 CommonMark and adds tables, task list markers, strikethrough and automatic
 links for HTTP(S) URLs, www addresses and email addresses.
 
@@ -68,7 +68,7 @@ Each child keeps its own completion state.
 
 Both examples enable the `theme` feature. Run `task demo` to see the shared
 typography, spacing, quote borders, code backgrounds and link colors in both
-editors. [Theme::styles](packages/stratalith/crates/stratalith-view/src/styles.rs) resolves the
+editors. [Theme::styles](crates/stratalith-view/src/styles.rs) resolves the
 styles for each element. GPUI applies them to native elements and the browser
 loads nested CSS from Wasm. Each platform measures text and handles input.
 
@@ -77,10 +77,10 @@ callouts, wiki links, math, Mermaid and page breaks. The Mermaid preview shows
 simple edges as text. The source stays editable.
 
 Syntax registration in [dialect](examples/markdown/src/lib.rs) works on its own.
-For shared styling, implement [`BlockPresentation` or `InlinePresentation`](packages/stratalith/crates/stratalith-view/src/extensions.rs)
+For shared styling, implement [`BlockPresentation` or `InlinePresentation`](crates/stratalith-view/src/extensions.rs)
 alongside the syntax or on a separate type. Collect the rules in
 [`examples/markdown::styles`](examples/markdown/src/lib.rs). A
-[`Rule`](packages/stratalith/crates/stratalith-view/src/extensions.rs) matches an extension ID,
+[`Rule`](crates/stratalith-view/src/extensions.rs) matches an extension ID,
 an optional exact data value and an optional part such as a table header.
 The last matching rule wins. GPUI resolves the rules during rendering.
 Wasm compiles the same rules to CSS. The browser marks extension roots
@@ -96,8 +96,8 @@ CSS such as `theme: "font-size: 18px; & h1 { font-size: 32px; }"`.
 
 ## Embed the editor
 
-The [browser adapter](packages/stratalith/browser/src/index.ts) and
+The [browser adapter](browser/src/index.ts) and
 [GPUI example](examples/gpui) show how to bind platform input. The
-[Rust crate](packages/stratalith/crates/stratalith) declares the optional Markdown and sync features.
-The [relay](packages/deltalith/crates/deltalith-relay) and [two-replica demo](packages/deltalith/crates/deltalith-relay/examples/sync_editors)
+[Rust crate](crates/stratalith) declares the optional Markdown and sync features.
+The [relay](crates/deltalith-relay) and [two-replica demo](crates/deltalith-relay/examples/sync_editors)
 show how to exchange edits over WebSocket.

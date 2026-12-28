@@ -9,7 +9,7 @@ crate-type = ["cdylib", "rlib"]
 
 [[example]]
 name = "web_editor"
-path = "../../../../examples/web/wasm/lib.rs"
+path = "../../examples/web/wasm/lib.rs"
 crate-type = ["cdylib"]
 test = true
 

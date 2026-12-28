@@ -4,8 +4,8 @@ import {
   attachEditor,
   loadMarkdown,
   mountEditor,
-} from "../../../packages/stratalith/browser/src/index.js";
-import { renderEditableDocument } from "../../../packages/stratalith/browser/src/rich-text.js";
+} from "../../../browser/src/index.js";
+import { renderEditableDocument } from "../../../browser/src/rich-text.js";
 import { renderExtensions, renderInline } from "../extensions.js";
 import { renderTable } from "../table.js";
 

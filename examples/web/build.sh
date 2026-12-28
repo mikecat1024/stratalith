@@ -38,5 +38,5 @@ node --input-type=module -e '
         mkdirSync(dirname(output), { recursive: true });
         writeFileSync(output, stripTypeScriptTypes(source));
     }
-' "$asset_dir" packages/stratalith/browser/src/*.ts examples/web/*.ts "$@"
+' "$asset_dir" browser/src/*.ts examples/web/*.ts "$@"
 cp examples/web/index.html "$asset_dir/"
