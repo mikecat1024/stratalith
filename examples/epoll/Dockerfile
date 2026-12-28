@@ -5,7 +5,7 @@ RUN apt-get update \
     && mkdir -p /data
 WORKDIR /stratalith
 COPY Cargo.toml Cargo.lock ./
-COPY packages packages
+COPY crates crates
 COPY examples/markdown examples/markdown
 COPY examples/web/wasm examples/web/wasm
 COPY examples/epoll/benchmark*.py examples/epoll/

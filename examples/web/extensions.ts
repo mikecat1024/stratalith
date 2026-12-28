@@ -2,7 +2,7 @@ import {
   type RenderExtensionBlock,
   type RenderExtensionInline,
   markExtension,
-} from "../../packages/stratalith/browser/src/index.js";
+} from "../../browser/src/index.js";
 import { renderTable } from "./table.js";
 
 export const renderInline: RenderExtensionInline = (node) => {

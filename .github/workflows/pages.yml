@@ -8,15 +8,16 @@ on:
       - 'Taskfile.yml'
       - 'Cargo.toml'
       - 'Cargo.lock'
-      - 'packages/stratalith/**'
+      - 'browser/**'
+      - 'crates/stratalith*/**'
       - 'examples/web/**'
       - 'examples/markdown/**'
       - '!examples/web/test/**'
       - '!examples/web/tsconfig.json'
-      - 'packages/deltalith/crates/deltalith-crdt/**'
-      - 'packages/deltalith/crates/deltalith-replica/**'
-      - '!packages/stratalith/**/tests/**'
-      - '!packages/stratalith/**/benches/**'
+      - 'crates/deltalith-crdt/**'
+      - 'crates/deltalith-replica/**'
+      - '!crates/stratalith*/**/tests/**'
+      - '!crates/stratalith*/**/benches/**'
   workflow_dispatch:
 
 permissions:

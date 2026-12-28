@@ -6,7 +6,7 @@ import {
   type MarkdownNode,
   attachEditor,
   loadMarkdown,
-} from "../../packages/stratalith/browser/src/index.js";
+} from "../../browser/src/index.js";
 
 const sample = `# Field notes
 

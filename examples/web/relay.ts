@@ -1,4 +1,4 @@
-import type { attachEditor } from "../../packages/stratalith/browser/src/index.js";
+import type { attachEditor } from "../../browser/src/index.js";
 
 export function connectRelay(
   sharing: ReturnType<typeof attachEditor>["sharing"],
