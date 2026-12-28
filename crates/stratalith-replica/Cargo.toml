@@ -7,4 +7,3 @@ publish = false
 
 [dependencies]
 stratalith-crdt.workspace = true
-stratalith-history.workspace = true

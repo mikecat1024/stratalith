@@ -1,10 +1,9 @@
 //! Versioned single-update frames. Counts bound iteration; the reader never
 //! reserves memory from an untrusted count before reading its elements.
-use crate::collaboration::{
-    DocumentEdit, DocumentOperation, ElementId, ElementSpan, NodeEdit, OperationId, TextEdit,
-};
+use super::{DocumentEdit, DocumentOperation, NodeEdit};
 use stratalith_codec::{Reader, Writer};
 use stratalith_document::binary::{read_kind, write_kind};
+use stratalith_replica::text::{ElementId, ElementSpan, OperationId, TextEdit};
 
 const VERSION: &[u8] = b"STAU\x01";
 const INVALID: &str = "Invalid document operation";

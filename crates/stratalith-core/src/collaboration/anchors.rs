@@ -1,10 +1,10 @@
 //! Node-scoped character identities and boundaries for live and saved selections.
 use super::{MappedDocument, NodeEdit, NodeMap, Replica};
-use crate::collaboration::{ElementId, OperationId};
 use crate::{Affinity, Document, NodeId, NodeKind, TextBlockPosition};
 use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
 use stratalith_document::{CursorKind, PositionError, TextBlock};
+use stratalith_replica::text::{ElementId, OperationId};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Side {

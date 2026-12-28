@@ -291,12 +291,8 @@ impl EditorEngine {
                 }
             }
             Command::Delete => delete(&self.document, selection, Direction::Forward),
-            Command::DeleteWordBackward => {
-                navigation::delete_word(self, selection, Direction::Backward)
-            }
-            Command::DeleteWordForward => {
-                navigation::delete_word(self, selection, Direction::Forward)
-            }
+            Command::DeleteWordBackward => delete_word(self, selection, Direction::Backward),
+            Command::DeleteWordForward => delete_word(self, selection, Direction::Forward),
             Command::Undo => return self.apply_history(HistoryCommand::Undo),
             Command::Redo => return self.apply_history(HistoryCommand::Redo),
         }?;
@@ -762,6 +758,27 @@ fn replace_with_break(
     )?;
     input.track_suffix(at, end);
     Ok(vec![input])
+}
+
+fn delete_word(
+    editor: &EditorEngine,
+    selection: BlockSpan,
+    direction: Direction,
+) -> Result<Vec<EditStep>, EditError> {
+    let doc = editor.document();
+    let [start, end] = selected_endpoints(doc, selection)?;
+    let motion = match direction {
+        Direction::Backward => TextMotion::WordLeft,
+        Direction::Forward => TextMotion::WordRight,
+    };
+    let target = if start == end
+        && let Some(edge) = navigation::within_block(editor, start, motion)?
+    {
+        BlockSpan::new(start, edge)
+    } else {
+        selection
+    };
+    delete(doc, target, direction)
 }
 
 fn delete(

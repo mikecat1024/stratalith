@@ -1,14 +1,13 @@
 //! Local history ordered by [undo group](https://xi-editor.io/docs/crdt-details.html).
-//! One group is applied per undo or redo. Callers choose its representation:
-//! for example a group of operation IDs, or the state needed to reverse a batch.
+//! Discarding a redo branch here leaves the replica's operation log intact.
 
 #[derive(Clone, Copy)]
-pub enum HistoryCommand {
+pub(super) enum HistoryCommand {
     Undo,
     Redo,
 }
 
-pub struct UndoHistory<Group> {
+pub(super) struct UndoHistory<Group> {
     groups: Vec<Group>,
     // Groups before this boundary are applied; groups after it can be redone.
     applied: usize,
@@ -27,16 +26,7 @@ impl<Group> Default for UndoHistory<Group> {
 
 impl<Group> UndoHistory<Group> {
     /// Starts an undo group for a committed edit, discarding the redo branch.
-    ///
-    /// ```
-    /// use stratalith_history::UndoHistory;
-    /// let mut history = UndoHistory::default();
-    ///
-    /// history.record(vec![10]);
-    ///
-    /// assert_eq!(history.open_group_mut().unwrap(), &[10]);
-    /// ```
-    pub fn record(&mut self, group: Group) {
+    pub(super) fn record(&mut self, group: Group) {
         self.groups.truncate(self.applied);
         self.groups.push(group);
         self.applied = self.groups.len();
@@ -45,17 +35,7 @@ impl<Group> UndoHistory<Group> {
 
     /// Further edits may extend the most recently recorded group until it is
     /// closed explicitly or a successful undo or redo closes it.
-    ///
-    /// ```
-    /// use stratalith_history::UndoHistory;
-    /// let mut history = UndoHistory::default();
-    /// history.record(vec![10]);
-    ///
-    /// history.open_group_mut().unwrap().push(11);
-    ///
-    /// assert_eq!(history.open_group_mut().unwrap(), &[10, 11]);
-    /// ```
-    pub fn open_group_mut(&mut self) -> Option<&mut Group> {
+    pub(super) fn open_group_mut(&mut self) -> Option<&mut Group> {
         if self.group_open {
             self.groups.last_mut()
         } else {
@@ -64,45 +44,20 @@ impl<Group> UndoHistory<Group> {
     }
 
     /// Finishes grouping without adding or undoing an edit.
-    ///
-    /// ```
-    /// use stratalith_history::UndoHistory;
-    /// let mut history = UndoHistory::default();
-    /// history.record(10);
-    ///
-    /// history.close_group();
-    ///
-    /// assert!(history.open_group_mut().is_none());
-    /// ```
-    pub fn close_group(&mut self) {
+    pub(super) fn close_group(&mut self) {
         self.group_open = false;
     }
 
     /// Returns false when there is no target. On error the history boundary
     /// stays in place. The caller is responsible for any callback side effects.
-    ///
-    /// ```
-    /// use stratalith_history::{HistoryCommand, UndoHistory};
-    /// let mut history = UndoHistory::default();
-    /// history.record(vec![10, 11]);
-    /// let mut undone = Vec::new();
-    ///
-    /// let changed = history.try_apply(HistoryCommand::Undo, |group| {
-    ///     undone.extend_from_slice(group);
-    ///     Ok::<_, ()>(())
-    /// }).unwrap();
-    ///
-    /// assert!(changed);
-    /// assert_eq!(undone, [10, 11]);
-    /// ```
-    pub fn try_apply<E>(
+    pub(super) fn try_apply<E>(
         &mut self,
         command: HistoryCommand,
-        apply: impl FnOnce(&mut Group) -> Result<(), E>,
+        apply: impl FnOnce(&Group) -> Result<(), E>,
     ) -> Result<bool, E> {
         let target = match command {
-            HistoryCommand::Undo => self.groups[..self.applied].last_mut(),
-            HistoryCommand::Redo => self.groups[self.applied..].first_mut(),
+            HistoryCommand::Undo => self.groups[..self.applied].last(),
+            HistoryCommand::Redo => self.groups[self.applied..].first(),
         };
         let Some(group) = target else {
             return Ok(false);
@@ -120,6 +75,33 @@ impl<Group> UndoHistory<Group> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn undo_visits_all_edits_added_to_the_open_group() {
+        let mut history = UndoHistory::default();
+        history.record(vec![10]);
+        history.open_group_mut().unwrap().push(11);
+        let mut undone = Vec::new();
+
+        let changed = history.try_apply(HistoryCommand::Undo, |group| {
+            undone.extend_from_slice(group);
+            Ok::<_, ()>(())
+        });
+
+        assert_eq!(changed, Ok(true));
+        assert_eq!(undone, [10, 11]);
+        assert!(history.open_group_mut().is_none());
+    }
+
+    #[test]
+    fn closing_a_group_prevents_further_edits_to_it() {
+        let mut history = UndoHistory::default();
+        history.record(10);
+
+        history.close_group();
+
+        assert!(history.open_group_mut().is_none());
+    }
 
     #[test]
     fn failed_undo_keeps_the_same_group_open_for_retry() {

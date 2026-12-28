@@ -15,7 +15,6 @@ stratalith-core = { path = "crates/stratalith-core" }
 stratalith-crdt = { path = "crates/stratalith-crdt" }
 stratalith-document = { path = "crates/stratalith-document" }
 stratalith-example-markdown = { path = "example/markdown" }
-stratalith-history = { path = "crates/stratalith-history" }
 stratalith-macros = { path = "crates/stratalith-macros" }
 stratalith-markdown-core = { path = "crates/stratalith-markdown-core" }
 stratalith-markdown = { path = "crates/stratalith-markdown" }
