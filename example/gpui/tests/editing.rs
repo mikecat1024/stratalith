@@ -62,6 +62,9 @@ mod editor {
             block_navigation_scrolls(cx);
             floating_controls(cx);
             shared_table_layout(cx);
+            for width in [810., 1320.] {
+                wrapped_table_rows_align(cx, width);
+            }
             nested_list_first_frame(cx);
             down_arrow_enters_nested_ordered_item_before_redraw(cx);
             std::fs::remove_dir_all(directory).unwrap();
@@ -674,6 +677,85 @@ mod editor {
                     assert!(bounds.right() <= right + px(1.), "{bounds:?}");
                     assert!(end.x <= right + px(1.), "{end:?}");
                     assert!(end.y > bounds.top(), "{bounds:?}");
+                }
+                window.remove_window();
+            })
+            .unwrap();
+    }
+
+    fn wrapped_table_rows_align(cx: &mut App, width: f32) {
+        let source = concat!(
+            "| ドメイン | 停止するか | 対応 |\n",
+            "| --- | --- | --- |\n",
+            "| service.platform.example.com | No | 次回の更新に合わせて設定の変更を実施予定 |\n",
+            "| example.com | Yes | |\n",
+            "| search.platform.example.com | No | 次回の更新に合わせて設定の変更を実施予定 |\n",
+            "| document-preview-api.platform.example.com | No | 次回の更新に合わせて設定の変更を実施予定 |\n",
+            "| dev.document-preview-api.platform.example.com | No | |\n",
+            "| foo.platform.example.com | Yes | |\n",
+            "| *.images.platform.example.com | Yes | |\n",
+            "| *.api.images.platform.example.com | Yes | |\n",
+            "| test.example.com | Yes | |",
+        );
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                point(px(0.), px(0.)),
+                size(px(width), px(700.)),
+            ))),
+            show: false,
+            focus: false,
+            ..WindowOptions::default()
+        };
+        // Reproduce the notebook's flex layout with a fixed-width sidebar.
+        struct Pane(Entity<Editor>);
+        impl Render for Pane {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div()
+                    .size_full()
+                    .flex()
+                    .child(div().w(px(220.)).flex_shrink_0())
+                    .child(div().flex_1().min_w_0().h_full().child(self.0.clone()))
+            }
+        }
+        let handle = cx
+            .open_window(options, |window, cx| {
+                let view = cx.new(|cx| {
+                    let mut editor = Editor::with_session(
+                        EditingSession::Local(Editor::empty_engine()),
+                        None,
+                        String::new(),
+                        window,
+                        cx,
+                    );
+                    editor.paste(source);
+                    editor
+                });
+                cx.new(|_| Pane(view))
+            })
+            .unwrap();
+
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.draw(cx).clear();
+        })
+        .unwrap();
+
+        handle
+            .update(cx, |pane, window, cx| {
+                let view = pane.0.read(cx);
+                assert_eq!(view.rows.len(), 30);
+                for (cell, next) in view.rows.iter().zip(view.rows.iter().skip(3)) {
+                    let layout = cell.layout.as_ref().unwrap();
+                    let below = next.layout.as_ref().unwrap().bounds();
+
+                    let bounds = layout.bounds();
+                    let end = layout.position_for_index(cell.text.len()).unwrap();
+
+                    assert_eq!(bounds.left(), below.left());
+                    assert_eq!(bounds.size.width, below.size.width);
+                    assert!(
+                        end.y + layout.line_height() <= below.top(),
+                        "{end:?} {below:?}"
+                    );
                 }
                 window.remove_window();
             })
