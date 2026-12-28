@@ -8,26 +8,26 @@ license = "MIT"
 
 [workspace.dependencies]
 unicode-segmentation = "1.13"
-fluxlith = { path = "packages/fluxlith/crates/protocol" }
-fluxlith-client = { path = "packages/fluxlith/crates/client" }
-fluxlith-server = { path = "packages/fluxlith/crates/server" }
+fluxlith = { path = "packages/fluxlith/crates/fluxlith" }
+fluxlith-client = { path = "packages/fluxlith/crates/fluxlith-client" }
+fluxlith-server = { path = "packages/fluxlith/crates/fluxlith-server" }
 
-deltalith = { path = "packages/deltalith/crates/sync" }
-deltalith-crdt = { path = "packages/deltalith/crates/crdt" }
-deltalith-replica = { path = "packages/deltalith/crates/replica" }
-deltalith-store = { path = "packages/deltalith/crates/store" }
+deltalith = { path = "packages/deltalith/crates/deltalith" }
+deltalith-crdt = { path = "packages/deltalith/crates/deltalith-crdt" }
+deltalith-replica = { path = "packages/deltalith/crates/deltalith-replica" }
+deltalith-store = { path = "packages/deltalith/crates/deltalith-store" }
 
-stratalith = { path = "packages/stratalith/crates/api" }
-stratalith-codec = { path = "packages/stratalith/crates/codec" }
-stratalith-commonmark = { path = "packages/stratalith/crates/commonmark" }
-stratalith-core = { path = "packages/stratalith/crates/core" }
-stratalith-document = { path = "packages/stratalith/crates/document" }
+stratalith = { path = "packages/stratalith/crates/stratalith" }
+stratalith-codec = { path = "packages/stratalith/crates/stratalith-codec" }
+stratalith-commonmark = { path = "packages/stratalith/crates/stratalith-commonmark" }
+stratalith-core = { path = "packages/stratalith/crates/stratalith-core" }
+stratalith-document = { path = "packages/stratalith/crates/stratalith-document" }
 stratalith-example-markdown = { path = "examples/markdown" }
-stratalith-gfm = { path = "packages/stratalith/crates/gfm" }
-stratalith-macros = { path = "packages/stratalith/crates/macros" }
-stratalith-markdown = { path = "packages/stratalith/crates/markdown" }
-stratalith-markdown-core = { path = "packages/stratalith/crates/markdown-core" }
-stratalith-view = { path = "packages/stratalith/crates/view" }
+stratalith-gfm = { path = "packages/stratalith/crates/stratalith-gfm" }
+stratalith-macros = { path = "packages/stratalith/crates/stratalith-macros" }
+stratalith-markdown = { path = "packages/stratalith/crates/stratalith-markdown" }
+stratalith-markdown-core = { path = "packages/stratalith/crates/stratalith-markdown-core" }
+stratalith-view = { path = "packages/stratalith/crates/stratalith-view" }
 
 [profile.wasm-release]
 inherits = "release"

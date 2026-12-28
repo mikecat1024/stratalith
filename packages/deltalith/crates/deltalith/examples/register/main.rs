@@ -1,5 +1,5 @@
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-#[path = "../../../relay/src/compact.rs"]
+#[path = "../../../deltalith-relay/src/compact.rs"]
 mod compact;
 #[path = "../support/register.rs"]
 mod register;
