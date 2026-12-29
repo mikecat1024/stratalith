@@ -1,0 +1,35 @@
+[workspace]
+resolver = "3"
+members = ["gpui", "markdown", "web/wasm"]
+
+[workspace.package]
+edition = "2024"
+license = "MIT"
+publish = false
+
+[workspace.dependencies]
+deltalith-protocol = { path = "../crates/deltalith-protocol" }
+gpui = { version = "0.2.2", features = ["runtime_shaders"] }
+stratalith-macros = { path = "../crates/stratalith-macros" }
+stratalith-wasm = { path = "../crates/stratalith-wasm" }
+unicode-segmentation = "1.13"
+websocket-client = { path = "../crates/websocket-client" }
+stratalith-core = { path = "../crates/stratalith-core" }
+stratalith-document = { path = "../crates/stratalith-document" }
+stratalith-example-markdown = { path = "markdown" }
+stratalith-markdown = { path = "../crates/stratalith-markdown", default-features = false }
+stratalith-view = { path = "../crates/stratalith-view" }
+
+[profile.wasm-release]
+inherits = "release"
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = "symbols"
+
+# Keep layout and painting responsive when running the example with cargo run.
+[profile.dev.package.gpui]
+opt-level = 1
+
+[profile.dev.package.taffy]
+opt-level = 1

@@ -1,13 +1,12 @@
 [workspace]
 resolver = "3"
-members = ["crates/*", "examples/markdown"]
+members = ["crates/*"]
 
 [workspace.package]
 edition = "2024"
 license = "MIT"
 
 [workspace.dependencies]
-unicode-segmentation = "1.13"
 websocket-protocol = { path = "crates/websocket-protocol" }
 websocket-client = { path = "crates/websocket-client" }
 websocket-server = { path = "crates/websocket-server" }
@@ -21,7 +20,6 @@ stratalith-codec = { path = "crates/stratalith-codec" }
 stratalith-commonmark = { path = "crates/stratalith-commonmark" }
 stratalith-core = { path = "crates/stratalith-core" }
 stratalith-document = { path = "crates/stratalith-document" }
-stratalith-example-markdown = { path = "examples/markdown" }
 stratalith-gfm = { path = "crates/stratalith-gfm" }
 stratalith-macros = { path = "crates/stratalith-macros" }
 stratalith-markdown = { path = "crates/stratalith-markdown", default-features = false }

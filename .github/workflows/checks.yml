@@ -17,20 +17,7 @@ jobs:
         run: |
           cargo metadata --locked --all-features --format-version 1 | jq -e '
             . as $workspace
-            | INDEX(.resolve.nodes[]; .id) as $nodes
-            | INDEX(.packages[]; .id) as $packages
-            | [$workspace.packages[]
-               | select(.name == "stratalith-core" or .name == "stratalith-markdown" or .name == "stratalith-commonmark")
-               | $nodes[.id]
-               | recurse(. as $parent | .deps[]
-                   | select(any(.dep_kinds[]; .kind == null))
-                   | select($packages[$parent.id].name != "stratalith-core" or $packages[.pkg].name != "unicode-segmentation")
-                   | $nodes[.pkg])
-               | $packages[.id].source] as $sources
-            | ($sources | length > 0 and all(. == null)) and
-              any($workspace.packages[];
-                  .name == "stratalith-core" and
-                  all(.dependencies[]; .name != "unicode-segmentation" or .optional)) and
+            | all(.packages[]; .source == null and (.id as $id | $workspace.workspace_members | index($id) != null)) and
               any($workspace.packages[];
                   .name == "stratalith-markdown-core" and
                   all(.dependencies[]; .name != "stratalith-commonmark" and .name != "stratalith-markdown")) and
@@ -43,6 +30,7 @@ jobs:
                   .name == "websocket-protocol" and all(.dependencies[]; .kind != null))'
       - run: cargo test --locked -p stratalith-markdown --no-default-features
       - run: cargo test --locked --workspace --all-features
+      - run: cargo test --locked --manifest-path examples/markdown/Cargo.toml
       - run: cargo check --locked -p stratalith-core --no-default-features
       - run: cargo check --locked -p stratalith-core --no-default-features --features collaboration
 

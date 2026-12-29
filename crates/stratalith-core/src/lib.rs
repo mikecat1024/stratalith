@@ -3,11 +3,6 @@
 
 pub mod collaboration;
 mod engine;
-#[cfg(feature = "unicode")]
-mod navigation;
-
-#[cfg(feature = "unicode")]
-pub use navigation::unicode_boundary;
 
 pub use engine::{
     BlockSelection, Command, EditorEngine, EditorError, EditorView, Selection, SelectionAction,

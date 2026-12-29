@@ -98,7 +98,10 @@ CSS such as `theme: "font-size: 18px; & h1 { font-size: 32px; }"`.
 
 The [browser adapter](browser/src/index.ts) and
 [GPUI example](examples/gpui) show how to bind platform input. The
-[editor core](crates/stratalith-core) offers optional `unicode` and `collaboration` features.
+[editor core](crates/stratalith-core) supports shared sessions with the `collaboration` feature.
+The root Cargo workspace has no third-party crate dependencies, even with all features enabled.
+The browser uses `Intl.Segmenter` for grapheme and word navigation. The GPUI example
+uses `unicode-segmentation` in the separate [examples workspace](examples/Cargo.toml).
 Use [stratalith-markdown](crates/stratalith-markdown) for Markdown I/O.
 The [relay](crates/deltalith-relay) and [two-replica demo](crates/deltalith-relay/examples/sync_editors)
 show how to exchange edits over WebSocket.

@@ -5035,7 +5035,6 @@ dependencies = [
  "deltalith-replica",
  "stratalith-codec",
  "stratalith-document",
- "unicode-segmentation",
 ]
 
 [[package]]
@@ -5073,11 +5072,18 @@ dependencies = [
  "deltalith-protocol",
  "gpui",
  "stratalith-core",
+ "stratalith-document",
  "stratalith-example-markdown",
+ "stratalith-macros",
  "stratalith-markdown",
  "stratalith-view",
+ "unicode-segmentation",
  "websocket-client",
 ]
+
+[[package]]
+name = "stratalith-macros"
+version = "0.1.0"
 
 [[package]]
 name = "stratalith-markdown"
@@ -5101,6 +5107,17 @@ dependencies = [
 [[package]]
 name = "stratalith-view"
 version = "0.1.0"
+
+[[package]]
+name = "stratalith-wasm"
+version = "0.1.0"
+dependencies = [
+ "deltalith-protocol",
+ "stratalith-core",
+ "stratalith-document",
+ "stratalith-markdown",
+ "stratalith-view",
+]
 
 [[package]]
 name = "strict-num"
@@ -6221,6 +6238,14 @@ dependencies = [
  "log",
  "once_cell",
  "pkg-config",
+]
+
+[[package]]
+name = "web-editor"
+version = "0.1.0"
+dependencies = [
+ "stratalith-example-markdown",
+ "stratalith-wasm",
 ]
 
 [[package]]

@@ -49,6 +49,49 @@ export type MarkdownNode = { children: MarkdownNode[] } & (
 const absent = 0xffffffff;
 const encoder = new TextEncoder();
 const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+const words = new Intl.Segmenter(undefined, { granularity: "word" });
+
+// The editor counts Unicode scalars, while Segmenter indexes UTF-16 code units.
+function utf16Index(text: string, offset: number) {
+  let index = 0;
+  let remaining = offset;
+  for (const character of text) {
+    if (remaining === 0) {
+      break;
+    }
+    index += character.length;
+    remaining -= 1;
+  }
+
+  return index;
+}
+
+function textBoundary(text: string, offset: number, left: boolean, word: boolean) {
+  const index = utf16Index(text, offset);
+  let segmenter = graphemes;
+  if (word) {
+    segmenter = words;
+  }
+  const segments = segmenter.segment(text);
+  let edge = index;
+  let part = segments.containing(edge - Number(left));
+  while (part) {
+    edge = part.index;
+    if (!left) {
+      edge += part.segment.length;
+    }
+    if (!word || part.segment.trim()) {
+      break;
+    }
+    part = segments.containing(edge - Number(left));
+  }
+
+  if (left) {
+    return offset - Array.from(text.slice(edge, index)).length;
+  }
+  return offset + Array.from(text.slice(index, edge)).length;
+}
 
 class TreeReader {
   private offset = 0;
@@ -351,6 +394,16 @@ export async function loadMarkdown(
   }
   const { instance } = await WebAssembly.instantiate(await response.arrayBuffer(), {
     host: {
+      text_boundary(
+        ptr: number,
+        len: number,
+        offset: number,
+        left: number,
+        word: number,
+      ) {
+        const text = decoder.decode(new Uint8Array(memory.buffer, ptr, len));
+        return textBoundary(text, offset, Boolean(left), Boolean(word));
+      },
       update() {
         throw new Error("Unexpected plain-text editor patch");
       },
@@ -360,6 +413,7 @@ export async function loadMarkdown(
   if (!isMarkdownApi(api)) {
     throw new Error("Could not load the Wasm API");
   }
+  const memory = api.memory;
   api.initialize_markdown?.();
 
   const convert = (input: Uint8Array, run: () => number) => {
