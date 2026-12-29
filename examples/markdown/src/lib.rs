@@ -1,4 +1,4 @@
-//! Plug-ins selected by both example editors.
+//! Plug-ins selected by the web editor.
 
 mod callouts;
 mod objects;

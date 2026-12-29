@@ -7,14 +7,13 @@ tasks:
       - task --list
 
   demo:
-    desc: Serve the web editor at http://127.0.0.1:8080 and start the relay and native GPUI editor
+    desc: Serve the web editor at http://127.0.0.1:8080 with a shared document relay
     deps: [web:build:sync]
     cmds:
       - docker compose up --build --wait web
-      - cargo run --locked --manifest-path examples/gpui/Cargo.toml --features sync -- --relay 127.0.0.1:9001
 
   demo:test:
-    desc: Exchange live edits between Chrome and GPUI using an isolated relay
+    desc: Exchange live edits between two Chrome sessions using an isolated relay
     deps: [web:build:sync]
     cmds:
       - cargo build --locked -p deltalith-relay
@@ -91,14 +90,3 @@ tasks:
     deps: [web:build]
     cmds:
       - python3 -m http.server {{.PORT | default "8081" | shellQuote}} --bind 127.0.0.1 --directory target/example
-
-  gpui:test:
-    desc: Run the native GPUI editor tests
-    cmds:
-      - cargo test --locked --manifest-path examples/gpui/Cargo.toml
-
-
-  gpui:run:
-    desc: Run the native GPUI Markdown editor
-    cmds:
-      - cargo run --locked --manifest-path examples/gpui/Cargo.toml
