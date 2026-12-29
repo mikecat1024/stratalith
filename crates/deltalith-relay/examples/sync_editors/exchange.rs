@@ -1,10 +1,10 @@
 use deltalith_protocol::{Delta, Message, TargetId};
-use fluxlith_client::{
-    Connection, Limits, Message as WebSocketMessage, OpeningHandshakeRequest, connect,
-};
 use std::io::{self, Read};
 use stratalith_core::collaboration::{self, DocumentSession};
 use stratalith_core::{Affinity, BlockSpan, Command, EditorEngine, TextBlockPosition, builder};
+use websocket_client::{
+    Connection, Limits, Message as WebSocketMessage, OpeningHandshakeRequest, connect,
+};
 
 type Error = Box<dyn std::error::Error>;
 

@@ -10,7 +10,7 @@ Stratalith is a Rust engine for WYSIWYG Markdown editing.
 
 - [Stratalith](crates/stratalith-core) implements WYSIWYG Markdown editing for browser and native hosts.
 - [Deltalith](crates/deltalith-protocol) provides replicated text, synchronization and a SQLite relay.
-- [Fluxlith](crates/fluxlith-protocol) provides the WebSocket protocol, client and server.
+- The [WebSocket crates](crates/websocket-protocol) implement RFC 6455 and provide a native client and server.
 
 ## Run the editors
 

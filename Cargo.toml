@@ -8,9 +8,9 @@ license = "MIT"
 
 [workspace.dependencies]
 unicode-segmentation = "1.13"
-fluxlith-protocol = { path = "crates/fluxlith-protocol" }
-fluxlith-client = { path = "crates/fluxlith-client" }
-fluxlith-server = { path = "crates/fluxlith-server" }
+websocket-protocol = { path = "crates/websocket-protocol" }
+websocket-client = { path = "crates/websocket-client" }
+websocket-server = { path = "crates/websocket-server" }
 
 deltalith-protocol = { path = "crates/deltalith-protocol" }
 deltalith-crdt = { path = "crates/deltalith-crdt" }

@@ -40,7 +40,7 @@ jobs:
                   .name == "deltalith-protocol" and
                   all(.dependencies[]; .name | startswith("stratalith-") | not)) and
               any($workspace.packages[];
-                  .name == "fluxlith-protocol" and all(.dependencies[]; .kind != null))'
+                  .name == "websocket-protocol" and all(.dependencies[]; .kind != null))'
       - run: cargo test --locked -p stratalith-markdown --no-default-features
       - run: cargo test --locked --workspace --all-features
       - run: cargo check --locked -p stratalith-core --no-default-features

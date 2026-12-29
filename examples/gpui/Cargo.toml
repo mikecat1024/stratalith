@@ -7,7 +7,7 @@ publish = false
 [workspace]
 
 [features]
-sync = ["stratalith-core/collaboration", "dep:deltalith-protocol", "dep:fluxlith-client"]
+sync = ["stratalith-core/collaboration", "dep:deltalith-protocol", "dep:websocket-client"]
 
 [dependencies]
 gpui = { version = "0.2.2", features = ["runtime_shaders"] }
@@ -16,7 +16,7 @@ stratalith-markdown = { path = "../../crates/stratalith-markdown" }
 stratalith-view = { path = "../../crates/stratalith-view", features = ["theme"] }
 deltalith-protocol = { path = "../../crates/deltalith-protocol", optional = true }
 stratalith-example-markdown = { path = "../markdown" }
-fluxlith-client = { path = "../../crates/fluxlith-client", optional = true }
+websocket-client = { path = "../../crates/websocket-client", optional = true }
 
 # GPUI runs the native event loop on the process's main thread.
 [[test]]
