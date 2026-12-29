@@ -8,5 +8,5 @@ publish = false
 [dependencies]
 stratalith-core.workspace = true
 stratalith-document.workspace = true
-stratalith-markdown.workspace = true
+stratalith-markdown = { workspace = true, features = ["gfm"] }
 stratalith-view.workspace = true

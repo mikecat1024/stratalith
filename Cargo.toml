@@ -24,7 +24,7 @@ stratalith-document = { path = "crates/stratalith-document" }
 stratalith-example-markdown = { path = "examples/markdown" }
 stratalith-gfm = { path = "crates/stratalith-gfm" }
 stratalith-macros = { path = "crates/stratalith-macros" }
-stratalith-markdown = { path = "crates/stratalith-markdown" }
+stratalith-markdown = { path = "crates/stratalith-markdown", default-features = false }
 stratalith-markdown-core = { path = "crates/stratalith-markdown-core" }
 stratalith-view = { path = "crates/stratalith-view" }
 

@@ -12,7 +12,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: sudo apt-get install -y libsqlite3-dev
-      - name: Check editor and protocol runtime dependencies
+      - name: Check editor and protocol dependencies
         shell: bash
         run: |
           cargo metadata --locked --all-features --format-version 1 | jq -e '
@@ -37,6 +37,9 @@ jobs:
               any($workspace.packages[];
                   .name == "stratalith-commonmark" and all(.dependencies[]; .name != "stratalith-markdown")) and
               any($workspace.packages[];
+                  .name == "deltalith-protocol" and
+                  all(.dependencies[]; .name | startswith("stratalith-") | not)) and
+              any($workspace.packages[];
                   .name == "fluxlith-protocol" and all(.dependencies[]; .kind != null))'
       - run: cargo test --locked -p stratalith-markdown --no-default-features
       - run: cargo test --locked --workspace --all-features
@@ -55,4 +58,12 @@ jobs:
       - uses: astral-sh/setup-uv@v7
       - uses: arduino/setup-task@v3
       - run: rustup target add wasm32-unknown-unknown
+      - name: Check standalone Wasm dependencies
+        shell: bash
+        run: |
+          deps=$(cargo tree --locked -p stratalith-wasm --target wasm32-unknown-unknown --edges normal --prefix none)
+          if grep -E '^stratalith-(gfm|view) ' <<< "$deps"; then
+            echo "The default Wasm library should only enable CommonMark."
+            exit 1
+          fi
       - run: task web:test

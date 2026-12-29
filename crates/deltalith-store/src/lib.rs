@@ -14,6 +14,31 @@ pub use sqlite::SqliteStore;
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct TargetId(pub [u8; 16]);
 
+impl std::str::FromStr for TargetId {
+    type Err = &'static str;
+
+    /// The 32 hexadecimal digits follow the byte order used on the wire.
+    ///
+    /// ```
+    /// use deltalith_store::TargetId;
+    /// let hex = "000102030405060708090a0B0c0D0e0F";
+    ///
+    /// let target = hex.parse::<TargetId>()?;
+    ///
+    /// assert_eq!(target.0, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]);
+    /// # Ok::<(), &'static str>(())
+    /// ```
+    fn from_str(hex: &str) -> Result<Self, Self::Err> {
+        const INVALID: &str = "expected a 32-digit hex target";
+        // from_str_radix also accepts a leading plus sign.
+        if hex.len() != 32 || hex.starts_with('+') {
+            return Err(INVALID);
+        }
+        let id = u128::from_str_radix(hex, 16).map_err(|_| INVALID)?;
+        Ok(Self(id.to_be_bytes()))
+    }
+}
+
 /// Stable across deliveries, including forwarding by another replica.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub struct DeltaId {
@@ -122,5 +147,24 @@ impl DeltaStore for MemoryStore {
             Entry::Occupied(entry) if entry.get() == &delta.payload => PutOutcome::AlreadyPresent,
             Entry::Occupied(_) => PutOutcome::Conflict,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::TargetId;
+
+    #[test]
+    fn target_rejects_wrong_lengths_and_non_hex_digits() {
+        for hex in [
+            "0000000000000000000000000000000",
+            "000000000000000000000000000000000",
+            "+0000000000000000000000000000000",
+            "0000000000000000000000000000000g",
+        ] {
+            let target = hex.parse::<TargetId>();
+
+            assert!(target.is_err(), "{hex}");
+        }
     }
 }
