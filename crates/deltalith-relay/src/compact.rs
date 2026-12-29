@@ -1,30 +1,25 @@
-use deltalith_store::{DeltaId, History, SqliteStore, TargetId};
-use std::{collections::BTreeSet, ffi::OsString, io, path::PathBuf};
+use deltalith_store::{SqliteStore, TargetId};
+use std::{ffi::OsString, io};
 
-pub(super) fn run(
-    mut args: impl Iterator<Item = OsString>,
-    policy: impl FnOnce(&History) -> BTreeSet<DeltaId>,
-) -> io::Result<()> {
+pub(super) fn run(mut args: impl Iterator<Item = OsString>) -> io::Result<()> {
     let usage = || {
         io::Error::new(
             io::ErrorKind::InvalidInput,
             "expected compact <database-path> <32-digit hex target>",
         )
     };
-    let path = PathBuf::from(args.next().ok_or_else(usage)?);
+    let path = args.next().ok_or_else(usage)?;
     let hex = args
         .next()
         .and_then(|arg| arg.into_string().ok())
         .ok_or_else(usage)?;
-    if args.next().is_some() || hex.len() != 32 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+    let target = hex.parse::<TargetId>().map_err(|_| usage())?;
+    if args.next().is_some() {
         return Err(usage());
     }
-    let mut target = [0; 16];
-    for (index, byte) in target.iter_mut().enumerate() {
-        *byte = u8::from_str_radix(&hex[2 * index..2 * index + 2], 16).map_err(|_| usage())?;
-    }
     std::fs::metadata(&path)?;
-    let subsumed = SqliteStore::open(path)?.compact(TargetId(target), policy)?;
+    // This relay accepts opaque CRDTs. Every replay payload may still be needed.
+    let subsumed = SqliteStore::open(path)?.compact(target, |_| Default::default())?;
     println!("Compacted {hex}. Removed {subsumed} deltas from replay.");
     Ok(())
 }

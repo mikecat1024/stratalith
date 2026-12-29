@@ -20,7 +20,7 @@ theme = ["dep:stratalith-view", "stratalith-view/theme"]
 [dependencies]
 stratalith-document.workspace = true
 stratalith-core = { workspace = true, features = ["unicode"] }
-stratalith-markdown.workspace = true
+stratalith-markdown = { workspace = true, features = ["commonmark"] }
 deltalith-protocol = { workspace = true, optional = true }
 stratalith-view = { workspace = true, optional = true }
 
