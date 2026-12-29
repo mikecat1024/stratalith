@@ -8,8 +8,8 @@ publish = false
 [dependencies]
 deltalith-store = { workspace = true, features = ["sqlite"] }
 deltalith-protocol.workspace = true
-fluxlith-server.workspace = true
+websocket-server.workspace = true
 
 [dev-dependencies]
 stratalith-core = { workspace = true, features = ["collaboration"] }
-fluxlith-client.workspace = true
+websocket-client.workspace = true

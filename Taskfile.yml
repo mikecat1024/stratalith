@@ -33,10 +33,10 @@ tasks:
       - cargo nextest run --locked --workspace
       - cargo test --locked --workspace --doc
 
-  test:fluxlith:
-    desc: Run the Fluxlith Rust tests
+  test:websocket:
+    desc: Run the WebSocket protocol, client and server tests
     cmds:
-      - cargo test --locked --all-features -p 'fluxlith*'
+      - cargo test --locked --all-features -p 'websocket-*'
 
   test:deltalith:
     desc: Run the Deltalith Rust tests

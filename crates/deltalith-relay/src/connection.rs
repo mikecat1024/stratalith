@@ -1,17 +1,17 @@
 use deltalith_protocol::Message;
-use fluxlith_server::Message as WebSocketMessage;
 use std::io;
+use websocket_server::Message as WebSocketMessage;
 
 #[cfg(not(target_os = "linux"))]
 use {
     deltalith_protocol::Relay,
     deltalith_store::DeltaStore,
-    fluxlith_server::{Limits, Sender, accept},
     std::{
         net::TcpListener,
         sync::{Arc, Mutex},
         thread::JoinHandle,
     },
+    websocket_server::{Limits, Sender, accept},
 };
 
 pub(super) fn decode(message: WebSocketMessage) -> io::Result<Message> {

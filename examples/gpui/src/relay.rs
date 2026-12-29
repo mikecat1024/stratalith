@@ -1,6 +1,5 @@
 use super::{BlockText, EditingSession, Editor};
 use deltalith_protocol::{Message, RelayReply, TargetId};
-use fluxlith_client::{Connection, Limits, Message as Frame, OpeningHandshakeRequest, connect};
 use gpui::{AsyncApp, Context, WeakEntity, Window};
 use std::{
     hash::{BuildHasher, RandomState},
@@ -10,6 +9,7 @@ use std::{
     time::Duration,
 };
 use stratalith_core::collaboration::{self, DocumentSession};
+use websocket_client::{Connection, Limits, Message as Frame, OpeningHandshakeRequest, connect};
 
 pub(super) struct Peer {
     pub(super) session: DocumentSession,

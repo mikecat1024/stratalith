@@ -3,10 +3,6 @@
 use super::connection::decode;
 use deltalith_protocol::{Message, Relay, TargetId};
 use deltalith_store::DeltaStore;
-use fluxlith_server::{
-    Limits, Message as Frame,
-    reactor::{Event, Input, PeerId, Reactor},
-};
 use std::{
     collections::{HashMap, VecDeque},
     hash::{DefaultHasher, Hash, Hasher},
@@ -19,6 +15,10 @@ use std::{
         mpsc::{self, Receiver, SyncSender},
     },
     thread,
+};
+use websocket_server::{
+    Limits, Message as Frame,
+    reactor::{Event, Input, PeerId, Reactor},
 };
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -446,8 +446,8 @@ mod tests {
     use super::*;
     use deltalith_protocol::{Apply, Session};
     use deltalith_store::{Delta, MemoryStore, PutOutcome, StoredHistory};
-    use fluxlith_client::{Connection, OpeningHandshakeRequest, connect};
     use std::time::Duration;
+    use websocket_client::{Connection, OpeningHandshakeRequest, connect};
 
     fn send(socket: &Connection, message: Message) {
         socket
