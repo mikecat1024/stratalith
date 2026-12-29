@@ -1,10 +1,10 @@
-use deltalith::{Delta, Message, TargetId};
+use deltalith_protocol::{Delta, Message, TargetId};
 use fluxlith_client::{
     Connection, Limits, Message as WebSocketMessage, OpeningHandshakeRequest, connect,
 };
 use std::io::{self, Read};
-use stratalith::sync::{self, DocumentSession};
-use stratalith::{Affinity, BlockSpan, Command, EditorEngine, TextBlockPosition, builder};
+use stratalith_core::collaboration::{self, DocumentSession};
+use stratalith_core::{Affinity, BlockSpan, Command, EditorEngine, TextBlockPosition, builder};
 
 type Error = Box<dyn std::error::Error>;
 
@@ -16,7 +16,7 @@ pub(super) fn editor(target: TargetId, writer: [u8; 16]) -> Result<DocumentSessi
         affinity: Affinity::Downstream,
     };
     let editor = EditorEngine::new(doc, BlockSpan::caret(position))?;
-    Ok(sync::share(editor, target, writer)?)
+    Ok(collaboration::share(editor, target, writer)?)
 }
 
 pub(super) struct Socket(Connection);
@@ -86,7 +86,7 @@ fn apply(document: &mut DocumentSession, delta: Delta) -> Result<(), Error> {
 }
 
 pub(super) fn edit(document: &mut DocumentSession, text: &str) -> Result<Vec<Delta>, Error> {
-    let changes = sync::execute(
+    let changes = collaboration::execute(
         document,
         Command::InsertText(text.into()),
         document.replica.selection(),

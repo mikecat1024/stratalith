@@ -1,7 +1,7 @@
 #![cfg(any(target_os = "macos", target_os = "linux"))]
 
-use fluxlith::{OpeningHandshakeError, ServerOpeningHandshake};
 use fluxlith_client::{Connection, Limits, Message, OpeningHandshakeRequest, connect};
+use fluxlith_protocol::{OpeningHandshakeError, ServerOpeningHandshake};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::thread::{self, JoinHandle};

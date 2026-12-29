@@ -51,12 +51,10 @@ tasks:
   test:features:
     desc: Build the supported editor feature combinations independently
     cmds:
-      - cargo check --locked -p stratalith
-      - cargo check --locked -p stratalith --features markdown
-      - cargo test --locked -p stratalith --features sync --doc
-      - cargo check --locked -p stratalith --features markdown,sync
-      - cargo check --locked -p stratalith --features theme
-      - cargo check --locked -p stratalith --all-features
+      - cargo check --locked -p stratalith-core
+      - cargo test --locked -p stratalith-core --features collaboration --doc
+      - cargo check --locked -p stratalith-view --features theme
+      - cargo check --locked -p stratalith-core --all-features
 
   deslop:
     desc: Check the Rust workspace for architectural issues

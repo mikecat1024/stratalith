@@ -8,9 +8,9 @@ Stratalith is a Rust engine for WYSIWYG Markdown editing.
 
 ## Workspace
 
-- [Stratalith](crates/stratalith) implements WYSIWYG Markdown editing for browser and native hosts.
-- [Deltalith](crates/deltalith) provides replicated text, synchronization and a SQLite relay.
-- [Fluxlith](crates/fluxlith) provides the WebSocket protocol, client and server.
+- [Stratalith](crates/stratalith-core) implements WYSIWYG Markdown editing for browser and native hosts.
+- [Deltalith](crates/deltalith-protocol) provides replicated text, synchronization and a SQLite relay.
+- [Fluxlith](crates/fluxlith-protocol) provides the WebSocket protocol, client and server.
 
 ## Run the editors
 
@@ -87,9 +87,9 @@ Wasm compiles the same rules to CSS. The browser marks extension roots
 automatically. Use `markExtension(element, node, part)` for named parts
 created by a custom renderer.
 
-Rust hosts can customize `stratalith::view::Theme` with struct update syntax
-from `stratalith::view::PLAIN`. The `theme` Cargo feature adds
-`stratalith::view::THEME`. Enable it on `stratalith-wasm` to include
+Rust hosts can customize `stratalith_view::Theme` with struct update syntax
+from `stratalith_view::PLAIN`. The `theme` Cargo feature adds
+`stratalith_view::THEME`. Enable it on `stratalith-wasm` to include
 the theme in the browser build. By default, `mountEditor` applies the bundled
 theme when available. Pass `theme: false` to opt out or supply trusted nested
 CSS such as `theme: "font-size: 18px; & h1 { font-size: 32px; }"`.
@@ -98,6 +98,7 @@ CSS such as `theme: "font-size: 18px; & h1 { font-size: 32px; }"`.
 
 The [browser adapter](browser/src/index.ts) and
 [GPUI example](examples/gpui) show how to bind platform input. The
-[Rust crate](crates/stratalith) declares the optional Markdown and sync features.
+[editor core](crates/stratalith-core) offers optional `unicode` and `collaboration` features.
+Use [stratalith-markdown](crates/stratalith-markdown) for Markdown I/O.
 The [relay](crates/deltalith-relay) and [two-replica demo](crates/deltalith-relay/examples/sync_editors)
 show how to exchange edits over WebSocket.

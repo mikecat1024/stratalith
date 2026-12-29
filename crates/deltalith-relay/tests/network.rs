@@ -8,7 +8,7 @@ mod exchange;
 #[path = "../src/workers.rs"]
 mod workers;
 
-use deltalith::{Message, TargetId};
+use deltalith_protocol::{Message, TargetId};
 use deltalith_store::{DeltaStore, MemoryStore, SqliteStore};
 use std::{net::TcpListener, sync::mpsc, thread, time::Duration};
 
@@ -29,7 +29,7 @@ fn over_websocket<S: DeltaStore + Send + 'static, T: Send + 'static>(
     let server = thread::spawn(move || {
         use std::sync::{Arc, Mutex};
         let store = stores.into_iter().next().unwrap();
-        let routes = Arc::new(Mutex::new(deltalith::Relay::with_store(store)));
+        let routes = Arc::new(Mutex::new(deltalith_protocol::Relay::with_store(store)));
         let peers: Vec<_> = (0.._connections)
             .map(|id| connection::accept_peer(&listener, id, routes.clone()).unwrap())
             .collect();

@@ -1,8 +1,13 @@
 //! Start an editing session with [`EditorEngine::new`], then dispatch [`Command`]s.
-//! Enable `sync` to exchange committed operations with peers.
+//! Enable `collaboration` to exchange committed operations with peers.
 
 pub mod collaboration;
 mod engine;
+#[cfg(feature = "unicode")]
+mod navigation;
+
+#[cfg(feature = "unicode")]
+pub use navigation::unicode_boundary;
 
 pub use engine::{
     BlockSelection, Command, EditorEngine, EditorError, EditorView, Selection, SelectionAction,

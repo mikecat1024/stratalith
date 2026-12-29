@@ -1,4 +1,5 @@
 use super::{BlockText, EditingSession, Editor};
+use deltalith_protocol::{Message, RelayReply, TargetId};
 use fluxlith_client::{Connection, Limits, Message as Frame, OpeningHandshakeRequest, connect};
 use gpui::{AsyncApp, Context, WeakEntity, Window};
 use std::{
@@ -8,7 +9,7 @@ use std::{
     thread,
     time::Duration,
 };
-use stratalith::sync::{self, DocumentSession, Message, RelayReply, TargetId};
+use stratalith_core::collaboration::{self, DocumentSession};
 
 pub(super) struct Peer {
     pub(super) session: DocumentSession,
@@ -104,7 +105,7 @@ impl Editor {
         let mut writer = [0; 16];
         writer[..8].copy_from_slice(&random.hash_one(0u8).to_le_bytes());
         writer[8..].copy_from_slice(&random.hash_one(1u8).to_le_bytes());
-        let session = sync::share(Self::empty_engine(), TargetId(target), writer)
+        let session = collaboration::share(Self::empty_engine(), TargetId(target), writer)
             .expect("valid writer for a new editor");
         let engine = EditingSession::Shared(Peer {
             session,

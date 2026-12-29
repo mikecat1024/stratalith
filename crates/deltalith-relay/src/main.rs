@@ -4,7 +4,7 @@ mod connection;
 mod workers;
 
 #[cfg(not(target_os = "linux"))]
-use deltalith::Relay;
+use deltalith_protocol::Relay;
 use deltalith_store::SqliteStore;
 use std::{io, net::TcpListener, path::PathBuf};
 

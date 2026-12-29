@@ -6,7 +6,7 @@ license.workspace = true
 publish = false
 
 [dependencies]
-fluxlith.workspace = true
+fluxlith-protocol.workspace = true
 
 [dev-dependencies]
 fluxlith-server.workspace = true

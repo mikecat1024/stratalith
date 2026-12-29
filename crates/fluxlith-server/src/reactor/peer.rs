@@ -2,7 +2,7 @@
 //! one application event, and drains at most WRITE_QUANTUM queued bytes.
 use super::{Event, PeerId, epoll::Interest};
 use crate::{CLOSING_HANDSHAKE_TIMEOUT, Limits, Message, OPENING_HANDSHAKE_TIMEOUT, WRITE_TIMEOUT};
-use fluxlith::{
+use fluxlith_protocol::{
     Closing, Endpoint, Event as WireEvent, Open, ReceiveProgress, Server, ServerOpeningHandshake,
 };
 use std::{

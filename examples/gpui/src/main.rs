@@ -15,10 +15,12 @@ use gpui::*;
 use presentation::STYLES;
 use std::ops::{Deref, DerefMut, Range};
 use std::time::Instant;
-use stratalith::builder::{document, paragraph};
-use stratalith::markdown::{BlockAction, Markdown};
-use stratalith::{Affinity, BlockSpan, Command, EditorEngine, NodeId, NodeKind, TextBlockPosition};
-use stratalith::{Selection, SelectionAction, kind};
+use stratalith_core::builder::{document, paragraph};
+use stratalith_core::{
+    Affinity, BlockSpan, Command, EditorEngine, NodeId, NodeKind, TextBlockPosition,
+};
+use stratalith_core::{Selection, SelectionAction, kind};
+use stratalith_markdown::{BlockAction, Markdown};
 use text::{BlockText, EditorText};
 
 const PLACEHOLDER: &str =
@@ -139,7 +141,7 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        engine.set_text_boundary(stratalith::unicode_boundary);
+        engine.set_text_boundary(stratalith_core::unicode_boundary);
         let focus = cx.focus_handle();
         window.focus(&focus);
         let rows = BlockText::rows(engine.document());
@@ -164,7 +166,7 @@ impl Editor {
         }
     }
 
-    fn action(&mut self, target: stratalith::Selection, action: BlockAction<'_>) {
+    fn action(&mut self, target: stratalith_core::Selection, action: BlockAction<'_>) {
         match self.markdown.command(&self.engine, target, action) {
             Ok(command) => self.edit(command),
             Err(error) => self.message = Some(error.to_string()),
