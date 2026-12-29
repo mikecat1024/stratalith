@@ -31,7 +31,7 @@ fn empty_editor() -> EditorEngine {
         affinity: Affinity::Downstream,
     });
     let mut editor = EditorEngine::new(document, selection).unwrap();
-    editor.set_text_boundary(stratalith::unicode_boundary);
+    editor.set_text_boundary(stratalith_core::unicode_boundary);
     editor
 }
 
@@ -46,7 +46,7 @@ extern "C" fn restore_rich_text() -> bool {
         STATE.with_borrow_mut(|state| match state {
             State::Standalone(current) => {
                 let mut editor = EditorEngine::from_snapshot(bytes)?;
-                editor.set_text_boundary(stratalith::unicode_boundary);
+                editor.set_text_boundary(stratalith_core::unicode_boundary);
                 **current = editor;
                 Ok(Vec::new())
             }

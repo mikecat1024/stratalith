@@ -1,7 +1,7 @@
 //! Each worker owns a reactor, a target shard and its store connection. Only
 //! worker zero accepts sockets. A peer ID is local to its reactor for life.
 use super::connection::decode;
-use deltalith::{Message, Relay, TargetId};
+use deltalith_protocol::{Message, Relay, TargetId};
 use deltalith_store::DeltaStore;
 use fluxlith_server::{
     Limits, Message as Frame,
@@ -444,7 +444,7 @@ impl<S: DeltaStore> Worker<S> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use deltalith::{Apply, Session};
+    use deltalith_protocol::{Apply, Session};
     use deltalith_store::{Delta, MemoryStore, PutOutcome, StoredHistory};
     use fluxlith_client::{Connection, OpeningHandshakeRequest, connect};
     use std::time::Duration;

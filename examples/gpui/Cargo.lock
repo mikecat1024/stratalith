@@ -1265,15 +1265,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ac6b926516df9c60bfa16e107b21086399f8285a44ca9711344b9e553c5146e2"
 
 [[package]]
-name = "deltalith"
+name = "deltalith-crdt"
+version = "0.1.0"
+
+[[package]]
+name = "deltalith-protocol"
 version = "0.1.0"
 dependencies = [
  "deltalith-store",
 ]
-
-[[package]]
-name = "deltalith-crdt"
-version = "0.1.0"
 
 [[package]]
 name = "deltalith-replica"
@@ -1711,15 +1711,15 @@ dependencies = [
 ]
 
 [[package]]
-name = "fluxlith"
-version = "0.1.0"
-
-[[package]]
 name = "fluxlith-client"
 version = "0.1.0"
 dependencies = [
- "fluxlith",
+ "fluxlith-protocol",
 ]
+
+[[package]]
+name = "fluxlith-protocol"
+version = "0.1.0"
 
 [[package]]
 name = "fnv"
@@ -5026,17 +5026,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
 
 [[package]]
-name = "stratalith"
-version = "0.1.0"
-dependencies = [
- "deltalith",
- "stratalith-core",
- "stratalith-markdown",
- "stratalith-view",
- "unicode-segmentation",
-]
-
-[[package]]
 name = "stratalith-codec"
 version = "0.1.0"
 
@@ -5053,9 +5042,11 @@ name = "stratalith-core"
 version = "0.1.0"
 dependencies = [
  "deltalith-crdt",
+ "deltalith-protocol",
  "deltalith-replica",
  "stratalith-codec",
  "stratalith-document",
+ "unicode-segmentation",
 ]
 
 [[package]]
@@ -5090,10 +5081,13 @@ dependencies = [
 name = "stratalith-gpui-example"
 version = "0.1.0"
 dependencies = [
+ "deltalith-protocol",
  "fluxlith-client",
  "gpui",
- "stratalith",
+ "stratalith-core",
  "stratalith-example-markdown",
+ "stratalith-markdown",
+ "stratalith-view",
 ]
 
 [[package]]

@@ -1,5 +1,5 @@
 use super::*;
-use stratalith::markdown::ParagraphIntent;
+use stratalith_markdown::ParagraphIntent;
 
 pub(super) struct Preview {
     pub(super) after: NodeId,

@@ -9,10 +9,10 @@
 
 mod transport;
 
-use fluxlith::{
+use fluxlith_protocol::{
     Client, ClientHandshakeProgress, ClientOpeningHandshake, Endpoint, Event, Open, ReceiveProgress,
 };
-pub use fluxlith::{Limits, Message, OpeningHandshakeRequest};
+pub use fluxlith_protocol::{Limits, Message, OpeningHandshakeRequest};
 use std::fs::File;
 use std::io::{self, Read};
 use std::net::{TcpStream, ToSocketAddrs};

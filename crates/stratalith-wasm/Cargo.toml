@@ -14,15 +14,14 @@ crate-type = ["cdylib"]
 test = true
 
 [features]
-sync = ["stratalith-core/sync", "dep:deltalith"]
+sync = ["stratalith-core/collaboration", "dep:deltalith-protocol"]
 theme = ["dep:stratalith-view", "stratalith-view/theme"]
 
 [dependencies]
-stratalith.workspace = true
 stratalith-document.workspace = true
-stratalith-core.workspace = true
+stratalith-core = { workspace = true, features = ["unicode"] }
 stratalith-markdown.workspace = true
-deltalith = { workspace = true, optional = true }
+deltalith-protocol = { workspace = true, optional = true }
 stratalith-view = { workspace = true, optional = true }
 
 [dev-dependencies]

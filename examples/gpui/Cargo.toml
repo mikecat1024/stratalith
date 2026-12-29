@@ -7,11 +7,14 @@ publish = false
 [workspace]
 
 [features]
-sync = ["stratalith/sync", "dep:fluxlith-client"]
+sync = ["stratalith-core/collaboration", "dep:deltalith-protocol", "dep:fluxlith-client"]
 
 [dependencies]
 gpui = { version = "0.2.2", features = ["runtime_shaders"] }
-stratalith = { path = "../../crates/stratalith", features = ["markdown", "theme"] }
+stratalith-core = { path = "../../crates/stratalith-core", features = ["unicode"] }
+stratalith-markdown = { path = "../../crates/stratalith-markdown" }
+stratalith-view = { path = "../../crates/stratalith-view", features = ["theme"] }
+deltalith-protocol = { path = "../../crates/deltalith-protocol", optional = true }
 stratalith-example-markdown = { path = "../markdown" }
 fluxlith-client = { path = "../../crates/fluxlith-client", optional = true }
 

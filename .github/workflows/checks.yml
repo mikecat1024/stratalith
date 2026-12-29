@@ -22,22 +22,26 @@ jobs:
             | [$workspace.packages[]
                | select(.name == "stratalith-core" or .name == "stratalith-markdown" or .name == "stratalith-commonmark")
                | $nodes[.id]
-               | recurse(.deps[] | select(any(.dep_kinds[]; .kind == null)) | $nodes[.pkg])
+               | recurse(. as $parent | .deps[]
+                   | select(any(.dep_kinds[]; .kind == null))
+                   | select($packages[$parent.id].name != "stratalith-core" or $packages[.pkg].name != "unicode-segmentation")
+                   | $nodes[.pkg])
                | $packages[.id].source] as $sources
             | ($sources | length > 0 and all(. == null)) and
+              any($workspace.packages[];
+                  .name == "stratalith-core" and
+                  all(.dependencies[]; .name != "unicode-segmentation" or .optional)) and
               any($workspace.packages[];
                   .name == "stratalith-markdown-core" and
                   all(.dependencies[]; .name != "stratalith-commonmark" and .name != "stratalith-markdown")) and
               any($workspace.packages[];
                   .name == "stratalith-commonmark" and all(.dependencies[]; .name != "stratalith-markdown")) and
               any($workspace.packages[];
-                  .name == "fluxlith" and all(.dependencies[]; .kind != null))'
+                  .name == "fluxlith-protocol" and all(.dependencies[]; .kind != null))'
       - run: cargo test --locked -p stratalith-markdown --no-default-features
       - run: cargo test --locked --workspace --all-features
-      - run: cargo check --locked -p stratalith --no-default-features
-      - run: cargo check --locked -p stratalith --no-default-features --features markdown
-      - run: cargo check --locked -p stratalith --no-default-features --features sync
-      - run: cargo check --locked -p stratalith --no-default-features --features markdown,sync
+      - run: cargo check --locked -p stratalith-core --no-default-features
+      - run: cargo check --locked -p stratalith-core --no-default-features --features collaboration
 
   browser:
     runs-on: ubuntu-latest

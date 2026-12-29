@@ -3,7 +3,7 @@ mod error;
 mod history;
 mod snapshot;
 mod view;
-#[cfg(any(feature = "sync", test))]
+#[cfg(any(feature = "collaboration", test))]
 use crate::collaboration::{ApplyOutcome, DocumentOperation};
 use crate::collaboration::{MappedDocument, NodeMap, Replica};
 pub use command::{Command, SelectionAction, TextMotion, is_web_url};
@@ -19,7 +19,7 @@ use crate::{
 
 use std::time::Duration;
 
-#[cfg(any(feature = "sync", test))]
+#[cfg(any(feature = "collaboration", test))]
 type StructureCheck<'a> = &'a dyn Fn(&Document, &Document) -> bool;
 
 /// Owns the document, selection, and local undo history for one editing session.
@@ -132,7 +132,7 @@ impl EditorEngine {
     /// assert!(operations.is_empty());
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
-    #[cfg(any(feature = "sync", test))]
+    #[cfg(any(feature = "collaboration", test))]
     pub fn operations(&self) -> &[DocumentOperation] {
         self.replica.operations()
     }
@@ -151,7 +151,7 @@ impl EditorEngine {
     /// assert!(editor.operations().is_empty());
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
-    #[cfg(any(feature = "sync", test))]
+    #[cfg(any(feature = "collaboration", test))]
     pub fn start_sharing(&mut self, writer: [u8; 16]) -> Result<(), EditorError> {
         if writer == PRIVATE_WRITER || (self.writer != PRIVATE_WRITER && self.writer != writer) {
             return Err(EditorError::InvalidWriter);
@@ -182,7 +182,7 @@ impl EditorEngine {
     /// assert_eq!(bob.document().blocks().len(), 2);
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
-    #[cfg(any(feature = "sync", test))]
+    #[cfg(any(feature = "collaboration", test))]
     pub fn apply_remote(&mut self, op: &DocumentOperation) -> Result<ApplyOutcome, EditorError> {
         self.apply_remote_with_selection(op, self.selection)
     }
@@ -215,7 +215,7 @@ impl EditorEngine {
     /// assert_eq!(bob.view().selection_positions(), caret(block, 2));
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
-    #[cfg(any(feature = "sync", test))]
+    #[cfg(any(feature = "collaboration", test))]
     pub fn apply_remote_with_selection(
         &mut self,
         op: &DocumentOperation,
@@ -249,7 +249,7 @@ impl EditorEngine {
     /// assert_eq!(b.document().blocks().len(),2);
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
-    #[cfg(any(feature = "sync", test))]
+    #[cfg(any(feature = "collaboration", test))]
     pub fn apply_remote_checked(
         &mut self,
         op: &DocumentOperation,
@@ -259,7 +259,7 @@ impl EditorEngine {
         self.apply_remote_impl(op, selection, Some(&accepts))
     }
 
-    #[cfg(any(feature = "sync", test))]
+    #[cfg(any(feature = "collaboration", test))]
     fn apply_remote_impl(
         &mut self,
         op: &DocumentOperation,

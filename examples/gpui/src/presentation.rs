@@ -1,7 +1,7 @@
 use gpui::{prelude::*, *};
 use std::sync::LazyLock;
-use stratalith::view::{BlockStyle, ExtensionStyles, InlineStyle, Rule, Styles, THEME};
-use stratalith::{Document, ListKind, NodeId, NodeKind};
+use stratalith_core::{Document, ListKind, NodeId, NodeKind};
+use stratalith_view::{BlockStyle, ExtensionStyles, InlineStyle, Rule, Styles, THEME};
 
 pub(super) static STYLES: LazyLock<Styles> = LazyLock::new(|| THEME.styles());
 

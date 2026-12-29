@@ -10,8 +10,8 @@ mod input;
 #[cfg(target_os = "linux")]
 pub mod reactor;
 
-use fluxlith::{Endpoint, Event, Open, ReceiveProgress, Server, ServerOpeningHandshake};
-pub use fluxlith::{Limits, Message};
+use fluxlith_protocol::{Endpoint, Event, Open, ReceiveProgress, Server, ServerOpeningHandshake};
+pub use fluxlith_protocol::{Limits, Message};
 use input::Input;
 use std::io::{self, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};

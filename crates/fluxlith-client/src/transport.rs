@@ -106,7 +106,7 @@ impl Input {
     pub(super) fn receive<T>(
         &mut self,
         transport: &Transport,
-        receive: impl FnOnce(&mut &[u8], &mut Vec<u8>) -> Result<T, fluxlith::ProtocolError>,
+        receive: impl FnOnce(&mut &[u8], &mut Vec<u8>) -> Result<T, fluxlith_protocol::ProtocolError>,
     ) -> io::Result<T> {
         let mut reply = Vec::new();
         let progress = self.parse(|bytes| receive(bytes, &mut reply));

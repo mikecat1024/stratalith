@@ -848,10 +848,10 @@ mod editor {
     }
 
     fn down_arrow_enters_nested_ordered_item_before_redraw(cx: &mut App) {
-        use stratalith::builder::{block, text};
+        use stratalith_core::builder::{block, text};
 
         let list = kind::List {
-            kind: stratalith::ListKind::Ordered { start: 1 },
+            kind: stratalith_core::ListKind::Ordered { start: 1 },
             tight: true,
         };
         let mut parent = None;
@@ -1231,7 +1231,7 @@ mod editor {
         assert!(matches!(
             heading,
             NodeKind::Heading(kind::Heading {
-                level: stratalith::HeadingLevel::H1
+                level: stratalith_core::HeadingLevel::H1
             })
         ));
         assert_eq!(literal, "# ");

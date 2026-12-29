@@ -7,7 +7,11 @@
 //! siblings as insertion anchors. Each editable leaf has its own text CRDT.
 
 mod anchors;
-#[cfg(any(feature = "sync", test))]
+#[cfg(feature = "collaboration")]
+mod session;
+#[cfg(feature = "collaboration")]
+pub use session::{DocumentSession, execute, share};
+#[cfg(any(feature = "collaboration", test))]
 mod operation_format;
 
 use crate::{
@@ -658,7 +662,7 @@ impl Replica {
         Ok(outcome)
     }
 
-    #[cfg(any(feature = "sync", test))]
+    #[cfg(any(feature = "collaboration", test))]
     pub(crate) fn apply_checked(
         &mut self,
         doc: &mut ProjectedDocument<OperationId>,

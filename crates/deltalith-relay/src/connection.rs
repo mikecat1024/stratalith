@@ -1,10 +1,10 @@
-use deltalith::Message;
+use deltalith_protocol::Message;
 use fluxlith_server::Message as WebSocketMessage;
 use std::io;
 
 #[cfg(not(target_os = "linux"))]
 use {
-    deltalith::Relay,
+    deltalith_protocol::Relay,
     deltalith_store::DeltaStore,
     fluxlith_server::{Limits, Sender, accept},
     std::{

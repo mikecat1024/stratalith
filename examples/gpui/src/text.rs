@@ -4,8 +4,8 @@ use gpui::{
     IntoElement, LayoutId, Pixels, StyledText, TextLayout, Window, px,
 };
 use std::ops::Range;
-use stratalith::kind;
-use stratalith::{Affinity, Document, NodeId, NodeKind, TextBlockPosition};
+use stratalith_core::kind;
+use stratalith_core::{Affinity, Document, NodeId, NodeKind, TextBlockPosition};
 
 /// Keep text measured for caret navigation while skipping glyph painting outside the viewport.
 pub(super) struct EditorText(pub(super) StyledText);
@@ -182,7 +182,7 @@ impl BlockText {
                 } else {
                     &value.data
                 };
-                let atom = stratalith::view::Rule::resolve(
+                let atom = stratalith_view::Rule::resolve(
                     &EXTENSIONS.inlines,
                     &value.id,
                     &value.data,
@@ -309,7 +309,7 @@ mod tests {
         let style = rows[0].styles[0].1;
         assert_eq!(
             style.color,
-            Some(gpui::rgba(stratalith::view::THEME.link_color).into())
+            Some(gpui::rgba(stratalith_view::THEME.link_color).into())
         );
         assert_eq!(style.font_style, Some(gpui::FontStyle::Italic));
     }
@@ -328,7 +328,7 @@ mod tests {
     #[test]
     fn an_image_description_occupies_one_engine_offset() {
         let doc =
-            stratalith::markdown::parse("😀![**猫**です](https://example.org/cat.png)末").unwrap();
+            stratalith_markdown::parse("😀![**猫**です](https://example.org/cat.png)末").unwrap();
         let row = super::BlockText::new(&doc, doc.blocks()[0]).unwrap();
 
         let after_image = row.position("😀猫です".len());

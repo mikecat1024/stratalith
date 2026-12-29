@@ -3,27 +3,27 @@
 version = 4
 
 [[package]]
-name = "deltalith"
+name = "deltalith-crdt"
+version = "0.1.0"
+
+[[package]]
+name = "deltalith-protocol"
 version = "0.1.0"
 dependencies = [
  "deltalith-crdt",
  "deltalith-store",
- "stratalith",
+ "stratalith-core",
 ]
-
-[[package]]
-name = "deltalith-crdt"
-version = "0.1.0"
 
 [[package]]
 name = "deltalith-relay"
 version = "0.1.0"
 dependencies = [
- "deltalith",
+ "deltalith-protocol",
  "deltalith-store",
  "fluxlith-client",
  "fluxlith-server",
- "stratalith",
+ "stratalith-core",
 ]
 
 [[package]]
@@ -38,35 +38,22 @@ name = "deltalith-store"
 version = "0.1.0"
 
 [[package]]
-name = "fluxlith"
-version = "0.1.0"
-
-[[package]]
 name = "fluxlith-client"
 version = "0.1.0"
 dependencies = [
- "fluxlith",
+ "fluxlith-protocol",
  "fluxlith-server",
 ]
+
+[[package]]
+name = "fluxlith-protocol"
+version = "0.1.0"
 
 [[package]]
 name = "fluxlith-server"
 version = "0.1.0"
 dependencies = [
- "fluxlith",
-]
-
-[[package]]
-name = "stratalith"
-version = "0.1.0"
-dependencies = [
- "deltalith",
- "stratalith-core",
- "stratalith-document",
- "stratalith-macros",
- "stratalith-markdown",
- "stratalith-view",
- "unicode-segmentation",
+ "fluxlith-protocol",
 ]
 
 [[package]]
@@ -87,10 +74,12 @@ name = "stratalith-core"
 version = "0.1.0"
 dependencies = [
  "deltalith-crdt",
+ "deltalith-protocol",
  "deltalith-replica",
  "stratalith-codec",
  "stratalith-document",
  "stratalith-macros",
+ "unicode-segmentation",
 ]
 
 [[package]]
@@ -153,8 +142,7 @@ version = "0.1.0"
 name = "stratalith-wasm"
 version = "0.1.0"
 dependencies = [
- "deltalith",
- "stratalith",
+ "deltalith-protocol",
  "stratalith-core",
  "stratalith-document",
  "stratalith-example-markdown",

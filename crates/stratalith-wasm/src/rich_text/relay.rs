@@ -1,5 +1,5 @@
 use super::{STATE, State, convert, empty_editor, tracked};
-use deltalith::{Apply, Delta, Message, RelayReply, Session, TargetId};
+use deltalith_protocol::{Apply, Delta, Message, RelayReply, Session, TargetId};
 use std::collections::VecDeque;
 use stratalith_core::EditorEngine;
 use stratalith_core::{

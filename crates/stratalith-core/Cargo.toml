@@ -5,9 +5,12 @@ edition.workspace = true
 license.workspace = true
 
 [features]
-sync = ["dep:stratalith-codec"]
+collaboration = ["dep:stratalith-codec", "dep:deltalith-protocol"]
+unicode = ["dep:unicode-segmentation"]
 
 [dependencies]
+unicode-segmentation = { workspace = true, optional = true }
+deltalith-protocol = { workspace = true, optional = true }
 stratalith-document.workspace = true
 stratalith-codec = { workspace = true, optional = true }
 deltalith-crdt.workspace = true
