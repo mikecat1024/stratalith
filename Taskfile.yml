@@ -21,10 +21,10 @@ tasks:
       - uv run examples/web/test/shared.py
 
   clean:
-    desc: Remove build artifacts for the root workspace and GPUI example
+    desc: Remove build artifacts for the root and examples workspaces
     cmds:
       - cargo clean
-      - cargo clean --manifest-path examples/gpui/Cargo.toml
+      - cargo clean --manifest-path examples/Cargo.toml
 
   test:
     desc: Run the Rust workspace tests

@@ -5,7 +5,20 @@ mod selection;
 use crate::markdown::{convert, with_markdown};
 use selection::{selection, tracked};
 use std::cell::RefCell;
-use stratalith_core::{Affinity, BlockSpan, EditorEngine, TextBlockPosition, builder};
+use stratalith_core::{Affinity, BlockSpan, EditorEngine, TextBlockPosition, TextMotion, builder};
+
+#[link(wasm_import_module = "host")]
+unsafe extern "C" {
+    fn text_boundary(utf8: *const u8, len: usize, offset: usize, left: bool, word: bool) -> usize;
+}
+
+fn browser_boundary(text: &str, offset: usize, motion: TextMotion) -> Option<usize> {
+    let left = matches!(motion, TextMotion::Left | TextMotion::WordLeft);
+    let word = matches!(motion, TextMotion::WordLeft | TextMotion::WordRight);
+    // SAFETY: The host reads the UTF-8 slice synchronously. Both offsets count scalars.
+    let next = unsafe { text_boundary(text.as_ptr(), text.len(), offset, left, word) };
+    (next != offset).then_some(next)
+}
 
 enum State {
     Standalone(Box<EditorEngine>),
@@ -31,7 +44,7 @@ fn empty_editor() -> EditorEngine {
         affinity: Affinity::Downstream,
     });
     let mut editor = EditorEngine::new(document, selection).unwrap();
-    editor.set_text_boundary(stratalith_core::unicode_boundary);
+    editor.set_text_boundary(browser_boundary);
     editor
 }
 
@@ -46,7 +59,7 @@ extern "C" fn restore_rich_text() -> bool {
         STATE.with_borrow_mut(|state| match state {
             State::Standalone(current) => {
                 let mut editor = EditorEngine::from_snapshot(bytes)?;
-                editor.set_text_boundary(stratalith_core::unicode_boundary);
+                editor.set_text_boundary(browser_boundary);
                 **current = editor;
                 Ok(Vec::new())
             }

@@ -1,7 +1,6 @@
 #[cfg(target_arch = "wasm32")]
 #[unsafe(no_mangle)]
 extern "C" fn initialize_markdown() {
-    #[cfg(feature = "theme")]
     stratalith_wasm::configure_styles(stratalith_example_markdown::styles)
         .expect("register the demo's extension styles");
     stratalith_wasm::configure_markdown(stratalith_example_markdown::dialect())

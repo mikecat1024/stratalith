@@ -341,6 +341,25 @@ async function structuredPaste(dispatch: (editor: HTMLElement, text: string) => 
   equal(host.current(), pasted);
 }
 
+async function restoredCursorMotion(command: EditCommand, from: number, to: number) {
+  const editor = await loadMarkdown("./stratalith-commonmark.wasm");
+  const source = await loadMarkdown("./stratalith.wasm", (snapshot) => {
+    editor.restoreDraft(snapshot);
+  });
+  insert(source, "👍🏽e\u0301  don't!");
+
+  const result = editor.edit(command, [0, from, 0, from, 0]);
+
+  equal(result?.selection.slice(0, 4), [0, to, 0, to]);
+}
+
+async function restoredCursorMotions() {
+  await restoredCursorMotion(EditCommand.Right, 0, 2);
+  await restoredCursorMotion(EditCommand.Left, 4, 2);
+  await restoredCursorMotion(EditCommand.WordRight, 4, 11);
+  await restoredCursorMotion(EditCommand.WordLeft, 11, 6);
+}
+
 async function emojiDeletion(
   type: string,
   caret: number,
@@ -1444,6 +1463,7 @@ async function run() {
   await destroyDetachesInput();
   await duplicateAttachmentIsRejected();
   await remountAcceptsInput();
+  await restoredCursorMotions();
   await emojiDeletion("deleteContentBackward", 5);
   await emojiDeletion("deleteContentForward", 1);
   await emojiDeletion("deleteContentBackward", 5, () => []);

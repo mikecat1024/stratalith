@@ -10,6 +10,8 @@ on:
       - 'Cargo.lock'
       - 'browser/**'
       - 'crates/stratalith*/**'
+      - 'examples/Cargo.toml'
+      - 'examples/Cargo.lock'
       - 'examples/web/**'
       - 'examples/markdown/**'
       - '!examples/web/test/**'

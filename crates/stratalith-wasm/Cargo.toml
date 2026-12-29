@@ -7,22 +7,13 @@ license.workspace = true
 [lib]
 crate-type = ["cdylib", "rlib"]
 
-[[example]]
-name = "web_editor"
-path = "../../examples/web/wasm/lib.rs"
-crate-type = ["cdylib"]
-test = true
-
 [features]
 sync = ["stratalith-core/collaboration", "dep:deltalith-protocol"]
 theme = ["dep:stratalith-view", "stratalith-view/theme"]
 
 [dependencies]
 stratalith-document.workspace = true
-stratalith-core = { workspace = true, features = ["unicode"] }
+stratalith-core.workspace = true
 stratalith-markdown = { workspace = true, features = ["commonmark"] }
 deltalith-protocol = { workspace = true, optional = true }
 stratalith-view = { workspace = true, optional = true }
-
-[dev-dependencies]
-stratalith-example-markdown.workspace = true

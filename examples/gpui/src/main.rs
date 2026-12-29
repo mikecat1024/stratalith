@@ -1,5 +1,6 @@
 mod images;
 mod input;
+mod navigation;
 mod notes;
 mod paragraph_exit;
 mod presentation;
@@ -141,7 +142,7 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        engine.set_text_boundary(stratalith_core::unicode_boundary);
+        engine.set_text_boundary(navigation::unicode_boundary);
         let focus = cx.focus_handle();
         window.focus(&focus);
         let rows = BlockText::rows(engine.document());

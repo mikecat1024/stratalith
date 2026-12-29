@@ -6,8 +6,6 @@ RUN apt-get update \
 WORKDIR /stratalith
 COPY Cargo.toml Cargo.lock ./
 COPY crates crates
-COPY examples/markdown examples/markdown
-COPY examples/web/wasm examples/web/wasm
 COPY examples/epoll/benchmark*.py examples/epoll/
 RUN cargo build --release --locked -p websocket-server --example echo \
     && cargo build --release --locked -p deltalith-relay

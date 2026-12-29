@@ -1,17 +1,7 @@
-use crate::TextMotion;
+use stratalith_core::TextMotion;
 use unicode_segmentation::{GraphemeCursor, UnicodeSegmentation};
 
-/// Unicode grapheme and word boundaries for [crate::EditorEngine::set_text_boundary].
-///
-/// ```
-/// use stratalith_core::{unicode_boundary, TextMotion};
-/// let text = "👍🏽!";
-///
-/// let next = unicode_boundary(text, 0, TextMotion::Right);
-///
-/// assert_eq!(next, Some(2));
-/// ```
-pub fn unicode_boundary(text: &str, offset: usize, motion: TextMotion) -> Option<usize> {
+pub(super) fn unicode_boundary(text: &str, offset: usize, motion: TextMotion) -> Option<usize> {
     let byte = text
         .char_indices()
         .nth(offset)
@@ -46,7 +36,7 @@ fn word_boundary(text: &str, byte: usize, left: bool) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
+    use stratalith_core::{
         Affinity, BlockSpan, Command, EditorEngine, SelectionAction, TextBlockPosition,
         builder::{document, inline, paragraph, text},
         kind,
@@ -54,7 +44,7 @@ mod tests {
     use stratalith_document::TextBlock;
     use stratalith_macros::stratest;
 
-    fn position(block: crate::NodeId, offset: usize) -> TextBlockPosition {
+    fn position(block: stratalith_core::NodeId, offset: usize) -> TextBlockPosition {
         TextBlockPosition {
             block,
             offset,
