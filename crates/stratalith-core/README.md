@@ -8,8 +8,8 @@ Use `EditorEngine::set_text_boundary` for platform-specific grapheme and word na
 Enable `collaboration` for shared sessions.
 [stratalith-markdown](../stratalith-markdown) handles parsing and serialization.
 
-The [browser adapter](../../browser) calls [wasm](../stratalith-wasm). It shares presentation
-rules from [view](../stratalith-view) with the [GPUI example](../../examples/gpui).
+The [browser adapter](../../browser) calls [wasm](../stratalith-wasm). Wasm converts
+presentation rules from [view](../stratalith-view) into CSS for the editor.
 
 Run `task test:stratalith` from the workspace root for Rust tests and
 `task web:test` for browser editing tests.

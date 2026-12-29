@@ -4,14 +4,20 @@ on: [push, pull_request]
 
 permissions: {}
 
+env:
+  RUSTUP_TOOLCHAIN: 1.95.0
+
 jobs:
   rust:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       - run: sudo apt-get install -y libsqlite3-dev
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
       - name: Check editor and protocol dependencies
         shell: bash
         run: |
@@ -28,24 +34,31 @@ jobs:
                   all(.dependencies[]; .name | startswith("stratalith-") | not)) and
               any($workspace.packages[];
                   .name == "websocket-protocol" and all(.dependencies[]; .kind != null))'
+      - name: Check that examples use only workspace crates
+        run: |
+          cargo metadata --manifest-path examples/Cargo.toml --frozen --all-features --format-version 1 |
+            jq -e 'all(.packages[]; .source == null)'
       - run: cargo test --locked -p stratalith-markdown --no-default-features
       - run: cargo test --locked --workspace --all-features
-      - run: cargo test --locked --manifest-path examples/markdown/Cargo.toml
+      - run: cargo test --frozen --manifest-path examples/Cargo.toml --workspace --all-features
       - run: cargo check --locked -p stratalith-core --no-default-features
       - run: cargo check --locked -p stratalith-core --no-default-features --features collaboration
 
   browser:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          node-version: 24
-      - uses: astral-sh/setup-uv@v7
-      - uses: arduino/setup-task@v3
-      - run: rustup target add wasm32-unknown-unknown
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 24.24.0
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7
+        with:
+          version: 0.14.0
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target wasm32-unknown-unknown
       - name: Check standalone Wasm dependencies
         shell: bash
         run: |
@@ -54,4 +67,11 @@ jobs:
             echo "The default Wasm library should only enable CommonMark."
             exit 1
           fi
-      - run: task web:test
+      - run: ./examples/web/build.sh --test
+      - run: uv run examples/web/test/run.py
+      - name: Test live editing across two browser sessions
+        run: |
+          sudo apt-get install -y libsqlite3-dev
+          cargo build --frozen -p deltalith-relay
+          ./examples/web/build.sh --sync
+          uv run examples/web/test/shared.py

@@ -3,9 +3,8 @@
 # dependencies = ["playwright==1.64.1"]
 # ///
 
-"""Exercise the shared document in Chrome and a native GPUI window."""
+"""Exercise the shared document in two independent browser sessions."""
 
-import json
 import subprocess
 from contextlib import contextmanager
 from functools import partial
@@ -15,34 +14,6 @@ from tempfile import TemporaryDirectory
 from threading import Thread
 
 from playwright.sync_api import expect, sync_playwright
-
-
-def gpui_test_binary() -> str:
-    build = subprocess.run(
-        [
-            "cargo",
-            "test",
-            "--locked",
-            "--manifest-path",
-            "examples/gpui/Cargo.toml",
-            "--features",
-            "sync",
-            "--test",
-            "editing",
-            "--no-run",
-            "--message-format=json",
-        ],
-        check=True,
-        capture_output=True,
-        text=True,
-    )
-    for line in build.stdout.splitlines():
-        artifact = json.loads(line)
-        if artifact.get("target", {}).get("name") == "editing" and artifact.get(
-            "executable"
-        ):
-            return artifact["executable"]
-    raise RuntimeError("Could not locate GPUI test executable")
 
 
 @contextmanager
@@ -58,7 +29,6 @@ def running(command: list[str]):
 
 
 def main() -> None:
-    native = gpui_test_binary()
     handler = partial(SimpleHTTPRequestHandler, directory="target/example-sync")
     with (
         TemporaryDirectory() as directory,
@@ -77,34 +47,40 @@ def main() -> None:
         address = banner.split()[2].removeprefix("ws://")
         Thread(target=server.serve_forever, daemon=True).start()
         try:
-            with (
-                sync_playwright() as playwright,
-                running([native, "--shared", address]) as gpui,
-            ):
+            with sync_playwright() as playwright:
                 browser = playwright.chromium.launch(channel="chrome")
-                page = browser.new_page()
-                page.goto(
-                    f"http://127.0.0.1:{server.server_port}/?relay=ws://{address}"
-                )
-                expect(page.locator("#draft-status")).to_have_text(
+                first = browser.new_page()
+                second = browser.new_page()
+                for page in (first, second):
+                    page.goto(
+                        f"http://127.0.0.1:{server.server_port}/?relay=ws://{address}"
+                    )
+                    expect(page.locator("#draft-status")).to_have_text(
+                        "Shared document · Connected"
+                    )
+                sender = first.locator("#editor")
+                receiver = second.locator("#editor")
+
+                sender.press_sequentially("Web")
+
+                expect(receiver).to_have_text("Web")
+
+                receiver.press("Control+End")
+                second.keyboard.insert_text(" + Web")
+
+                expect(sender).to_have_text("Web + Web")
+
+                first.reload()
+
+                expect(sender).to_have_text("Web + Web")
+                expect(first.locator("#draft-status")).to_have_text(
                     "Shared document · Connected"
                 )
-                assert gpui.stdout is not None
-                for line in gpui.stdout:
-                    if line.strip() == "GPUI subscribed":
-                        break
-                else:
-                    raise RuntimeError("GPUI exited before subscribing")
 
-                page.locator("#editor").press_sequentially("Web")
+                sender.press("Control+End")
+                first.keyboard.insert_text(" ✓")
 
-                editor = page.locator("#editor")
-                expect(editor).to_have_text("Web + GPUI")
-                page.reload()
-                expect(editor).to_have_text("Web + GPUI")
-                editor.press("Control+End")
-                page.keyboard.insert_text(" ✓")
-                assert gpui.wait(timeout=20) == 0
+                expect(receiver).to_have_text("Web + Web ✓")
                 browser.close()
         finally:
             server.shutdown()

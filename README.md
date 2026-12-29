@@ -2,8 +2,6 @@
 
 Stratalith is a Rust engine for WYSIWYG Markdown editing.
 
-![Editing a shared list in the browser and GPUI editors](docs/media/web-and-gpui.gif)
-
 [Try the browser editor](https://mikecat1024.github.io/stratalith/)
 
 ## Workspace
@@ -12,16 +10,16 @@ Stratalith is a Rust engine for WYSIWYG Markdown editing.
 - [Deltalith](crates/deltalith-protocol) provides replicated text, synchronization and a SQLite relay.
 - The [WebSocket crates](crates/websocket-protocol) implement RFC 6455 and provide a native client and server.
 
-## Run the editors
+## Run the web editor
 
-With Task, rustup and Node.js 24 or later, run `task web:run` and open
+With Task, rustup and Node.js 24 or later, install the Wasm target with
+`rustup target add wasm32-unknown-unknown`. Run `task web:run` and open
 <http://localhost:8081>. To reopen a draft from port 8080, run
 `task web:run PORT=8080` and open it with the hostname you used before.
 
 With Docker Compose installed, run `task demo` and open
-<http://127.0.0.1:8080> to edit the same document in the browser and native
-GPUI window. Wait for **Shared document · Connected** in both editors. When
-finished, close the native window and run `docker compose down`.
+<http://127.0.0.1:8080> in two browser windows. Wait for **Shared document · Connected**
+in both windows, then type in either one. Run `docker compose down` to stop the demo.
 
 Use **New note** to start a document and the sidebar to reopen earlier notes.
 The first level-one heading becomes the note's label. The note list is stored
@@ -33,7 +31,7 @@ for build and test commands.
 
 ## Use GitHub Flavored Markdown
 
-Both example editors use the [Gfm plugin](crates/stratalith-gfm). It includes
+The web editor uses the [Gfm plugin](crates/stratalith-gfm). It includes
 CommonMark and adds tables, task list markers, strikethrough and automatic
 links for HTTP(S) URLs, www addresses and email addresses.
 
@@ -64,15 +62,14 @@ Click a checkbox or press Cmd+Enter on macOS or Ctrl+Enter on other platforms
 to toggle the current task. Completed labels appear muted and struck through.
 Each child keeps its own completion state.
 
-## Share a theme
+## Customize the editor theme
 
-Both examples enable the `theme` feature. Run `task demo` to see the shared
-typography, spacing, quote borders, code backgrounds and link colors in both
-editors. [Theme::styles](crates/stratalith-view/src/styles.rs) resolves the
-styles for each element. GPUI applies them to native elements and the browser
-loads nested CSS from Wasm. Each platform measures text and handles input.
+The web editor enables the `theme` feature. Define editor styles in Rust so
+new hosts can reuse them. [Theme::styles](crates/stratalith-view/src/styles.rs)
+resolves the styles for each element. Wasm generates nested CSS and the browser
+applies it to the editor DOM.
 
-The examples also share [Markdown extensions](examples/markdown) for
+The web example registers [Markdown extensions](examples/markdown) for
 callouts, wiki links, math, Mermaid and page breaks. The Mermaid preview shows
 simple edges as text. The source stays editable.
 
@@ -82,8 +79,7 @@ alongside the syntax or on a separate type. Collect the rules in
 [`examples/markdown::styles`](examples/markdown/src/lib.rs). A
 [`Rule`](crates/stratalith-view/src/extensions.rs) matches an extension ID,
 an optional exact data value and an optional part such as a table header.
-The last matching rule wins. GPUI resolves the rules during rendering.
-Wasm compiles the same rules to CSS. The browser marks extension roots
+The last matching rule wins. Wasm compiles the rules to CSS. The browser marks extension roots
 automatically. Use `markExtension(element, node, part)` for named parts
 created by a custom renderer.
 
@@ -96,12 +92,10 @@ CSS such as `theme: "font-size: 18px; & h1 { font-size: 32px; }"`.
 
 ## Embed the editor
 
-The [browser adapter](browser/src/index.ts) and
-[GPUI example](examples/gpui) show how to bind platform input. The
+The [browser adapter](browser/src/index.ts) binds input events and uses
+`Intl.Segmenter` for grapheme and word navigation. The
 [editor core](crates/stratalith-core) supports shared sessions with the `collaboration` feature.
-The root Cargo workspace has no third-party crate dependencies, even with all features enabled.
-The browser uses `Intl.Segmenter` for grapheme and word navigation. The GPUI example
-uses `unicode-segmentation` in the separate [examples workspace](examples/Cargo.toml).
+Both Cargo workspaces build without third-party crates, even with all features enabled.
 Use [stratalith-markdown](crates/stratalith-markdown) for Markdown I/O.
 The [relay](crates/deltalith-relay) and [two-replica demo](crates/deltalith-relay/examples/sync_editors)
 show how to exchange edits over WebSocket.

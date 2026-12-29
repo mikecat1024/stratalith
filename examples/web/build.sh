@@ -1,12 +1,17 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")/../.."
+# Keep checkout and toolchain paths out of Wasm panic locations.
+if [ -z "${RUSTFLAGS:-}${CARGO_ENCODED_RUSTFLAGS:-}" ]; then
+    separator=$(printf '\037')
+    export CARGO_ENCODED_RUSTFLAGS="--remap-path-prefix=$(pwd -P)=.${separator}--remap-path-prefix=$(rustc --print sysroot)=/rust"
+fi
 asset_dir=target/example
 build_wasm() {
     filename=$1
     shift
     mkdir -p "$asset_dir"
-    cargo build --locked --profile wasm-release --target wasm32-unknown-unknown --manifest-path examples/web/wasm/Cargo.toml "$@"
+    cargo build --frozen --profile wasm-release --target wasm32-unknown-unknown --manifest-path examples/web/wasm/Cargo.toml "$@"
     cp examples/target/wasm32-unknown-unknown/wasm-release/web_editor.wasm "$asset_dir/$filename"
 }
 case "${1:-}" in
@@ -14,7 +19,7 @@ case "${1:-}" in
         asset_dir=target/example-test
         build_wasm stratalith.wasm
         build_wasm stratalith-sync.wasm --features sync
-        cargo build --locked --profile wasm-release --target wasm32-unknown-unknown -p stratalith-wasm --lib
+        cargo build --frozen --profile wasm-release --target wasm32-unknown-unknown -p stratalith-wasm --lib
         cp target/wasm32-unknown-unknown/wasm-release/stratalith_wasm.wasm "$asset_dir/stratalith-commonmark.wasm"
         cp examples/web/test/contracts.html "$asset_dir/contracts.html"
         set -- examples/web/test/contracts.ts
