@@ -10,7 +10,9 @@ pub use command::{Command, SelectionAction, TextMotion, is_web_url};
 use deltalith_crdt::LamportClock;
 use deltalith_replica::text::{OperationId, TextSplice};
 pub use error::EditorError;
-use history::{HistoryCommand, UndoHistory};
+use history::HistoryCommand;
+pub use snapshot::CheckpointReader;
+use snapshot::pages::HistoryPages;
 pub use view::{BlockSelection, EditorView, Selection, TextSelection};
 
 use crate::{
@@ -50,9 +52,13 @@ type StructureCheck<'a> = &'a dyn Fn(&Document, &Document) -> bool;
 pub struct EditorEngine {
     document: stratalith_document::ProjectedDocument<OperationId>,
     selection: Selection,
-    history: UndoHistory<EditGroup>,
-    replica: Replica,
-    writer: [u8; 16],
+    history: HistoryPages,
+    // Only the suffix after this checkpoint needs per-operation annotations.
+    checkpoint_len: usize,
+    // Local annotations never travel with a replicated operation.
+    journal: std::collections::BTreeMap<OperationId, snapshot::LocalEdit>,
+    pub(crate) replica: Replica,
+    pub(crate) writer: [u8; 16],
     clock: LamportClock,
     boundary: fn(&str, usize, TextMotion) -> Option<usize>,
 }
@@ -76,7 +82,8 @@ impl EditorEngine {
         document.merge_adjacent_bullet_lists();
 
         let mut clock = LamportClock::default();
-        let replica = Replica::from_document(&document, &mut clock)?;
+        let writer = fresh_writer();
+        let replica = Replica::from_document(&document, &mut clock, writer)?;
         let document = replica.ids.project(document);
         let selection = Selection::from_positions(
             &replica,
@@ -85,12 +92,14 @@ impl EditorEngine {
         );
         Ok(Self {
             replica,
-            writer: PRIVATE_WRITER,
+            writer,
             clock,
             boundary: command::simple_boundary,
             document,
             selection,
-            history: UndoHistory::default(),
+            history: HistoryPages::default(),
+            checkpoint_len: 0,
+            journal: Default::default(),
         })
     }
 
@@ -137,8 +146,42 @@ impl EditorEngine {
         self.replica.operations()
     }
 
-    /// Assign a unique writer before exchanging operations. One origin supplies
-    /// the initial history. Joining peers open an empty paragraph.
+    /// Number of committed operations without expanding archived pages.
+    ///
+    /// ```
+    /// use stratalith_core::{builder::*,Affinity,BlockSpan,TextBlockPosition,EditorEngine};
+    /// let doc=document([paragraph([])])?;
+    /// let at=TextBlockPosition{block:doc.blocks()[0],offset:0,affinity:Affinity::Downstream};
+    /// let editor=EditorEngine::new(doc,BlockSpan::caret(at))?;
+    ///
+    /// let count=editor.operation_count();
+    ///
+    /// assert_eq!(count,0);
+    /// # Ok::<(),Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn operation_count(&self) -> usize {
+        self.replica.log.len()
+    }
+
+    /// Read a single operation without expanding unrelated pages.
+    ///
+    /// ```
+    /// use stratalith_core::{builder::*,Affinity,BlockSpan,TextBlockPosition,EditorEngine};
+    /// let doc=document([paragraph([])])?;
+    /// let at=TextBlockPosition{block:doc.blocks()[0],offset:0,affinity:Affinity::Downstream};
+    /// let editor=EditorEngine::new(doc,BlockSpan::caret(at))?;
+    ///
+    /// let op=editor.operation_at(0);
+    ///
+    /// assert!(op.is_none());
+    /// # Ok::<(),Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn operation_at(&self, index: usize) -> Option<&crate::collaboration::DocumentOperation> {
+        self.replica.log.at(index)
+    }
+
+    /// Override the automatically assigned writer with a fresh host-provided ID.
+    /// This never rewrites previously committed operations.
     ///
     /// ```
     /// use stratalith_core::{builder, Affinity, TextBlockPosition, EditorEngine, BlockSpan};
@@ -153,7 +196,7 @@ impl EditorEngine {
     /// ```
     #[cfg(any(feature = "collaboration", test))]
     pub fn start_sharing(&mut self, writer: [u8; 16]) -> Result<(), EditorError> {
-        if writer == PRIVATE_WRITER || (self.writer != PRIVATE_WRITER && self.writer != writer) {
+        if writer == [0; 16] || self.replica.log.has_writer(writer) {
             return Err(EditorError::InvalidWriter);
         }
         self.writer = writer;
@@ -269,13 +312,7 @@ impl EditorEngine {
         if selection != self.selection {
             self.view().validate(selection)?;
         }
-        if self.writer == PRIVATE_WRITER
-            || op.id.writer == self.writer
-                && !self
-                    .operations()
-                    .iter()
-                    .any(|existing| existing.id == op.id)
-        {
+        if op.id.writer == self.writer && !self.replica.log.contains(&op.id) {
             return Err(EditorError::InvalidWriter);
         }
         let outcome = match check {
@@ -292,15 +329,39 @@ impl EditorEngine {
         Ok(outcome)
     }
 
+    // Incoming operations only close a typing group. The undo stack and
+    // local journal stay intact. Rebuild CRDT indexes only on a failed batch.
+    #[cfg(feature = "collaboration")]
+    pub(crate) fn rollback_remote(&self) -> impl FnOnce(&mut Self) + use<> {
+        let count = self.operation_count();
+        let selection = self.selection;
+        let group_open = self.history.group_open();
+        let clock = self.clock.clone();
+        let document = self.document.clone();
+        let ids = self.replica.ids.clone();
+        move |editor| {
+            if editor.operation_count() != count {
+                editor.replica.restore_prefix(count);
+                editor.replica.ids = ids;
+                editor.document = document;
+            }
+            editor.clock = clock;
+            editor.selection = selection;
+            editor.history.restore_group_open(group_open);
+        }
+    }
+
     fn apply_history(&mut self, command: HistoryCommand) -> Result<(), EditorError> {
+        self.history.seek(command, &self.replica)?;
         self.history
             .try_apply(command, |group| {
                 let undone = matches!(command, HistoryCommand::Undo);
                 let id = issue_operation_id(self.writer, &mut self.clock)?;
-                let op = self
-                    .replica
-                    .prepare_set_undone(id, &group.operations, undone);
+                let op =
+                    self.replica
+                        .prepare_set_undone(id, group.ids(&self.replica).collect(), undone);
                 self.replica.apply(&mut self.document, &op)?;
+                self.journal.insert(id, snapshot::LocalEdit::Toggle);
                 self.selection = (if undone { group.before } else { group.after })
                     .after_projection(&self.replica, &self.document);
                 Ok(())
@@ -348,35 +409,59 @@ impl EditorEngine {
     ) -> Result<(), EditorError> {
         let id = issue_operation_id(self.writer, &mut self.clock)?;
         let op = self.replica.prepare_local_splice(id, node, splice);
+        let before = self.capture_selection(before);
         self.replica.apply(&mut self.document, &op)?;
         let after = Selection::from_positions(
             &self.replica,
             MappedDocument::new(&self.document, &self.replica.ids),
             BlockSpan::caret(after),
         );
-        self.record_edit(id, before, after, typing_at);
+        self.record_edit(id, before, self.capture_selection(after), typing_at);
         Ok(())
     }
 
     fn record_edit(
         &mut self,
         id: OperationId,
-        before_anchors: Selection,
-        after: Selection,
+        before: snapshot::SavedSelection,
+        after: snapshot::SavedSelection,
         typing_at: Option<Duration>,
     ) {
-        if let Some(group) = self
+        let extend = self
             .history
             .open_group_mut()
-            .filter(|g| g.continues_typing(before_anchors, typing_at))
-        {
-            group.operations.push(id);
+            .is_some_and(|g| g.continues_typing(before.live, typing_at));
+        self.journal.insert(
+            id,
+            snapshot::LocalEdit::Patch {
+                before: (!extend).then_some(before.positions),
+                after: after.positions,
+            },
+        );
+        self.push_history(id, before.live, after.live, typing_at, extend);
+    }
+
+    fn push_history(
+        &mut self,
+        id: OperationId,
+        before: Selection,
+        after: Selection,
+        typing_at: Option<Duration>,
+        extend: bool,
+    ) {
+        let row = self.replica.log.index(&id);
+        if extend {
+            let group = self
+                .history
+                .open_group_mut()
+                .expect("continuation of an open edit");
+            group.rows.push(row);
             group.after = after;
             group.last_typing_at = typing_at;
         } else {
             self.history.record(EditGroup {
-                operations: vec![id],
-                before: before_anchors,
+                rows: GroupRows::from_iter([row]),
+                before,
                 after,
                 last_typing_at: typing_at,
                 list_split_depth: None,
@@ -392,16 +477,72 @@ struct CommandPreview {
     ids: NodeMap,
 }
 
+// The log order is append-only. Store intervals of its row numbers and
+// resolve IDs only when an undo operation actually needs them on the wire.
+#[derive(Default)]
+struct GroupRows(Vec<std::ops::Range<usize>>);
+
+impl GroupRows {
+    fn push(&mut self, row: usize) {
+        if let Some(last) = self.0.last_mut()
+            && last.end == row
+        {
+            last.end += 1;
+        } else {
+            self.0.push(row..row + 1);
+        }
+    }
+}
+
+impl FromIterator<usize> for GroupRows {
+    fn from_iter<I: IntoIterator<Item = usize>>(rows: I) -> Self {
+        let mut group = Self::default();
+        for row in rows {
+            group.push(row);
+        }
+        group
+    }
+}
+
 struct EditGroup {
     // Number of inline ancestors split along with the list item, including the leaf.
     list_split_depth: Option<usize>,
-    operations: Vec<OperationId>,
+    rows: GroupRows,
     before: Selection,
     after: Selection,
     last_typing_at: Option<Duration>,
 }
 
-const PRIVATE_WRITER: [u8; 16] = [0; 16];
+// Every open, including a fork of the same saved log, starts a new origin.
+#[cfg(not(target_arch = "wasm32"))]
+fn fresh_writer() -> [u8; 16] {
+    use std::hash::{BuildHasher, RandomState};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static NEXT: AtomicUsize = AtomicUsize::new(1);
+    let serial = NEXT.fetch_add(1, Ordering::Relaxed);
+    let state = RandomState::new();
+    let mut id = [0; 16];
+    for (i, half) in id.chunks_exact_mut(8).enumerate() {
+        half.copy_from_slice(
+            &state
+                .hash_one((std::process::id(), serial, i))
+                .to_le_bytes(),
+        );
+    }
+    id
+}
+
+#[cfg(target_arch = "wasm32")]
+fn fresh_writer() -> [u8; 16] {
+    #[link(wasm_import_module = "host")]
+    unsafe extern "C" {
+        fn writer_id(output: *mut u8);
+    }
+    let mut writer = [0; 16];
+    // SAFETY: the browser fills exactly 16 bytes synchronously.
+    unsafe { writer_id(writer.as_mut_ptr()) };
+    writer
+}
 
 fn issue_operation_id(
     writer: [u8; 16],
@@ -415,6 +556,14 @@ fn issue_operation_id(
 }
 
 impl EditGroup {
+    fn ids<'a>(&'a self, replica: &'a Replica) -> impl Iterator<Item = OperationId> + 'a {
+        self.rows
+            .0
+            .iter()
+            .cloned()
+            .flatten()
+            .map(|row| replica.log.id_at(row))
+    }
     fn continues_typing(&self, before: Selection, now: Option<Duration>) -> bool {
         self.after == before
             && now

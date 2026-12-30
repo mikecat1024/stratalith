@@ -7,12 +7,15 @@
 //! siblings as insertion anchors. Each editable leaf has its own text CRDT.
 
 mod anchors;
+mod leaf;
+use leaf::Leaf;
+pub(crate) mod archive;
 #[cfg(feature = "collaboration")]
 mod session;
 #[cfg(feature = "collaboration")]
-pub use session::{DocumentSession, execute, share};
-#[cfg(any(feature = "collaboration", test))]
-mod operation_format;
+pub use session::{DocumentSession, execute, open_session, receive_batch, share};
+pub(crate) mod checkpoint;
+pub(crate) mod operation_format;
 
 use crate::{
     Document, Edit, EditError, EditorError, NodeId, NodeKind, PositionError, TextBlockPosition,
@@ -22,11 +25,9 @@ pub(crate) use anchors::{BlockAnchor, Endpoint};
 use anchors::{CopiedSuffix, Relocations};
 use deltalith_crdt::LamportClock;
 pub use deltalith_replica::operation_log::ApplyOutcome;
-use deltalith_replica::operation_log::{OperationLog, RecordError};
+use deltalith_replica::operation_log::RecordError;
 pub use deltalith_replica::text::ApplyError;
-use deltalith_replica::text::{
-    ElementSpan, OperationId, TextEdit, TextOperation, TextReplica, TextSplice,
-};
+use deltalith_replica::text::{ElementSpan, OperationId, TextEdit, TextOperation, TextSplice};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use stratalith_document::{DocumentError, ProjectedDocument, kind};
 
@@ -47,7 +48,7 @@ const FIRST_TEXT: OperationId = OperationId {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DocumentOperation {
     pub(crate) id: OperationId,
-    /// The most recent observed update from each writer at the origin.
+    /// Causal predecessors. Older writers may also list redundant ancestors.
     dependencies: Vec<OperationId>,
     edit: DocumentEdit,
 }
@@ -59,6 +60,116 @@ enum DocumentEdit {
         targets: Vec<OperationId>,
         undone: bool,
     },
+}
+
+impl DocumentOperation {
+    #[cfg(test)]
+    pub(crate) fn append_scalar(id: OperationId, ch: char) -> Self {
+        Self::append_to(FIRST_TEXT, id, ch)
+    }
+
+    // Three disconnected writers each type six scalars, delete the last
+    // one, undo the deletion and redo it. Each fork observes the same seed.
+    #[cfg(all(test, feature = "collaboration"))]
+    pub(crate) fn offline_cycle(seed: OperationId, row: usize) -> Self {
+        use deltalith_replica::text::ElementId;
+        let step = (row - 1) % 9;
+        let cycle = (row - 1) / 27;
+        let id = OperationId {
+            writer: [((row - 1) / 9 % 3 + 1) as u8; 16],
+            sequence: 2 + (cycle * 9 + step) as u64,
+            operation: 0,
+        };
+        let prior = |distance| OperationId {
+            sequence: id.sequence - distance,
+            ..id
+        };
+        let previous = if id.sequence == 2 { seed } else { prior(1) };
+        let edit = match step {
+            7 | 8 => DocumentEdit::SetUndone {
+                targets: vec![prior((step - 6) as u64)],
+                undone: step == 7,
+            },
+            6 => DocumentEdit::Patch(vec![NodeEdit::Text {
+                node: FIRST_TEXT,
+                edit: TextEdit::Replace {
+                    insert_after: None,
+                    deletes: vec![ElementSpan {
+                        first: ElementId {
+                            insertion: previous,
+                            character: 0,
+                        },
+                        last: 0,
+                    }],
+                    text: String::new(),
+                },
+            }]),
+            _ => {
+                let anchor = if cycle > 0 && step == 0 {
+                    prior(5)
+                } else {
+                    previous
+                };
+                let ch = char::from_u32(
+                    0x4e00 + (row as u32).wrapping_mul(2654435761).rotate_left(11) % 16_384,
+                )
+                .unwrap();
+                DocumentEdit::Patch(vec![NodeEdit::Text {
+                    node: FIRST_TEXT,
+                    edit: TextEdit::Replace {
+                        insert_after: Some(ElementId {
+                            insertion: anchor,
+                            character: 0,
+                        }),
+                        deletes: Vec::new(),
+                        text: ch.to_string(),
+                    },
+                }])
+            }
+        };
+        Self {
+            id,
+            dependencies: vec![previous],
+            edit,
+        }
+    }
+
+    fn append_to(node: OperationId, id: OperationId, ch: char) -> Self {
+        let previous = OperationId {
+            sequence: id.sequence - 1,
+            ..id
+        };
+        Self {
+            id,
+            dependencies: vec![previous],
+            edit: DocumentEdit::Patch(vec![NodeEdit::Text {
+                node,
+                edit: TextEdit::Replace {
+                    insert_after: Some(deltalith_replica::text::ElementId {
+                        insertion: previous,
+                        character: 0,
+                    }),
+                    deletes: Vec::new(),
+                    text: ch.to_string(),
+                },
+            }]),
+        }
+    }
+
+    pub(crate) fn toggle(&self) -> Option<UndoTargets<'_>> {
+        match &self.edit {
+            DocumentEdit::Patch(_) => None,
+            DocumentEdit::SetUndone { targets, undone } => Some(UndoTargets {
+                ids: targets,
+                undone: *undone,
+            }),
+        }
+    }
+}
+
+pub(crate) struct UndoTargets<'a> {
+    pub(crate) ids: &'a [OperationId],
+    pub(crate) undone: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -177,11 +288,11 @@ type UndoState = deltalith_replica::undo::UndoneGroups<OperationId, (u64, Operat
 #[derive(Default)]
 pub(crate) struct Replica {
     session: anchors::SessionId,
-    log: OperationLog<OperationId, DocumentOperation>,
-    heads: BTreeMap<[u8; 16], OperationId>,
+    pub(crate) log: archive::Archive,
+    heads: BTreeSet<OperationId>,
     // Structural replay reads only these patches, in Lamport order.
     structural_ops: BTreeSet<(u64, OperationId)>,
-    texts: BTreeMap<OperationId, TextReplica>,
+    texts: BTreeMap<OperationId, Leaf>,
     known_nodes: HashSet<OperationId>,
     relocations: Relocations,
     undone: UndoState,
@@ -193,9 +304,9 @@ pub(crate) struct Replica {
 fn validate_patch_and_collect_created_node_ids(
     id: OperationId,
     edits: &[NodeEdit],
-    log: &OperationLog<OperationId, DocumentOperation>,
+    log: &archive::Archive,
     known: &HashSet<OperationId>,
-    texts: &BTreeMap<OperationId, TextReplica>,
+    texts: Option<&BTreeMap<OperationId, Leaf>>,
 ) -> Result<HashSet<OperationId>, ApplyError> {
     let created: HashSet<_> = edits
         .iter()
@@ -230,13 +341,13 @@ fn validate_patch_and_collect_created_node_ids(
             operation: 0,
             ..node
         };
-        if creator != id && log.get(&creator).is_none() {
+        if creator != id && !log.contains(&creator) {
             return Err(ApplyError::MissingDependency(creator));
         }
         Err(ApplyError::ConflictingOperation(node))
     };
     let mut text_nodes = HashSet::new();
-    let empty = TextReplica::default();
+    let empty = Leaf::default();
     for edit in edits {
         match edit {
             NodeEdit::Kind { node, kind } => {
@@ -312,10 +423,14 @@ fn validate_patch_and_collect_created_node_ids(
                 if !text_nodes.insert(node) {
                     return Err(ApplyError::ConflictingOperation(id));
                 }
-                texts
-                    .get(node)
-                    .unwrap_or(&empty)
-                    .validate_replace(id, edit)?;
+                if let Some(texts) = texts {
+                    texts
+                        .get(node)
+                        .unwrap_or(&empty)
+                        .validate_replace(id, edit)?;
+                } else if !matches!(edit, TextEdit::Replace { .. }) {
+                    return Err(ApplyError::ConflictingOperation(id));
+                }
             }
         }
     }
@@ -326,6 +441,7 @@ impl Replica {
     pub(crate) fn from_document(
         document: &Document,
         clock: &mut LamportClock,
+        writer: [u8; 16],
     ) -> Result<Self, PositionError> {
         let mut replica = Self::default();
         let first = document.blocks()[0];
@@ -337,6 +453,7 @@ impl Replica {
             replica.ids.insert(first, ROOT_PARAGRAPH);
         }
         let id = OperationId {
+            writer,
             sequence: 1,
             ..ROOT_PARAGRAPH
         };
@@ -378,18 +495,13 @@ impl Replica {
     pub(crate) fn prepare_set_undone(
         &self,
         id: OperationId,
-        targets: &[OperationId],
+        targets: Vec<OperationId>,
         undone: bool,
     ) -> DocumentOperation {
-        self.operation_with_current_dependencies(
-            id,
-            DocumentEdit::SetUndone {
-                targets: targets.to_vec(),
-                undone,
-            },
-        )
+        self.operation_with_current_dependencies(id, DocumentEdit::SetUndone { targets, undone })
     }
 
+    #[cfg(any(feature = "collaboration", test))]
     pub(crate) fn operations(&self) -> &[DocumentOperation] {
         self.log.records()
     }
@@ -401,7 +513,7 @@ impl Replica {
     ) -> DocumentOperation {
         DocumentOperation {
             id,
-            dependencies: self.heads.values().copied().collect(),
+            dependencies: self.heads.iter().copied().collect(),
             edit,
         }
     }
@@ -508,7 +620,7 @@ impl Replica {
                 edits.push(NodeEdit::Kind { node: key, kind });
             }
             if let Some(value) = value {
-                let empty = TextReplica::default();
+                let empty = Leaf::default();
                 let text = self.texts.get(&key).unwrap_or(&empty);
                 let old = text.text();
                 // Some edits at a formatting boundary insert into an adjacent
@@ -565,6 +677,14 @@ impl Replica {
         &mut self,
         op: &DocumentOperation,
     ) -> Result<ApplyOutcome, ApplyError> {
+        self.index_operation(op, None)
+    }
+
+    fn index_operation(
+        &mut self,
+        op: &DocumentOperation,
+        mut checkpoint: Option<&mut checkpoint::TextArchive>,
+    ) -> Result<ApplyOutcome, ApplyError> {
         let outcome = self
             .log
             .try_record(op.id, op, |log| {
@@ -572,7 +692,7 @@ impl Replica {
                     return Err(ApplyError::ConflictingOperation(op.id));
                 }
                 for dep in &op.dependencies {
-                    if log.get(dep).is_none() {
+                    if !log.contains(dep) {
                         return Err(ApplyError::MissingDependency(*dep));
                     }
                     if dep.sequence >= op.id.sequence {
@@ -586,17 +706,22 @@ impl Replica {
                             edits,
                             log,
                             &self.known_nodes,
-                            &self.texts,
+                            checkpoint.is_none().then_some(&self.texts),
                         )?;
                         self.known_nodes.extend(created);
                         self.relocations.record_patch_relocations(op.id, edits);
                         for edit in edits {
                             if let NodeEdit::Text { node, edit } = edit {
-                                self.texts.entry(*node).or_default().apply(&TextOperation {
-                                    id: op.id,
-                                    timestamp: op.id.sequence,
-                                    edit: edit.clone(),
-                                })?;
+                                checkpoint::record_text(
+                                    &mut self.texts,
+                                    checkpoint.as_deref_mut(),
+                                    *node,
+                                    TextOperation {
+                                        id: op.id,
+                                        timestamp: op.id.sequence,
+                                        edit: edit.clone(),
+                                    },
+                                )?;
                             }
                         }
                     }
@@ -606,17 +731,18 @@ impl Replica {
                             if target.sequence >= op.id.sequence {
                                 return Err(ApplyError::ConflictingOperation(op.id));
                             }
-                            let original = log
-                                .get(target)
-                                .ok_or(ApplyError::MissingDependency(*target))?;
-                            let DocumentEdit::Patch(edits) = &original.edit else {
-                                return Err(ApplyError::ConflictingOperation(op.id));
-                            };
-                            for edit in edits {
-                                if let NodeEdit::Text { node, .. } = edit {
-                                    affected.insert(*node);
+                            log.with_record(target, |original| {
+                                let DocumentEdit::Patch(edits) = &original.edit else {
+                                    return Err(ApplyError::ConflictingOperation(op.id));
+                                };
+                                for edit in edits {
+                                    if let NodeEdit::Text { node, .. } = edit {
+                                        affected.insert(*node);
+                                    }
                                 }
-                            }
+                                Ok(())
+                            })
+                            .ok_or(ApplyError::MissingDependency(*target))??;
                         }
                         for target in targets {
                             self.undone
@@ -624,17 +750,20 @@ impl Replica {
                                 .expect("unique committed operation");
                         }
                         for node in affected {
-                            self.texts
-                                .get_mut(&node)
-                                .expect("target text operation was applied")
-                                .apply(&TextOperation {
-                                    id: op.id,
-                                    timestamp: op.id.sequence,
-                                    edit: TextEdit::SetUndone {
-                                        targets: targets.clone(),
-                                        undone: *undone,
-                                    },
-                                })?;
+                            let operation = TextOperation {
+                                id: op.id,
+                                timestamp: op.id.sequence,
+                                edit: TextEdit::SetUndone {
+                                    targets: targets.clone(),
+                                    undone: *undone,
+                                },
+                            };
+                            checkpoint::record_text(
+                                &mut self.texts,
+                                checkpoint.as_deref_mut(),
+                                node,
+                                operation,
+                            )?;
                         }
                     }
                 }
@@ -655,10 +784,14 @@ impl Replica {
         {
             self.structural_ops.insert((op.id.sequence, op.id));
         }
-        self.heads
-            .entry(op.id.writer)
-            .and_modify(|head| *head = (*head).max(op.id))
-            .or_insert(op.id);
+        // Acknowledging a head also acknowledges its ancestors. A duplicate
+        // must never put a superseded head back into the frontier.
+        if outcome == ApplyOutcome::Applied {
+            for predecessor in &op.dependencies {
+                self.heads.remove(predecessor);
+            }
+            self.heads.insert(op.id);
+        }
         Ok(outcome)
     }
 
@@ -669,7 +802,7 @@ impl Replica {
         op: &DocumentOperation,
         accepts: impl FnOnce(&Document, &Document) -> bool,
     ) -> Result<ApplyOutcome, EditorError> {
-        let before = self.operations().len();
+        let before = self.log.len();
         let mut candidate = doc.clone();
         let ids = self.ids.clone();
         let outcome = self.apply(&mut candidate, op)?;
@@ -699,16 +832,17 @@ impl Replica {
         op: &DocumentOperation,
         fresh: impl Iterator<Item = NodeId>,
     ) -> Result<ApplyOutcome, EditorError> {
-        let before = self.operations().len();
+        let before = self.log.len();
         let outcome = self.apply_to_replica_state(op)?;
-        if outcome == ApplyOutcome::Applied {
-            if let Err(error) = self.update_document_from_replica(doc, op, fresh) {
-                self.restore_prefix(before);
-                return Err(error.into());
-            }
-            #[cfg(test)]
-            self.document_updates.push(op.id);
+        if outcome == ApplyOutcome::Duplicate {
+            return Ok(outcome);
         }
+        if let Err(error) = self.update_document_from_replica(doc, op, fresh) {
+            self.restore_prefix(before);
+            return Err(error.into());
+        }
+        #[cfg(test)]
+        self.document_updates.push(op.id);
         Ok(outcome)
     }
 
@@ -716,8 +850,7 @@ impl Replica {
     // Replaying the accepted prefix keeps the normal path free of log copies.
     pub(crate) fn restore_prefix(&mut self, len: usize) {
         #[cfg(test)]
-        self.document_updates
-            .retain(|id| self.log.records()[..len].iter().any(|op| op.id == *id));
+        self.document_updates.retain(|id| self.log.index(id) < len);
         let log = std::mem::take(&mut self.log);
         self.heads.clear();
         self.structural_ops.clear();
@@ -725,10 +858,8 @@ impl Replica {
         self.known_nodes.clear();
         self.relocations = Relocations::default();
         self.undone = UndoState::default();
-        for op in &log.records()[..len] {
-            self.apply_to_replica_state(op)
-                .expect("previously accepted operation");
-        }
+        log.restore_into(self, len)
+            .expect("previously accepted operation");
     }
 
     fn update_document_from_replica(
@@ -740,12 +871,21 @@ impl Replica {
         if let Some(edit) = self.text_replacement_for_patch(doc, op) {
             doc.apply(Transaction::new([edit]), |_| None)?;
         } else {
-            let (edits, ids) = self.edits_to_match_replica(doc, fresh)?;
-            if !edits.is_empty() {
-                doc.apply(Transaction::new(edits), |id| ids.shared.get(&id).copied())?;
-            }
-            self.ids = ids;
+            self.project_tree(doc, fresh)?;
         }
+        Ok(())
+    }
+
+    fn project_tree(
+        &mut self,
+        doc: &mut ProjectedDocument<OperationId>,
+        fresh: impl Iterator<Item = NodeId>,
+    ) -> Result<(), EditError> {
+        let (edits, ids) = self.edits_to_match_replica(doc, fresh)?;
+        if !edits.is_empty() {
+            doc.apply(Transaction::new(edits), |id| ids.shared.get(&id).copied())?;
+        }
+        self.ids = ids;
         Ok(())
     }
 
@@ -780,57 +920,61 @@ impl Replica {
             BTreeMap::from([(ROOT_PARAGRAPH, None), (FIRST_TEXT, Some(ROOT_PARAGRAPH))]);
         let mut removed = HashSet::from([FIRST_TEXT]);
         for (_, id) in &self.structural_ops {
-            let op = self.log.get(id).expect("committed structural operation");
-            let DocumentEdit::Patch(edits) = &op.edit else {
-                continue;
-            };
-            let active = !self.undone.is_undone(&op.id);
-            for edit in edits {
-                match edit {
-                    NodeEdit::Kind { node, kind } => {
-                        if active {
-                            kinds.insert(*node, kind.clone());
-                            removed.remove(node);
-                        } else if !kinds.contains_key(node) {
-                            kinds.insert(*node, kind.clone());
-                            removed.insert(*node);
+            self.log
+                .with_record(id, |op| {
+                    let DocumentEdit::Patch(edits) = &op.edit else {
+                        return;
+                    };
+                    let active = !self.undone.is_undone(&op.id);
+                    for edit in edits {
+                        match edit {
+                            NodeEdit::Kind { node, kind } => {
+                                if active {
+                                    kinds.insert(*node, kind.clone());
+                                    removed.remove(node);
+                                } else if !kinds.contains_key(node) {
+                                    kinds.insert(*node, kind.clone());
+                                    removed.insert(*node);
+                                }
+                            }
+                            NodeEdit::Place {
+                                node,
+                                parent,
+                                after,
+                            } => {
+                                if !active && parents.contains_key(node) {
+                                    continue;
+                                }
+                                // Concurrent reparenting may make the proposed parent
+                                // a descendant. Keep the preceding acyclic placement.
+                                let ancestors = std::iter::successors(*parent, |id| {
+                                    parents.get(id).copied().flatten()
+                                });
+                                if ancestors.into_iter().any(|ancestor| ancestor == *node) {
+                                    continue;
+                                }
+                                if let Some(previous) = parents.insert(*node, *parent) {
+                                    children
+                                        .entry(previous)
+                                        .or_default()
+                                        .retain(|id| id != node);
+                                }
+                                let list = children.entry(*parent).or_default();
+                                let index = after
+                                    .and_then(|id| list.iter().position(|n| *n == id))
+                                    .map_or(0, |i| i + 1);
+                                list.insert(index, *node);
+                            }
+                            NodeEdit::Remove(key) => {
+                                if active {
+                                    removed.insert(*key);
+                                }
+                            }
+                            NodeEdit::Text { .. } | NodeEdit::Relocate { .. } => {}
                         }
                     }
-                    NodeEdit::Place {
-                        node,
-                        parent,
-                        after,
-                    } => {
-                        if !active && parents.contains_key(node) {
-                            continue;
-                        }
-                        // Concurrent reparenting may make the proposed parent
-                        // a descendant. Keep the preceding acyclic placement.
-                        let ancestors =
-                            std::iter::successors(*parent, |id| parents.get(id).copied().flatten());
-                        if ancestors.into_iter().any(|ancestor| ancestor == *node) {
-                            continue;
-                        }
-                        if let Some(previous) = parents.insert(*node, *parent) {
-                            children
-                                .entry(previous)
-                                .or_default()
-                                .retain(|id| id != node);
-                        }
-                        let list = children.entry(*parent).or_default();
-                        let index = after
-                            .and_then(|id| list.iter().position(|n| *n == id))
-                            .map_or(0, |i| i + 1);
-                        list.insert(index, *node);
-                    }
-                    NodeEdit::Remove(key) => {
-                        if active {
-                            removed.insert(*key);
-                        }
-                    }
-                    NodeEdit::Text { .. } | NodeEdit::Relocate { .. } => {}
-                }
-            }
+                })
+                .expect("committed structural operation");
         }
         let mut has_text_block = false;
         let mut visible = Vec::new();
@@ -944,6 +1088,33 @@ impl Replica {
 mod tests {
     use super::*;
     use stratalith_document::builder::{document, paragraph};
+
+    #[test]
+    fn dependencies_retain_concurrent_tips_and_ignore_repeated_ancestors() {
+        let mut replica = Replica::default();
+        let patch = |replica: &Replica, writer, sequence| {
+            replica.operation_with_current_dependencies(
+                OperationId {
+                    writer: [writer; 16],
+                    sequence,
+                    operation: 0,
+                },
+                DocumentEdit::Patch(Vec::new()),
+            )
+        };
+        let a = patch(&replica, 1, 1);
+        let b = patch(&replica, 2, 1);
+        replica.apply_to_replica_state(&a).unwrap();
+        replica.apply_to_replica_state(&b).unwrap();
+
+        let joined = patch(&replica, 3, 2);
+        replica.apply_to_replica_state(&joined).unwrap();
+        replica.apply_to_replica_state(&a).unwrap();
+        let next = patch(&replica, 4, 3);
+
+        assert_eq!(joined.dependencies, [a.id, b.id]);
+        assert_eq!(next.dependencies, [joined.id]);
+    }
 
     #[test]
     fn removing_the_first_paragraph_emits_only_its_removal() {

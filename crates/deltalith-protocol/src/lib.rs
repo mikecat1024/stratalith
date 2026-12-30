@@ -1,7 +1,8 @@
 //! Live and reconnect delta exchange for replicas sharing a starting state.
-//! Assign a distinct [`TargetId`] to each object and baseline. Both the
-//! replica's [`Session`] and the default [`Relay`] keep payloads in memory
-//! across connections. A subscription exchanges receipt ranges for each writer.
+//! Assign a distinct [`TargetId`] to each object and baseline. The default
+//! [`Session`] and [`Relay`] keep payloads in memory across connections.
+//! [`Session::with_archive`] can read payloads on demand from the replica.
+//! Use [`batch`] to group consecutive missing deltas for transport. A subscription exchanges receipt ranges for each writer.
 //! A receipt means the receiver retains the payload. Its CRDT may still be
 //! waiting for a dependency.
 //!
@@ -27,13 +28,14 @@
 
 #![forbid(unsafe_code)]
 
+pub mod batch;
 mod history;
 mod message;
 mod relay;
 mod session;
 
 pub use deltalith_store::{Delta, DeltaId, TargetId};
-pub use history::{DeltaRequest, SyncState};
+pub use history::{DeltaRequest, SyncState, UploadQueue};
 pub use message::Message;
-pub use relay::{Delivery, Relay, RelayError};
-pub use session::{Apply, LocalChanges, ReceiveReport, RelayReply, Session, SyncError};
+pub use relay::{Delivery, Relay, RelayError, Route};
+pub use session::{Apply, LocalChanges, LogEntry, ReceiveReport, RelayReply, Session, SyncError};

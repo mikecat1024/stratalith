@@ -146,13 +146,17 @@ impl EditorEngine {
         now: Option<Duration>,
         accepts: impl Fn(&Document, &Document) -> bool,
     ) -> Result<&[DocumentOperation], super::EditorError> {
-        let start = self.replica.operations().len();
+        let start = self.replica.log.len();
         let clock = self.clock.clone();
         if let Err(error) = self.apply_command(command, dispatch, now, &accepts) {
             self.clock = clock;
             return Err(error);
         }
-        Ok(&self.replica.operations()[start..])
+        Ok(self
+            .replica
+            .log
+            .suffix(start)
+            .expect("newly committed edits"))
     }
 
     fn apply_command(
@@ -283,9 +287,9 @@ impl EditorEngine {
                 let split = steps
                     .first()
                     .and_then(|step| blocks::list_split_depth(&self.document, step));
-                let start = self.replica.operations().len();
+                let start = self.replica.log.len();
                 self.commit_steps(dispatch, steps, accepts)?;
-                if self.replica.operations().len() > start
+                if self.replica.log.len() > start
                     && let Some(group) = self.history.open_group_mut()
                 {
                     group.list_split_depth = split;
@@ -390,18 +394,23 @@ impl EditorEngine {
             (
                 self.document.clone(),
                 self.replica.ids.clone(),
-                self.replica.operations().len(),
+                self.replica.log.len(),
             )
         });
         let mut records = Vec::new();
         let mut previous = None;
+        if accepted == 0 {
+            return Ok(());
+        }
+        let mut before = self.capture_selection(dispatch);
         for (step, id) in steps.into_iter().zip(ids) {
             let typing_at = step.typing_at;
             match self.commit_edit_step(id, step, previous.as_ref()) {
                 Ok((preview, after)) => {
+                    let after = self.capture_selection(after);
                     previous = Some(preview);
                     if checkpoint.is_none() {
-                        self.record_edit(id, dispatch, after, typing_at);
+                        self.record_edit(id, before, after, typing_at);
                         return Ok(());
                     }
                     records.push((id, after, typing_at));
@@ -416,7 +425,6 @@ impl EditorEngine {
                 }
             }
         }
-        let mut before = dispatch;
         for (id, after, typing_at) in records {
             self.record_edit(id, before, after, typing_at);
             before = after;

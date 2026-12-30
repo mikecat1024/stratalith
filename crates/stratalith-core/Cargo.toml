@@ -5,15 +5,16 @@ edition.workspace = true
 license.workspace = true
 
 [features]
-collaboration = ["dep:stratalith-codec", "dep:deltalith-protocol"]
+default = ["collaboration"]
+collaboration = ["dep:deltalith-protocol"]
 
 [dependencies]
 deltalith-protocol = { workspace = true, optional = true }
 stratalith-document.workspace = true
-stratalith-codec = { workspace = true, optional = true }
+stratalith-codec.workspace = true
 deltalith-crdt.workspace = true
+deltalith-store.workspace = true
 deltalith-replica.workspace = true
 
 [dev-dependencies]
-stratalith-codec.workspace = true
 stratalith-macros.workspace = true

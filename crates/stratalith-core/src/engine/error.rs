@@ -5,6 +5,7 @@ pub enum EditorError {
     Edit(EditError),
     SharedOperation(ApplyError),
     InvalidWriter,
+    MissingUndoPage(usize),
     InvalidStructure,
     ClockExhausted,
 }
@@ -32,6 +33,7 @@ impl std::fmt::Display for EditorError {
         match self {
             Self::Edit(error) => error.fmt(f),
             Self::SharedOperation(error) => error.fmt(f),
+            Self::MissingUndoPage(index) => write!(f, "Load undo page {index} before continuing"),
             Self::InvalidStructure => {
                 f.write_str("Remote operation violates the document structure")
             }

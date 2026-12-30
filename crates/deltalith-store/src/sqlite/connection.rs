@@ -184,13 +184,22 @@ impl Connection {
         &mut self,
         write: impl FnOnce(&mut Self) -> io::Result<T>,
     ) -> io::Result<T> {
+        self.try_write(|db| write(db).map(std::ops::ControlFlow::Continue))
+    }
+
+    // A deliberate conflict rolls back like an error, but the caller can
+    // distinguish that outcome from an uncertain I/O failure.
+    pub(super) fn try_write<T>(
+        &mut self,
+        write: impl FnOnce(&mut Self) -> io::Result<std::ops::ControlFlow<T, T>>,
+    ) -> io::Result<T> {
         struct Transaction<'a> {
             db: &'a mut Connection,
-            committed: bool,
+            finished: bool,
         }
         impl Drop for Transaction<'_> {
             fn drop(&mut self) {
-                if !self.committed {
+                if !self.finished {
                     let _ = self.db.execute(c"ROLLBACK", &[]);
                 }
             }
@@ -198,11 +207,18 @@ impl Connection {
         self.execute(c"BEGIN IMMEDIATE", &[])?;
         let mut transaction = Transaction {
             db: self,
-            committed: false,
+            finished: false,
         };
-        let result = write(transaction.db)?;
+        let result = match write(transaction.db)? {
+            std::ops::ControlFlow::Continue(result) => result,
+            std::ops::ControlFlow::Break(result) => {
+                transaction.db.execute(c"ROLLBACK", &[])?;
+                transaction.finished = true;
+                return Ok(result);
+            }
+        };
         transaction.db.execute(c"COMMIT", &[])?;
-        transaction.committed = true;
+        transaction.finished = true;
         Ok(result)
     }
 }

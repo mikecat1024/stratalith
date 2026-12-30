@@ -20,7 +20,8 @@ fn local_commands_and_shared_replay_agree_through_undo_and_redo() {
     let mut author = collaboration::share(open(), target, [2; 16]).unwrap();
     let mut reader = collaboration::share(open(), target, [3; 16]).unwrap();
 
-    let steps: [(fn() -> Command, &[&str]); 5] = [
+    type Step = (fn() -> Command, &'static [&'static str]);
+    let steps: [Step; 5] = [
         (|| Command::InsertText("旅".into()), &["旅"]),
         (|| Command::Enter, &["旅", ""]),
         (|| Command::InsertText("next".into()), &["旅", "next"]),

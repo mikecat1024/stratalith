@@ -59,6 +59,54 @@ impl BlockSelection {
 }
 
 impl Selection {
+    // Both archives have been joined by CRDT identity. Only the session
+    // marker changes, including for anchors in currently hidden nodes.
+    #[cfg(feature = "collaboration")]
+    pub(super) fn in_session(self, replica: &Replica) -> Self {
+        match self {
+            Self::Text(range) => Self::Text(TextSelection {
+                anchor: range.anchor.in_session(replica),
+                focus: range.focus.in_session(replica),
+            }),
+            Self::Block(range) => Self::Block(BlockSelection {
+                anchor: range.anchor.in_session(replica),
+                focus: range.focus.in_session(replica),
+            }),
+        }
+    }
+
+    pub(super) fn write_anchors(self, out: &mut stratalith_codec::Writer) {
+        match self {
+            Self::Text(range) => {
+                out.write_u8(0);
+                range.anchor.write(out);
+                range.focus.write(out);
+            }
+            Self::Block(range) => {
+                out.write_u8(1);
+                range.anchor.write(out);
+                range.focus.write(out);
+            }
+        }
+    }
+
+    pub(super) fn read_anchors(
+        replica: &Replica,
+        input: &mut stratalith_codec::Reader<'_>,
+    ) -> Result<Self, &'static str> {
+        if crate::collaboration::operation_format::read_flag(input)? {
+            Ok(Self::Block(BlockSelection {
+                anchor: replica.read_block(input)?,
+                focus: replica.read_block(input)?,
+            }))
+        } else {
+            Ok(Self::Text(TextSelection {
+                anchor: replica.read_endpoint(input)?,
+                focus: replica.read_endpoint(input)?,
+            }))
+        }
+    }
+
     pub(super) fn after_projection(self, replica: &Replica, doc: &Document) -> Self {
         if let Self::Block(range) = self
             && range.resolve(replica, doc).is_err()

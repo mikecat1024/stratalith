@@ -1,9 +1,13 @@
 //! Node-scoped character identities and boundaries for live and saved selections.
+use super::operation_format::{
+    read_element_id, read_flag, read_operation_id, write_element_id, write_operation_id,
+};
 use super::{MappedDocument, NodeEdit, NodeMap, Replica};
 use crate::{Affinity, Document, NodeId, NodeKind, TextBlockPosition};
 use deltalith_replica::text::{ElementId, OperationId};
 use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
+use stratalith_codec::{Reader, Writer};
 use stratalith_document::{CursorKind, PositionError, TextBlock};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -162,7 +166,100 @@ pub(crate) struct BlockAnchor {
     node: OperationId,
 }
 
+impl BlockAnchor {
+    #[cfg(feature = "collaboration")]
+    pub(crate) fn in_session(self, replica: &Replica) -> Self {
+        Self {
+            session: replica.session,
+            ..self
+        }
+    }
+
+    pub(crate) fn write(self, out: &mut Writer) {
+        write_operation_id(out, self.node);
+    }
+}
+
+impl Endpoint {
+    #[cfg(feature = "collaboration")]
+    pub(crate) fn in_session(self, replica: &Replica) -> Self {
+        Self {
+            session: replica.session,
+            ..self
+        }
+    }
+
+    pub(crate) fn write(self, out: &mut Writer) {
+        write_operation_id(out, self.block);
+        out.write_u8(u8::from(self.affinity == Affinity::Upstream));
+        let side = match self.target {
+            Target::Boundary { node, side } => {
+                out.write_u8(0);
+                write_operation_id(out, node);
+                side
+            }
+            Target::Character {
+                node,
+                id,
+                side,
+                at_edge,
+            } => {
+                out.write_u8(1);
+                write_operation_id(out, node);
+                write_element_id(out, id);
+                out.write_u8(u8::from(at_edge));
+                side
+            }
+        };
+        out.write_u8(u8::from(side == Side::After));
+    }
+}
+
 impl Replica {
+    pub(crate) fn read_block(&self, input: &mut Reader<'_>) -> Result<BlockAnchor, &'static str> {
+        Ok(BlockAnchor {
+            session: self.session,
+            node: read_operation_id(input)?,
+        })
+    }
+
+    pub(crate) fn read_endpoint(&self, input: &mut Reader<'_>) -> Result<Endpoint, &'static str> {
+        let block = read_operation_id(input)?;
+        let affinity = if read_flag(input)? {
+            Affinity::Upstream
+        } else {
+            Affinity::Downstream
+        };
+        let character = read_flag(input)?;
+        let node = read_operation_id(input)?;
+        let side = |input: &mut Reader<'_>| -> Result<Side, &'static str> {
+            Ok(if read_flag(input)? {
+                Side::After
+            } else {
+                Side::Before
+            })
+        };
+        let target = if character {
+            Target::Character {
+                node,
+                id: read_element_id(input)?,
+                at_edge: read_flag(input)?,
+                side: side(input)?,
+            }
+        } else {
+            Target::Boundary {
+                node,
+                side: side(input)?,
+            }
+        };
+        Ok(Endpoint {
+            session: self.session,
+            block,
+            affinity,
+            target,
+        })
+    }
+
     pub(crate) fn track_block(&self, id: NodeId) -> BlockAnchor {
         BlockAnchor {
             session: self.session,

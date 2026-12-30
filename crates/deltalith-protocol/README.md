@@ -12,4 +12,16 @@ stores and forwards deltas without interpreting the document. Run
 run `cargo run -p deltalith-relay --example sync_editors` to exchange edits
 between two clients.
 
+For a large history, use `Session::with_archive` to read payloads from the
+replica on demand. Send a new subscription on every connection. Use
+`Relay::route_page` for replay and `Session::backfill_page` for missing
+uploads. If the transport stalls, keep the IDs of new edits in an
+`UploadQueue` and call `Session::upload_page` when it can send again.
+Each upload page holds up to 256 consecutive deltas from one writer
+and up to 1 MiB of payloads. A larger delta travels alone.
+
+The memory and SQLite stores commit a batch atomically. Custom stores
+must implement `DeltaStore::put_batch` to accept batches. The default
+rejects them before writing any rows.
+
 Run `task test:deltalith` to test the libraries and relay.

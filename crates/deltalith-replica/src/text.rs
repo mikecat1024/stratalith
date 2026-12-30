@@ -113,11 +113,26 @@ impl std::error::Error for ApplyError {}
 
 /// Retains the original insertions and individual deletion marks for selective
 /// undo. A hidden element continues to anchor other writers' insertions.
-#[derive(Default)]
-pub struct TextReplica {
+pub struct TextReplica<History = OperationLog<OperationId, TextOperation>> {
     state: TextState,
-    history: OperationLog<OperationId, TextOperation>,
+    history: History,
 }
+
+impl Default for TextReplica {
+    fn default() -> Self {
+        Self {
+            state: TextState::default(),
+            history: OperationLog::default(),
+        }
+    }
+}
+
+/// A leaf whose parent document already owns the operation archive.
+/// Only the standalone replica exposes revisions and historical records.
+pub type TextProjection = TextReplica<()>;
+
+mod projection;
+pub use projection::TextLoader;
 
 #[derive(Default)]
 struct TextState {
@@ -126,7 +141,7 @@ struct TextState {
     undone_groups: UndoneGroups<OperationId, (u64, OperationId)>,
 }
 
-impl TextReplica {
+impl<History> TextReplica<History> {
     /// Counts visible Unicode scalars in the current revision.
     ///
     /// ```
@@ -197,6 +212,36 @@ impl TextReplica {
         self.state.union.head_spans(range)
     }
 
+    /// Resolves a half-open range of currently visible Unicode scalars.
+    /// Returns `None` for a reversed or out-of-bounds range.
+    ///
+    /// ```
+    /// use deltalith_replica::text::{TextReplica, TextEdit};
+    /// let replica = TextReplica::default();
+    ///
+    /// let edit = replica.prepare_replace(0..0, "hello".into()).unwrap();
+    ///
+    /// assert!(matches!(edit, TextEdit::Replace { deletes, .. } if deletes.is_empty()));
+    /// ```
+    pub fn prepare_replace(&self, range: Range<usize>, text: String) -> Option<TextEdit> {
+        TextRevision::head(&self.state).prepare_replace(range, text)
+    }
+
+    /// ```
+    /// use deltalith_replica::text::TextReplica;
+    ///
+    /// let replica = TextReplica::default();
+    ///
+    /// let visible = replica.text();
+    ///
+    /// assert_eq!(visible, "");
+    /// ```
+    pub fn text(&self) -> String {
+        TextRevision::head(&self.state).text()
+    }
+}
+
+impl TextReplica {
     /// Checks a replacement's references without applying or recording it.
     /// Undo updates are rejected here.
     ///
@@ -221,23 +266,10 @@ impl TextReplica {
             return Err(ApplyError::ConflictingOperation(id));
         };
         self.state
-            .validate_replace(id, *insert_after, deletes, text, &self.history)
+            .validate_replace(id, *insert_after, deletes, text, |id| {
+                self.history.get(id).is_some()
+            })
     }
-    /// Resolves a half-open range of currently visible Unicode scalars.
-    /// Returns `None` for a reversed or out-of-bounds range.
-    ///
-    /// ```
-    /// use deltalith_replica::text::{TextReplica, TextEdit};
-    /// let replica = TextReplica::default();
-    ///
-    /// let edit = replica.prepare_replace(0..0, "hello".into()).unwrap();
-    ///
-    /// assert!(matches!(edit, TextEdit::Replace { deletes, .. } if deletes.is_empty()));
-    /// ```
-    pub fn prepare_replace(&self, range: Range<usize>, text: String) -> Option<TextEdit> {
-        TextRevision::head(&self.state).prepare_replace(range, text)
-    }
-
     /// Saves the local version observed by a reader.
     ///
     /// ```
@@ -270,19 +302,6 @@ impl TextReplica {
             return Some(TextRevision::head(&self.state));
         }
         Some(TextRevision::at(&self.state, records))
-    }
-
-    /// ```
-    /// use deltalith_replica::text::TextReplica;
-    ///
-    /// let replica = TextReplica::default();
-    ///
-    /// let visible = replica.text();
-    ///
-    /// assert_eq!(visible, "");
-    /// ```
-    pub fn text(&self) -> String {
-        TextRevision::head(&self.state).text()
     }
 
     /// All accepted operations, including undo and redo, in local application
@@ -330,7 +349,7 @@ impl TextReplica {
     pub fn apply(&mut self, operation: &TextOperation) -> Result<ApplyOutcome, ApplyError> {
         self.history
             .try_record(operation.id, operation, |prior| {
-                self.state.apply(operation, prior)
+                self.state.apply(operation, |id| prior.get(id).is_some())
             })
             .map_err(|error| match error {
                 RecordError::ConflictingId => ApplyError::ConflictingOperation(operation.id),
@@ -343,14 +362,14 @@ impl TextState {
     fn apply(
         &mut self,
         operation: &TextOperation,
-        prior: &OperationLog<OperationId, TextOperation>,
+        known: impl Fn(&OperationId) -> bool,
     ) -> Result<(), ApplyError> {
         match &operation.edit {
             TextEdit::Replace {
                 insert_after,
                 deletes,
                 text,
-            } => self.replace(operation, *insert_after, deletes, text, prior)?,
+            } => self.replace(operation, *insert_after, deletes, text, known)?,
             TextEdit::SetUndone { .. } => {
                 operation.update_undo_groups(&mut self.undone_groups)?;
                 self.union.index(&self.undone_groups);
@@ -365,7 +384,7 @@ impl TextState {
         after: Option<ElementId>,
         deletes: &[ElementSpan],
         text: &str,
-        prior: &OperationLog<OperationId, TextOperation>,
+        known: impl Fn(&OperationId) -> bool,
     ) -> Result<(), ApplyError> {
         if text.chars().count().saturating_sub(1) > u32::MAX as usize {
             return Err(ApplyError::TooManyCharacters);
@@ -374,7 +393,7 @@ impl TextState {
             if self.union.contains(id) {
                 return Ok(());
             }
-            if id.insertion == operation || prior.get(&id.insertion).is_some() {
+            if id.insertion == operation || known(&id.insertion) {
                 return Err(ApplyError::InvalidElement(id));
             }
             Err(ApplyError::MissingDependency(id.insertion))
@@ -402,9 +421,9 @@ impl TextState {
         after: Option<ElementId>,
         deletes: &[ElementSpan],
         text: &str,
-        prior: &OperationLog<OperationId, TextOperation>,
+        known: impl Fn(&OperationId) -> bool,
     ) -> Result<(), ApplyError> {
-        self.validate_replace(operation.id, after, deletes, text, prior)?;
+        self.validate_replace(operation.id, after, deletes, text, known)?;
         let after = after.filter(|_| !text.is_empty());
         self.union
             .replace(operation, after, deletes, text, &self.undone_groups);
@@ -461,6 +480,24 @@ mod tests {
         let seed = op(0, 1, 1, replace(&replica, 0..0, text));
         replica.apply(&seed).unwrap();
         (replica, seed)
+    }
+
+    #[test]
+    fn checkpoint_reconstructs_splits_from_interior_anchors_and_deletions() {
+        let (mut source, seed) = seeded("abcdef");
+        let middle = op(2, 2, 2, replace(&source, 1..1, "🌱"));
+        source.apply(&middle).unwrap();
+        let delete = op(1, 3, 3, replace(&source, 3..5, ""));
+        source.apply(&delete).unwrap();
+        let mut loader = TextLoader::default();
+
+        for operation in [seed, middle, delete] {
+            loader.push(&operation).unwrap();
+        }
+        let restored = loader.finish();
+
+        assert_eq!(restored.text(), "a🌱bef");
+        assert_eq!(restored.element_spans(0..5), source.element_spans(0..5));
     }
 
     #[test]

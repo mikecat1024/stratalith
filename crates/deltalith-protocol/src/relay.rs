@@ -1,6 +1,7 @@
-use crate::history::{DeltaRequest, Ranges};
+use crate::batch::Frame;
+use crate::history::{DeltaRequest, Gaps, Ranges};
 use crate::{Delta, DeltaId, Message, TargetId};
-use deltalith_store::{DeltaStore, MemoryStore, PutOutcome, StoredDelta};
+use deltalith_store::{BatchOutcome, DeltaStore, MemoryStore, PutOutcome};
 use std::{
     collections::{BTreeSet, HashMap},
     fmt,
@@ -12,6 +13,50 @@ use std::{
 pub struct Delivery<Sender> {
     pub recipients: Vec<Sender>,
     pub message: Message,
+}
+
+/// A single inbound frame. Keep the cursor between calls to `route_page`.
+/// The final subscription reply is emitted only after the store scan succeeds.
+pub struct Route {
+    frame: Option<Frame>,
+    after: Option<DeltaId>,
+    gaps: Gaps,
+}
+
+impl From<Frame> for Route {
+    fn from(frame: Frame) -> Self {
+        Self {
+            frame: Some(frame),
+            after: None,
+            gaps: Gaps::default(),
+        }
+    }
+}
+
+type PageResult<S, E> = Result<Option<Vec<Delivery<S>>>, RelayError<E>>;
+
+#[cfg(not(target_family = "wasm"))]
+fn wait_for_store<T>(future: impl Future<Output = T>) -> T {
+    use std::sync::Arc;
+    use std::task::{Context, Poll, Wake, Waker};
+    use std::thread;
+
+    struct WakeThread(thread::Thread);
+    impl Wake for WakeThread {
+        fn wake(self: Arc<Self>) {
+            self.0.unpark();
+        }
+    }
+
+    // Wake the synchronous caller if its store completes on another thread.
+    let waker = Waker::from(Arc::new(WakeThread(thread::current())));
+    let mut future = std::pin::pin!(future);
+    loop {
+        match future.as_mut().poll(&mut Context::from_waker(&waker)) {
+            Poll::Ready(result) => return result,
+            Poll::Pending => thread::park(),
+        }
+    }
 }
 
 struct Subscriber<Sender> {
@@ -113,7 +158,7 @@ impl<Peer, Sender, Store: DeltaStore> Relay<Peer, Sender, Store> {
     }
 }
 
-impl<Peer: Eq + Hash, Sender: Clone, Store: DeltaStore> Relay<Peer, Sender, Store> {
+impl<Peer: Eq + Hash + Clone, Sender: Clone, Store: DeltaStore> Relay<Peer, Sender, Store> {
     /// Registers a subscription and selects its replay from the same history.
     /// Deliver its replies in order. Live deliveries from concurrent publishers
     /// may interleave with the replay.
@@ -141,26 +186,32 @@ impl<Peer: Eq + Hash, Sender: Clone, Store: DeltaStore> Relay<Peer, Sender, Stor
         sender: &Sender,
         message: Message,
     ) -> Result<Vec<Delivery<Sender>>, RelayError<Store::Error>> {
-        use std::sync::Arc;
-        use std::task::{Context, Poll, Wake, Waker};
-        use std::thread;
+        wait_for_store(self.route_async(peer, sender, message))
+    }
 
-        struct WakeThread(thread::Thread);
-        impl Wake for WakeThread {
-            fn wake(self: Arc<Self>) {
-                self.0.unpark();
-            }
-        }
-
-        // Wake the synchronous caller if its store completes on another thread.
-        let waker = Waker::from(Arc::new(WakeThread(thread::current())));
-        let mut future = std::pin::pin!(self.route_async(peer, sender, message));
-        loop {
-            match future.as_mut().poll(&mut Context::from_waker(&waker)) {
-                Poll::Ready(result) => return result,
-                Poll::Pending => thread::park(),
-            }
-        }
+    /// Send each page before asking for the next one. An empty page may
+    /// contain known receipts. Only `None` ends the request.
+    ///
+    /// ```
+    /// use deltalith_protocol::{Apply, Route, Session, Relay, TargetId, batch::Frame};
+    /// let mut relay = Relay::default();
+    /// let peer = Session::new(TargetId([1;16]), [1;16], (), |_, _| Ok::<_, ()>(Apply::Applied));
+    /// let mut route = Route::from(Frame::Single(peer.subscribe()));
+    ///
+    /// let page = relay.route_page(1, &(), &mut route)?;
+    ///
+    /// assert_eq!(page.unwrap().len(),1);
+    /// assert!(relay.route_page(1,&(),&mut route)?.is_none());
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    #[cfg(not(target_family = "wasm"))]
+    pub fn route_page(
+        &mut self,
+        peer: Peer,
+        sender: &Sender,
+        route: &mut Route,
+    ) -> PageResult<Sender, Store::Error> {
+        wait_for_store(self.page_async(peer, sender, route))
     }
 
     /// Hosts with an event loop can await storage directly. A failed write
@@ -185,91 +236,149 @@ impl<Peer: Eq + Hash, Sender: Clone, Store: DeltaStore> Relay<Peer, Sender, Stor
         sender: &Sender,
         message: Message,
     ) -> Result<Vec<Delivery<Sender>>, RelayError<Store::Error>> {
-        match message {
-            Message::Subscribe(state) => {
+        let mut replies = Vec::new();
+        let mut route = Route::from(Frame::Single(message));
+        while let Some(page) = self.page_async(peer.clone(), sender, &mut route).await? {
+            replies.extend(page);
+        }
+        Ok(replies)
+    }
+
+    async fn page_async(
+        &mut self,
+        peer: Peer,
+        sender: &Sender,
+        route: &mut Route,
+    ) -> PageResult<Sender, Store::Error> {
+        let Some(frame) = route.frame.take() else {
+            return Ok(None);
+        };
+        let deltas = match frame {
+            Frame::Single(Message::Subscribe(state)) | Frame::Replay(state) => {
                 let target = state.target;
                 let history = self
                     .store
-                    .load(target)
+                    .sync_page(target, route.after, |id| state.ranges.contains(id))
                     .await
                     .map_err(|source| RelayError::Load { target, source })?;
-                let request = DeltaRequest {
+                if route.after.is_none() {
+                    // A writer may publish between pages. Register before
+                    // releasing the relay lock so that no delivery is lost.
+                    self.subscribers.entry(target).or_default().peers.insert(
+                        peer,
+                        Subscriber {
+                            sender: sender.clone(),
+                            known: state.ranges.clone(),
+                        },
+                    );
+                }
+                let mut page = Vec::new();
+                if history.is_empty() {
+                    let ranges = std::mem::take(&mut route.gaps).finish(&state.ranges);
+                    page.push(Delivery {
+                        recipients: vec![sender.clone()],
+                        message: Message::Subscribed(DeltaRequest { target, ranges }),
+                    });
+                } else {
+                    for (id, record) in history {
+                        if route.after.is_some_and(|prev| id <= prev) {
+                            return Err(RelayError::Protocol("non-advancing history cursor"));
+                        }
+                        route.gaps.observe(&state.ranges, id);
+                        route.after = Some(id);
+                        if let Some(payload) = record {
+                            page.push(Delivery {
+                                recipients: vec![sender.clone()],
+                                message: Message::Delta(Delta {
+                                    target,
+                                    id,
+                                    payload,
+                                }),
+                            });
+                        }
+                    }
+                    route.frame = Some(Frame::Replay(state));
+                }
+                return Ok(Some(page));
+            }
+            Frame::Deltas(deltas) => deltas,
+            Frame::Single(Message::Delta(delta)) => vec![delta],
+            Frame::Single(Message::Subscribed(_) | Message::Persisted { .. }) => {
+                return Err(RelayError::Protocol(
+                    "unexpected relay response from client",
+                ));
+            }
+        };
+        let first = deltas.first().ok_or(RelayError::Protocol("empty upload"))?;
+        let target = first.target;
+        if deltas.len() > 256
+            || deltas.iter().enumerate().any(|(i, d)| {
+                d.target != target
+                    || d.id.writer != first.id.writer
+                    || first.id.sequence.checked_add(i as u64) != Some(d.id.sequence)
+            })
+        {
+            return Err(RelayError::Protocol("invalid upload interval"));
+        }
+        let subscriptions = self
+            .subscribers
+            .get_mut(&target)
+            .filter(|s| s.peers.contains_key(&peer))
+            .ok_or(RelayError::Protocol(
+                "publisher has not subscribed to this target",
+            ))?;
+        let written = if deltas.len() == 1 {
+            self.store
+                .put(first)
+                .await
+                .map(|outcome| BatchOutcome::Committed(vec![outcome]))
+        } else {
+            self.store.put_batch(&deltas).await
+        };
+        let outcomes = match written {
+            Ok(BatchOutcome::Committed(outcomes)) if outcomes.len() == deltas.len() => outcomes,
+            Ok(BatchOutcome::Conflict(id)) => {
+                return Err(RelayError::ConflictingDelta { target, id });
+            }
+            Ok(_) => return Err(RelayError::Protocol("store did not accept an atomic batch")),
+            Err(source) => {
+                subscriptions
+                    .unconfirmed
+                    .extend(deltas.iter().map(|delta| delta.id));
+                return Err(RelayError::Unconfirmed {
                     target,
-                    ranges: state.ranges.missing_from(&history),
-                };
-                let mut replies: Vec<_> = history
-                    .into_iter()
-                    .filter(|(id, _)| !state.ranges.contains(*id))
-                    .filter_map(|(id, record)| {
-                        let StoredDelta::Replay(payload) = record else {
-                            return None;
-                        };
-                        Some(Delivery {
-                            recipients: vec![sender.clone()],
-                            message: Message::Delta(Delta {
-                                target,
-                                id,
-                                payload,
-                            }),
-                        })
-                    })
+                    id: first.id,
+                    source,
+                });
+            }
+        };
+        let mut replies = Vec::new();
+        for (delta, outcome) in deltas.into_iter().zip(outcomes) {
+            let id = delta.id;
+            if outcome == PutOutcome::Conflict {
+                return Err(RelayError::ConflictingDelta { target, id });
+            }
+            let recovered = subscriptions.unconfirmed.remove(&id);
+            if outcome == PutOutcome::Inserted || recovered {
+                let recipients = subscriptions
+                    .peers
+                    .iter()
+                    .filter(|(p, subscriber)| **p != peer && !subscriber.known.contains(id))
+                    .map(|(_, subscriber)| subscriber.sender.clone())
                     .collect();
                 replies.push(Delivery {
-                    recipients: vec![sender.clone()],
-                    message: Message::Subscribed(request),
+                    recipients,
+                    message: Message::Delta(delta),
                 });
-                self.subscribers.entry(target).or_default().peers.insert(
-                    peer,
-                    Subscriber {
-                        sender: sender.clone(),
-                        known: state.ranges,
-                    },
-                );
-                Ok(replies)
             }
-            Message::Delta(delta) => {
-                let subscriptions = self
-                    .subscribers
-                    .get_mut(&delta.target)
-                    .filter(|subscriptions| subscriptions.peers.contains_key(&peer))
-                    .ok_or(RelayError::Protocol(
-                        "publisher has not subscribed to this target",
-                    ))?;
-                let target = delta.target;
-                let id = delta.id;
-                let outcome = self.store.put(&delta).await.map_err(|source| {
-                    subscriptions.unconfirmed.insert(id);
-                    RelayError::Unconfirmed { target, id, source }
-                })?;
-                let mut replies = Vec::new();
-                if outcome == PutOutcome::Conflict {
-                    return Err(RelayError::ConflictingDelta { target, id });
-                }
-                let recovered = subscriptions.unconfirmed.remove(&id);
-                if outcome == PutOutcome::Inserted || recovered {
-                    let recipients = subscriptions
-                        .peers
-                        .iter()
-                        .filter(|(p, subscriber)| **p != peer && !subscriber.known.contains(id))
-                        .map(|(_, subscriber)| subscriber.sender.clone())
-                        .collect();
-                    replies.push(Delivery {
-                        recipients,
-                        message: Message::Delta(delta),
-                    });
-                }
-                if Store::DURABLE {
-                    replies.push(Delivery {
-                        recipients: vec![sender.clone()],
-                        message: Message::Persisted { target, id },
-                    });
-                }
-                Ok(replies)
+            if Store::DURABLE {
+                replies.push(Delivery {
+                    recipients: vec![sender.clone()],
+                    message: Message::Persisted { target, id },
+                });
             }
-            Message::Subscribed(_) | Message::Persisted { .. } => Err(RelayError::Protocol(
-                "unexpected relay response from client",
-            )),
         }
+        Ok(Some(replies))
     }
 
     /// Releases every subscription owned by the disconnected peer. Later
@@ -396,6 +505,77 @@ mod tests {
         assert_eq!(one[0].recipients, [2]);
         assert_eq!(two[0].recipients, [3]);
         assert!(unauthorized.is_err());
+    }
+
+    #[test]
+    fn replay_spans_pages_and_subscribes_before_a_concurrent_publish() {
+        use crate::{Apply, Session};
+        let target = TargetId([1; 16]);
+        let mut relay = Relay::default();
+        let mut origin = Session::new(target, [2; 16], (), |_, _| Ok::<_, ()>(Apply::Applied));
+        let mut earlier = Session::new(target, [1; 16], (), |_, _| Ok::<_, ()>(Apply::Applied));
+        let _ = relay.route(1, &1, origin.subscribe()).unwrap();
+        let _ = relay.route(2, &2, earlier.subscribe()).unwrap();
+        let deltas = origin.publish(vec![vec![7]; 600]).outgoing;
+        for (index, delta) in deltas.iter().enumerate() {
+            if ![1, 257, 599].contains(&index) {
+                let _ = relay.route(1, &1, Message::Delta(delta.clone())).unwrap();
+            }
+        }
+        let mut route = Route::from(Frame::Single(origin.subscribe()));
+        let first = relay.route_page(3, &3, &mut route).unwrap().unwrap();
+        let delta = earlier.publish([vec![4]]).outgoing.pop().unwrap();
+
+        let concurrent = relay.route(2, &2, Message::Delta(delta)).unwrap();
+        let mut pages = vec![first.len()];
+        let mut requested = Vec::new();
+        while let Some(page) = relay.route_page(3, &3, &mut route).unwrap() {
+            pages.push(page.len());
+            for reply in page {
+                let Message::Subscribed(request) = reply.message else {
+                    panic!("unexpected replay")
+                };
+                requested.extend(origin.backfill(&request).unwrap());
+            }
+        }
+
+        assert!(concurrent[0].recipients.contains(&3));
+        assert_eq!(pages, [0, 0, 0, 1]);
+        assert_eq!(
+            requested,
+            [deltas[1].clone(), deltas[257].clone(), deltas[599].clone()]
+        );
+    }
+
+    #[test]
+    fn conflicting_batch_has_no_live_or_replayable_prefix() {
+        let target = TargetId([1; 16]);
+        let mut relay = Relay::default();
+        let _ = relay.route(1, &1, subscribe(target)).unwrap();
+        let _ = relay.route(2, &2, subscribe(target)).unwrap();
+        let Message::Delta(first) = delta(target) else {
+            unreachable!()
+        };
+        let last = Delta {
+            id: DeltaId {
+                sequence: 1,
+                ..first.id
+            },
+            ..first.clone()
+        };
+        let _ = relay.route(1, &1, Message::Delta(last.clone())).unwrap();
+        let conflict = Delta {
+            payload: vec![3],
+            ..last.clone()
+        };
+        let mut route = Route::from(Frame::Deltas(vec![first, conflict]));
+
+        let result = relay.route_page(1, &1, &mut route);
+        let replay = relay.route(3, &3, subscribe(target)).unwrap();
+
+        assert!(matches!(result, Err(RelayError::ConflictingDelta { .. })));
+        assert_eq!(replay.len(), 2);
+        assert_eq!(replay[0].message, Message::Delta(last));
     }
 
     #[test]

@@ -3,16 +3,17 @@ mod pack;
 mod receipt;
 
 use crate::{
-    Delta, DeltaId, DeltaStore, History, PutOutcome, StoredDelta, StoredHistory, TargetId,
+    BatchOutcome, Delta, DeltaId, DeltaStore, History, PutOutcome, StoredDelta, StoredHistory,
+    SyncPage, TargetId,
 };
 use connection::Connection;
 use std::{collections::BTreeSet, io, path::Path};
 
 // The file header contains the application ID "STDL" and the schema version.
 const APPLICATION_ID: i64 = 0x5354444c;
-const FORMAT_VERSION: i64 = 2;
-const INSERT: &std::ffi::CStr = c"INSERT INTO deltas(target, writer, sequence, payload)
-    VALUES (?1, ?2, ?3, ?4) ON CONFLICT(target, writer, sequence) DO NOTHING";
+const FORMAT_VERSION: i64 = 4;
+const INSERT: &std::ffi::CStr = c"INSERT INTO deltas(target, writer, sequence, payload, raw_size)
+    VALUES (?1, ?2, ?3, ?4, CAST(?5 AS INTEGER)) ON CONFLICT(target, writer, sequence) DO NOTHING";
 
 /// SQLite calls run on the calling thread. Open a file on a persistent volume.
 pub struct SqliteStore(Connection);
@@ -42,7 +43,7 @@ impl SqliteStore {
         let app = db.integer(c"PRAGMA application_id", &[])?;
         let version = db.integer(c"PRAGMA user_version", &[])?;
         match (app, version) {
-            (APPLICATION_ID, 1 | FORMAT_VERSION) => {}
+            (APPLICATION_ID, 1..=FORMAT_VERSION) => {}
             (0, 0) if db.integer(c"SELECT count(*) FROM sqlite_schema", &[])? == 0 => {
                 db.execute(
                     c"CREATE TABLE deltas (
@@ -69,7 +70,7 @@ impl SqliteStore {
                 ));
             }
         }
-        if version < FORMAT_VERSION {
+        if version < 2 {
             db.execute(
                 c"CREATE TABLE packs (
                     target BLOB NOT NULL, writer BLOB NOT NULL, start BLOB NOT NULL,
@@ -77,7 +78,15 @@ impl SqliteStore {
                 ) WITHOUT ROWID",
                 &[],
             )?;
-            db.execute(c"PRAGMA user_version = 2", &[])?;
+        }
+        if version < 3 {
+            db.execute(
+                c"ALTER TABLE deltas ADD COLUMN raw_size INTEGER NOT NULL DEFAULT 0",
+                &[],
+            )?;
+        }
+        if version < FORMAT_VERSION {
+            db.execute(c"PRAGMA user_version = 4", &[])?;
         }
         // Closing on any earlier error rolls back the entire initialization.
         db.execute(c"COMMIT", &[])?;
@@ -122,17 +131,45 @@ impl SqliteStore {
     }
 }
 
+fn decode_payload(payload: &[u8], size: i64) -> io::Result<std::borrow::Cow<'_, [u8]>> {
+    if size == 0 {
+        return Ok(std::borrow::Cow::Borrowed(payload));
+    }
+    usize::try_from(size)
+        .ok()
+        .and_then(|len| {
+            crate::compression::decompress(payload, len).filter(|bytes| bytes.len() == len)
+        })
+        .map(std::borrow::Cow::Owned)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "invalid compressed delta"))
+}
+
 // Both arms share one SQLite read snapshot during concurrent compaction.
 fn visit_records(
     db: &mut Connection,
     target: TargetId,
+    page_start: Option<DeltaId>,
+    known: impl Fn(DeltaId) -> bool,
     mut visit: impl FnMut(DeltaId, bool, &[u8]),
 ) -> io::Result<()> {
+    let first = page_start.unwrap_or(DeltaId {
+        writer: [0; 16],
+        sequence: 0,
+    });
+    let sequence = first.sequence.to_be_bytes();
+    let base = (first.sequence & !255).to_be_bytes();
+    // Both tables use (target,writer,sequence) key order. A cursor inside
+    // a partially packed interval must include its pack and any loose holes.
     let mut rows = db.prepare(
-        c"SELECT writer, sequence, payload, 0 FROM deltas WHERE target = ?1
-              UNION ALL SELECT writer, start, records, 1 FROM packs WHERE target = ?1",
-        &[&target.0],
+        c"SELECT writer, sequence, payload, 0, raw_size FROM deltas
+            WHERE target = ?1 AND (writer, sequence) >= (?2, ?3)
+          UNION ALL SELECT writer, start, records, 1, 0 FROM packs
+            WHERE target = ?1 AND (writer, start) >= (?2, ?4)
+          ORDER BY 1,2",
+        &[&target.0, &first.writer, &sequence, &base],
     )?;
+    let mut block = None;
+    let mut loose_bytes = 0usize;
     while let Some(row) = rows.next()? {
         let writer = row
             .blob(0)?
@@ -146,12 +183,54 @@ fn visit_records(
             writer,
             sequence: u64::from_be_bytes(sequence),
         };
-        let payload = row.blob(2)?;
+        let current = DeltaId {
+            sequence: id.sequence & !255,
+            ..id
+        };
+        if page_start.is_some() && block.is_some_and(|previous| current != previous) {
+            break;
+        }
+        let mut emit = |key, skip, bytes: &[u8]| {
+            if key >= first {
+                block = Some(current);
+                visit(key, skip, bytes);
+            }
+        };
         if row.integer(3)? == 0 {
-            visit(id, false, payload);
+            if known(id) {
+                emit(id, true, &[]);
+            } else {
+                let payload = decode_payload(row.blob(2)?, row.integer(4)?)?;
+                loose_bytes = loose_bytes.saturating_add(payload.len());
+                emit(id, false, &payload);
+                if page_start.is_some() && loose_bytes > crate::PAGE_BYTES {
+                    break;
+                }
+            }
+        } else if row.blob(2)?.starts_with(pack::DENSE)
+            && id.sequence & 255 == 0
+            && (0..256).all(|offset| {
+                known(DeltaId {
+                    sequence: id.sequence + offset,
+                    ..id
+                })
+            })
+        {
+            // Only dense pages guarantee there are no holes in this range.
+            for offset in 0..256 {
+                emit(
+                    DeltaId {
+                        sequence: id.sequence + offset,
+                        ..id
+                    },
+                    true,
+                    &[],
+                );
+            }
         } else {
-            pack::visit(payload, id.sequence, |sequence, covered, bytes| {
-                visit(DeltaId { sequence, ..id }, covered, bytes)
+            pack::visit(row.blob(2)?, id.sequence, |sequence, covered, bytes| {
+                let key = DeltaId { sequence, ..id };
+                emit(key, covered || known(key), bytes)
             })?;
         }
     }
@@ -164,46 +243,139 @@ impl DeltaStore for SqliteStore {
 
     async fn load(&mut self, target: TargetId) -> io::Result<StoredHistory> {
         let mut history = StoredHistory::new();
-        visit_records(&mut self.0, target, |id, covered, bytes| {
-            history.insert(
-                id,
-                if covered {
-                    StoredDelta::Subsumed
-                } else {
-                    StoredDelta::Replay(bytes.to_vec())
-                },
-            );
-        })?;
+        visit_records(
+            &mut self.0,
+            target,
+            None,
+            |_| false,
+            |id, covered, bytes| {
+                history.insert(
+                    id,
+                    if covered {
+                        StoredDelta::Subsumed
+                    } else {
+                        StoredDelta::Replay(bytes.to_vec())
+                    },
+                );
+            },
+        )?;
         Ok(history)
     }
 
+    async fn sync_page(
+        &mut self,
+        target: TargetId,
+        after: Option<DeltaId>,
+        known: impl Fn(DeltaId) -> bool,
+    ) -> io::Result<SyncPage> {
+        let first = match after {
+            None => DeltaId {
+                writer: [0; 16],
+                sequence: 0,
+            },
+            Some(id) if id.sequence != u64::MAX => DeltaId {
+                sequence: id.sequence + 1,
+                ..id
+            },
+            Some(id) => {
+                let Some(next) = u128::from_be_bytes(id.writer).checked_add(1) else {
+                    return Ok(SyncPage::new());
+                };
+                DeltaId {
+                    writer: next.to_be_bytes(),
+                    sequence: 0,
+                }
+            }
+        };
+        let mut page = SyncPage::new();
+        visit_records(
+            &mut self.0,
+            target,
+            Some(first),
+            known,
+            |id, skip, bytes| {
+                page.insert(id, (!skip).then(|| bytes.to_vec()));
+            },
+        )?;
+        // Packed and loose writes interleave. Trim only after sorting them so
+        // no unvisited hole can fall behind the cursor. One large row may stand alone.
+        let mut total = 0usize;
+        let mut cutoff = None;
+        for (i, (&id, payload)) in page.iter().enumerate() {
+            total = total.saturating_add(payload.as_ref().map_or(0, Vec::len));
+            if i > 0 && total > crate::PAGE_BYTES {
+                cutoff = Some(id);
+                break;
+            }
+        }
+        if let Some(id) = cutoff {
+            page.split_off(&id);
+        }
+        Ok(page)
+    }
+
     async fn put(&mut self, delta: &Delta) -> io::Result<PutOutcome> {
-        // SQLite integers are signed. Fixed-width big-endian bytes preserve
-        // the complete u64 range and its ordering in the primary key.
-        let sequence = delta.id.sequence.to_be_bytes();
-        let params: &[&[u8]] = &[&delta.target.0, &delta.id.writer, &sequence, &delta.payload];
-        self.0.write_transaction(|db| {
-            if let Some(outcome) = pack::check_retry(db, delta)? {
-                return Ok(outcome);
+        self.0.write_transaction(|db| insert(db, delta))
+    }
+
+    async fn put_batch(&mut self, deltas: &[Delta]) -> io::Result<BatchOutcome> {
+        use std::ops::ControlFlow;
+        self.0.try_write(|db| {
+            let mut outcomes = Vec::with_capacity(deltas.len());
+            for delta in deltas {
+                let outcome = insert(db, delta)?;
+                if outcome == PutOutcome::Conflict {
+                    return Ok(ControlFlow::Break(BatchOutcome::Conflict(delta.id)));
+                }
+                outcomes.push(outcome);
             }
-            db.execute(INSERT, params)?;
-            if db.changes() == 1 {
-                return Ok(PutOutcome::Inserted);
-            }
-            // Records are immutable, so this comparison remains valid across
-            // connections. A conflicting retry must never replace the original.
-            let identical = db.integer(
-                c"SELECT payload = ?4 FROM deltas
-            WHERE target = ?1 AND writer = ?2 AND sequence = ?3",
-                params,
-            )?;
-            Ok(if identical == 1 {
-                PutOutcome::AlreadyPresent
-            } else {
-                PutOutcome::Conflict
-            })
+            Ok(ControlFlow::Continue(BatchOutcome::Committed(outcomes)))
         })
     }
+}
+
+fn insert(db: &mut Connection, delta: &Delta) -> io::Result<PutOutcome> {
+    // SQLite integers are signed. Fixed-width big-endian bytes preserve
+    // the complete u64 range and its ordering in the primary key.
+    let sequence = delta.id.sequence.to_be_bytes();
+    let compressed = crate::compression::compress(&delta.payload);
+    let size = compressed
+        .as_ref()
+        .map_or(0, |_| delta.payload.len())
+        .to_string();
+    let payload = compressed.as_deref().unwrap_or(&delta.payload);
+    let params: &[&[u8]] = &[
+        &delta.target.0,
+        &delta.id.writer,
+        &sequence,
+        payload,
+        size.as_bytes(),
+    ];
+    if let Some(outcome) = pack::check_retry(db, delta)? {
+        return Ok(outcome);
+    }
+    db.execute(INSERT, params)?;
+    if db.changes() == 1 {
+        pack::seal_page(db, delta)?;
+        return Ok(PutOutcome::Inserted);
+    }
+    // Records are immutable, so this comparison remains valid across
+    // connections. A conflicting retry must never replace the original.
+    let keys = &params[..3];
+    let mut query = db.prepare(
+        c"SELECT payload, raw_size FROM deltas
+            WHERE target = ?1 AND writer = ?2 AND sequence = ?3",
+        keys,
+    )?;
+    let row = query
+        .next()?
+        .ok_or_else(|| io::Error::other("missing delta"))?;
+    let original = decode_payload(row.blob(0)?, row.integer(1)?)?;
+    Ok(if *original == delta.payload {
+        PutOutcome::AlreadyPresent
+    } else {
+        PutOutcome::Conflict
+    })
 }
 
 #[cfg(test)]
@@ -325,13 +497,127 @@ mod tests {
     }
 
     #[test]
+    fn batch_conflict_rolls_back_a_sealed_page_and_preserves_retries() {
+        let db = TestDb::new();
+        let mut store = SqliteStore::open(db.path()).unwrap();
+        let prefix: Vec<_> = (0..255).map(|n| delta(1, n, &[n as u8])).collect();
+        let _ = run(store.put_batch(&prefix)).unwrap();
+        let last = delta(1, 255, &[255]);
+        let saved = delta(1, 256, &[0]);
+        run(store.put(&saved)).unwrap();
+
+        let conflict = run(store.put_batch(&[last.clone(), delta(1, 256, &[1])])).unwrap();
+        drop(store);
+        let mut store = SqliteStore::open(db.path()).unwrap();
+        let persisted = run(store.load(last.target)).unwrap();
+        let retry = run(store.put_batch(&[last.clone(), saved.clone()])).unwrap();
+
+        assert_eq!(conflict, BatchOutcome::Conflict(saved.id));
+        assert_eq!(persisted.len(), 256);
+        assert!(!persisted.contains_key(&last.id));
+        assert_eq!(persisted[&saved.id], StoredDelta::Replay(vec![0]));
+        assert_eq!(
+            retry,
+            BatchOutcome::Committed(vec![PutOutcome::Inserted, PutOutcome::AlreadyPresent])
+        );
+    }
+
+    #[test]
+    fn a_byte_limit_inside_a_sparse_pack_keeps_late_arrivals_in_order() {
+        let db = TestDb::new();
+        let mut store = SqliteStore::open(db.path()).unwrap();
+        let target = TargetId([1; 16]);
+        for n in [0, 4, 250] {
+            run(store.put(&delta(1, n, &[n as u8]))).unwrap();
+        }
+        store.compact(target, |_| BTreeSet::new()).unwrap();
+        run(store.put(&delta(1, 1, &vec![1; crate::PAGE_BYTES]))).unwrap();
+        run(store.put(&delta(1, 2, &[2]))).unwrap();
+        let mut after = None;
+        let mut ids = Vec::new();
+
+        loop {
+            let page = run(store.sync_page(target, after, |id| id.sequence == 250)).unwrap();
+            if page.is_empty() {
+                break;
+            }
+            after = page.last_key_value().map(|(&id, _)| id);
+            ids.extend(page.keys().map(|id| id.sequence));
+        }
+
+        assert_eq!(ids, [0, 1, 2, 4, 250]);
+    }
+
+    #[test]
+    fn sync_keeps_known_ids_and_reads_only_missing_payloads() {
+        let db = TestDb::new();
+        let mut store = SqliteStore::open(db.path()).unwrap();
+        for sequence in 0..513 {
+            run(store.put(&delta(1, sequence, &[sequence as u8]))).unwrap();
+        }
+
+        let mut history = SyncPage::new();
+        let mut sizes = Vec::new();
+        loop {
+            let after = history.last_key_value().map(|(&id, _)| id);
+            let page =
+                run(store.sync_page(TargetId([1; 16]), after, |id| id.sequence != 258)).unwrap();
+            if page.is_empty() {
+                break;
+            }
+            sizes.push(page.len());
+            history.extend(page);
+        }
+
+        assert_eq!(sizes, [256, 256, 1]);
+
+        assert_eq!(history.len(), 513);
+        assert_eq!(history.values().flatten().count(), 1);
+        assert_eq!(history[&delta(1, 258, &[]).id], Some(vec![2]));
+    }
+
+    #[test]
+    fn sequential_writes_pack_complete_pages_and_preserve_retries_after_restart() {
+        let db = TestDb::new();
+        let mut store = SqliteStore::open(db.path()).unwrap();
+        let mut expected = StoredHistory::new();
+        for sequence in 0..513 {
+            let record = delta(1, sequence, &[sequence as u8; 512]);
+            run(store.put(&record)).unwrap();
+            expected.insert(record.id, StoredDelta::Replay(record.payload));
+        }
+        drop(store);
+
+        let mut reopened = SqliteStore::open(db.path()).unwrap();
+        let pages = reopened
+            .0
+            .integer(c"SELECT count(*) FROM packs", &[])
+            .unwrap();
+        let loose = reopened
+            .0
+            .integer(c"SELECT count(*) FROM deltas", &[])
+            .unwrap();
+        let retry = run(reopened.put(&delta(1, 255, &[255; 512]))).unwrap();
+        let conflict = run(reopened.put(&delta(1, 256, &[1; 512]))).unwrap();
+        let history = run(reopened.load(TargetId([1; 16]))).unwrap();
+
+        assert_eq!(pages, 2);
+        assert_eq!(loose, 1);
+        assert_eq!(retry, PutOutcome::AlreadyPresent);
+        assert_eq!(conflict, PutOutcome::Conflict);
+        assert_eq!(history, expected);
+    }
+
+    #[test]
     fn packing_reduces_file_size_and_preserves_every_required_payload() {
         let db = TestDb::new();
         let mut store = SqliteStore::open(db.path()).unwrap();
         let target = TargetId([1; 16]);
         // Opaque operations with a common header but distinct, significant tails.
         let mut expected = StoredHistory::new();
-        for sequence in 0..1024 {
+        // Backfill the highest sequence first to exercise explicit compaction
+        // of out-of-order writes that did not seal a page on insertion.
+        for sequence in (0..1024).rev() {
             let mut record = delta(1, sequence, &[0xab; 200]);
             record.payload.extend(sequence.to_le_bytes());
             run(store.put(&record)).unwrap();
@@ -391,10 +677,42 @@ mod tests {
     }
 
     #[test]
+    fn compressed_payloads_survive_packing_and_retries() {
+        let db = TestDb::new();
+        let mut store = SqliteStore::open(db.path()).unwrap();
+        let record = delta(1, 0, &[42; 4096]);
+        run(store.put(&record)).unwrap();
+
+        let size = store
+            .0
+            .integer(c"SELECT length(payload) FROM deltas", &[])
+            .unwrap();
+        let retry = run(store.put(&record)).unwrap();
+        store.compact(record.target, |_| BTreeSet::new()).unwrap();
+        let mut reopened = SqliteStore::open(db.path()).unwrap();
+        let packed_retry = run(reopened.put(&record)).unwrap();
+        let conflict = run(reopened.put(&delta(1, 0, &[43; 4096]))).unwrap();
+        let restored = run(reopened.load(record.target)).unwrap();
+
+        assert!(size < 4096);
+        assert_eq!(retry, PutOutcome::AlreadyPresent);
+        assert_eq!(packed_retry, PutOutcome::AlreadyPresent);
+        assert_eq!(conflict, PutOutcome::Conflict);
+        assert_eq!(
+            restored,
+            StoredHistory::from([(record.id, StoredDelta::Replay(record.payload))])
+        );
+    }
+
+    #[test]
     fn retiring_a_large_value_reclaims_its_pages_and_still_checks_retries() {
         let db = TestDb::new();
         let mut store = SqliteStore::open(db.path()).unwrap();
-        let old = delta(1, 0, &vec![0x45; 256 * 1024]);
+        // Use high-entropy bytes so the initial value occupies real pages.
+        let bytes = (0u32..65_536)
+            .flat_map(|i| i.wrapping_mul(0x9e37_79b1).to_le_bytes())
+            .collect::<Vec<_>>();
+        let old = delta(1, 0, &bytes);
         let changed = delta(1, 0, &vec![0x46; old.payload.len()]);
         let latest = delta(1, 1, &vec![0x47; 128 * 1024]);
         run(store.put(&old)).unwrap();
@@ -430,6 +748,10 @@ mod tests {
         let mut store = SqliteStore::open(db.path()).unwrap();
         run(store.put(&old)).unwrap();
         store.0.execute(c"DROP TABLE packs", &[]).unwrap();
+        store
+            .0
+            .execute(c"ALTER TABLE deltas DROP COLUMN raw_size", &[])
+            .unwrap();
         store.0.execute(c"PRAGMA user_version = 1", &[]).unwrap();
         drop(store);
 
@@ -589,6 +911,7 @@ mod tests {
                     &record.id.writer,
                     &record.id.sequence.to_be_bytes(),
                     &record.payload,
+                    b"0",
                 ],
             )
             .unwrap();

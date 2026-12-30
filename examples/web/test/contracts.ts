@@ -8,6 +8,7 @@ import {
 import { renderEditableDocument } from "../../../browser/src/rich-text.js";
 import { renderExtensions, renderInline } from "../extensions.js";
 import { renderTable } from "../table.js";
+import { openDraft } from "../draft.js";
 
 type Markdown = Awaited<ReturnType<typeof loadMarkdown>>;
 type State = ReturnType<Markdown["current"]>;
@@ -344,7 +345,7 @@ async function structuredPaste(dispatch: (editor: HTMLElement, text: string) => 
 async function restoredCursorMotion(command: EditCommand, from: number, to: number) {
   const editor = await loadMarkdown("./stratalith-commonmark.wasm");
   const source = await loadMarkdown("./stratalith.wasm", (snapshot) => {
-    editor.restoreDraft(snapshot);
+    editor.restoreDraft(snapshot());
   });
   insert(source, "👍🏽e\u0301  don't!");
 
@@ -543,21 +544,12 @@ async function headingShortcutHistory() {
   equal(editor.innerHTML, heading);
 }
 
-function requireSharing<Sharing>(editor: { sharing: Sharing | undefined }): Sharing {
-  if (!editor.sharing) {
-    throw new Error("Expected a sync-enabled Wasm module");
-  }
-  return editor.sharing;
-}
-
 async function sharedHeading() {
-  const source = await loadMarkdown("./stratalith-sync.wasm");
+  const source = await loadMarkdown("./stratalith.wasm");
   const element = document.createElement("div");
   document.body.replaceChildren(element);
-  const peer = await mountEditor(element, { wasmUrl: "./stratalith-sync.wasm" });
-  const receiver = requireSharing(peer);
-  requireSharing(source).startSharing(new Uint8Array(16).fill(1));
-  receiver.startSharing(new Uint8Array(16).fill(2));
+  const peer = await mountEditor(element, { wasmUrl: "./stratalith.wasm" });
+  const receiver = peer.sharing;
   const pasted = source.edit(EditCommand.Paste, source.current().selection, "# **猫**");
   if (!pasted?.operations) {
     throw new Error("Expected a committed paste");
@@ -574,17 +566,15 @@ async function sharedHeading() {
 
 async function sharedTable() {
   const [source, receiver] = await Promise.all([
-    loadMarkdown("./stratalith-sync.wasm"),
-    loadMarkdown("./stratalith-sync.wasm"),
+    loadMarkdown("./stratalith.wasm"),
+    loadMarkdown("./stratalith.wasm"),
   ]);
   const editor = document.createElement("div");
   document.body.replaceChildren(editor);
   const mounted = attachEditor(editor, receiver, reportError, {
     renderExtension: renderTable,
   });
-  const peer = requireSharing(mounted);
-  requireSharing(source).startSharing(new Uint8Array(16).fill(1));
-  peer.startSharing(new Uint8Array(16).fill(2));
+  const peer = mounted.sharing;
   const markdown = "| A | B |\n| --- | ---: |\n| **one** | two |\n";
 
   const pasted = source.edit(EditCommand.Paste, source.current().selection, markdown);
@@ -755,8 +745,8 @@ async function tableCellEditsPreserveGfm() {
 async function clearDocumentContainingATable() {
   for (const legacy of [false, true]) {
     let snapshot = new Uint8Array();
-    const capture = (bytes: Uint8Array) => {
-      snapshot = new Uint8Array(bytes);
+    const capture = (read: () => Uint8Array) => {
+      snapshot = new Uint8Array(read());
     };
     const markdown = await loadMarkdown("./stratalith.wasm", capture);
     const editor = document.createElement("div");
@@ -803,15 +793,14 @@ async function extensionsAreSelectedByTheWasmApplication() {
 }
 
 async function remoteSplitPreservesCaret() {
-  const source = await loadMarkdown("./stratalith-sync.wasm");
+  const source = await loadMarkdown("./stratalith.wasm");
   const element = document.createElement("div");
   document.body.replaceChildren(element);
-  const peer = await mountEditor(element, { wasmUrl: "./stratalith-sync.wasm" });
-  const origin = requireSharing(source);
-  const receiver = requireSharing(peer);
-  origin.startSharing(new Uint8Array(16).fill(1));
+  const peer = await mountEditor(element, { wasmUrl: "./stratalith.wasm" });
+  const origin = source.sharing;
+  const receiver = peer.sharing;
   const batches: (readonly Uint8Array[])[] = [];
-  receiver.startSharing(new Uint8Array(16).fill(2), (batch) => batches.push(batch));
+  receiver.onLocalOperations((batch) => batches.push(batch));
   insert(source, "abcd");
   const seed = origin.operation(0);
   if (!seed) {
@@ -853,11 +842,9 @@ async function remoteSplitPreservesCaret() {
 async function sharedShortcutPublishesEveryLocalOperation() {
   const element = document.createElement("div");
   document.body.replaceChildren(element);
-  const editor = await mountEditor(element, { wasmUrl: "./stratalith-sync.wasm" });
+  const editor = await mountEditor(element, { wasmUrl: "./stratalith.wasm" });
   const batches: number[] = [];
-  requireSharing(editor).startSharing(new Uint8Array(16).fill(1), (batch) =>
-    batches.push(batch.length),
-  );
+  editor.sharing.onLocalOperations((batch) => batches.push(batch.length));
 
   input(element, "historyUndo");
   input(element, "insertText", "# ");
@@ -1218,13 +1205,11 @@ async function shareParagraph() {
   const element = document.createElement("div");
   document.body.replaceChildren(element);
   const editor = await mountEditor(element, {
-    wasmUrl: "./stratalith-sync.wasm",
+    wasmUrl: "./stratalith.wasm",
     renderExtension: renderExtensions((_id, source) => source),
   });
   const batches: number[] = [];
-  requireSharing(editor).startSharing(new Uint8Array(16).fill(1), (batch) =>
-    batches.push(batch.length),
-  );
+  editor.sharing.onLocalOperations((batch) => batches.push(batch.length));
   clipboard(element, "paste", ":::warning\n```\ncode\n```\n:::");
   const initial = batches.length;
 
@@ -1334,17 +1319,91 @@ async function keyboardContracts() {
   await tabBindings();
 }
 
+async function localDraftKeepsOperationsWhenShared() {
+  const id = crypto.randomUUID();
+  const stored = await openDraft(id);
+  let saving: Promise<void> | undefined;
+  const local = await loadMarkdown("./stratalith.wasm", (capture) => {
+    saving = stored.save(capture, local.mergeDraft);
+  });
+  insert(local, "first");
+  await saving;
+  insert(local, " second");
+  await saving;
+  const shared = await loadMarkdown("./stratalith.wasm");
+  const peer = shared.sharing;
+
+  const reopened = await openDraft(id);
+  shared.restoreDraft(reopened.snapshot ?? new Uint8Array());
+  const second = peer.operation(1);
+
+  equal(shared.toMarkdown().trim(), "first second");
+  equal(second !== null, true);
+  equal(peer.operation(2), null);
+}
+
+async function concurrentDraftSavesKeepBothOfflineBranches() {
+  const id = crypto.randomUUID();
+  const open = async () => {
+    let saving: Promise<void> | undefined;
+    const editor = await loadMarkdown("./stratalith.wasm", (capture) => {
+      saving = draft.save(capture, editor.mergeDraft);
+    });
+    const draft = await openDraft(id);
+    return async (text: string) => {
+      insert(editor, text);
+      await saving;
+    };
+  };
+  const [left, right] = await Promise.all([open(), open()]);
+  const restored = await loadMarkdown("./stratalith.wasm");
+
+  await left("A");
+  await right("B");
+  await right("C");
+  const saved = await openDraft(id);
+  const savedBytes = saved.snapshot ?? new Uint8Array();
+  restored.restoreDraft(savedBytes);
+
+  const text = restored.toMarkdown().trim();
+  restored.edit(EditCommand.Undo, restored.current().selection);
+  restored.edit(EditCommand.Undo, restored.current().selection);
+  const leftText = restored.toMarkdown().trim();
+  restored.edit(EditCommand.Undo, restored.current().selection);
+
+  // B is the checkpoint. C appends one frame after the conflict.
+  equal(new DataView(savedBytes.buffer, savedBytes.byteOffset).getUint32(28, true), 1);
+  equal(leftText, "A");
+  equal(restored.toMarkdown().trim(), "");
+  equal(text.length, 3);
+  equal(text.includes("A") && text.includes("B") && text.includes("C"), true);
+}
+
+async function leavingAndRejoiningKeepsTheReplica() {
+  const editor = await loadMarkdown("./stratalith.wasm");
+  const target = new Uint8Array(16);
+  insert(editor, "A");
+  const first = editor.sharing.joinRelay(target);
+  const before = editor.sharing.operation(0);
+
+  first.leave();
+  insert(editor, "B");
+  const second = editor.sharing.joinRelay(target);
+  editor.edit(EditCommand.Undo, editor.current().selection);
+
+  equal(editor.toMarkdown().trim(), "A");
+  equal(editor.sharing.operation(0), before);
+  equal(second.subscribe().length > 0, true);
+}
+
 async function relayPreservesEditorOnDraftRestore() {
   let draft = new Uint8Array();
-  const local = await loadMarkdown("./stratalith.wasm", (bytes) => {
-    draft = new Uint8Array(bytes);
+  const local = await loadMarkdown("./stratalith.wasm", (read) => {
+    draft = new Uint8Array(read());
   });
   insert(local, "draft");
-  const shared = await loadMarkdown("./stratalith-sync.wasm");
-  const peer = requireSharing(shared).joinRelay(
-    new Uint8Array(16),
-    new Uint8Array(16).fill(1),
-  );
+  const shared = await loadMarkdown("./stratalith.wasm");
+  const peer = shared.sharing.joinRelay(new Uint8Array(16));
   insert(shared, "live");
 
   let failure;
@@ -1448,11 +1507,322 @@ async function presentationContracts() {
   await taskClipboard();
 }
 
-async function run() {
-  await slashMenuContracts();
+async function directImportKeepsTheSameReceiptsWhenJoining() {
+  const author = await loadMarkdown("./stratalith.wasm");
+  const reader = await loadMarkdown("./stratalith.wasm");
+  const target = new Uint8Array(16);
+  insert(author, "A");
+  const operation = author.sharing.operation(0) ?? new Uint8Array();
+  const expected = author.sharing.joinRelay(target).subscribe();
+
+  reader.sharing.applyRemote(operation);
+  reader.sharing.applyRemote(operation);
+  const actual = reader.sharing.joinRelay(target).subscribe();
+
+  equal(actual, expected);
+}
+
+async function reopenDraft(id: string) {
+  let saving: Promise<void> | undefined;
+  const editor = await loadMarkdown("./stratalith.wasm", (capture) => {
+    saving = draft.save(capture, editor.mergeDraft);
+  });
+  const draft = await openDraft(id, editor);
+  return { editor, saved: () => saving };
+}
+
+async function legacyDraftRetainsNewUndoHistory() {
+  const id = crypto.randomUUID();
+  const draft = await openDraft(id);
+  const header = new Uint8Array(28);
+  const original = await loadMarkdown("./stratalith.wasm", (capture) => {
+    header.set(capture(0).subarray(0, 28));
+  });
+  insert(original, "first");
+  const operation = original.sharing.operation(0);
+  if (!operation) {
+    throw new Error("Missing operation");
+  }
+  const legacy = new Uint8Array(32 + operation.length);
+  legacy.set(header);
+  legacy[3] = 1;
+  new DataView(legacy.buffer).setUint32(28, operation.length, true);
+  legacy.set(operation, 32);
+  await draft.save(() => legacy, original.mergeDraft);
+
+  const migrated = await reopenDraft(id);
+  insert(migrated.editor, " second");
+  await migrated.saved();
+  const reopened = await reopenDraft(id);
+  reopened.editor.edit(EditCommand.Undo, reopened.editor.current().selection);
+  await reopened.saved();
+  const undone = await reopenDraft(id);
+  undone.editor.edit(EditCommand.Redo, undone.editor.current().selection);
+  await undone.saved();
+  const restored = await reopenDraft(id);
+
+  equal(reopened.editor.toMarkdown().trim(), "first");
+  equal(restored.editor.toMarkdown().trim(), "first second");
+  equal(restored.editor.sharing.operation(0), operation);
+}
+
+async function checkpointKeepsTheIncrementalTail() {
+  const id = crypto.randomUUID();
+  const first = await reopenDraft(id);
+  insert(first.editor, "a");
+  await first.saved();
+
+  insert(first.editor, "b");
+  const transaction = first.saved();
+  for (let index = 1; index < 512; index += 1) {
+    insert(first.editor, "b");
+  }
+  const sameTransaction = first.saved() === transaction;
+  await first.saved();
+  insert(first.editor, "c");
+  await first.saved();
+  const saved = await openDraft(id);
+  const snapshot = saved.snapshot ?? new Uint8Array();
+  const restored = await reopenDraft(id);
+  restored.editor.edit(EditCommand.Undo, restored.editor.current().selection);
+  await restored.saved();
+
+  equal(sameTransaction, true);
+  equal(new DataView(snapshot.buffer, snapshot.byteOffset).getUint32(28, true), 513);
+  equal(restored.editor.toMarkdown().trim(), "a" + "b".repeat(512));
+}
+
+async function uploadWaitsForTheTransport() {
+  const markdown = await loadMarkdown("./stratalith.wasm");
+  const element = document.createElement("div");
+  document.body.append(element);
+  const mounted = attachEditor(element, markdown, (error) => {
+    throw error;
+  });
+  let ready = false;
+  const uploads: Uint8Array[] = [];
+  const peer = mounted.sharing.joinRelay(
+    new Uint8Array(16),
+    (frame) => uploads.push(frame),
+    () => ready,
+  );
+  mounted.focus();
+
+  input(element, "insertText", "a");
+  input(element, "insertText", "b");
+  const waiting = uploads.length;
+  ready = true;
+  peer.resumeUploads();
+  peer.resumeUploads();
+  peer.leave();
+  mounted.destroy();
+  element.remove();
+
+  equal(waiting, 0);
+  equal(uploads.length, 1);
+  equal(markdown.toMarkdown().trim(), "ab");
+}
+
+async function blockedUploadsReadSealedPagesInOrder() {
+  const source = await loadMarkdown("./stratalith.wasm");
+  const destination = await loadMarkdown("./stratalith.wasm");
+  const target = new Uint8Array(16);
+  const sender = source.sharing.joinRelay(target);
+  const receiver = destination.sharing.joinRelay(target);
+  for (let index = 0; index < 530; index += 1) {
+    insert(source, String(index % 10));
+  }
+
+  const counts = [];
+  for (let frame = sender.nextUpload(); frame.length; frame = sender.nextUpload()) {
+    receiver.receive(frame, destination.current().selection);
+    counts.push(destination.toMarkdown().trim().length);
+  }
+
+  equal(counts, [256, 512, 530]);
+  equal(destination.toMarkdown(), source.toMarkdown());
+  equal(destination.sharing.operation(0), source.sharing.operation(0));
+  equal(destination.sharing.operation(529), source.sharing.operation(529));
+}
+
+async function deferredHistoryKeepsInputInOrder() {
+  const id = crypto.randomUUID();
+  const first = await reopenDraft(id);
+  for (let index = 0; index < 513; index += 1) {
+    insert(first.editor, "a");
+  }
+  await first.saved();
+  const reads: number[] = [];
+  const deferred: number[] = [];
+  const editor = await loadMarkdown("./stratalith.wasm");
+  await openDraft(id, {
+    ...editor,
+    beginDraft(metadata) {
+      const reader = editor.beginDraft(metadata);
+      return {
+        ...reader,
+        finish(start, undo, suffix, pages) {
+          for (const [index, load] of pages) {
+            deferred.push(index);
+            pages.set(index, () => {
+              reads.push(index);
+              return load();
+            });
+          }
+          reader.finish(start, undo, suffix, pages);
+        },
+      };
+    },
+  });
+  const element = document.createElement("div");
+  element.contentEditable = "true";
+  document.body.append(element);
+  const errors: unknown[] = [];
+  const mounted = attachEditor(element, editor, (error) => errors.push(error));
+  mounted.focus();
+  const completed = new Promise<void>((resolve) => {
+    let count = 0;
+    mounted.sharing.onLocalOperations(() => {
+      count += 1;
+      if (count === 3) {
+        resolve();
+      }
+    });
+  });
+
+  input(element, "historyUndo");
+  const beforeCrossing = reads.slice();
+  input(element, "historyUndo");
+  input(element, "insertText", "X");
+  await completed;
+  mounted.destroy();
+  element.remove();
+
+  equal(errors, []);
+  equal(deferred, [0, 1]);
+  equal(beforeCrossing, []);
+  equal(reads, [1]);
+  equal(editor.toMarkdown().trim(), "a".repeat(511) + "X");
+}
+
+async function changedPagesRetainOldUndoAndDiscardAbandonedRedo() {
+  const id = crypto.randomUUID();
+  const first = await reopenDraft(id);
+  for (let index = 0; index < 520; index += 1) {
+    insert(first.editor, "a");
+  }
+  await first.saved();
+  const before = first.editor.sharing.operation(0);
+  const restored = await reopenDraft(id);
+
+  for (let index = 0; index < 260; index += 1) {
+    await restored.editor.prepareHistory(EditCommand.Undo);
+    restored.editor.edit(EditCommand.Undo, restored.editor.current().selection);
+  }
+  await restored.saved();
+  const undone = await reopenDraft(id);
+  undone.editor.edit(EditCommand.Redo, undone.editor.current().selection);
+  insert(undone.editor, "X");
+  // A second checkpoint must drop the abandoned redo page in IndexedDB.
+  for (let index = 0; index < 256; index += 1) {
+    undone.editor.edit(
+      EditCommand.ReplaceRange,
+      undone.editor.current().selection,
+      "b",
+      index,
+    );
+  }
+  await undone.saved();
+  const branch = await reopenDraft(id);
+  branch.editor.edit(EditCommand.Redo, branch.editor.current().selection);
+  await branch.saved();
+
+  equal(branch.editor.sharing.operation(0), before);
+  equal(branch.editor.toMarkdown().trim(), "a".repeat(261) + "X" + "b".repeat(256));
+}
+
+async function simultaneousFirstOpenSharesOneSeed() {
+  const id = crypto.randomUUID();
+  const open = async () => {
+    const editor = await loadMarkdown("./stratalith.wasm");
+    const draft = await openDraft(id, editor, () => insert(editor, "seed"));
+    return { editor, draft };
+  };
+  const [left, right] = await Promise.all([open(), open()]);
+  const before = left.editor.sharing.operation(0);
+
+  insert(left.editor, "A");
+  insert(right.editor, "B");
+  await Promise.all(
+    [left, right].map(({ editor, draft }) =>
+      draft.save(editor.captureDraft, editor.mergeDraft),
+    ),
+  );
+  const reopened = await reopenDraft(id);
+
+  equal(right.editor.sharing.operation(0), before);
+  equal(reopened.editor.sharing.operation(0), before);
+  equal(reopened.editor.captureDraft.count(), 3);
+  equal(reopened.editor.toMarkdown().trim().length, 6);
+}
+
+async function concurrentDraftRolloverKeepsLateWrites() {
+  const id = crypto.randomUUID();
+  const [first, second, third] = await Promise.all([
+    reopenDraft(id),
+    reopenDraft(id),
+    reopenDraft(id),
+  ]);
+  insert(first.editor, "A");
+  await first.saved();
+  insert(second.editor, "B");
+  await second.saved();
+
+  for (let index = 0; index < 256; index += 1) {
+    insert(second.editor, "x");
+  }
+  await second.saved();
+  insert(third.editor, "C");
+  await third.saved();
+  insert(second.editor, "D");
+  await second.saved();
+  const joined = await reopenDraft(id);
+  const text = joined.editor.toMarkdown().trim();
+  joined.editor.edit(EditCommand.Undo, joined.editor.current().selection);
+  await joined.saved();
+  const saved = await openDraft(id);
+  const reopened = await reopenDraft(id);
+
+  equal(text.length, 260);
+  equal(
+    ["A", "B", "C", "D", "x".repeat(256)].every((part) => text.includes(part)),
+    true,
+  );
+  equal(saved.snapshot?.[3], 5);
+  equal(reopened.editor.toMarkdown().trim().includes("D"), false);
+}
+
+async function persistenceContracts() {
+  await simultaneousFirstOpenSharesOneSeed();
+  await concurrentDraftRolloverKeepsLateWrites();
+  await checkpointKeepsTheIncrementalTail();
+  await changedPagesRetainOldUndoAndDiscardAbandonedRedo();
+  await deferredHistoryKeepsInputInOrder();
+  await uploadWaitsForTheTransport();
+  await blockedUploadsReadSealedPagesInOrder();
+  await legacyDraftRetainsNewUndoHistory();
+  await directImportKeepsTheSameReceiptsWhenJoining();
+  await concurrentDraftSavesKeepBothOfflineBranches();
+  await leavingAndRejoiningKeepsTheReplica();
+  await localDraftKeepsOperationsWhenShared();
   await relayPreservesEditorOnDraftRestore();
+}
+
+async function run() {
+  await persistenceContracts();
+  await slashMenuContracts();
   const local = await loadMarkdown("./stratalith.wasm");
-  equal(local.sharing, undefined);
+  equal(local.sharing.operation(0), null);
   await presentationContracts();
   await sharedShortcutPublishesEveryLocalOperation();
   await remoteSplitPreservesCaret();

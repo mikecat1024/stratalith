@@ -299,3 +299,46 @@ fn hidden_first_leaf_keeps_its_identity_across_remote_redo() {
     assert_text(&alice, other, "犬");
     assert_eq!(tree(alice.document()), tree(bob.document()));
 }
+
+#[cfg(feature = "collaboration")]
+#[test]
+fn rejected_replay_restores_receipts_selection_and_open_undo_group() {
+    use crate::collaboration::{execute, open_session, receive_batch};
+    use deltalith_protocol::TargetId;
+    let target = TargetId([4; 16]);
+    let mut writer = open_session(empty_editor(), target);
+    let mut reader = open_session(empty_editor(), target);
+    type_text(&mut reader.replica, "a", Some(Duration::ZERO));
+    let before = reader.replica.snapshot();
+    let subscription = reader.subscribe();
+    let mut deltas = Vec::new();
+    for command in [Command::Enter, Command::InsertText("x".into())] {
+        let cursor = writer.replica.selection();
+        deltas.extend(
+            execute(&mut writer, command, cursor, None)
+                .unwrap()
+                .outgoing,
+        );
+    }
+    let mut broken = deltas.clone();
+    broken[1].payload.truncate(2);
+    let cursor = reader.replica.selection();
+
+    let rejected = receive_batch(&mut reader, broken, cursor);
+    let after = reader.replica.snapshot();
+    let receipts = reader.subscribe();
+    type_text(&mut reader.replica, "b", Some(Duration::from_millis(50)));
+    reader
+        .replica
+        .execute(Command::Undo, reader.replica.selection(), None)
+        .unwrap();
+    let undone = reader.replica.view_bytes();
+    let cursor = reader.replica.selection();
+    let applied = receive_batch(&mut reader, deltas, cursor).unwrap();
+
+    assert!(rejected.is_err());
+    assert_eq!(after, before);
+    assert_eq!(receipts, subscription);
+    assert_eq!(undone, empty_editor().view_bytes());
+    assert_eq!(applied, 2);
+}

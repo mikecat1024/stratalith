@@ -18,7 +18,6 @@ case "${1:-}" in
     --test)
         asset_dir=target/example-test
         build_wasm stratalith.wasm
-        build_wasm stratalith-sync.wasm --features sync
         cargo build --frozen --profile wasm-release --target wasm32-unknown-unknown -p stratalith-wasm --lib
         cp target/wasm32-unknown-unknown/wasm-release/stratalith_wasm.wasm "$asset_dir/stratalith-commonmark.wasm"
         cp examples/web/test/contracts.html "$asset_dir/contracts.html"
@@ -26,7 +25,7 @@ case "${1:-}" in
         ;;
     --sync)
         asset_dir=target/example-sync
-        build_wasm stratalith.wasm --features sync
+        build_wasm stratalith.wasm
         set --
         ;;
     '') build_wasm stratalith.wasm ;;

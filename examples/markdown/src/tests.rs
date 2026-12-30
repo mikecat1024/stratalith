@@ -505,7 +505,7 @@ fn deleting_exit_paragraph_preserves_previous_subtree_and_restores_caret() {
             editor
                 .execute(exit.command, editor.selection(), None)
                 .unwrap();
-            let inserted = editor.snapshot();
+            let inserted = editor.view_bytes();
             let delete = md.command(&editor, editor.selection(), action).unwrap();
 
             editor
@@ -518,7 +518,7 @@ fn deleting_exit_paragraph_preserves_previous_subtree_and_restores_caret() {
             editor
                 .execute(Command::Undo, editor.selection(), None)
                 .unwrap();
-            let undone = editor.snapshot();
+            let undone = editor.view_bytes();
 
             assert_eq!(focus.block, block, "{source}");
             assert_eq!(focus.offset, offset, "{source}");
@@ -541,7 +541,7 @@ fn forward_delete_at_code_end_removes_only_following_empty_paragraph() {
         affinity: Affinity::Upstream,
     };
     let mut editor = EditorEngine::new(doc, BlockSpan::caret(at)).unwrap();
-    let before = editor.snapshot();
+    let before = editor.view_bytes();
     let exit = md
         .paragraph_exit(editor.document(), block, ParagraphIntent::Insert, "")
         .unwrap();
@@ -551,7 +551,7 @@ fn forward_delete_at_code_end_removes_only_following_empty_paragraph() {
     let target = editor.view().track_selection(BlockSpan::caret(at)).unwrap();
 
     editor.execute(Command::Delete, target, None).unwrap();
-    let after = editor.snapshot();
+    let after = editor.view_bytes();
 
     assert_eq!(after, before);
 }

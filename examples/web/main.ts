@@ -2,6 +2,7 @@ import { openDraft } from "./draft.js";
 import { connectRelay } from "./relay.js";
 import { renderExtensions, renderInline } from "./extensions.js";
 import {
+  type DraftCapture,
   EditCommand,
   type MarkdownNode,
   attachEditor,
@@ -27,16 +28,37 @@ Check [[Tide times]] before heading out.
   - Walk the headland
 - Pack a camera`;
 
-const template = document.querySelector<HTMLElement>("#editor")!;
-const source = document.querySelector<HTMLElement>("#source")!;
-const status = document.querySelector<HTMLElement>("#status")!;
-const saveButton = document.querySelector<HTMLButtonElement>("#save")!;
-const newButton = document.querySelector<HTMLButtonElement>("#new-note")!;
-const list = document.querySelector<HTMLElement>("#notes")!;
-const draftStatus = document.querySelector<HTMLElement>("#draft-status")!;
+function elementById(id: string) {
+  const element = document.getElementById(id);
+  if (!element) {
+    throw new Error(`Missing #${id}`);
+  }
+  return element;
+}
+
+function buttonById(id: string) {
+  const button = elementById(id);
+  if (!(button instanceof HTMLButtonElement)) {
+    throw new Error(`Expected a button for #${id}`);
+  }
+  return button;
+}
+
+const template = elementById("editor");
+const source = elementById("source");
+const status = elementById("status");
+const saveButton = buttonById("save");
+const newButton = buttonById("new-note");
+const list = elementById("notes");
+const draftStatus = elementById("draft-status");
 const relay = new URLSearchParams(location.search).get("relay");
+const syncButton = buttonById("sync");
+syncButton.hidden = !relay;
 const original = "original";
-const catalogKey = `stratalith-notes:${relay ? new URL(relay, location.href).href : "local"}`;
+let catalogKey = "stratalith-notes:local";
+if (relay) {
+  catalogKey = `stratalith-notes:${new URL(relay, location.href).href}`;
+}
 
 type Note = { id: string; title: string };
 type Page = {
@@ -45,16 +67,26 @@ type Page = {
   status: string;
   error: string;
   focus: () => void;
+  disconnect?: () => void;
+  toggleSync: () => void;
 };
+
+function isNote(value: unknown): value is Note {
+  if (!value || typeof value !== "object" || !("id" in value) || !("title" in value)) {
+    return false;
+  }
+  return (
+    typeof value.title === "string" &&
+    typeof value.id === "string" &&
+    (value.id === original || /^[0-9a-f]{32}$/.test(value.id))
+  );
+}
 
 function readNotes(): Note[] {
   try {
     const saved: unknown = JSON.parse(localStorage.getItem(catalogKey) ?? "null");
     if (Array.isArray(saved)) {
-      return saved.filter((note): note is Note =>
-        note && typeof note.title === "string" &&
-        (note.id === original || (typeof note.id === "string" && /^[0-9a-f]{32}$/.test(note.id)))
-      );
+      return saved.filter(isNote);
     }
   } catch (error) {
     showError(error);
@@ -68,8 +100,13 @@ function showError(error: unknown) {
 }
 
 const notes = readNotes();
-if (!notes.some(({ id }) => id === original)) {
-  notes.unshift({ id: original, title: relay ? "" : "Field notes" });
+let firstNote = notes.find(({ id }) => id === original);
+if (!firstNote) {
+  firstNote = { id: original, title: "" };
+  if (!relay) {
+    firstNote.title = "Field notes";
+  }
+  notes.unshift(firstNote);
 }
 const pages = new Map<string, Page>();
 let active: Page | undefined;
@@ -81,7 +118,9 @@ function storeNote(note: Note) {
     saved.set(note.id, note);
     localStorage.setItem(catalogKey, JSON.stringify([...saved.values()]));
     for (const entry of saved.values()) {
-      if (!notes.some(({ id }) => id === entry.id)) notes.push(entry);
+      if (!notes.some(({ id }) => id === entry.id)) {
+        notes.push(entry);
+      }
     }
   } catch (error) {
     showError(error);
@@ -89,16 +128,18 @@ function storeNote(note: Note) {
 }
 
 function renderNotes() {
-  list.replaceChildren(...notes.map((note) => {
-    const button = document.createElement("button");
-    button.type = "button";
-    button.textContent = note.title || "Untitled";
-    if (note.id === selected) {
-      button.setAttribute("aria-current", "page");
-    }
-    button.addEventListener("click", () => void openNote(note));
-    return button;
-  }));
+  list.replaceChildren(
+    ...notes.map((note) => {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.textContent = note.title || "Untitled";
+      if (note.id === selected) {
+        button.setAttribute("aria-current", "page");
+      }
+      button.addEventListener("click", () => void openNote(note));
+      return button;
+    }),
+  );
 }
 
 function heading(nodes: MarkdownNode[]): MarkdownNode | undefined {
@@ -111,6 +152,7 @@ function heading(nodes: MarkdownNode[]): MarkdownNode | undefined {
       return nested;
     }
   }
+  return undefined;
 }
 
 function inlineText(node: MarkdownNode): string {
@@ -126,10 +168,14 @@ function inlineText(node: MarkdownNode): string {
   return node.children.map(inlineText).join("");
 }
 
-function updateTitle(note: Note, nodes: MarkdownNode[]) {
+function updateTitle(noteId: string, nodes: MarkdownNode[]) {
+  const note = notes.find(({ id }) => id === noteId);
   const h1 = heading(nodes);
-  const title = h1 ? inlineText(h1).replace(/\s+/g, " ").trim() : "";
-  if (note.title !== title) {
+  let title = "";
+  if (h1) {
+    title = inlineText(h1).replace(/\s+/g, " ").trim();
+  }
+  if (note && note.title !== title) {
     note.title = title;
     storeNote(note);
     renderNotes();
@@ -145,36 +191,63 @@ function updateSource(page: Page) {
 }
 
 async function createPage(note: Note) {
-  const element = template.cloneNode(false) as HTMLElement;
+  const element = template.cloneNode(false);
+  if (!(element instanceof HTMLElement)) {
+    throw new Error("Invalid editor template");
+  }
   let draft: Awaited<ReturnType<typeof openDraft>> | undefined;
   let latest = 0;
-  const setStatus = (message: string) => {
-    page.status = message;
-    if (page === active) draftStatus.textContent = message;
+  let connection = "";
+  let storage = "";
+  const renderStatus = () => {
+    page.status = storage;
+    if (connection && (storage === "Saved locally" || !storage)) {
+      page.status = connection;
+    }
+    if (page === active) {
+      draftStatus.textContent = page.status;
+    }
   };
+  const setStatus = (message: string) => {
+    storage = message;
+    renderStatus();
+  };
+  const setConnection = (message: string) => {
+    connection = message;
+    renderStatus();
+  };
+  let draftId = note.id;
+  if (relay) {
+    draftId = `${catalogKey}:${note.id}`;
+  }
+  const pausedKey = `stratalith-paused:${draftId}`;
   const autosave = async (
     stored: Awaited<ReturnType<typeof openDraft>>,
-    bytes: Uint8Array,
+    snapshot: DraftCapture,
     nodes: MarkdownNode[],
   ) => {
     const change = ++latest;
     setStatus("Saving…");
     try {
-      await stored.save(bytes);
+      await stored.save(snapshot, page.markdown.mergeDraft);
       if (change === latest) {
-        updateTitle(note, nodes);
+        updateTitle(note.id, nodes);
         setStatus("Saved locally");
       }
     } catch (error) {
-      if (change === latest) setStatus(`Autosave failed: ${String(error)}`);
+      if (change === latest) {
+        setStatus(`Autosave failed: ${String(error)}`);
+      }
     }
   };
-  const markdown = await loadMarkdown("./stratalith.wasm", (bytes, nodes) => {
-    if (page === active) updateSource(page);
+  const markdown = await loadMarkdown("./stratalith.wasm", (snapshot, nodes) => {
+    if (page === active) {
+      updateSource(page);
+    }
     if (draft) {
-      void autosave(draft, bytes, nodes);
+      void autosave(draft, snapshot, nodes);
     } else {
-      updateTitle(note, nodes);
+      updateTitle(note.id, nodes);
     }
   });
   const page: Page = {
@@ -183,21 +256,47 @@ async function createPage(note: Note) {
     status: "",
     error: "",
     focus: () => mounted.focus(),
-  };
-  if (!relay) {
-    try {
-      const stored = await openDraft(note.id);
-      if (stored.snapshot) {
-        page.markdown.restoreDraft(stored.snapshot);
-        setStatus("Saved locally");
-      } else if (note.id === original) {
-        page.markdown.edit(EditCommand.Paste, page.markdown.current().selection, sample);
+    toggleSync() {
+      if (!relay) {
+        return;
       }
-      draft = stored;
-      updateTitle(note, page.markdown.current().nodes);
-    } catch (error) {
-      setStatus(`Autosave unavailable: ${String(error)}`);
+      if (page.disconnect) {
+        page.disconnect();
+        page.disconnect = undefined;
+        setConnection("");
+        localStorage.setItem(pausedKey, "1");
+        return;
+      }
+
+      let target = new TextEncoder().encode("stratalith-demo1");
+      if (note.id !== original) {
+        target = Uint8Array.from(note.id.match(/../g) ?? [], (byte) =>
+          parseInt(byte, 16),
+        );
+      }
+      page.disconnect = connectRelay(mounted.sharing, relay, target, setConnection);
+      localStorage.removeItem(pausedKey);
+    },
+  };
+  try {
+    let initialize;
+    if (!relay && note.id === original) {
+      initialize = () => {
+        page.markdown.edit(
+          EditCommand.Paste,
+          page.markdown.current().selection,
+          sample,
+        );
+      };
     }
+    const stored = await openDraft(draftId, page.markdown, initialize);
+    if (stored.found) {
+      setStatus("Saved locally");
+    }
+    draft = stored;
+    updateTitle(note.id, page.markdown.current().nodes);
+  } catch (error) {
+    setStatus(`Autosave unavailable: ${String(error)}`);
   }
   const mounted = attachEditor(
     element,
@@ -210,18 +309,34 @@ async function createPage(note: Note) {
     },
     { renderExtension: renderExtensions(markdown.preview), renderInline },
   );
-  if (relay) {
-    const target = note.id === original
-      ? new TextEncoder().encode("stratalith-demo1")
-      : Uint8Array.from(note.id.match(/../g)!, (byte) => parseInt(byte, 16));
-    connectRelay(mounted.sharing, relay, target, setStatus);
+  if (relay && !localStorage.getItem(pausedKey)) {
+    page.toggleSync();
   }
   return page;
 }
 
+function renderSyncButton() {
+  syncButton.disabled = !active;
+  syncButton.textContent = "Resume sync";
+  if (active?.disconnect) {
+    syncButton.textContent = "Pause sync";
+  }
+}
+
+syncButton.addEventListener("click", () => {
+  try {
+    active?.toggleSync();
+    renderSyncButton();
+  } catch (error) {
+    showError(error);
+  }
+});
+
 let opening = false;
 async function openNote(note: Note) {
-  if (opening || (active && note.id === selected)) return;
+  if (opening || (active && note.id === selected)) {
+    return;
+  }
   opening = true;
   newButton.disabled = true;
   try {
@@ -232,6 +347,7 @@ async function openNote(note: Note) {
     }
     (active?.element ?? template).replaceWith(page.element);
     active = page;
+    renderSyncButton();
     selected = note.id;
     page.focus();
     draftStatus.textContent = page.status;
@@ -249,9 +365,8 @@ async function openNote(note: Note) {
 }
 
 newButton.addEventListener("click", () => {
-  const id = Array.from(
-    crypto.getRandomValues(new Uint8Array(16)),
-    (byte) => byte.toString(16).padStart(2, "0"),
+  const id = Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) =>
+    byte.toString(16).padStart(2, "0"),
   ).join("");
   const note = { id, title: "" };
   notes.push(note);
@@ -261,9 +376,13 @@ newButton.addEventListener("click", () => {
 });
 
 function save() {
-  if (!active) return;
+  if (!active) {
+    return;
+  }
   try {
-    const file = new Blob([active.markdown.toMarkdown()], { type: "text/markdown;charset=utf-8" });
+    const file = new Blob([active.markdown.toMarkdown()], {
+      type: "text/markdown;charset=utf-8",
+    });
     const url = URL.createObjectURL(file);
     const link = document.createElement("a");
     link.download = "document.md";
@@ -277,12 +396,18 @@ function save() {
 }
 saveButton.addEventListener("click", save);
 document.addEventListener("keydown", (event) => {
-  if ((event.metaKey || event.ctrlKey) &&
-      !event.altKey && !event.shiftKey && !event.isComposing &&
-      event.key.toLowerCase() === "s") {
+  if (
+    (event.metaKey || event.ctrlKey) &&
+    !event.altKey &&
+    !event.shiftKey &&
+    !event.isComposing &&
+    event.key.toLowerCase() === "s"
+  ) {
     event.preventDefault();
-    if (!event.repeat) save();
+    if (!event.repeat) {
+      save();
+    }
   }
 });
 renderNotes();
-await openNote(notes.find(({ id }) => id === original)!);
+await openNote(firstNote);

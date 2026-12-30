@@ -43,6 +43,7 @@ dependencies = [
  "deltalith-crdt",
  "deltalith-protocol",
  "deltalith-replica",
+ "deltalith-store",
  "stratalith-codec",
  "stratalith-document",
 ]

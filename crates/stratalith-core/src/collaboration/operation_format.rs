@@ -150,7 +150,7 @@ impl DocumentOperation {
     }
 }
 
-fn write_operation_id(writer: &mut Writer, id: OperationId) {
+pub(crate) fn write_operation_id(writer: &mut Writer, id: OperationId) {
     writer.write_bytes(&id.writer);
     writer.write_u64_le(id.sequence);
     writer.write_u32_le(id.operation);
@@ -163,14 +163,14 @@ fn write_optional_operation_id(writer: &mut Writer, id: Option<OperationId>) {
     }
 }
 
-fn write_operation_ids(writer: &mut Writer, ids: &[OperationId]) {
+pub(crate) fn write_operation_ids(writer: &mut Writer, ids: &[OperationId]) {
     writer.write_u32_le(ids.len() as u32);
     for id in ids {
         write_operation_id(writer, *id);
     }
 }
 
-fn write_element_id(writer: &mut Writer, id: ElementId) {
+pub(crate) fn write_element_id(writer: &mut Writer, id: ElementId) {
     write_operation_id(writer, id.insertion);
     writer.write_u32_le(id.character);
 }
@@ -202,7 +202,7 @@ fn write_text_edit(writer: &mut Writer, edit: &TextEdit) {
     }
 }
 
-fn read_flag(reader: &mut Reader<'_>) -> Result<bool, &'static str> {
+pub(crate) fn read_flag(reader: &mut Reader<'_>) -> Result<bool, &'static str> {
     match reader.read_u8().ok_or(INVALID)? {
         0 => Ok(false),
         1 => Ok(true),
@@ -210,7 +210,7 @@ fn read_flag(reader: &mut Reader<'_>) -> Result<bool, &'static str> {
     }
 }
 
-fn read_operation_id(reader: &mut Reader<'_>) -> Result<OperationId, &'static str> {
+pub(crate) fn read_operation_id(reader: &mut Reader<'_>) -> Result<OperationId, &'static str> {
     Ok(OperationId {
         writer: reader.read_array().ok_or(INVALID)?,
         sequence: reader.read_u64_le().ok_or(INVALID)?,
@@ -226,7 +226,9 @@ fn read_optional_operation_id(
         .transpose()
 }
 
-fn read_operation_ids(reader: &mut Reader<'_>) -> Result<Vec<OperationId>, &'static str> {
+pub(crate) fn read_operation_ids(
+    reader: &mut Reader<'_>,
+) -> Result<Vec<OperationId>, &'static str> {
     let count = reader.read_u32_le().ok_or(INVALID)? as usize;
     if count > reader.remaining() / 28 {
         return Err(INVALID);
@@ -234,7 +236,7 @@ fn read_operation_ids(reader: &mut Reader<'_>) -> Result<Vec<OperationId>, &'sta
     (0..count).map(|_| read_operation_id(reader)).collect()
 }
 
-fn read_element_id(reader: &mut Reader<'_>) -> Result<ElementId, &'static str> {
+pub(crate) fn read_element_id(reader: &mut Reader<'_>) -> Result<ElementId, &'static str> {
     Ok(ElementId {
         insertion: read_operation_id(reader)?,
         character: reader.read_u32_le().ok_or(INVALID)?,
