@@ -1,50 +1,37 @@
-use super::{STATE, State, convert, empty_editor, tracked};
-use deltalith_protocol::{Apply, Delta, Message, RelayReply, Session, TargetId};
-use std::collections::VecDeque;
-use stratalith_core::EditorEngine;
+use super::{STATE, convert, tracked};
+use deltalith_protocol::{DeltaRequest, Message, RelayReply, TargetId, UploadQueue, batch};
 use stratalith_core::{
-    EditorError, Selection,
-    collaboration::{ApplyError, ApplyOutcome, DocumentOperation},
+    EditorEngine,
+    collaboration::{DocumentSession, open_session, receive_batch},
 };
 
-struct Replica {
-    editor: EditorEngine,
-    cursor: Option<Selection>,
-}
-
 pub(super) struct Peer {
-    session: Session<Replica, String>,
-    upload: VecDeque<Delta>,
+    pub(super) session: DocumentSession,
+    pub(super) connected: bool,
+    target: Option<TargetId>,
+    backfill: Option<DeltaRequest>,
+    pub(super) upload: UploadQueue,
 }
 
 impl Peer {
-    pub(super) fn editor(&mut self) -> &mut EditorEngine {
-        &mut self.session.replica.editor
-    }
-}
-
-fn apply(replica: &mut Replica, bytes: &[u8]) -> Result<Apply, String> {
-    let operation = DocumentOperation::from_bytes(bytes)?;
-    let Replica { editor, cursor } = replica;
-    let at = cursor.unwrap_or_else(|| editor.selection());
-    match editor.apply_remote_with_selection(&operation, at) {
-        Ok(ApplyOutcome::Applied) => {
-            *cursor = None; // The engine now owns the transformed selection.
-            Ok(Apply::Applied)
+    pub(super) fn new(editor: EditorEngine) -> Self {
+        Self {
+            session: open_session(editor, TargetId([0; 16])),
+            connected: false,
+            target: None,
+            upload: UploadQueue::default(),
+            backfill: None,
         }
-        Ok(ApplyOutcome::Duplicate) => Ok(Apply::Unchanged),
-        Err(EditorError::SharedOperation(ApplyError::MissingDependency(_))) => {
-            Ok(Apply::MissingDependency)
-        }
-        Err(error) => Err(error.to_string()),
     }
 }
 
 fn with_peer(f: impl FnOnce(&mut Peer, &[u8]) -> Result<Vec<u8>, String>) -> bool {
     convert(|input| {
-        STATE.with_borrow_mut(|state| match state {
-            State::Relay(peer) => f(peer, input),
-            State::Standalone(_) => Err("No relay session".into()),
+        STATE.with_borrow_mut(|peer| {
+            if !peer.connected {
+                return Err("No relay session".into());
+            }
+            f(peer, input)
         })
     })
 }
@@ -52,46 +39,40 @@ fn with_peer(f: impl FnOnce(&mut Peer, &[u8]) -> Result<Vec<u8>, String>) -> boo
 #[unsafe(no_mangle)]
 extern "C" fn join_relay() -> bool {
     convert(|input| {
-        let (target, writer) = input.split_first_chunk::<16>().ok_or("Missing target")?;
-        let writer = writer.try_into().map_err(|_| "Expected a 16-byte writer")?;
-        STATE.with_borrow_mut(|state| {
-            let State::Standalone(editor) = state else {
+        let target = TargetId(input.try_into().map_err(|_| "Expected a 16-byte target")?);
+        STATE.with_borrow_mut(|peer| {
+            if peer.connected {
                 return Err("Already joined a relay session".into());
-            };
-            editor.start_sharing(writer).map_err(|e| e.to_string())?;
-            let initial: Vec<_> = editor
-                .operations()
-                .iter()
-                .map(DocumentOperation::to_bytes)
-                .collect();
-            let replica = Replica {
-                editor: std::mem::replace(editor, empty_editor()),
-                cursor: None,
-            };
-            let mut session = Session::new(TargetId(*target), writer, replica, apply);
-            let _ = session.publish(initial);
-            *state = State::Relay(Box::new(Peer {
-                session,
-                upload: VecDeque::new(),
-            }));
+            }
+            if peer.target.is_some_and(|previous| previous != target) {
+                return Err("Cannot switch document targets".into());
+            }
+            peer.session.bind_target(target);
+            peer.target = Some(target);
+            peer.connected = true;
             Ok(Vec::new())
         })
     })
 }
 
 #[unsafe(no_mangle)]
-extern "C" fn relay_subscribe() -> bool {
-    with_peer(|peer, _| Ok(peer.session.subscribe().to_bytes()))
+extern "C" fn leave_relay() -> bool {
+    with_peer(|peer, _| {
+        peer.connected = false;
+        peer.upload = UploadQueue::default();
+        peer.backfill = None;
+        Ok(Vec::new())
+    })
 }
 
 #[unsafe(no_mangle)]
-extern "C" fn relay_publish() -> bool {
-    with_peer(|peer, bytes| {
-        let changes = peer.session.publish([bytes.to_vec()]);
-        if let Some(error) = changes.received.rejected.into_iter().next() {
-            return Err(error);
-        }
-        Ok(Message::Delta(changes.outgoing.into_iter().next().unwrap()).to_bytes())
+extern "C" fn relay_subscribe() -> bool {
+    with_peer(|peer, _| {
+        // A new subscription advertises every committed operation, including
+        // edits queued while the previous socket was backpressured.
+        peer.backfill = None;
+        peer.upload = UploadQueue::default();
+        Ok(batch::request(&peer.session.subscribe()))
     })
 }
 
@@ -104,42 +85,53 @@ extern "C" fn relay_receive(
     affinity: usize,
 ) -> bool {
     with_peer(|peer, bytes| {
-        let message = Message::from_bytes(bytes)?;
-        if matches!(message, Message::Delta(_)) {
-            peer.session.replica.cursor = Some(tracked(
-                peer.editor(),
-                [anchor, start, focus, end, affinity],
-            )?);
-        }
-        let event = peer.session.receive_message(message);
-        peer.session.replica.cursor = None;
-        let event = event.map_err(|e| e.to_string())?;
-        match event {
-            RelayReply::Received(report) => {
-                if let Some(error) = report.rejected.into_iter().next() {
-                    return Err(error);
-                }
-                if report.applied == 0 {
-                    return Ok(Vec::new());
-                }
-                Ok(peer.editor().snapshot())
+        let deltas = match batch::decode(bytes)? {
+            batch::Frame::Deltas(deltas) => deltas,
+            batch::Frame::Single(Message::Delta(delta)) => vec![delta],
+            batch::Frame::Single(Message::Subscribed(request)) => {
+                peer.backfill = Some(request);
+                return Ok(vec![1]);
             }
-            RelayReply::Subscribed(deltas) => {
-                peer.upload = deltas.into();
-                // A snapshot is at least 20 bytes. One byte signals the end of replay.
-                Ok(vec![1])
+            batch::Frame::Single(message @ Message::Persisted { .. }) => {
+                let RelayReply::Persisted = peer
+                    .session
+                    .receive_message(message)
+                    .map_err(|e| e.to_string())?
+                else {
+                    unreachable!()
+                };
+                return Ok(Vec::new());
             }
-            RelayReply::Persisted => Ok(Vec::new()),
-        }
+            _ => return Err("Unexpected relay subscription".into()),
+        };
+        let cursor = tracked(&peer.session.replica, [anchor, start, focus, end, affinity])?;
+        let changed =
+            receive_batch(&mut peer.session, deltas, cursor).map_err(|e| e.to_string())?;
+        Ok(if changed > 0 {
+            peer.session.replica.view_bytes()
+        } else {
+            Vec::new()
+        })
     })
 }
 
 #[unsafe(no_mangle)]
 extern "C" fn relay_next_upload() -> bool {
     with_peer(|peer, _| {
-        Ok(peer
-            .upload
-            .pop_front()
-            .map_or_else(Vec::new, |d| Message::Delta(d).to_bytes()))
+        if let Some(request) = &mut peer.backfill {
+            let deltas = peer
+                .session
+                .backfill_page(request)
+                .map_err(|e| e.to_string())?;
+            if let Some(frame) = batch::next(&mut deltas.into()) {
+                return Ok(frame);
+            }
+            peer.backfill = None;
+        }
+        let deltas = peer
+            .session
+            .upload_page(&mut peer.upload)
+            .map_err(|e| e.to_string())?;
+        Ok(batch::next(&mut deltas.into()).unwrap_or_default())
     })
 }

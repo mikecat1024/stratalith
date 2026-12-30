@@ -1,12 +1,12 @@
 //! Start an editing session with [`EditorEngine::new`], then dispatch [`Command`]s.
-//! Enable `collaboration` to exchange committed operations with peers.
+//! The default `collaboration` feature supports local sessions with optional synchronization.
 
 pub mod collaboration;
 mod engine;
 
 pub use engine::{
-    BlockSelection, Command, EditorEngine, EditorError, EditorView, Selection, SelectionAction,
-    TextMotion, TextSelection, is_web_url,
+    BlockSelection, CheckpointReader, Command, EditorEngine, EditorError, EditorView, Selection,
+    SelectionAction, TextMotion, TextSelection, is_web_url,
 };
 pub use stratalith_document::{
     Affinity, BlockKind, BlockSpan, Document, HeadingLevel, InlineKind, ListKind, NodeId, NodeKind,

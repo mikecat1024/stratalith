@@ -1,7 +1,7 @@
 //! Each worker owns a reactor, a target shard and its store connection. Only
 //! worker zero accepts sockets. A peer ID is local to its reactor for life.
-use super::connection::decode;
-use deltalith_protocol::{Message, Relay, TargetId};
+use super::connection::{decode, encode};
+use deltalith_protocol::{Message, Relay, TargetId, batch};
 use deltalith_store::DeltaStore;
 use std::{
     collections::{HashMap, VecDeque},
@@ -28,7 +28,7 @@ struct Peer {
 }
 
 enum Request {
-    Route(Peer, Message),
+    Route(Peer, deltalith_protocol::batch::Frame),
     Disconnect(Peer),
 }
 
@@ -296,15 +296,20 @@ impl<S: DeltaStore> Worker<S> {
                     }
                 };
                 let target = match &message {
-                    Message::Subscribe(state) => state.target,
-                    Message::Delta(delta) => delta.target,
-                    Message::Subscribed(_) | Message::Persisted { .. } => {
+                    batch::Frame::Replay(state)
+                    | batch::Frame::Single(Message::Subscribe(state)) => state.target,
+                    batch::Frame::Single(Message::Delta(delta)) => delta.target,
+                    batch::Frame::Deltas(rows) => rows[0].target,
+                    batch::Frame::Single(Message::Subscribed(_) | Message::Persisted { .. }) => {
                         self.reject(id, "unexpected relay response from client");
                         return Ok(());
                     }
                 };
                 let owner = shard(target, self.mailboxes.len());
-                if matches!(message, Message::Subscribe(_)) {
+                if matches!(
+                    message,
+                    batch::Frame::Replay(_) | batch::Frame::Single(Message::Subscribe(_))
+                ) {
                     let owners = self.subscriptions.entry(id).or_default();
                     if !owners.contains(&owner) {
                         owners.push(owner);
@@ -370,15 +375,20 @@ impl<S: DeltaStore> Worker<S> {
                 self.relay.disconnect(&peer);
                 Ok(Completion::Disconnected)
             }
-            Request::Route(peer, message) => {
-                let deliveries = match self.relay.route(peer, &peer, message) {
-                    Ok(deliveries) => deliveries,
-                    Err(error) => return Ok(Completion::Reject(peer.id, error.to_string())),
-                };
-                for delivery in deliveries {
-                    let frame = Arc::new(Frame::Binary(delivery.message.to_bytes()));
-                    for to in delivery.recipients {
-                        self.transfer(to.worker, Transfer::Deliver(to.id, frame.clone()))?;
+            Request::Route(peer, input) => {
+                let replay = matches!(input, batch::Frame::Replay(_));
+                let mut route = deltalith_protocol::Route::from(input);
+                loop {
+                    let deliveries = match self.relay.route_page(peer, &peer, &mut route) {
+                        Ok(Some(deliveries)) => deliveries,
+                        Ok(None) => break,
+                        Err(error) => return Ok(Completion::Reject(peer.id, error.to_string())),
+                    };
+                    for delivery in encode(deliveries, replay) {
+                        let frame = Arc::new(Frame::Binary(delivery.bytes));
+                        for to in delivery.recipients {
+                            self.transfer(to.worker, Transfer::Deliver(to.id, frame.clone()))?;
+                        }
                     }
                 }
                 Ok(Completion::Resume(peer.id))
@@ -457,7 +467,10 @@ mod tests {
     }
 
     fn read(socket: &mut Connection) -> Message {
-        decode(socket.next().unwrap().unwrap()).unwrap()
+        let batch::Frame::Single(message) = decode(socket.next().unwrap().unwrap()).unwrap() else {
+            panic!("expected a single reply")
+        };
+        message
     }
 
     fn target_on_worker(owner: usize) -> TargetId {

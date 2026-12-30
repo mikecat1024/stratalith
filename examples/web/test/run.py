@@ -97,11 +97,15 @@ def check_stale_tab_preserves_saved_edits(page: Page, url: str) -> None:
 
     stale.keyboard.insert_text("別のタブの編集")
 
-    expect(stale.locator("#draft-status")).to_contain_text(
-        "Another tab changed the draft"
-    )
+    expect(stale.locator("#draft-status")).to_have_text("Saved locally")
     page.reload()
-    expect(page.get_by_role("heading", level=1)).to_have_text("先に保存した編集")
+    heading = page.get_by_role("heading", level=1)
+    expect(heading).to_have_count(1)
+    expect(heading).to_contain_text("先に保存した編集")
+    expect(heading).to_contain_text("別のタブの編集")
+    expect(page.locator("#editor table")).to_have_count(1)
+    page.keyboard.press("Control+z")
+    expect(heading).to_have_text("先に保存した編集")
     stale.close()
 
 
@@ -470,7 +474,6 @@ def check_drag_blocks(page: Page, url: str) -> None:
     right = first["x"] + first["width"] + 12
     top = first["y"] + 12
     middle = table["y"] + 12
-    bottom = last["y"] + 12
 
     page.mouse.move(first["x"] + 1, top)
     page.mouse.down()
@@ -497,7 +500,7 @@ def check_drag_blocks(page: Page, url: str) -> None:
     expect(editor.locator("table[data-block-selected]")).to_have_count(1)
     expect(selected).to_have_count(1)
 
-    page.mouse.move(right, bottom)
+    page.mouse.move(right, last["y"] + 12)
     page.mouse.down()
     page.mouse.move(right, middle, steps=6)
     page.mouse.up()

@@ -95,7 +95,7 @@ mod editor_lists {
             affinity: Affinity::Downstream,
         });
         let mut editor = EditorEngine::new(doc, start).unwrap();
-        let before = editor.snapshot();
+        let before = editor.view_bytes();
 
         editor
             .execute(Command::Backspace, editor.selection(), None)
@@ -106,7 +106,7 @@ mod editor_lists {
             .unwrap();
 
         assert_eq!(after, "- keep\n\nnext");
-        assert_eq!(editor.snapshot(), before);
+        assert_eq!(editor.view_bytes(), before);
     }
 
     #[test]
@@ -164,7 +164,7 @@ mod editor_lists {
             .execute(Command::MoveBlocksTo(1), selection, None)
             .unwrap();
         let moved = serialize_fragment(editor.document()).unwrap();
-        let selected = editor.snapshot();
+        let selected = editor.view_bytes();
         editor
             .execute(Command::Undo, editor.selection(), None)
             .unwrap();
@@ -175,7 +175,7 @@ mod editor_lists {
 
         assert_eq!(moved, "- A\n- B\n\ngap");
         assert_eq!(undone, "- A\n\ngap\n\n- B");
-        assert_eq!(editor.snapshot(), selected);
+        assert_eq!(editor.view_bytes(), selected);
     }
 
     #[test]

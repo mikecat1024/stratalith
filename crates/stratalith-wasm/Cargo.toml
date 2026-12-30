@@ -8,12 +8,11 @@ license.workspace = true
 crate-type = ["cdylib", "rlib"]
 
 [features]
-sync = ["stratalith-core/collaboration", "dep:deltalith-protocol"]
 theme = ["dep:stratalith-view", "stratalith-view/theme"]
 
 [dependencies]
 stratalith-document.workspace = true
-stratalith-core.workspace = true
+stratalith-core = { workspace = true, features = ["collaboration"] }
 stratalith-markdown = { workspace = true, features = ["commonmark"] }
-deltalith-protocol = { workspace = true, optional = true }
+deltalith-protocol.workspace = true
 stratalith-view = { workspace = true, optional = true }

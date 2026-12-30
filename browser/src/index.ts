@@ -3,7 +3,9 @@ import { loadMarkdown } from "./wasm.js";
 
 export {
   type DocumentSelection,
+  type DraftCapture,
   EditCommand,
+  type Markdown,
   type MarkdownNode,
   blockSelectionTag,
   loadMarkdown,

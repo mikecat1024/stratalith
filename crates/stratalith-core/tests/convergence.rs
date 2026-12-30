@@ -192,3 +192,27 @@ fn reconnect_after_partial_download_and_upload_exchanges_only_the_remaining_delt
     assert_eq!(text(&alice), text(&bob));
     assert!(matches!(text(&bob).as_str(), "ABCXY" | "XYABC"));
 }
+
+#[test]
+fn reopened_session_uploads_only_unsent_edits_with_their_original_delta_ids() {
+    let mut relay = Relay::default();
+    let mut alice = editor(1);
+    let mut bob = editor(2);
+    subscribe(&mut relay, 1, &mut alice);
+    subscribe(&mut relay, 2, &mut bob);
+    let first = insert(&mut alice, "A");
+    forward(&mut relay, 1, 2, &mut bob, first);
+    let second = insert(&mut bob, "B");
+    forward(&mut relay, 2, 1, &mut alice, second);
+    relay.disconnect(&1);
+    let offline = insert(&mut alice, "C");
+    let saved = alice.replica.snapshot();
+
+    let editor = EditorEngine::from_snapshot(&saved).unwrap();
+    let mut reopened = collaboration::open_session(editor, TARGET);
+    let exchange = subscribe(&mut relay, 3, &mut reopened);
+
+    assert_eq!(reopened.subscribe(), alice.subscribe());
+    assert!(exchange.downloads.is_empty());
+    assert_eq!(exchange.uploads, [offline]);
+}

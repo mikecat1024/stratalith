@@ -2,12 +2,12 @@
 //! Discarding a redo branch here leaves the replica's operation log intact.
 
 #[derive(Clone, Copy)]
-pub(super) enum HistoryCommand {
+pub(in crate::engine) enum HistoryCommand {
     Undo,
     Redo,
 }
 
-pub(super) struct UndoHistory<Group> {
+pub(in crate::engine) struct UndoHistory<Group> {
     groups: Vec<Group>,
     // Groups before this boundary are applied; groups after it can be redone.
     applied: usize,
@@ -25,8 +25,22 @@ impl<Group> Default for UndoHistory<Group> {
 }
 
 impl<Group> UndoHistory<Group> {
+    pub(in crate::engine) fn groups(&self) -> &[Group] {
+        &self.groups
+    }
+    pub(in crate::engine) fn applied(&self) -> usize {
+        self.applied
+    }
+    pub(in crate::engine) fn restore(groups: Vec<Group>, applied: usize) -> Option<Self> {
+        (applied <= groups.len()).then_some(Self {
+            group_open: applied > 0 && applied == groups.len(),
+            groups,
+            applied,
+        })
+    }
+
     /// Starts an undo group for a committed edit, discarding the redo branch.
-    pub(super) fn record(&mut self, group: Group) {
+    pub(in crate::engine) fn record(&mut self, group: Group) {
         self.groups.truncate(self.applied);
         self.groups.push(group);
         self.applied = self.groups.len();
@@ -35,7 +49,7 @@ impl<Group> UndoHistory<Group> {
 
     /// Further edits may extend the most recently recorded group until it is
     /// closed explicitly or a successful undo or redo closes it.
-    pub(super) fn open_group_mut(&mut self) -> Option<&mut Group> {
+    pub(in crate::engine) fn open_group_mut(&mut self) -> Option<&mut Group> {
         if self.group_open {
             self.groups.last_mut()
         } else {
@@ -43,14 +57,24 @@ impl<Group> UndoHistory<Group> {
         }
     }
 
+    #[cfg(feature = "collaboration")]
+    pub(in crate::engine) fn group_open(&self) -> bool {
+        self.group_open
+    }
+
+    #[cfg(feature = "collaboration")]
+    pub(in crate::engine) fn restore_group_open(&mut self, open: bool) {
+        self.group_open = open;
+    }
+
     /// Finishes grouping without adding or undoing an edit.
-    pub(super) fn close_group(&mut self) {
+    pub(in crate::engine) fn close_group(&mut self) {
         self.group_open = false;
     }
 
     /// Returns false when there is no target. On error the history boundary
     /// stays in place. The caller is responsible for any callback side effects.
-    pub(super) fn try_apply<E>(
+    pub(in crate::engine) fn try_apply<E>(
         &mut self,
         command: HistoryCommand,
         apply: impl FnOnce(&Group) -> Result<(), E>,

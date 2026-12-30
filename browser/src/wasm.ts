@@ -199,8 +199,26 @@ interface MarkdownExports extends WebAssembly.Exports {
     command: number,
     ...arguments_: [...DocumentSelection, number, ...DocumentSelection, number]
   ): number;
+  join_relay(): number;
+  leave_relay(): number;
+  relay_subscribe(): number;
+  relay_receive(...selection: DocumentSelection): number;
+  relay_next_upload(): number;
+  document_operation(index: number): number;
+  apply_document_operation(...selection: DocumentSelection): number;
   rich_text_state(): number;
+  rich_text_draft(first: number): number;
+  rich_text_count(): number;
+  rich_text_checkpoint(previous: number): number;
+  rich_text_saved(count: number): void;
+  merge_rich_text_draft(): number;
   restore_rich_text(): number;
+  begin_draft(): number;
+  read_draft_pages(): number;
+  finish_draft(first: number, undoSize: number): number;
+  cancel_draft(): void;
+  required_undo_page(redo: number): number;
+  load_undo_page(index: number): number;
   markdown_output_pointer(): number;
   markdown_output_length(): number;
 }
@@ -223,36 +241,30 @@ function isMarkdownApi(api: WebAssembly.Exports): api is MarkdownExports & {
       "document_markdown",
       "selected_markdown",
       "edit_rich_text",
+      "join_relay",
+      "leave_relay",
+      "relay_subscribe",
+      "relay_receive",
+      "relay_next_upload",
+      "document_operation",
+      "apply_document_operation",
       "rich_text_state",
+      "rich_text_draft",
+      "rich_text_count",
+      "rich_text_checkpoint",
+      "rich_text_saved",
+      "merge_rich_text_draft",
       "restore_rich_text",
+      "begin_draft",
+      "read_draft_pages",
+      "finish_draft",
+      "cancel_draft",
+      "required_undo_page",
+      "load_undo_page",
       "markdown_output_pointer",
       "markdown_output_length",
     ].every((name) => typeof api[name] === "function")
   );
-}
-
-interface SyncExports extends MarkdownExports {
-  join_relay(): number;
-  relay_subscribe(): number;
-  relay_publish(): number;
-  relay_receive(...selection: DocumentSelection): number;
-  relay_next_upload(): number;
-  start_sharing(): number;
-  document_operation(index: number): number;
-  apply_document_operation(...selection: DocumentSelection): number;
-}
-
-function isSyncApi(api: MarkdownExports): api is SyncExports {
-  return [
-    "start_sharing",
-    "document_operation",
-    "apply_document_operation",
-    "join_relay",
-    "relay_subscribe",
-    "relay_publish",
-    "relay_receive",
-    "relay_next_upload",
-  ].every((name) => typeof api[name] === "function");
 }
 
 /** Preorder block indices and scalar offsets, followed by the two affinity bits.
@@ -329,19 +341,17 @@ function bindSharing(
   convert: (input: Uint8Array, run: () => number) => Uint8Array,
   changed: (bytes: Uint8Array) => ReturnType<typeof readEditorState>,
 ) {
-  if (!isSyncApi(api)) {
-    return undefined;
-  }
   return {
-    joinRelay(target: Uint8Array, writer: Uint8Array) {
-      if (target.length !== 16 || writer.length !== 16) {
-        throw new Error("Expected 16-byte target and writer IDs");
+    joinRelay(target: Uint8Array) {
+      if (target.length !== 16) {
+        throw new Error("Expected a 16-byte target ID");
       }
-      convert(new Uint8Array([...target, ...writer]), () => api.join_relay());
+      convert(target, () => api.join_relay());
       return {
+        leave() {
+          convert(new Uint8Array(), () => api.leave_relay());
+        },
         subscribe: () => convert(new Uint8Array(), () => api.relay_subscribe()).slice(),
-        publish: (operation: Uint8Array) =>
-          convert(operation, () => api.relay_publish()).slice(),
         receive(frame: Uint8Array, cursor: DocumentSelection) {
           const output = convert(frame, () => api.relay_receive(...cursor));
           if (output.length > 1) {
@@ -352,9 +362,6 @@ function bindSharing(
         nextUpload: () =>
           convert(new Uint8Array(), () => api.relay_next_upload()).slice(),
       };
-    },
-    startSharing(this: void, writer: Uint8Array) {
-      convert(writer, () => api.start_sharing());
     },
     /** Read a log entry by zero-based index, including imported entries. */
     operation(this: void, index: number) {
@@ -381,12 +388,19 @@ function bindSharing(
   };
 }
 
+export type DraftCapture = ((first?: number) => Uint8Array) & {
+  count(): number;
+  checkpoint(previous: number): Uint8Array;
+  saved(count: number, keptUndoPages: number): void;
+  loadHistory(): Promise<void>;
+};
+
 export type Markdown = Awaited<ReturnType<typeof loadMarkdown>>;
 export type InputEdit = Parameters<Markdown["edit"]>;
 
 export async function loadMarkdown(
   wasmUrl: string | URL,
-  onChange?: (snapshot: Uint8Array, nodes: MarkdownNode[]) => void,
+  onChange?: (snapshot: DraftCapture, nodes: MarkdownNode[]) => void,
 ) {
   const response = await fetch(wasmUrl);
   if (!response.ok) {
@@ -394,6 +408,9 @@ export async function loadMarkdown(
   }
   const { instance } = await WebAssembly.instantiate(await response.arrayBuffer(), {
     host: {
+      writer_id(ptr: number) {
+        crypto.getRandomValues(new Uint8Array(memory.buffer, ptr, 16));
+      },
       text_boundary(
         ptr: number,
         len: number,
@@ -431,9 +448,55 @@ export async function loadMarkdown(
     return output;
   };
 
+  let deferred = new Map<number, () => Promise<Uint8Array>>();
+  const loadUndo = async (index: number) => {
+    const pages = deferred;
+    const page = pages.get(index);
+    if (!page) {
+      throw new Error("Missing undo page");
+    }
+    const data = await page();
+    if (pages === deferred && pages.has(index)) {
+      convert(data, () => api.load_undo_page(index));
+      pages.delete(index);
+    }
+  };
+
+  const captureDraft: DraftCapture = Object.assign(
+    (first = 0) => {
+      if (!Number.isInteger(first) || first < 0 || first > 0xffffffff) {
+        throw new RangeError("Invalid draft operation index");
+      }
+      return convert(new Uint8Array(), () => api.rich_text_draft(first)).slice();
+    },
+    {
+      count: () => api.rich_text_count() >>> 0,
+      checkpoint(previous: number) {
+        return convert(new Uint8Array(), () =>
+          api.rich_text_checkpoint(previous),
+        ).slice();
+      },
+      saved(count: number, keptUndoPages: number) {
+        api.rich_text_saved(count);
+        // A new edit after undo may have replaced the old redo branch.
+        // Release its pinned blobs once the new checkpoint is durable.
+        for (const index of deferred.keys()) {
+          if (index >= keptUndoPages) {
+            deferred.delete(index);
+          }
+        }
+      },
+      async loadHistory() {
+        for (const index of deferred.keys()) {
+          await loadUndo(index);
+        }
+      },
+    },
+  );
+
   const changed = (bytes: Uint8Array) => {
     const state = readEditorState(bytes);
-    onChange?.(bytes.slice(), state.nodes);
+    onChange?.(captureDraft, state.nodes);
     return state;
   };
 
@@ -469,8 +532,47 @@ export async function loadMarkdown(
       );
     },
     sharing,
+    captureDraft,
+    mergeDraft(this: void, saved: Uint8Array) {
+      return convert(saved, () => api.merge_rich_text_draft()).slice();
+    },
     restoreDraft(snapshot: Uint8Array) {
       convert(snapshot, () => api.restore_rich_text());
+      deferred = new Map();
+    },
+    beginDraft(metadata: Uint8Array) {
+      convert(metadata, () => api.begin_draft());
+      return {
+        push(page: Uint8Array) {
+          convert(page, () => api.read_draft_pages());
+        },
+        finish(
+          first: number,
+          undo: Uint8Array,
+          suffix: Uint8Array,
+          remaining: Map<number, () => Promise<Uint8Array>>,
+        ) {
+          const data = new Uint8Array(undo.length + suffix.length);
+          data.set(undo);
+          data.set(suffix, undo.length);
+          convert(data, () => api.finish_draft(first, undo.length));
+          deferred = remaining;
+        },
+        cancel() {
+          api.cancel_draft();
+        },
+      };
+    },
+    /** Direct clients can await this before undo or redo on a paged draft. */
+    prepareHistory(command: EditCommand) {
+      if (command !== EditCommand.Undo && command !== EditCommand.Redo) {
+        return undefined;
+      }
+      const page = api.required_undo_page(Number(command === EditCommand.Redo));
+      if (page > 0) {
+        return loadUndo(page - 1);
+      }
+      return undefined;
     },
     toMarkdown(this: void) {
       return decoder.decode(convert(new Uint8Array(), () => api.document_markdown()));
@@ -518,9 +620,6 @@ export async function loadMarkdown(
       }
       if (movedCaret) {
         return { ...readEditorState(output), operations: undefined };
-      }
-      if (!sharing) {
-        return { ...changed(output), operations: undefined };
       }
       const range = new DataView(
         output.buffer,

@@ -26,6 +26,38 @@ The first level-one heading becomes the note's label. The note list is stored
 on each client. In the synced demo, edits to each note are stored in the
 relay's SQLite database, and both clients start on the same shared note.
 
+Every browser session saves the selection and CRDT operations to IndexedDB.
+In the synced demo, use **Pause sync** to keep editing locally and **Resume sync**
+to exchange missing operations. The pause survives a reload. After a network
+interruption the editor reconnects automatically. Each relay URL has its own
+notebook, separate from notes created without a relay.
+
+The browser writes a compressed checkpoint on the first save and after
+every 256 new operations. Between checkpoints it appends the latest changes.
+IndexedDB stores operations and undo groups in separate pages so each
+checkpoint can reuse unchanged pages. To reopen a note, the editor reads
+the operation pages in batches, rebuilds the document and applies the latest
+changes. It loads older undo pages as you reach them. New edits use a fresh
+writer ID. Keeping the full history for undo and offline sync means storage
+still grows with use.
+
+When two tabs save the same draft, they share the common part of their
+history. Reopen the draft to use the merged undo and redo groups. Version 2
+drafts retain their history during migration. Earlier drafts gain undo
+history starting with the first new edit.
+
+The relay packs consecutive writes from one writer into SQLite records of
+256 operations when the page is complete and each payload fits in 64 KiB.
+Late arrivals and larger payloads remain available individually.
+On reconnect, the browser and relay exchange missing operations in batches
+of up to 256 records. The relay skips decoding complete SQLite pages already
+held by the browser. It commits each incoming batch in one transaction.
+The relay upgrades SQLite stores to version 4 on open. Back up the database
+before upgrading if you need to run an older relay again.
+
+Operation logs can contain deleted text. Sharing an existing replica sends
+its history to peers. To share only the visible content, export Markdown.
+
 Use **Export Markdown** to save a separate Markdown file. Run `task --list`
 for build and test commands.
 
@@ -94,7 +126,13 @@ CSS such as `theme: "font-size: 18px; & h1 { font-size: 32px; }"`.
 
 The [browser adapter](browser/src/index.ts) binds input events and uses
 `Intl.Segmenter` for grapheme and word navigation. The
-[editor core](crates/stratalith-core) supports shared sessions with the `collaboration` feature.
+[editor core](crates/stratalith-core) enables `collaboration` by default.
+The same Wasm build supports local editing and relay connections. Call
+`editor.sharing.joinRelay(target, send)` to attach a transport. Send the
+returned handle's `subscribe()` frame on each connection and pass incoming
+frames to `receive()`. Call `leave()` to detach without closing the editor.
+See the [WebSocket example](examples/web/relay.ts) for how to pause uploads
+while the transport buffer is full.
 Both Cargo workspaces build without third-party crates, even with all features enabled.
 Use [stratalith-markdown](crates/stratalith-markdown) for Markdown I/O.
 The [relay](crates/deltalith-relay) and [two-replica demo](crates/deltalith-relay/examples/sync_editors)

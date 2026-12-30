@@ -2,7 +2,7 @@ use super::{convert, tracked, with_editor, with_markdown};
 use std::time::Duration;
 use stratalith_core::{Command, SelectionAction};
 
-/// Successful edits return the selection and tree. Sync builds append the first log
+/// Successful edits return the selection and tree. Append the first log
 /// index and the number of operations committed by this dispatch (u32 LE).
 /// A successful no-op returns an empty buffer. Status 2 returns the selection
 /// and tree for a caret move. Status 0 indicates an error.
@@ -24,7 +24,8 @@ extern "C" fn edit_rich_text(
 ) -> u32 {
     let mut moved_caret = false;
     let success = convert(|input| {
-        with_editor(|editor| {
+        super::STATE.with_borrow_mut(|peer| {
+            let editor = &mut peer.session.replica;
             let dispatch = if matches!(op, 4 | 5) {
                 editor.selection()
             } else {
@@ -209,28 +210,29 @@ extern "C" fn edit_rich_text(
             let typing_at = typing_millis_plus_one
                 .checked_sub(1)
                 .map(|ms| Duration::from_millis(ms.into()));
-            let count = editor
+            let first = editor.operation_count();
+            let operations = editor
                 .execute_with_structure_check(command, dispatch, typing_at, |before, after| {
                     with_markdown(|markdown| markdown.accepts_structure(before, after))
                 })
-                .map_err(|error| error.to_string())?
-                .len();
+                .map_err(|error| error.to_string())?;
+            let count = operations.len();
             if count == 0 {
                 return Ok(if moved_caret {
-                    editor.snapshot()
+                    editor.view_bytes()
                 } else {
                     Vec::new()
                 });
             }
-            let output = editor.snapshot();
-            #[cfg(feature = "sync")]
-            let output = {
-                let mut output = output;
-                let first = editor.operations().len() - count;
-                output.extend((first as u32).to_le_bytes());
-                output.extend((count as u32).to_le_bytes());
-                output
-            };
+            let committed: Vec<_> = operations.iter().map(|op| op.to_bytes()).collect();
+            let changes = peer.session.publish(committed);
+            if peer.connected {
+                peer.upload
+                    .extend(changes.outgoing.into_iter().map(|delta| delta.id));
+            }
+            let mut output = peer.session.replica.view_bytes();
+            output.extend((first as u32).to_le_bytes());
+            output.extend((count as u32).to_le_bytes());
             Ok(output)
         })
     });

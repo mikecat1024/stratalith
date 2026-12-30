@@ -8,9 +8,6 @@ publish.workspace = true
 path = "lib.rs"
 crate-type = ["cdylib"]
 
-[features]
-sync = ["stratalith-wasm/sync"]
-
 [dependencies]
 stratalith-example-markdown.workspace = true
 stratalith-wasm = { workspace = true, features = ["theme"] }

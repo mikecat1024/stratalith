@@ -80,8 +80,9 @@ impl EditorEngine {
         let (operation, _) = self
             .replica
             .prepare_local_patch(id, before, &after, None, None)?;
+        let before = self.capture_selection(selection);
         self.replica.apply(&mut self.document, &operation)?;
-        self.record_edit(id, selection, next_selection, None);
+        self.record_edit(id, before, self.capture_selection(next_selection), None);
         Ok(())
     }
 }

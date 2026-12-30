@@ -130,6 +130,59 @@ export interface Presentation {
   theme?: string | false;
 }
 
+function queueEdits(
+  markdown: Markdown,
+  signal: AbortSignal,
+  applyEdit: (reuse: boolean, args: InputEdit) => boolean,
+  showError: (error: unknown) => void,
+) {
+  // Most edits commit synchronously. At a cold undo boundary, queue following
+  // keystrokes against the selection restored by the preceding command.
+  let loadingHistory: Promise<void> | undefined;
+  const commit = (reuse: boolean, args: InputEdit) => {
+    const previous = loadingHistory;
+    const ready = previous ?? markdown.prepareHistory(args[0]);
+    if (!ready) {
+      return applyEdit(reuse, args);
+    }
+    const run = async () => {
+      await ready;
+      if (signal.aborted) {
+        return;
+      }
+      const queued: InputEdit = [...args];
+      if (previous) {
+        await markdown.prepareHistory(args[0]);
+        const cursor = markdown.current().selection;
+        if (args[4] === args[1]) {
+          queued[4] = cursor;
+        }
+        queued[1] = cursor;
+      }
+      if (!signal.aborted) {
+        applyEdit(reuse, queued);
+      }
+    };
+    const pendingEdit: Promise<void> = run()
+      .catch(showError)
+      .finally(() => {
+        if (loadingHistory === pendingEdit) {
+          loadingHistory = undefined;
+        }
+      });
+    loadingHistory = pendingEdit;
+    return true;
+  };
+  return {
+    commit,
+    async settle(this: void) {
+      for (let task = loadingHistory; task; task = loadingHistory) {
+        await task;
+      }
+    },
+  };
+}
+
 export function bindEditor(
   editor: HTMLElement,
   markdown: Markdown,
@@ -165,8 +218,9 @@ export function bindEditor(
     listener: (event: HTMLElementEventMap[EventName]) => void,
   ) => editor.addEventListener(type, listener, { signal: listeners.signal });
 
+  let flush: (() => void) | undefined;
   let publish: ((operations: readonly Uint8Array[]) => void) | undefined;
-  const commit = (reuse: boolean, args: InputEdit) => {
+  const applyEdit = (reuse: boolean, args: InputEdit) => {
     let result;
     try {
       result = markdown.edit(...exits.redirect(args));
@@ -182,6 +236,7 @@ export function bindEditor(
       return false;
     }
     try {
+      flush?.();
       if (publish && result.operations) {
         publish(result.operations());
       }
@@ -191,6 +246,12 @@ export function bindEditor(
     return true;
   };
 
+  const { commit, settle } = queueEdits(
+    markdown,
+    listeners.signal,
+    applyEdit,
+    showError,
+  );
   const edit = (...args: InputEdit) => commit(true, args);
 
   const slash = slashMenu(editor, markdown, edit, restoreAt, listeners.signal);
@@ -376,10 +437,8 @@ export function bindEditor(
     restore({ ...markdown.current(), selection: renderedSelection }, true);
   };
   const sync = markdown.sharing;
-  if (!sync) {
-    return { destroy, focus, sharing: undefined };
-  }
   const finishComposition = async () => {
+    await settle();
     if (composition && !listeners.signal.aborted) {
       await new Promise<void>((resolve, reject) => {
         const abort = () => reject(new Error("Editor destroyed during composition"));
@@ -401,38 +460,52 @@ export function bindEditor(
   const sharing = {
     operation: sync.operation,
     /** Publish one batch per committed local command, after rendering it. */
-    startSharing(this: void, writer: Uint8Array, onLocalOperations?: typeof publish) {
-      sync.startSharing(writer);
-      publish = onLocalOperations;
+    onLocalOperations(this: void, callback?: typeof publish) {
+      publish = callback;
     },
     joinRelay(
       this: void,
       target: Uint8Array,
-      writer: Uint8Array,
       send: (frame: Uint8Array<ArrayBuffer>) => void,
+      writable: () => boolean = () => true,
     ) {
-      const peer = sync.joinRelay(target, writer);
-      publish = (operations) => {
-        for (const operation of operations) {
-          send(peer.publish(operation));
+      const peer = sync.joinRelay(target);
+      const drain = () => {
+        while (writable()) {
+          if (flush !== drain) {
+            return;
+          }
+          const upload = peer.nextUpload();
+          if (!upload.length) {
+            return;
+          }
+          send(upload);
         }
       };
+      flush = drain;
+      const leave = () => {
+        if (flush === drain) {
+          flush = undefined;
+          peer.leave();
+          listeners.signal.removeEventListener("abort", leave);
+        }
+      };
+      listeners.signal.addEventListener("abort", leave, { once: true });
       return {
+        leave,
+        resumeUploads: drain,
         subscribe: peer.subscribe,
         async receive(frame: Uint8Array) {
           await finishComposition();
+          if (flush !== drain) {
+            return false;
+          }
           const { state, subscribed } = peer.receive(frame, selectionNow());
           if (state) {
             restore(state, true);
           }
           if (subscribed) {
-            for (
-              let upload = peer.nextUpload();
-              upload.length;
-              upload = peer.nextUpload()
-            ) {
-              send(upload);
-            }
+            drain();
           }
           return subscribed;
         },
@@ -443,6 +516,7 @@ export function bindEditor(
       const state = sync.applyRemote(operation, selectionNow());
       if (state) {
         restore(state, true);
+        flush?.();
       }
     },
   };
