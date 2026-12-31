@@ -123,6 +123,15 @@ export function writingTools(
   elementById("guide-new").textContent = create;
   elementById("guide-export").textContent = mod + "S";
   elementById("guide-undo").textContent = mod + "Z";
+  for (const [name, key] of [
+    ["bold", "B"],
+    ["italic", "I"],
+    ["code", "E"],
+  ]) {
+    const button = buttonById("format-" + name);
+    button.title = button.getAttribute("aria-label") + " · " + mod + key;
+    elementById("guide-" + name).textContent = mod + key;
+  }
   elementById("guide-key").textContent = mod + "/";
 
   for (const id of ["display", "guide"]) {

@@ -131,6 +131,20 @@ svg {
 #editor [data-markdown-image] button { color: var(--accent); }
 #editor [data-markdown-image] button:hover { background: var(--active); }
 #editor [data-markdown-image] img { max-width: 100%; }
+#format-bar {
+  position: fixed; z-index: 5; display: flex; gap: 2px; align-items: center;
+  padding: 4px; background: var(--paper); color: var(--ink); border: 1px solid var(--edge);
+  box-shadow: 0 3px 8px #14281d0a, 0 8px 24px #14281d1f; border-radius: 12px;
+  user-select: none; touch-action: manipulation;
+}
+#format-bar button {
+  width: 34px; height: 32px; padding: 0; justify-content: center; border-radius: 7px;
+}
+#format-bar button[aria-pressed=true] { color: var(--accent); background: var(--active); }
+#format-bar button[aria-pressed=mixed] { color: var(--accent); box-shadow: inset 0 -2px var(--selection); }
+@media (pointer: coarse) {
+  #format-bar button { width: 44px; height: 44px; }
+}
 #device {
   width: 100%; padding: 13px 10px 9px; margin-top: 8px;
   box-shadow: 0 -1px var(--edge);

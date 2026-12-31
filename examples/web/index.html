@@ -336,6 +336,17 @@
   <div id="editor" role="textbox" aria-label="Visual editor" aria-multiline="true"
        data-placeholder="Start typing, or type / for commands."></div>
 </main>
+<div id="format-bar" role="toolbar" aria-label="Text formatting" hidden>
+  <button id="format-bold" type="button" aria-label="Bold" aria-pressed="false" aria-keyshortcuts="Meta+B Control+B">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6.5 4H13a4 4 0 0 1 0 8H6.5m0-8v16H14a4 4 0 0 0 0-8h-1" style="stroke-width:2.6"/></svg>
+  </button>
+  <button id="format-italic" type="button" aria-label="Italic" aria-pressed="false" aria-keyshortcuts="Meta+I Control+I" tabindex="-1">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 4h9M5 20h9M14.5 4l-5 16"/></svg>
+  </button>
+  <button id="format-code" type="button" aria-label="Inline code" aria-pressed="false" aria-keyshortcuts="Meta+E Control+E" tabindex="-1">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m7 7-5 5 5 5m10-10 5 5-5 5M14 4l-4 16"/></svg>
+  </button>
+</div>
 <dialog id="storage-dialog" class="sheet" aria-labelledby="storage-heading">
   <div class="sheet-title">
     <h2 id="storage-heading">Storage &amp; backups</h2>
@@ -418,6 +429,7 @@
   <div class="guide">
     <h3>Start writing</h3>
     <p id="guide-start">Use <b>New note</b> for a fresh page. Type <kbd>#</kbd> and a space for a title. Use <kbd>/</kbd> on an empty line to insert a heading, list or table.</p>
+    <p>Select text in a paragraph or heading for formatting options. Press Alt + F10 to focus the toolbar.</p>
     <p id="import-help">Drop a Markdown file to open a new note. Keep the original file. Markdown formatting may change on export.</p>
     <h3>Keep a first draft</h3>
     <p id="guide-preserve">Open <b>Version history</b> and choose <b>Save version</b>. Later, bring back a paragraph or open that draft as a separate note.</p>
@@ -428,6 +440,9 @@
       <dt>New note</dt><dd><kbd id="guide-new">⌥ N</kbd></dd>
       <dt>Export Markdown</dt><dd><kbd id="guide-export">⌘ S</kbd></dd>
       <dt>Undo</dt><dd><kbd id="guide-undo">⌘ Z</kbd></dd>
+      <dt>Bold</dt><dd><kbd id="guide-bold">⌘ B</kbd></dd>
+      <dt>Italic</dt><dd><kbd id="guide-italic">⌘ I</kbd></dd>
+      <dt>Inline code</dt><dd><kbd id="guide-code">⌘ E</kbd></dd>
     </dl>
     <a class="github" href="https://github.com/mikecat1024/stratalith" target="_blank" rel="noopener noreferrer">Stratalith on GitHub ↗</a>
   </div>

@@ -603,6 +603,23 @@ export function bindEditor(
   return {
     destroy,
     selection: selectionNow,
+    /** Apply a toolbar action to the live selection, never a stale caret after blur. */
+    toggleFormat(this: void, style: "bold" | "italic" | "code") {
+      if (
+        composition ||
+        listeners.signal.aborted ||
+        document.activeElement !== editor
+      ) {
+        return false;
+      }
+      const commands = {
+        bold: EditCommand.ToggleBold,
+        italic: EditCommand.ToggleItalic,
+        code: EditCommand.ToggleCode,
+      };
+      const selection = read(document.getSelection());
+      return !!selection && edit(commands[style], selection);
+    },
     async replaceBlocks(this: void, replacement: BlockReplacement) {
       await finishComposition();
       if (

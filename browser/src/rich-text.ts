@@ -606,6 +606,13 @@ function highlightBlocks(
 
 export type ReadSelection = ReturnType<typeof renderEditableDocument>;
 
+function selectionDirection([anchor, start, focus, end]: DocumentSelection) {
+  return {
+    backward: anchor > focus || (anchor === focus && start > end),
+    collapsed: anchor === focus && start === end,
+  };
+}
+
 /** Coordinates refer to this render only. A browser mutation never becomes an editor document. */
 export function renderEditableDocument(
   editor: HTMLElement,
@@ -717,6 +724,7 @@ export function renderEditableDocument(
   };
   const [anchor, start, focus, end, affinity] = coordinates;
   const selected = affinity === blockSelectionTag;
+  const { backward, collapsed } = selectionDirection(coordinates);
   highlightBlocks(roots, selected, anchor, focus);
   const selectionPoint = (
     index: number,
@@ -725,7 +733,10 @@ export function renderEditableDocument(
     after: boolean,
   ): Point => {
     if (!selected) {
-      return caretPoint(blockAt(index), offset, upstream);
+      const block = blockAt(index);
+      // Keep the caret's invisible landing spot outside a nonempty text range.
+      const endOfText = after && !collapsed && offset === block.length;
+      return caretPoint(block, offset, upstream || endOfText);
     }
     const root = roots.findIndex((item) => item.firstIndex === index);
     if (root < 0) {
@@ -733,13 +744,8 @@ export function renderEditableDocument(
     }
     return [editor, root + Number(after)];
   };
-  const anchorPoint = selectionPoint(
-    anchor,
-    start,
-    Boolean(affinity & 1),
-    anchor > focus,
-  );
-  const focusPoint = selectionPoint(focus, end, Boolean(affinity & 2), anchor <= focus);
+  const anchorPoint = selectionPoint(anchor, start, Boolean(affinity & 1), backward);
+  const focusPoint = selectionPoint(focus, end, Boolean(affinity & 2), !backward);
   if (!editor.hidden && editor.isConnected) {
     document.getSelection()?.setBaseAndExtent(...anchorPoint, ...focusPoint);
   }

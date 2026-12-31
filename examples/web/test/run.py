@@ -623,6 +623,92 @@ def check_format_undo(page: Page, url: str) -> None:
     assert page.evaluate("getSelection().toString()") == "link"
 
 
+def check_format_toolbar(page: Page, url: str) -> None:
+    page.goto(url)
+    heading = page.locator("#editor h1")
+    heading.evaluate(
+        "(h) => getSelection().setBaseAndExtent(h.firstChild, 0, h.firstChild, 5)"
+    )
+    toolbar = page.get_by_role("toolbar", name="Text formatting")
+    bold = toolbar.get_by_role("button", name="Bold")
+    expect(bold).to_have_attribute("aria-pressed", "false")
+
+    bold.click()
+
+    expect(bold).to_have_attribute("aria-pressed", "true")
+    expect(heading.locator("strong")).to_have_text("Field")
+    expect(page.locator("#editor")).to_be_focused()
+    assert page.evaluate("getSelection().toString()") == "Field"
+    page.keyboard.press("ArrowRight")
+    expect(toolbar).to_be_hidden()
+
+
+def check_format_keyboard_navigation(page: Page, url: str) -> None:
+    page.goto(url)
+    cell = page.locator("#editor td p").first
+    cell.evaluate("(node) => getSelection().selectAllChildren(node)")
+    toolbar = page.get_by_role("toolbar", name="Text formatting")
+    expect(toolbar).to_be_visible()
+    page.keyboard.press("Alt+F10")
+    page.keyboard.press("ArrowLeft")
+    expect(toolbar.get_by_role("button", name="Inline code")).to_be_focused()
+
+    page.keyboard.press("Enter")
+
+    expect(cell.locator("code")).to_have_text("Coast")
+    expect(page.locator("#editor")).to_be_focused()
+    assert page.evaluate("getSelection().toString()") == "Coast"
+    assert (
+        page.locator("#editor").evaluate(
+            """editor => {
+            const clipboardData = new DataTransfer();
+            editor.dispatchEvent(new ClipboardEvent("copy", {
+                clipboardData, cancelable: true, bubbles: true
+            }));
+            return clipboardData.getData("text/plain");
+        }"""
+        )
+        == "`Coast`"
+    )
+
+
+def check_format_mixed_selection(page: Page, url: str) -> None:
+    page.goto(url)
+    text = page.locator("#editor > p").first
+    text.evaluate("(node) => getSelection().selectAllChildren(node)")
+    bold = page.locator("#format-bold")
+    expect(bold).to_have_attribute("aria-pressed", "mixed")
+
+    bold.click()
+
+    expect(text.locator("strong")).to_have_text("Leave room for one more stop.")
+    expect(bold).to_have_attribute("aria-pressed", "true")
+
+
+def check_japanese_format_toolbar(page: Page, url: str) -> None:
+    page.set_viewport_size({"width": 320, "height": 480})
+    page.goto(url)
+    heading = page.locator("#editor h1")
+    heading.evaluate("(node) => getSelection().selectAllChildren(node)")
+    toolbar = page.get_by_role("toolbar", name="文字の装飾")
+    expect(toolbar).to_be_visible()
+
+    toolbar.get_by_role("button", name="斜体").click()
+
+    expect(heading.locator("em")).to_have_text("海辺の散歩")
+    expect(toolbar.get_by_role("button", name="斜体")).to_have_attribute(
+        "aria-pressed", "true"
+    )
+    assert toolbar.evaluate(
+        """(bar) => {
+            const text = getSelection().getRangeAt(0).getBoundingClientRect();
+            const box = bar.getBoundingClientRect();
+            return box.left >= 0 && box.right <= innerWidth &&
+                (box.bottom <= text.top || box.top >= text.bottom);
+        }"""
+    )
+
+
 def check_demo_blocks_import(page: Page, url: str) -> None:
     page.goto(f"{url}?relay=/demo")
     expect(page.locator("#editor[contenteditable=true]")).to_be_empty()
@@ -2863,7 +2949,11 @@ def main() -> None:
                 page = browser.new_page(locale="en-US")
                 page.goto(f"http://127.0.0.1:{server.server_port}/contracts.html")
                 expect(page.locator("body")).to_have_text("PASS", timeout=30_000)
-                for localized in (check_japanese_editor, check_japanese_mobile):
+                for localized in (
+                    check_japanese_editor,
+                    check_japanese_mobile,
+                    check_japanese_format_toolbar,
+                ):
                     with browser.new_context(locale="ja-JP") as context:
                         localized(
                             context.new_page(),
@@ -2877,6 +2967,9 @@ def main() -> None:
                     check_drop_markdown,
                     check_format_selection,
                     check_format_undo,
+                    check_format_toolbar,
+                    check_format_keyboard_navigation,
+                    check_format_mixed_selection,
                     check_demo_blocks_import,
                     check_import_image_privacy,
                     check_writing_preferences,
