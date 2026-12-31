@@ -12,6 +12,8 @@ Stratalith is a Rust engine for WYSIWYG Markdown editing.
 
 ## Run the web editor
 
+The optional [Cloudflare example](examples/cloudflare) adds private, encrypted sync between browsers.
+
 With Task, rustup, Python 3 and Node.js 24 or later, install the Wasm target with
 `rustup target add wasm32-unknown-unknown`. Run `task web:run` and open
 <http://localhost:8081>. To reopen a draft from port 8080, run
