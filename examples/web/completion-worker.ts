@@ -1,19 +1,16 @@
+import {
+  type GenerationRuntime,
+  type Generator,
+  continuationFor,
+} from "./token-completion.js";
+
 export type Update =
   | { type: "unavailable" | "failed" }
   | { type: "ready" }
   | { type: "progress"; percent: number }
   | { type: "result"; text: string };
 
-type Generator = (
-  prompt: string,
-  options: {
-    max_new_tokens: number;
-    do_sample: boolean;
-    return_full_text: boolean;
-  },
-) => Promise<{ generated_text: string }[]>;
-
-interface Transformers {
+interface Transformers extends GenerationRuntime {
   env: { allowLocalModels: boolean };
   pipeline(
     this: void,
@@ -42,9 +39,38 @@ function isRuntime(value: unknown): value is Transformers {
     value !== null &&
     "pipeline" in value &&
     typeof value.pipeline === "function" &&
+    "LogitsProcessorList" in value &&
+    "StoppingCriteriaList" in value &&
     "env" in value
   );
 }
+
+function japaneseSentence(prompt: string) {
+  return (
+    !/^(?:\| |#{1,6} |> |- |\d+\. )/u.test(prompt) &&
+    /[\p{Script=Hiragana}\p{Script=Katakana}]/u.test(prompt)
+  );
+}
+
+function sentenceInput(prompt: string) {
+  if (japaneseSentence(prompt)) {
+    // Continue an example directly. Quoting the fragment again as a request
+    // tends to produce a reply or Markdown commentary instead of a short ending.
+    return (
+      "<start_of_turn>user\n日本語の例文を10個挙げてください。\n<end_of_turn>\n" +
+      "<start_of_turn>model\n1. お世話になっております。\n2. お返事をお待ちしています。\n" +
+      "3. ご都合はいかがでしょうか。\n4. " +
+      prompt
+    );
+  }
+  return (
+    "<start_of_turn>user\n文章の続きを書いてください。\nいつもお世話に<end_of_turn>\n" +
+    "<start_of_turn>model\nいつもお世話になっております。<end_of_turn>\n" +
+    `<start_of_turn>user\n文章の続きを書いてください。\n${prompt}<end_of_turn>\n` +
+    `<start_of_turn>model\n${prompt}`
+  );
+}
+
 function completionInput(prompt: string) {
   let example = "";
   let instruction = "Markdownの書式を保ち、最後の行の続きを書いてください。";
@@ -55,10 +81,7 @@ function completionInput(prompt: string) {
       `<start_of_turn>user\n${instruction}\n- 調査\n- 資料<end_of_turn>\n` +
       "<start_of_turn>model\n- 調査\n- 資料の作成<end_of_turn>\n";
   } else if (!/^(?:#{1,6} |> )/u.test(prompt)) {
-    instruction = "文章の続きを書いてください。";
-    example =
-      "<start_of_turn>user\n文章の続きを書いてください。\nいつもお世話に<end_of_turn>\n" +
-      "<start_of_turn>model\nいつもお世話になっております。<end_of_turn>\n";
+    return sentenceInput(prompt);
   }
 
   // Prefill the answer so only the continuation is returned.
@@ -132,16 +155,13 @@ async function load() {
     },
   );
 
-  const continuation = async (input: string, limit: number) => {
-    const [result] = await generate(input, {
-      max_new_tokens: limit,
-      do_sample: false,
-      return_full_text: false,
-    });
-    return result.generated_text.split(/[\r\n]|(?<=[。！？])/u, 1)[0];
-  };
+  const continuation = continuationFor(runtime, generate);
   const complete = async (prompt: string, limit: number) => {
-    const text = await continuation(completionInput(prompt), limit);
+    const text = await continuation(
+      completionInput(prompt),
+      limit,
+      japaneseSentence(prompt),
+    );
     const table = tableExample(prompt);
     if (!table) {
       return text;

@@ -8,6 +8,13 @@ import {
 } from "../../../browser/src/index.js";
 import { renderEditableDocument } from "../../../browser/src/rich-text.js";
 import { renderExtensions, renderInline } from "../extensions.js";
+import { suggestionText } from "../completion.js";
+import {
+  type Criterion,
+  type Generator,
+  type Processor,
+  continuationFor,
+} from "../token-completion.js";
 import { renderTable } from "../table.js";
 import { deleteDraft, openDraft } from "../draft.js";
 import { blockChanges, highlightText } from "../changes.js";
@@ -2040,7 +2047,85 @@ async function persistenceContracts() {
   await relayPreservesEditorOnDraftRestore();
 }
 
+function completionContracts() {
+  equal(suggestionText("できません。", "取り消すことが", false), "できません。");
+  equal(suggestionText(" world\nNext", "Hello", false), " world");
+  equal(suggestionText("大阪 | 余分な列", "", true), "大阪");
+  equal(suggestionText(" **本文**", "例文の", false), "");
+  equal(suggestionText("、確認しました。", "先ほど、", false), "");
+  equal(suggestionText(" Hello, everyone", "Hello", false), "");
+  equal(suggestionText("、日本語の例文を書いてください。", "彼は", false), "");
+  equal(suggestionText("います�", "お世話になって", false), "");
+  equal(suggestionText("ますますます。", "進めて", false), "");
+  equal(suggestionText("、2027年4月です。", "配布予定は", false), "");
+  equal(suggestionText("１４時からです。", "会議は", false), "");
+  equal(suggestionText(" https://example.com", "Source", false), "");
+  equal(suggestionText("です。", "手順を見ながら", false), "");
+}
+
+async function continuationContracts() {
+  completionContracts();
+  const runtime = {
+    LogitsProcessorList: class extends Array<Processor> {},
+    StoppingCriteriaList: class extends Array<Criterion> {},
+  };
+  const vocabulary = ["", "ありがとう", "ありがとうございます", "明日", "。"];
+  const tokenizer = {
+    get_vocab: () => new Map(vocabulary.map((word, index) => [word, index])),
+    decode: (ids: number[]) => vocabulary[ids[0]],
+    encode: (text: string) => {
+      if (text.endsWith("ありがとう")) {
+        return [1];
+      }
+      return [3];
+    },
+  };
+  const outputs = ["ありがとうございます。次", "別の単語", "まで。", "まで。"];
+  const inputs: string[] = [];
+  const generate: Generator = Object.assign(
+    (prefix: string, options: Parameters<Generator>[1]) => {
+      inputs.push(prefix);
+      const processors = options.logits_processor;
+      const stops = options.stopping_criteria;
+      if (
+        !(
+          processors instanceof runtime.LogitsProcessorList &&
+          stops instanceof runtime.StoppingCriteriaList
+        )
+      ) {
+        throw new Error("Expected generation controls");
+      }
+      equal(stops[0]([[1n], [2n, 4n]]), [false, true]);
+      const [first] = processors;
+      if (first && prefix === "明日") {
+        first([], { data: Float32Array.of(0, 3, 5, 5.01, 2) });
+      } else if (first) {
+        const scores = { data: Float32Array.of(0, 3, 5, 6, 2) };
+        equal(Array.from(first([], scores).data), [
+          -Infinity,
+          3,
+          5,
+          -Infinity,
+          -Infinity,
+        ]);
+        const next = { data: Float32Array.of(0, 3, 5, 6, 2) };
+        equal(Array.from(first([], next).data), [0, 3, 5, 6, 2]);
+      }
+      return Promise.resolve([{ generated_text: outputs.shift() ?? "" }]);
+    },
+    { tokenizer },
+  );
+  const continueText = continuationFor(runtime, generate);
+
+  equal(await continueText("今日はありがとう", 16), "ございます。");
+  equal(await continueText("今日はありがとう", 16), "");
+  equal(await continueText("明日", 16), "まで。");
+  equal(await continueText("明日", 16, true), "");
+  equal(inputs, ["今日は", "今日は", "明日", "明日"]);
+}
+
 async function run() {
+  await continuationContracts();
   await persistenceContracts();
   await slashMenuContracts();
   const local = await loadMarkdown("./stratalith.wasm");
