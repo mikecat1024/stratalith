@@ -433,10 +433,114 @@ def check_markdown_download(page: Page, url: str) -> None:
     download = event.value
     contents = download.path().read_text(encoding="utf-8")
 
-    assert download.suggested_filename == "document.md"
+    assert download.suggested_filename == "旅の記録.md"
     assert contents.startswith("# 旅の記録\n\n> Take the scenic route.\n")
     assert "**one more stop**" in contents
     assert contents.endswith("- Pack a camera\n")
+
+
+def check_import_markdown(page: Page, url: str) -> None:
+    page.goto(url)
+    expect(page.locator("#editor h1")).to_have_text("Field notes")
+    text = "# 旅の支度\r\n\r\n- 地図\r\n- **切符**\r\n"
+    with page.expect_file_chooser() as chooser:
+        page.get_by_role("button", name="Import Markdown").click()
+
+    chooser.value.set_files(
+        {
+            "name": "旅.MD",
+            "mimeType": "text/markdown",
+            "buffer": text.encode("utf-8-sig"),
+        }
+    )
+    expect(page.locator("#title")).to_have_text("旅の支度")
+    expect(page.locator("#editor strong")).to_have_text("切符")
+    page.reload()
+
+    expect(page.locator("#editor h1")).to_have_text("旅の支度")
+    expect(page.locator("#cover")).to_be_hidden()
+    with page.expect_download() as event:
+        page.keyboard.press("Control+s")
+    assert event.value.suggested_filename == "旅の支度.md"
+    assert event.value.path().read_text(encoding="utf-8") == text.replace("\r\n", "\n")
+    page.locator("#notes").get_by_text("Field notes").click()
+    expect(page.locator("#editor h1")).to_have_text("Field notes")
+
+
+def check_invalid_markdown(page: Page, url: str) -> None:
+    page.goto(url)
+    expect(page.locator("#editor h1")).to_have_text("Field notes")
+    with page.expect_file_chooser() as chooser:
+        page.keyboard.press("Control+o")
+
+    chooser.value.set_files(
+        {"name": "invalid.md", "mimeType": "text/markdown", "buffer": b"\x81\xfe"}
+    )
+
+    expect(page.locator("#import-error")).to_contain_text("UTF-8")
+    expect(page.locator(".note-row")).to_have_count(1)
+    expect(page.locator("#editor h1")).to_have_text("Field notes")
+
+
+def drop_file(page: Page, text: str) -> None:
+    page.locator("#editor").evaluate(
+        """(editor, text) => {
+        const dataTransfer = new DataTransfer();
+        dataTransfer.items.add(new File([text], 'note.markdown'));
+        for (const action of ['dragover','drop']) {
+            const options = {dataTransfer, bubbles:true, cancelable:true};
+            editor.dispatchEvent(new DragEvent(action, options));
+        }
+    }""",
+        text,
+    )
+
+
+def check_drop_markdown(page: Page, url: str) -> None:
+    page.goto(url)
+    expect(page.locator("#editor h1")).to_have_text("Field notes")
+
+    drop_file(page, "原稿 / その1\n\n第二段落")
+
+    expect(page.locator("#title")).to_have_text("原稿 / その1")
+    expect(page.locator("#editor p")).to_have_text(["原稿 / その1", "第二段落"])
+    expect(page.locator("#file-drop")).to_be_hidden()
+    with page.expect_download() as exported:
+        page.locator("#save").click()
+    assert exported.value.suggested_filename == "原稿 その1.md"
+
+
+def check_demo_blocks_import(page: Page, url: str) -> None:
+    page.goto(f"{url}?relay=/demo")
+    expect(page.locator("#editor[contenteditable=true]")).to_be_empty()
+
+    drop_file(page, "# Private file")
+
+    expect(page.locator("#import-note")).to_be_hidden()
+    expect(page.locator("#editor")).to_be_empty()
+    expect(page.locator(".note-row")).to_have_count(1)
+
+
+def check_import_image_privacy(page: Page, url: str) -> None:
+    page.route("https://example.test/**", lambda route: route.fulfill(status=204))
+    page.goto(url)
+    expect(page.locator("#editor h1")).to_have_text("Field notes")
+    requests: list[str] = []
+    page.on("request", lambda request: requests.append(request.url))
+    image = "https://example.test/cove.jpg"
+
+    drop_file(page, f"# 入り江\n\n![海辺]({image})")
+
+    placeholder = page.locator("#editor [data-markdown-image] button")
+    expect(placeholder).to_contain_text("Load image from example.test")
+    expect(page.locator("#editor img")).to_have_count(0)
+    assert image not in requests
+    with page.expect_request(image) as event:
+        placeholder.click()
+    assert "referer" not in event.value.headers
+    expect(placeholder).to_contain_text("Retry example.test")
+    page.locator("#markdown").click()
+    expect(page.locator("#source")).to_contain_text(f"![海辺](<{image}>)")
 
 
 def check_autosave(page: Page, url: str) -> None:
@@ -922,13 +1026,13 @@ def check_copy_preserves_unfinished_paragraphs(page: Page, url: str) -> None:
 
     page.locator("#history-copy").click()
 
-    expect(page.locator("#title")).to_have_text("Copy of Untitled")
+    expect(page.locator("#title")).to_have_text("Copy of First")
     expect(page.locator("#editor > p")).to_have_text(["First", "", "Last"])
     page.reload()
     expect(page.locator("#editor > p")).to_have_text(["First", "", "Last"])
     page.locator("#history-open").click()
     page.locator("#history-copy").click()
-    expect(page.locator("#title")).to_have_text("Copy 2 of Untitled")
+    expect(page.locator("#title")).to_have_text("Copy 2 of First")
 
 
 def check_copy_failure_preserves_original(page: Page, url: str) -> None:
@@ -2280,6 +2384,11 @@ def main() -> None:
                 for check in (
                     check_rtl_navigation,
                     check_markdown_download,
+                    check_import_markdown,
+                    check_invalid_markdown,
+                    check_drop_markdown,
+                    check_demo_blocks_import,
+                    check_import_image_privacy,
                     check_writing_preferences,
                     check_long_note_heading,
                     check_writing_shortcuts,

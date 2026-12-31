@@ -2,6 +2,7 @@ import { isNoteId, locateNote, newId, original, workspaceFor } from "./workspace
 import { setupCompletion } from "./completion.js";
 import { forgetAppearance, pageAppearance, writingTools } from "./appearance.js";
 import { buttonById, elementById } from "./elements.js";
+import { download, filename, previewImage, setupImport } from "./files.js";
 import {
   type HistoryPage,
   closeHistory,
@@ -81,6 +82,7 @@ const { catalogKey } = workspace;
 const syncButton = buttonById("sync");
 syncButton.hidden = workspace.kind === "local";
 if (workspace.kind === "demo") {
+  elementById("import-help").hidden = true;
   elementById("device").querySelector("span")?.replaceChildren("Shared demo");
   elementById("storage-help").textContent =
     "This demo shares edits and history with everyone on the relay. Keep private notes out of the demo.";
@@ -89,7 +91,7 @@ if (workspace.kind === "demo") {
 }
 
 type Note = { id: string; title: string; copyLabel?: string };
-type NoteContent = { version: Uint8Array; blocks: number };
+type NoteContent = { version: Uint8Array; blocks: number } | { markdown: string };
 type Page = HistoryPage & {
   element: HTMLElement;
   appearance(): void;
@@ -184,16 +186,24 @@ function noteLabel(note: Note) {
   return note.copyLabel ?? (note.title || "Untitled");
 }
 
-function registerCopy(id: string, nodes: MarkdownNode[]) {
-  const entries = readNotes();
+function copyName(entries: Note[], title: string) {
   const labels = new Set(entries.map(noteLabel));
-  const title = titleFromHeading(nodes);
   const base = title || "Untitled";
   let copyLabel = `Copy of ${base}`;
   for (let index = 2; labels.has(copyLabel); index++) {
     copyLabel = `Copy ${index} of ${base}`;
   }
-  entries.push({ id, title, copyLabel });
+  return copyLabel;
+}
+
+function registerNote(id: string, nodes: MarkdownNode[], seed: NoteContent) {
+  const entries = readNotes();
+  const title = noteTitle(nodes);
+  const entry: Note = { id, title };
+  if ("version" in seed) {
+    entry.copyLabel = copyName(entries, title);
+  }
+  entries.push(entry);
   writeNotes(entries);
   notes = entries;
   search.value = "";
@@ -356,17 +366,38 @@ function inlineText(node: MarkdownNode): string {
   return node.children.map(inlineText).join("");
 }
 
-function titleFromHeading(nodes: MarkdownNode[]) {
-  const h1 = heading(nodes);
-  if (h1) {
-    return inlineText(h1).replace(/\s+/g, " ").trim();
+function firstLine(nodes: MarkdownNode[]): string {
+  for (const node of nodes) {
+    let line: string;
+    if (node.kind === "paragraph" || node.kind === "heading") {
+      line = inlineText(node).trim();
+    } else if (node.kind === "codeBlock") {
+      [line] = node.value.trim().split("\n", 1);
+    } else {
+      line = firstLine(node.children);
+    }
+    if (line) {
+      return line;
+    }
   }
   return "";
 }
 
+function noteTitle(nodes: MarkdownNode[]) {
+  const h1 = heading(nodes);
+  let title = "";
+  if (h1) {
+    title = inlineText(h1).trim();
+  }
+  if (!title) {
+    title = firstLine(nodes);
+  }
+  return Array.from(title.replace(/\s+/gu, " ")).slice(0, 80).join("");
+}
+
 function updateTitle(noteId: string, nodes: MarkdownNode[]) {
   const note = notes.find(({ id }) => id === noteId);
-  const title = titleFromHeading(nodes);
+  const title = noteTitle(nodes);
   if (note && note.title !== title) {
     note.title = title;
     delete note.copyLabel;
@@ -385,6 +416,15 @@ function updateSource(page: Page) {
 
 function pageInitializer(page: HistoryPage, note: Note, copy?: NoteContent) {
   const { markdown } = page;
+  if (copy && "markdown" in copy) {
+    return () => {
+      if (
+        !markdown.edit(EditCommand.Paste, markdown.current().selection, copy.markdown)
+      ) {
+        throw new Error("This Markdown could not be read.");
+      }
+    };
+  }
   if (copy) {
     // Only the selected tree crosses into the new note, never the original operation log.
     return () => {
@@ -597,7 +637,11 @@ async function createPage(note: Note, copy?: NoteContent) {
         showError(error);
       }
     },
-    { renderExtension: renderExtensions(markdown.preview), renderInline },
+    {
+      renderExtension: renderExtensions(markdown.preview),
+      renderInline,
+      renderImage: previewImage,
+    },
   );
   if (sync && !localStorage.getItem(sync.pausedKey)) {
     page.toggleSync();
@@ -657,7 +701,7 @@ async function preparePage(note: Note, copy?: NoteContent) {
   if (copy) {
     // Advertise the new note to other tabs only after its contents are durable.
     try {
-      registerCopy(note.id, page.markdown.current().nodes);
+      registerNote(note.id, page.markdown.current().nodes, copy);
     } catch (error) {
       page.dispose();
       await deleteDraft(locateNote(workspace, note.id).draftId);
@@ -668,6 +712,9 @@ async function preparePage(note: Note, copy?: NoteContent) {
   return page;
 }
 
+function isImport(seed?: NoteContent) {
+  return seed && "markdown" in seed;
+}
 async function openNote(note: Note, showSource = !source.hidden, copy?: NoteContent) {
   if (compact.matches) {
     setSidebar(false);
@@ -698,6 +745,9 @@ async function openNote(note: Note, showSource = !source.hidden, copy?: NoteCont
     renderNotes();
     saveButton.disabled = false;
   } catch (error) {
+    if (isImport(copy)) {
+      throw error;
+    }
     showError(error);
   } finally {
     finishOpening();
@@ -707,6 +757,19 @@ async function openNote(note: Note, showSource = !source.hidden, copy?: NoteCont
 function blankNote(): Note {
   return { id: newId(), title: "" };
 }
+
+setupImport(
+  workspace.kind === "local",
+  () => !opening && !!active,
+  (markdown) => openNote(blankNote(), false, { markdown }),
+  (message) => {
+    elementById("import-error").textContent = message;
+    const failure = elementById("import-dialog");
+    if (failure instanceof HTMLDialogElement) {
+      failure.showModal();
+    }
+  },
+);
 
 newButton.addEventListener("click", () => {
   search.value = "";
@@ -841,12 +904,7 @@ function save() {
     const file = new Blob([active.markdown.toMarkdown()], {
       type: "text/markdown;charset=utf-8",
     });
-    const url = URL.createObjectURL(file);
-    const link = document.createElement("a");
-    link.download = "document.md";
-    link.href = url;
-    link.click();
-    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    download(file, filename(noteTitle(active.markdown.current().nodes)));
     status.hidden = true;
   } catch (error) {
     showExportError(active, error);

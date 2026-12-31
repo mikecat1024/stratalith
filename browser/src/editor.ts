@@ -181,6 +181,8 @@ function readInput(
 }
 
 export interface Presentation {
+  /** Set or defer the source of an image after URL validation. */
+  renderImage?: (image: HTMLImageElement, url: string) => HTMLElement;
   renderExtension?: RenderExtensionBlock;
   /** Set data-activate-inline on the returned element to dispatch clicks to its rule. */
   renderInline?: RenderExtensionInline;
@@ -245,7 +247,12 @@ export function bindEditor(
   editor: HTMLElement,
   markdown: Markdown,
   showError: (error: unknown) => void,
-  { renderExtension, renderInline, theme = markdown.theme }: Presentation = {},
+  {
+    renderExtension,
+    renderInline,
+    renderImage,
+    theme = markdown.theme,
+  }: Presentation = {},
 ) {
   type State = ReturnType<Markdown["current"]>;
   let read: ReadSelection;
@@ -265,6 +272,7 @@ export function bindEditor(
     read = renderEditableDocument(editor, nodes, selection, reuse, {
       renderExtension,
       renderInline,
+      renderImage,
     });
     revealTableCell(renderedBlock(editor, focus), scroll);
   };
