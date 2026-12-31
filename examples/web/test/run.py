@@ -650,6 +650,11 @@ def check_format_keyboard_navigation(page: Page, url: str) -> None:
     cell.evaluate("(node) => getSelection().selectAllChildren(node)")
     toolbar = page.get_by_role("toolbar", name="Text formatting")
     expect(toolbar).to_be_visible()
+    # WebKit clears the native selection before the editor receives blur.
+    page.locator("#editor").evaluate(
+        """editor => editor.addEventListener("blur",
+            () => getSelection().removeAllRanges(), {capture:true, once:true})"""
+    )
     page.keyboard.press("Alt+F10")
     page.keyboard.press("ArrowLeft")
     expect(toolbar.get_by_role("button", name="Inline code")).to_be_focused()
@@ -1682,6 +1687,44 @@ def check_restore_in_fresh_browser(page: Page, url: str) -> None:
         other.keyboard.press("Control+z")
         expect(other.locator("#editor > p")).to_have_text("朝の港")
     expect(page.locator("#editor > p")).to_have_text("夜の港")
+
+
+def reject_stored_blobs(page: Page) -> None:
+    page.add_init_script(
+        """(() => {
+            const add = IDBObjectStore.prototype.add;
+            IDBObjectStore.prototype.add = function(value, key) {
+                if (value instanceof Blob || value?.content instanceof Blob) {
+                    throw new DOMException("Blob not supported", "DataCloneError");
+                }
+                return add.call(this, value, key);
+            };
+        })()"""
+    )
+
+
+def check_backup_without_blob_storage(page: Page, url: str) -> None:
+    reject_stored_blobs(page)
+    page.goto(url)
+    expect(page.locator("#editor h1")).to_have_text("Field notes")
+    page.locator("#history-open").click()
+    page.locator("#history-save").click()
+    page.locator("#version-name").fill("Original")
+    page.locator("#version-confirm").click()
+    expect(page.locator("#history-select option:checked")).to_have_text("Original")
+    page.keyboard.press("Escape")
+    replace_document(page, "# New title")
+    expect(page.locator("#draft-status")).to_have_text("Saved locally")
+    choose_backup(page, download_backup(page))
+
+    page.locator("#backup-add").click()
+    expect(page.locator("#notes .note-row")).to_have_count(2)
+    page.reload()
+
+    expect(page.locator("#editor h1")).to_have_text("New title")
+    page.locator("#history-open").click()
+    page.locator("#history-select").select_option(label="Original")
+    expect(page.locator("#history-content")).to_contain_text("Field notes")
 
 
 def check_backup_keeps_existing_notes(page: Page, url: str) -> None:
@@ -2950,6 +2993,15 @@ def main() -> None:
                 page = browser.new_page(locale="en-US")
                 page.goto(f"http://127.0.0.1:{server.server_port}/contracts.html")
                 expect(page.locator("body")).to_have_text("PASS", timeout=30_000)
+                with browser.new_context(locale="en-US") as context:
+                    without_blobs = context.new_page()
+                    reject_stored_blobs(without_blobs)
+                    without_blobs.goto(
+                        f"http://127.0.0.1:{server.server_port}/contracts.html"
+                    )
+                    expect(without_blobs.locator("body")).to_have_text(
+                        "PASS", timeout=30_000
+                    )
                 check_offline(browser, assets)
                 for localized in (
                     check_japanese_editor,
@@ -3042,6 +3094,7 @@ def main() -> None:
                     check_other_tab_restores_note,
                     check_create_failure_preserves_original,
                     check_restore_in_fresh_browser,
+                    check_backup_without_blob_storage,
                     check_backup_keeps_existing_notes,
                     check_corrupt_backup,
                     check_backup_with_unfinished_notes,
