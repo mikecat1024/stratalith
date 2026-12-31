@@ -1,5 +1,6 @@
 import { controlLabel, isJapanese, issue, local, setLanguage, ui } from "./language.js";
-import { locateNote, original, workspaceFor } from "./workspace.js";
+import { chooseWorkspace } from "./shared-demo.js";
+import { locateNote, original } from "./workspace.js";
 import { type Note, blankNote, createCatalog, noteLabel } from "./catalog.js";
 import { setupTrash } from "./trash.js";
 import { bindSearch, revealResult } from "./search.js";
@@ -118,22 +119,10 @@ const workspaceUrl = new URL(location.href);
 if (cloud) {
   workspaceUrl.searchParams.delete("relay");
 }
-const workspace = workspaceFor(workspaceUrl);
+const workspace = await chooseWorkspace(workspaceUrl);
 const { catalogKey } = workspace;
 const syncButton = buttonById("sync");
 syncButton.hidden = workspace.kind === "local";
-if (workspace.kind === "demo") {
-  buttonById("device").removeAttribute("aria-haspopup");
-  elementById("import-help").hidden = true;
-  elementById("guide-links").hidden = true;
-  elementById("device").querySelector("span")?.replaceChildren(ui("Shared demo"));
-  elementById("storage-help").textContent = ui(
-    "This demo shares edits and history with everyone on the relay. Keep private notes out of the demo.",
-  );
-  elementById("delete-description").textContent = ui(
-    "This deletes the note and its history from this browser and stops syncing it. The shared copy stays on the server.",
-  );
-}
 
 type NoteContent =
   | { version: Uint8Array; blocks: number }

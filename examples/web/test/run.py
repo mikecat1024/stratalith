@@ -150,6 +150,83 @@ def check_writing_shortcuts(page: Page, url: str) -> None:
     expect(page.locator("#sidebar")).to_be_hidden()
 
 
+def check_demo_consent(page: Page, url: str) -> None:
+    sockets: list[str] = []
+    page.on("websocket", lambda socket: sockets.append(socket.url))
+    page.goto(f"{url}?relay=/sync")
+    prompt = page.get_by_role("dialog", name="Join the shared demo?")
+    expect(prompt).to_contain_text("deleted text")
+    expect(prompt.get_by_role("button", name="Open my notes")).to_be_focused()
+    expect(page.locator("#editor[contenteditable=true]")).to_have_count(0)
+
+    page.keyboard.press("Escape")
+
+    expect(page.locator("#editor h1")).to_have_text("Field notes")
+    expect(page.locator("#demo-notice")).to_be_hidden()
+    assert page.url == f"{url}index.html"
+    assert sockets == []
+
+
+def check_invalid_demo(page: Page, url: str) -> None:
+    sockets: list[str] = []
+    page.on("websocket", lambda socket: sockets.append(socket.url))
+    for invalid in (
+        "ws://[",
+        "javascript:void",
+        "wss://name@host.test/",
+        "/sync%23part",
+        "/first&relay=/other",
+    ):
+        page.goto(f"{url}?relay={invalid}")
+        expect(page.locator("#demo-heading")).to_have_text("Can’t open this demo")
+        expect(page.locator("#demo-enter")).to_be_hidden()
+
+        page.get_by_role("button", name="Open my notes").click()
+
+        expect(page.locator("#editor h1")).to_have_text("Field notes")
+        expect(page.locator("#demo-notice")).to_be_hidden()
+        assert sockets == []
+
+
+def check_demo_pause(page: Page, url: str) -> None:
+    page.goto(f"{url}?relay=/sync")
+    page.get_by_role("button", name="Join demo").click()
+    expect(page.locator("#demo-notice")).to_contain_text("Shared demo")
+    page.get_by_role("button", name="Pause sync").click()
+    page.locator("#editor").click()
+    page.keyboard.insert_text("Demo edits")
+    expect(page.locator("#draft-status")).to_have_text("Saved locally")
+
+    page.reload()
+
+    expect(page.get_by_role("button", name="Resume sync")).to_be_visible()
+    expect(page.locator("#editor")).to_have_text("Demo edits")
+    expect(page.locator("#demo-notice")).to_contain_text("Shared demo")
+    page.goto(f"{url}?relay=/other")
+    expect(page.locator("#demo-dialog")).to_be_visible()
+    expect(page.locator("#editor[contenteditable=true]")).to_have_count(0)
+
+
+def check_japanese_demo(page: Page, url: str) -> None:
+    page.set_viewport_size({"width": 320, "height": 480})
+    page.goto(f"{url}?relay=/demo")
+    button = page.get_by_role("button", name="デモに参加", exact=True)
+    expect(button).to_be_visible()
+    assert button.evaluate(
+        """(button) => button.getBoundingClientRect().bottom <=
+            button.closest("dialog").getBoundingClientRect().bottom"""
+    )
+
+    button.click()
+
+    expect(page.locator("#demo-notice")).to_contain_text("共有デモ")
+    expect(page.locator("#editor[contenteditable=true]")).to_be_empty()
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    assert page.locator("header").evaluate("node => node.offsetHeight < 145")
+    page.get_by_role("link", name="自分のノートを開く").click()
+    expect(page.locator("#editor h1")).to_have_text("海辺の散歩")
+
+
 def check_workspace_isolation(page: Page, url: str) -> None:
     page.goto(url)
     heading = page.get_by_role("heading", level=1)
@@ -158,14 +235,16 @@ def check_workspace_isolation(page: Page, url: str) -> None:
     expect(page.locator("#draft-status")).to_have_text("Saved locally")
 
     page.goto(f"{url}?relay=/demo")
+    page.get_by_role("button", name="Join demo").click()
     expect(page.locator("#editor[contenteditable=true]")).to_be_empty()
     page.locator("#editor").click()
     page.keyboard.insert_text("Demo draft")
     expect(page.locator("#editor")).to_have_text("Demo draft")
-    page.goto(url)
+    page.get_by_role("link", name="Open my notes").click()
 
     expect(heading).to_have_text("Private draft")
     expect(page.locator("#sync")).to_be_hidden()
+    expect(page.locator("#demo-notice")).to_be_hidden()
 
 
 def check_without_webgpu(page: Page, url: str) -> None:
@@ -994,6 +1073,7 @@ def check_japanese_format_toolbar(page: Page, url: str) -> None:
 
 def check_demo_blocks_import(page: Page, url: str) -> None:
     page.goto(f"{url}?relay=/demo")
+    page.get_by_role("button", name="Join demo").click()
     expect(page.locator("#editor[contenteditable=true]")).to_be_empty()
 
     drop_file(page, "# Private file")
@@ -3415,6 +3495,7 @@ def main() -> None:
                     check_japanese_format_toolbar,
                     check_japanese_note_link,
                     check_japanese_web_link,
+                    check_japanese_demo,
                 ):
                     with browser.new_context(
                         locale="ja-JP", service_workers="block"
@@ -3447,6 +3528,9 @@ def main() -> None:
                     check_long_note_heading,
                     check_writing_shortcuts,
                     check_workspace_isolation,
+                    check_demo_consent,
+                    check_invalid_demo,
+                    check_demo_pause,
                     check_without_webgpu,
                     check_suggestion_failure,
                     partial(check_manual_device_default, cores=4, memory=8),
