@@ -2,6 +2,7 @@ import { type Presentation, bindEditor } from "./editor.js";
 import { loadMarkdown } from "./wasm.js";
 
 export {
+  type BlockReplacement,
   type DocumentSelection,
   type DraftCapture,
   EditCommand,

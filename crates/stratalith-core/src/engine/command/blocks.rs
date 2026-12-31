@@ -140,6 +140,90 @@ pub(super) fn replace_blocks(
     Ok(vec![EditStep::standalone(document, after)])
 }
 
+// Copy complete subtrees with fresh IDs. A paste can join a boundary paragraph
+// or append a trailing blank line after a rule, changing the restored version.
+pub(super) fn replace_range(
+    doc: &Document,
+    range: std::ops::Range<usize>,
+    fragment: &Document,
+) -> Result<Vec<EditStep>, EditError> {
+    use stratalith_document::{DocumentError, PositionError};
+    let removed = doc
+        .blocks()
+        .get(range.clone())
+        .ok_or(PositionError::InvalidBlockSelection)?;
+    if removed.is_empty() && fragment.blocks().is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut edits: Vec<_> = removed
+        .iter()
+        .rev()
+        .copied()
+        .map(Edit::RemoveNode)
+        .collect();
+    let mut fresh = doc.unissued_node_ids();
+    let mut stack: Vec<_> = fragment
+        .blocks()
+        .iter()
+        .enumerate()
+        .rev()
+        .map(|(index, &id)| (id, None, range.start + index))
+        .collect();
+    while let Some((source, parent, index)) = stack.pop() {
+        let node = fragment.node(source).unwrap();
+        let id = fresh.next().ok_or(DocumentError::NodeIdExhausted)?;
+        edits.push(Edit::InsertNode {
+            id,
+            parent,
+            index,
+            kind: node.kind().clone(),
+        });
+        stack.extend(
+            node.children()
+                .iter()
+                .enumerate()
+                .rev()
+                .map(|(index, &child)| (child, Some(id), index)),
+        );
+    }
+    let (mut document, _) = Transaction::new(edits).stage(doc)?;
+    let roots = document.blocks();
+    let mut caret = None;
+    let mut reached_start = false;
+    for node in document.walk() {
+        reached_start |= roots.get(range.start) == Some(&node.id());
+        if node.kind().is_text_block() {
+            caret = Some(TextBlockPosition {
+                block: node.id(),
+                offset: 0,
+                affinity: Affinity::Downstream,
+            });
+            if reached_start {
+                break;
+            }
+        }
+    }
+    let at = if let Some(at) = caret {
+        at
+    } else {
+        // Removing the last editable subtree still needs a place to type.
+        let block = fresh.next().ok_or(DocumentError::NodeIdExhausted)?;
+        let insert = Edit::InsertNode {
+            id: block,
+            parent: None,
+            index: roots.len(),
+            kind: kind::Paragraph.into(),
+        };
+        Transaction::new([insert]).apply(&mut document, None)?;
+        TextBlockPosition {
+            block,
+            offset: 0,
+            affinity: Affinity::Downstream,
+        }
+    };
+    Ok(vec![EditStep::standalone(document, BlockSpan::caret(at))])
+}
+
 pub(super) fn clear_document(document: &Document) -> Result<Vec<EditStep>, EditError> {
     let Some(&first) = document.blocks().first() else {
         return Ok(Vec::new());

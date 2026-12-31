@@ -1,6 +1,132 @@
 use super::*;
 
 #[test]
+fn restoring_blocks_keeps_neighbors_and_round_trips_through_undo_and_sync() {
+    let doc = document([
+        paragraph([text("before")]),
+        paragraph([text("edited")]),
+        paragraph([text("after")]),
+    ])
+    .unwrap();
+    let (mut editor, mut peer) = shared_pair(doc.clone());
+    let initial = editor
+        .view()
+        .track_blocks(doc.blocks()[2], doc.blocks()[1])
+        .unwrap();
+    let fragment = document([
+        block(kind::BlockQuote, [paragraph([strong([text("原稿")])])]),
+        paragraph([]),
+        block(kind::ThematicBreak, []),
+    ])
+    .unwrap();
+
+    let changes = editor
+        .execute(
+            Command::ReplaceBlocks {
+                range: 1..2,
+                fragment,
+            },
+            initial,
+            None,
+        )
+        .unwrap();
+
+    assert_eq!(changes.len(), 1);
+    let restored = editor.document().clone();
+    assert_eq!(restored.blocks().len(), 5);
+    assert_eq!(restored.blocks()[0], doc.blocks()[0]);
+    assert_eq!(restored.blocks()[4], doc.blocks()[2]);
+    assert_eq!(
+        restored.text_content(restored.blocks()[1]).as_deref(),
+        Some("原稿")
+    );
+    assert!(
+        restored
+            .node(restored.blocks()[3])
+            .unwrap()
+            .is_kind(kind::ThematicBreak)
+    );
+    receive(&mut peer, &editor);
+    assert_eq!(tree(peer.document()), tree(&restored));
+    editor
+        .execute(Command::Undo, editor.selection(), None)
+        .unwrap();
+    assert_eq!(tree(editor.document()), tree(&doc));
+    assert_eq!(editor.selection(), initial);
+    receive(&mut peer, &editor);
+    assert_eq!(tree(peer.document()), tree(&doc));
+    editor
+        .execute(Command::Redo, editor.selection(), None)
+        .unwrap();
+    assert_eq!(tree(editor.document()), tree(&restored));
+}
+
+#[test]
+fn restoring_blocks_at_a_gap_and_deleting_the_last_paragraph_keep_a_caret() {
+    let mut editor = empty_editor();
+    type_text(&mut editor, "B", None);
+    let fragment = document([paragraph([text("A")])]).unwrap();
+
+    editor
+        .execute(
+            Command::ReplaceBlocks {
+                range: 0..0,
+                fragment,
+            },
+            editor.selection(),
+            None,
+        )
+        .unwrap();
+
+    assert_eq!(editor.document().blocks().len(), 2);
+    assert_eq!(
+        editor
+            .document()
+            .text_content(editor.document().blocks()[0])
+            .as_deref(),
+        Some("A")
+    );
+    editor
+        .execute(
+            Command::ReplaceBlocks {
+                range: 0..2,
+                fragment: Document::new(),
+            },
+            editor.selection(),
+            None,
+        )
+        .unwrap();
+    assert_eq!(editor.document().blocks().len(), 1);
+    type_text(&mut editor, "C", None);
+    assert_eq!(
+        editor
+            .document()
+            .text_content(editor.document().blocks()[0])
+            .as_deref(),
+        Some("C")
+    );
+}
+
+#[test]
+fn restoring_blocks_rejects_invalid_ranges_and_respects_structure_checks() {
+    let mut editor = empty_editor();
+    let saved = editor.snapshot();
+    let replace = |range| Command::ReplaceBlocks {
+        range,
+        fragment: document([paragraph([text("invalid")])]).unwrap(),
+    };
+
+    let invalid = editor.execute(replace(0..2), editor.selection(), None);
+
+    assert!(invalid.is_err());
+    let rejected = editor
+        .execute_with_structure_check(replace(0..1), editor.selection(), None, |_, _| false)
+        .unwrap();
+    assert!(rejected.is_empty());
+    assert_eq!(editor.snapshot(), saved);
+}
+
+#[test]
 fn replacing_a_backward_cross_paragraph_selection_is_one_undo_step() {
     let (mut a, mut b) = (None, None);
     let doc = document([

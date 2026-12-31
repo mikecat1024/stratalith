@@ -1890,8 +1890,48 @@ async function versionPreviewPreservesTheOpenDraft() {
   equal(versionNodes(earlier), first);
 }
 
+async function restoreOnlyTheChosenBlocks() {
+  const markdown = await loadMarkdown("./stratalith.wasm");
+  markdown.edit(
+    EditCommand.Paste,
+    markdown.current().selection,
+    "Old\n\n| a |\n| --- |\n| b |\n\nLast",
+  );
+  const version = markdown.version();
+  const original = markdown.current().nodes;
+  markdown.edit(EditCommand.ClearDocument, markdown.current().selection);
+  markdown.edit(EditCommand.Paste, markdown.current().selection, "New\n\nKeep");
+  const before = markdown.current();
+  const editor = document.createElement("div");
+  document.body.replaceChildren(editor);
+  const mounted = attachEditor(editor, markdown, reportError, {
+    renderExtension: renderExtensions(markdown.preview),
+    renderInline,
+  });
+  const restoreTable = {
+    version,
+    operationCount: markdown.captureDraft.count(),
+    current: { start: 1, end: 1 },
+    saved: { start: 1, end: 2 },
+  };
+
+  const restored = await mounted.replaceBlocks(restoreTable);
+
+  equal(restored, true);
+  equal(markdown.current().nodes, [before.nodes[0], original[1], before.nodes[1]]);
+  equal(editor.querySelector("td")?.textContent, "b");
+  equal(await mounted.replaceBlocks(restoreTable), false);
+  equal(markdown.captureDraft.count(), restoreTable.operationCount + 1);
+  input(editor, "historyUndo");
+  equal(markdown.current(), before);
+  input(editor, "historyRedo");
+  equal(editor.querySelectorAll("table").length, 1);
+  mounted.destroy();
+}
+
 async function persistenceContracts() {
   await versionPreviewPreservesTheOpenDraft();
+  await restoreOnlyTheChosenBlocks();
   await simultaneousFirstOpenSharesOneSeed();
   await concurrentDraftRolloverKeepsLateWrites();
   await checkpointKeepsTheIncrementalTail();

@@ -68,6 +68,12 @@ pub enum Command {
         target: Selection,
         fragment: Document,
     },
+    /// Replace a half-open range of top-level blocks as one undoable edit.
+    /// An empty range inserts at the gap. An empty fragment removes the range.
+    ReplaceBlocks {
+        range: std::ops::Range<usize>,
+        fragment: Document,
+    },
     /// Deletes the selection or the preceding unit of [`TextBlockPosition`].
     /// At a block boundary, unwraps a list item or joins adjacent inline content.
     /// If the document contains only an empty heading, replaces it with an empty paragraph.
@@ -168,6 +174,11 @@ impl EditorEngine {
     ) -> Result<(), super::EditorError> {
         match command {
             Command::NoOp => return Ok(()),
+            Command::ReplaceBlocks { range, fragment } => {
+                self.view().validate(dispatch)?;
+                let steps = blocks::replace_range(&self.document, range, &fragment)?;
+                return self.commit_steps(dispatch, steps, accepts);
+            }
             Command::Select(action) => return self.apply_selection(dispatch, action),
             Command::MoveBlocksTo(gap) => return self.move_blocks(gap, dispatch, accepts),
             Command::MoveBlocksUp | Command::MoveBlocksDown => {
@@ -231,6 +242,7 @@ impl EditorEngine {
                 | Command::IndentListItem
                 | Command::OutdentListItem => return Ok(()),
                 Command::NoOp
+                | Command::ReplaceBlocks { .. }
                 | Command::Select(_)
                 | Command::MoveBlocksUp
                 | Command::MoveBlocksDown
@@ -241,6 +253,7 @@ impl EditorEngine {
         let selection = self.view().resolve_selection(dispatch)?;
         let steps = match command {
             Command::NoOp
+            | Command::ReplaceBlocks { .. }
             | Command::Select(_)
             | Command::MoveBlocksUp
             | Command::MoveBlocksDown

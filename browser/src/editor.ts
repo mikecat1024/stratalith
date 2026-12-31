@@ -17,6 +17,7 @@ import {
   watchComposition,
 } from "./rich-text.js";
 import {
+  type BlockReplacement,
   type DocumentSelection,
   EditCommand,
   type InputEdit,
@@ -587,6 +588,22 @@ export function bindEditor(
   return {
     destroy,
     selection: selectionNow,
+    async replaceBlocks(this: void, replacement: BlockReplacement) {
+      await finishComposition();
+      if (
+        listeners.signal.aborted ||
+        markdown.captureDraft.count() !== replacement.operationCount
+      ) {
+        return false;
+      }
+      return edit(
+        EditCommand.ReplaceBlocks,
+        selectionNow(),
+        undefined,
+        undefined,
+        replacement,
+      );
+    },
     focus(this: void) {
       editor.focus({ preventScroll: true });
       restore({ ...markdown.current(), selection: renderedSelection }, true);

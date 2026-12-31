@@ -327,23 +327,56 @@ export const EditCommand = {
   ActivateInline: 46,
   ActivateLeadingInline: 47,
   MoveListItem: 48,
+  ReplaceBlocks: 51,
 } as const;
 
 export type EditCommand = (typeof EditCommand)[keyof typeof EditCommand];
 
+/** Half-open ranges of top-level blocks in the current and saved trees. */
+export interface BlockReplacement {
+  version: Uint8Array;
+  operationCount: number;
+  current: { start: number; end: number };
+  saved: { start: number; end: number };
+}
+
 type EditDestination =
   | DocumentSelection
+  | BlockReplacement
   | { item: number; list: number; gap: number }
   | { item: number; parent: number }
   | { item: number; rootGap: number }
   | { gap: number }
   | { direction: "up" | "down" };
 
+function replacementTarget(command: EditCommand, replacement: BlockReplacement) {
+  const { version, operationCount, current, saved } = replacement;
+  const target: DocumentSelection = [
+    current.start,
+    current.end,
+    saved.start,
+    saved.end,
+    0,
+  ];
+  if (
+    command !== EditCommand.ReplaceBlocks ||
+    ![...target, operationCount].every(
+      (index) => Number.isInteger(index) && index >= 0 && index <= 0xffff_ffff,
+    )
+  ) {
+    throw new RangeError("Invalid block replacement");
+  }
+  return { op: command, target, gap: operationCount, bytes: version };
+}
+
 function editTarget(
   command: EditCommand,
   selection: DocumentSelection,
   destination: EditDestination,
 ) {
+  if ("version" in destination) {
+    return replacementTarget(command, destination);
+  }
   let target = selection;
   let gap = 0;
   let op: number = command;
@@ -372,7 +405,7 @@ function editTarget(
   } else {
     target = destination;
   }
-  return { op, target, gap };
+  return { op, target, gap, bytes: undefined };
 }
 
 function readEditorState(output: Uint8Array) {
@@ -650,9 +683,9 @@ export async function loadMarkdown(
       typingAt?: number,
       destination: EditDestination = selection,
     ) {
-      const { op, target, gap } = editTarget(command, selection, destination);
+      const { op, target, gap, bytes } = editTarget(command, selection, destination);
       let movedCaret = false;
-      const output = convert(encoder.encode(text), () => {
+      const output = convert(bytes ?? encoder.encode(text), () => {
         const status = api.edit_rich_text(
           op,
           ...selection,
@@ -681,11 +714,11 @@ export async function loadMarkdown(
         /** Materialize this command's operations from the append-only log when sharing. */
         operations() {
           return Array.from({ length: count }, (_, offset) => {
-            const bytes = sharing.operation(first + offset);
-            if (!bytes) {
+            const operation = sharing.operation(first + offset);
+            if (!operation) {
               throw new Error("Missing committed document operation");
             }
-            return bytes;
+            return operation;
           });
         },
       };
