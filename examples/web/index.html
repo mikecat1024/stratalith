@@ -376,6 +376,12 @@
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 15v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4"/></svg>
       <span class="desktop">Export</span>
     </button>
+    <div id="save-warning" hidden>
+      <span id="save-problem" role="alert"></span>
+      <button id="unsaved-open" type="button">Open unsaved note</button>
+      <button id="retry-save" type="button">Retry save</button>
+      <button id="recover-export" type="button">Download a copy</button>
+    </div>
   </header>
   <div id="cover" hidden>
     <img src="./headland.svg" width="1280" height="280" alt="">

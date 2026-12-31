@@ -617,9 +617,23 @@ export async function openDraft(
   editor?: Destination,
   initialize?: () => void,
 ) {
+  const database = await draftDatabase();
+  try {
+    return await attachDraft(database, id, editor, initialize);
+  } catch (error) {
+    database.close();
+    throw error;
+  }
+}
+
+async function attachDraft(
+  database: IDBDatabase,
+  id: string,
+  editor?: Destination,
+  initialize?: () => void,
+) {
   const range = rangeFor(id);
   const key = (name: string) => draftKey(id, name);
-  const database = await draftDatabase();
   const storeBlobs = await canStoreBlobs(database);
   const close = () => database.close();
   const current = () => database.transaction("draft").objectStore("draft");

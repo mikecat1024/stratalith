@@ -158,6 +158,9 @@ export const japanese = new Map<string, string>([
   ["Browser default", "ブラウザに合わせる"],
   ["Changing the language reloads this tab.", "変更するとタブを再読み込みします。"],
   ["Shared demo", "共有デモ"],
+  ["Open unsaved note", "未保存のノートを開く"],
+  ["Retry save", "再保存"],
+  ["Download a copy", "このノートを書き出す"],
   ["Join the shared demo?", "共有デモに参加しますか？"],
   [
     "Anyone on this server can read and edit the demo note. Its history includes deleted text.",
