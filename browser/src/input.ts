@@ -123,6 +123,10 @@ export function inputEdit(
       return [EditCommand.Indent, before];
     case "formatOutdent":
       return [EditCommand.Outdent, before];
+    case "formatBold":
+      return [EditCommand.ToggleBold, before];
+    case "formatItalic":
+      return [EditCommand.ToggleItalic, before];
     case "historyUndo":
       return [EditCommand.Undo, before];
     case "historyRedo":
@@ -237,6 +241,7 @@ function shortcut(event: KeyboardEvent) {
     if (key === "z" || (key === "y" && !event.metaKey)) {
       return EditCommand.Redo;
     }
+    return formatShortcut(key, event.shiftKey);
   } else if (event.key === "Tab") {
     if (event.shiftKey) {
       return EditCommand.BackTab;
@@ -244,6 +249,22 @@ function shortcut(event: KeyboardEvent) {
     return EditCommand.Tab;
   }
   return horizontalAction(event);
+}
+
+function formatShortcut(key: string, shift: boolean) {
+  if (shift) {
+    return null;
+  }
+  switch (key) {
+    case "b":
+      return EditCommand.ToggleBold;
+    case "i":
+      return EditCommand.ToggleItalic;
+    case "e":
+      return EditCommand.ToggleCode;
+    default:
+      return null;
+  }
 }
 
 const blockMoveDirections = { ArrowUp: "up", ArrowDown: "down" } as const;

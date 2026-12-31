@@ -57,6 +57,9 @@ pub enum Command {
     /// Replaces the selection. A web URL links a nonempty inline selection
     /// when the label can be wrapped in a link. An empty string leaves it intact.
     InsertText(String),
+    /// Toggle the given style on text within a single paragraph or heading.
+    /// Other selections are left intact. Preserve both ends for further styling.
+    ToggleFormat(stratalith_document::InlineFormat),
     /// Replaces a host-resolved range, recording the dispatch selection for Undo.
     /// Empty content deletes the range. A collapsed empty replacement is a no-op.
     ReplaceRange {
@@ -238,6 +241,7 @@ impl EditorEngine {
                 | Command::ReplaceRange { .. }
                 | Command::Paste { .. }
                 | Command::ApplyTransaction { .. }
+                | Command::ToggleFormat(_)
                 | Command::InsertHardBreak
                 | Command::IndentListItem
                 | Command::OutdentListItem => return Ok(()),
@@ -270,6 +274,17 @@ impl EditorEngine {
                 Ok(vec![EditStep::standalone(document, after)])
             }
             Command::InsertText(text) if text.is_empty() => Ok(Vec::new()),
+            Command::ToggleFormat(style) => {
+                let transaction = Transaction::new([Edit::ToggleFormat {
+                    target: selection,
+                    style,
+                }]);
+                match transaction.stage(&self.document) {
+                    Ok((document, _)) => Ok(vec![EditStep::standalone(document, selection)]),
+                    Err(EditError::IncompatibleBlockContents) => Ok(Vec::new()),
+                    Err(error) => Err(error),
+                }
+            }
             Command::InsertText(text) => {
                 return self.apply_text_input(dispatch, selection, selection, text, now, accepts);
             }

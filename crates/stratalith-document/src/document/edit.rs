@@ -7,6 +7,7 @@ use crate::{
 use std::collections::{HashMap, HashSet};
 
 mod block;
+mod formatting;
 mod fragment;
 mod inline;
 mod list;
@@ -302,6 +303,10 @@ impl Document {
                 range,
                 style,
             } => self.format_inline_range(block, range, style)?,
+            Edit::ToggleFormat { target, style } => {
+                let [start, end] = target.ordered_endpoints(self)?;
+                self.toggle_format(start, end, style)?;
+            }
             Edit::Link { target, url } => {
                 let [start, end] = target.ordered_endpoints(self)?;
                 self.link_range(start, end, &url)?;

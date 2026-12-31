@@ -179,6 +179,7 @@ fn web_link<'a>(
 // In Markdown examples, $$ is the caret, [| is the anchor, and |] is the focus.
 mod block_shortcuts;
 mod blocks;
+mod formatting;
 mod headings;
 mod inline;
 mod links;

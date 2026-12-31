@@ -1,7 +1,7 @@
 #![cfg(feature = "commonmark")]
 
 use stratalith_core::{Affinity, BlockSpan, Command, Document, EditorEngine, TextBlockPosition};
-use stratalith_document::{NodeKind, TextBlock};
+use stratalith_document::{InlineFormat, NodeKind, TextBlock};
 use stratalith_macros::stratest;
 use stratalith_markdown::{parse, paste_command, serialize, serialize_selection};
 
@@ -126,6 +126,9 @@ fn edit_every_selection(#[case] markdown: &str) {
         for operation in [
             "type",
             "link",
+            "bold",
+            "italic",
+            "inline code",
             "replace",
             "cut",
             "paste selection",
@@ -147,6 +150,9 @@ fn edit_every_selection(#[case] markdown: &str) {
             let command = match operation {
                 "type" => Some(Command::InsertText("猫".into())),
                 "link" => Some(Command::InsertText("https://example.org".into())),
+                "bold" => Some(Command::ToggleFormat(InlineFormat::Strong)),
+                "italic" => Some(Command::ToggleFormat(InlineFormat::Emphasis)),
+                "inline code" => Some(Command::ToggleFormat(InlineFormat::Code)),
                 "replace" => Some(Command::ReplaceRange {
                     target,
                     text: "😀".into(),
@@ -172,9 +178,11 @@ fn edit_every_selection(#[case] markdown: &str) {
                 continue;
             };
             let before = snapshot(&editor);
+
             let committed = editor
                 .execute(command, target, None)
                 .unwrap_or_else(|error| panic!("{}: {error}", context()));
+
             let changed = !committed.is_empty();
             let after = snapshot(&editor);
             if changed {

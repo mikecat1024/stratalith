@@ -328,6 +328,9 @@ export const EditCommand = {
   ActivateLeadingInline: 47,
   MoveListItem: 48,
   ReplaceBlocks: 51,
+  ToggleBold: 52,
+  ToggleItalic: 53,
+  ToggleCode: 54,
 } as const;
 
 export type EditCommand = (typeof EditCommand)[keyof typeof EditCommand];
