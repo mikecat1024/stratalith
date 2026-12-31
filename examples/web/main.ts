@@ -519,11 +519,22 @@ function finishOpening() {
   }
 }
 
+function returnToEditor(page: Page) {
+  if (source.hidden) {
+    page.remember();
+    page.focus();
+  }
+}
+
 async function openNote(note: Note, showSource = !source.hidden) {
   if (compact.matches) {
     setSidebar(false);
   }
-  if (opening || (active && note.id === selected)) {
+  if (opening) {
+    return;
+  }
+  if (active && note.id === selected) {
+    returnToEditor(active);
     return;
   }
   opening = true;

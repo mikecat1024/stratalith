@@ -412,6 +412,34 @@ function supported() {
   return Boolean(navigator.gpu && window.Worker);
 }
 
+const preferenceKey = "stratalith.localSuggestions";
+
+function restoreMode(enable: (manual: boolean) => void) {
+  let mode: string | null;
+  try {
+    mode = localStorage.getItem(preferenceKey);
+  } catch {
+    return;
+  }
+  if (mode === "automatic" || mode === "manual") {
+    enable(mode === "manual");
+  }
+}
+
+function rememberMode(enabled: boolean, manual: boolean) {
+  try {
+    if (!enabled) {
+      localStorage.removeItem(preferenceKey);
+    } else if (manual) {
+      localStorage.setItem(preferenceKey, "manual");
+    } else {
+      localStorage.setItem(preferenceKey, "automatic");
+    }
+  } catch {
+    // Suggestions still work for this tab when storage is disabled.
+  }
+}
+
 export function setupCompletion() {
   const dialog = document.querySelector<HTMLDialogElement>("#ai-dialog");
   const open = document.querySelector<HTMLButtonElement>("#ai-open");
@@ -454,7 +482,7 @@ export function setupCompletion() {
     worker = undefined;
     open.dataset.mode = "off";
     progress.hidden = true;
-    start.textContent = "Enable for this tab";
+    start.textContent = "Enable suggestions";
     status(title, message);
   };
   const unavailable = () => {
@@ -465,11 +493,19 @@ export function setupCompletion() {
     start.disabled = true;
     manual.disabled = true;
   };
-  const fail = () =>
+  let recovering = false;
+  const fail = () => {
+    if (open.dataset.mode === "ready" && !recovering) {
+      recovering = true;
+      stop("Restarting…", "Reloading the local model.");
+      enable();
+      return;
+    }
     stop(
       "Suggestions stopped",
       "Check your connection or free up memory and try again. Editing still works.",
     );
+  };
   open.addEventListener("click", () => dialog.showModal());
   const showMode = () => {
     if (open.dataset.mode !== "ready") {
@@ -487,17 +523,18 @@ export function setupCompletion() {
       );
     }
   };
-  manual.addEventListener("change", showMode);
+  manual.addEventListener("change", () => {
+    if (worker) {
+      rememberMode(true, manual.checked);
+    }
+    showMode();
+  });
   if (!supported()) {
     unavailable();
     return;
   }
 
-  start.addEventListener("click", () => {
-    if (worker) {
-      stop("Off", "Model unloaded. Your browser may keep the download cached.");
-      return;
-    }
+  const enable = () => {
     try {
       worker = new Worker(new URL("./completion-worker.js", import.meta.url), {
         type: "module",
@@ -517,14 +554,6 @@ export function setupCompletion() {
     start.textContent = "Cancel";
     status("Checking device…", "You can close this window and keep editing.");
     let pending: ((text: string) => void) | undefined;
-    let started = 0;
-    const slow = () => {
-      manual.checked = true;
-      status(
-        "Manual · slow response",
-        "Automatic suggestions paused. Press Alt / Option + / at the end of a block or in a table cell, then Tab to accept.",
-      );
-    };
     active.addEventListener("message", (event: MessageEvent<Update>) => {
       if (active !== worker) {
         return;
@@ -553,26 +582,35 @@ export function setupCompletion() {
           start.textContent = "Turn off";
           progress.hidden = true;
           showMode();
-          if (update.slow) {
-            slow();
-          }
           listeners = new AbortController();
           bindSuggestions(listeners.signal, manual, hint, (prompt, show) => {
             pending = show;
-            started = performance.now();
-            timeout = window.setTimeout(fail, 8000);
+            timeout = window.setTimeout(fail, 30000);
             active.postMessage(prompt, []);
           });
           return;
         case "result":
           clearTimeout(timeout);
-          if (performance.now() - started > 1200) {
-            slow();
-          }
+          recovering = false;
           const deliver = pending;
           pending = undefined;
           deliver?.(update.text);
       }
     });
+  };
+
+  start.addEventListener("click", () => {
+    recovering = false;
+    rememberMode(!worker, manual.checked);
+    if (worker) {
+      stop("Off", "Model unloaded. Your browser may keep the download cached.");
+      return;
+    }
+    enable();
+  });
+
+  restoreMode((manualOnly) => {
+    manual.checked = manualOnly;
+    enable();
   });
 }

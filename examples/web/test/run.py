@@ -9,10 +9,11 @@ import json
 import os
 import sys
 from functools import partial
-from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from http.server import SimpleHTTPRequestHandler
 from pathlib import Path
 from threading import Thread
 
+from assets import AssetServer
 from playwright.sync_api import Page, expect, sync_playwright
 
 
@@ -70,6 +71,87 @@ def check_suggestion_failure(page: Page, url: str) -> None:
     expect(page.locator("#editor")).to_have_text("引き続き編集")
 
 
+def check_restore_suggestions(page: Page, url: str) -> None:
+    enable_suggestions(page, url, "postMessage({type:'ready'})")
+    expect(page.locator("#ai-state")).to_have_text("Ready")
+    page.locator("#ai-manual").check()
+
+    page.reload()
+
+    expect(page.locator("#ai-state")).to_have_text("Manual")
+    expect(page.locator("#ai-manual")).to_be_checked()
+
+
+def check_restore_automatic_suggestions(page: Page, url: str) -> None:
+    start_inline_completion(
+        page,
+        url,
+        "self.onmessage = () => postMessage({type:'result', text:' world'});",
+    )
+
+    page.reload()
+    expect(page.locator("#ai-state")).to_have_text("Ready")
+    page.locator("#new-note").click()
+    # The reopened draft can already be empty while the new note is loading.
+    expect(page.locator("#editor")).to_be_focused()
+    expect(page.locator("#editor")).to_be_empty()
+    page.keyboard.insert_text("Hello")
+
+    expect(page.locator("#ai-hint")).to_have_text(" world")
+
+
+def check_suggestion_recovery(page: Page, url: str) -> None:
+    start_inline_completion(
+        page, url, "self.onmessage = () => postMessage({type:'failed'});"
+    )
+    page.route(
+        "**/completion-worker.js",
+        lambda route: route.fulfill(
+            content_type="text/javascript",
+            body="""
+            self.onmessage = () => postMessage({type:'result', text:' again'});
+            postMessage({type:'ready'});
+            """,
+        ),
+    )
+
+    with page.expect_event("worker"):
+        page.keyboard.insert_text("Hello")
+    expect(page.locator("#ai-state")).to_have_text("Ready")
+    page.keyboard.press("Alt+/")
+
+    expect(page.locator("#ai-hint")).to_have_text(" again")
+
+
+def check_keep_automatic_suggestions(page: Page, url: str) -> None:
+    start_inline_completion(
+        page,
+        url,
+        """
+        self.onmessage = () => setTimeout(
+            () => postMessage({type:'result', text:' world'}), 1300
+        );
+        """,
+    )
+
+    page.keyboard.insert_text("Hello")
+    expect(page.locator("#ai-hint")).to_be_visible()
+
+    expect(page.locator("#ai-manual")).not_to_be_checked()
+    expect(page.locator("#ai-state")).to_have_text("Ready")
+
+
+def check_suggestions_stay_off(page: Page, url: str) -> None:
+    enable_suggestions(page, url, "postMessage({type:'ready'})")
+    expect(page.locator("#ai-state")).to_have_text("Ready")
+    page.locator("#ai-start").click()
+
+    page.reload()
+
+    expect(page.locator("#editor h1")).to_be_visible()
+    expect(page.locator("#ai-state")).to_have_text("Off")
+
+
 def check_local_model_completion(page: Page, url: str) -> None:
     page.goto(url)
     page.locator("#ai-open").click()
@@ -106,7 +188,7 @@ def check_markdown_completion(
         self.onmessage = ({data}) => {
             if (data === expected) postMessage({type:'result', text:'候補'});
         };
-        postMessage({type:'ready', slow:false});
+        postMessage({type:'ready'});
         """,
         markdown,
     )
@@ -127,11 +209,11 @@ def check_empty_cell_completion(page: Page, url: str) -> None:
         url,
         """
         self.onmessage = () => postMessage({type:'result', text:'東京 | 余分な列 |'});
-        postMessage({type:'ready', slow:true});
+        postMessage({type:'ready'});
         """,
         "| 国 | 首都 |\n| --- | --- |\n| 日本 | |",
     )
-    expect(page.locator("#ai-manual")).to_be_checked()
+    page.locator("#ai-manual").check()
     page.locator("#ai-close").click()
     cells = page.locator("#editor td")
     cells.last.click()
@@ -145,7 +227,7 @@ def check_empty_cell_completion(page: Page, url: str) -> None:
 
 
 def start_inline_completion(page: Page, url: str, worker: str) -> None:
-    enable_suggestions(page, url, worker + "\npostMessage({type:'ready', slow:false});")
+    enable_suggestions(page, url, worker + "\npostMessage({type:'ready'});")
     expect(page.locator("#ai-state")).to_have_text("Ready")
     page.locator("#ai-close").click()
     page.locator("#new-note").click()
@@ -220,11 +302,11 @@ def check_narrow_cell_preview(page: Page, url: str) -> None:
         """
         self.onmessage = () =>
             postMessage({type:'result', text:'末までに資料を準備する'});
-        postMessage({type:'ready', slow:true});
+        postMessage({type:'ready'});
         """,
         "| 項目 | 期限 | 担当 |\n| --- | ---: | --- |\n| 企画 | 今月 | 田中 |",
     )
-    expect(page.locator("#ai-manual")).to_be_checked()
+    page.locator("#ai-manual").check()
     page.locator("#ai-close").click()
     cell = page.locator("#editor td").nth(1)
     cell.click()
@@ -256,10 +338,10 @@ def check_manual_completion(page: Page, url: str) -> None:
         url,
         """
         self.onmessage = () => postMessage({type:'result', text:'お願いします。'});
-        postMessage({type:'ready', slow:true});
+        postMessage({type:'ready'});
         """,
     )
-    expect(page.locator("#ai-manual")).to_be_checked()
+    page.locator("#ai-manual").check()
     page.locator("#ai-close").click()
     page.locator("#new-note").click()
     expect(page.locator("#editor")).to_be_empty()
@@ -493,6 +575,8 @@ def check_resume_writing(page: Page, url: str) -> None:
     expect(page.locator("#editor h1")).to_have_text("散歩")
     expect(middle).to_be_in_viewport()
     assert page.evaluate("window.scrollY") == offset
+    page.get_by_role("button", name="散歩").click()
+    expect(page.locator("#editor")).to_be_focused()
     page.keyboard.insert_text("再開。")
     expect(middle).to_have_text("段落 50。再開。春の山を歩く。")
 
@@ -1726,11 +1810,6 @@ def check_atomic_block(page: Page, url: str) -> None:
     expect(editor.locator("p")).to_have_count(1)
 
 
-class AssetServer(ThreadingHTTPServer):
-    # Chrome can request six ES modules at once, exceeding the default backlog of five.
-    request_queue_size = 32
-
-
 def main() -> None:
     assets = Path(__file__).resolve().parents[3] / "target" / "example-test"
     handler = partial(SimpleHTTPRequestHandler, directory=str(assets))
@@ -1756,6 +1835,11 @@ def main() -> None:
                     check_workspace_isolation,
                     check_without_webgpu,
                     check_suggestion_failure,
+                    check_restore_suggestions,
+                    check_restore_automatic_suggestions,
+                    check_suggestion_recovery,
+                    check_keep_automatic_suggestions,
+                    check_suggestions_stay_off,
                     check_manual_completion,
                     check_matching_typing,
                     check_latest_completion,

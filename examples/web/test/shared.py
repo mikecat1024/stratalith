@@ -8,11 +8,12 @@
 import subprocess
 from contextlib import contextmanager
 from functools import partial
-from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from http.server import SimpleHTTPRequestHandler
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Thread
 
+from assets import AssetServer
 from playwright.sync_api import Page, expect, sync_playwright
 
 
@@ -137,7 +138,7 @@ def main() -> None:
                 str(Path(directory) / "sync.sqlite3"),
             ]
         ) as relay,
-        ThreadingHTTPServer(("127.0.0.1", 0), handler) as server,
+        AssetServer(("127.0.0.1", 0), handler) as server,
     ):
         assert relay.stdout is not None
         banner = relay.stdout.readline()
