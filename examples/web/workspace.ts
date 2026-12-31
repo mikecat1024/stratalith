@@ -12,16 +12,44 @@ export function isNoteId(value: unknown): value is string {
   );
 }
 
+export const localWorkspace = {
+  kind: "local",
+  catalogKey: "stratalith-notes:local",
+} as const;
+
 type Workspace =
-  | { kind: "local"; catalogKey: "stratalith-notes:local" }
+  | typeof localWorkspace
   | { kind: "demo"; catalogKey: string; relay: string };
 
-export function workspaceFor(location: URL): Workspace {
-  const address = location.searchParams.get("relay");
-  if (!address) {
-    return { kind: "local", catalogKey: "stratalith-notes:local" };
+function relayAddress(address: string, location: URL) {
+  if (!address || /[\s#\\\p{Cc}\p{Cf}]/u.test(address)) {
+    return undefined;
   }
-  const relay = new URL(address, location).href;
+  try {
+    const url = new URL(address, location);
+    if (
+      ["ws:", "wss:", "http:", "https:"].includes(url.protocol) &&
+      !url.username &&
+      !url.password &&
+      !(location.protocol === "https:" && ["http:", "ws:"].includes(url.protocol))
+    ) {
+      return url.href;
+    }
+  } catch {
+    // A malformed demo link should still offer a way back to the local notebook.
+  }
+  return undefined;
+}
+
+export function workspaceFor(location: URL): Workspace | undefined {
+  const addresses = location.searchParams.getAll("relay");
+  if (!addresses.length) {
+    return localWorkspace;
+  }
+  const relay = relayAddress(addresses[0], location);
+  if (!relay || addresses.length !== 1) {
+    return undefined;
+  }
   return { kind: "demo", catalogKey: `stratalith-notes:${relay}`, relay };
 }
 

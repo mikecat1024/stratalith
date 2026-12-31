@@ -20,8 +20,12 @@ With Task, rustup, Python 3 and Node.js 24 or later, install the Wasm target wit
 `task web:run PORT=8080` and open it with the hostname you used before.
 
 With Docker Compose installed, run `task demo` and open
-<http://127.0.0.1:8080> in two browser windows. Wait for **Shared document · Connected**
-in both windows, then type in either one. Run `docker compose down` to stop the demo.
+<http://127.0.0.1:8080> in two browser windows. Check the server address
+and choose **Join demo** in each window. Anyone with access to that relay
+can read and edit the demo note, including its history of deleted text.
+Wait for **Shared document · Connected** in both windows, then type in
+either one. Choose **Open my notes** to return to the local notebook.
+Run `docker compose down` to stop the demo.
 
 Use **New note** to start a document and the sidebar to reopen earlier notes.
 Reloading the tab reopens the last note you viewed there. If the saved

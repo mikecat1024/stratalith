@@ -138,6 +138,7 @@ def check_paged_backfill(first: Page, second: Page, move_to_end: str) -> None:
     assert browser is not None
     with browser.new_page(locale="en-US") as fresh:
         fresh.goto(first.url)
+        fresh.get_by_role("button", name="Join demo").click()
         expect(fresh.locator("#editor")).to_have_text(expected, timeout=15000)
         check_delete_shared_note(fresh, second, expected)
 
@@ -188,6 +189,8 @@ def main() -> None:
                     page.goto(
                         f"http://127.0.0.1:{server.server_port}/?relay=ws://{address}"
                     )
+                    expect(page.locator("#demo-host")).to_have_text(address)
+                    page.get_by_role("button", name="Join demo").click()
                     expect(page.locator("#draft-status")).to_have_text(
                         "Shared document · Connected"
                     )

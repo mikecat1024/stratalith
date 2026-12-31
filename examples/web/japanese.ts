@@ -158,6 +158,22 @@ export const japanese = new Map<string, string>([
   ["Browser default", "ブラウザに合わせる"],
   ["Changing the language reloads this tab.", "変更するとタブを再読み込みします。"],
   ["Shared demo", "共有デモ"],
+  ["Join the shared demo?", "共有デモに参加しますか？"],
+  [
+    "Anyone on this server can read and edit the demo note. Its history includes deleted text.",
+    "参加者全員がノートを読んだり編集したりできます。削除した文章も履歴に残ります。",
+  ],
+  ["Shared server", "共有先のサーバー"],
+  [
+    "Your personal notes stay in this browser. Only enter information you’re happy to share.",
+    "自分のノートは共有されません。デモには公開してもよい内容だけを書いてください。",
+  ],
+  ["Open my notes", "自分のノートを開く"],
+  ["Join demo", "デモに参加"],
+  [
+    "Everyone on this server can see the edit history.",
+    "参加者全員が編集履歴を見られます。",
+  ],
   [
     "This demo shares edits and history with everyone on the relay. Keep private notes out of the demo.",
     "同じサーバーに接続した全員に本文と履歴が共有されます。個人的な内容は書かないでください。",
