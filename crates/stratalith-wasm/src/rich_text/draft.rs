@@ -19,6 +19,20 @@ extern "C" fn rich_text_count() -> usize {
     with_editor(|editor| editor.operation_count())
 }
 
+/// Return just the visible tree at this point in the local operation log.
+#[unsafe(no_mangle)]
+extern "C" fn rich_text_version(count: usize) -> bool {
+    use stratalith_document::binary;
+    convert(|_| {
+        with_editor(|editor| {
+            if count == editor.operation_count() {
+                return Ok(binary::encode(editor.document()));
+            }
+            Ok(binary::encode(&editor.document_at(count)?))
+        })
+    })
+}
+
 #[unsafe(no_mangle)]
 extern "C" fn rich_text_checkpoint(previous: usize) -> bool {
     convert(|_| {

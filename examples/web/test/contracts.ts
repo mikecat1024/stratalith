@@ -4,6 +4,7 @@ import {
   attachEditor,
   loadMarkdown,
   mountEditor,
+  versionNodes,
 } from "../../../browser/src/index.js";
 import { renderEditableDocument } from "../../../browser/src/rich-text.js";
 import { renderExtensions, renderInline } from "../extensions.js";
@@ -1864,7 +1865,33 @@ async function concurrentDraftRolloverKeepsLateWrites() {
   equal(reopened.editor.toMarkdown().trim().includes("D"), false);
 }
 
+async function versionPreviewPreservesTheOpenDraft() {
+  const editor = await loadMarkdown("./stratalith.wasm");
+  editor.edit(
+    EditCommand.Paste,
+    editor.current().selection,
+    "# 改稿\n\n| a |\n| --- |\n| b |",
+  );
+  const first = editor.current().nodes;
+  const count = editor.captureDraft.count();
+  editor.edit(EditCommand.ClearDocument, editor.current().selection);
+  insert(editor, "later");
+  editor.edit(EditCommand.Undo, editor.current().selection);
+  const saved = editor.captureDraft();
+
+  const earlier = editor.version(count);
+  const current = editor.version();
+
+  equal(versionNodes(earlier), first);
+  equal(versionNodes(current), editor.current().nodes);
+  equal(editor.captureDraft(), saved);
+  editor.edit(EditCommand.Redo, editor.current().selection);
+  equal(editor.toMarkdown(), "later\n");
+  equal(versionNodes(earlier), first);
+}
+
 async function persistenceContracts() {
+  await versionPreviewPreservesTheOpenDraft();
   await simultaneousFirstOpenSharesOneSeed();
   await concurrentDraftRolloverKeepsLateWrites();
   await checkpointKeepsTheIncrementalTail();

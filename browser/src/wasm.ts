@@ -188,6 +188,11 @@ class TreeReader {
   }
 }
 
+/** Decode a version without changing the mounted document or its undo cursor. */
+export function versionNodes(bytes: Uint8Array) {
+  return new TreeReader(bytes).nodes();
+}
+
 interface MarkdownExports extends WebAssembly.Exports {
   memory: WebAssembly.Memory;
   prepare_markdown_input(length: number): number;
@@ -209,6 +214,7 @@ interface MarkdownExports extends WebAssembly.Exports {
   rich_text_state(): number;
   rich_text_draft(first: number): number;
   rich_text_count(): number;
+  rich_text_version(count: number): number;
   rich_text_checkpoint(previous: number): number;
   rich_text_saved(count: number): void;
   merge_rich_text_draft(): number;
@@ -251,6 +257,7 @@ function isMarkdownApi(api: WebAssembly.Exports): api is MarkdownExports & {
       "rich_text_state",
       "rich_text_draft",
       "rich_text_count",
+      "rich_text_version",
       "rich_text_checkpoint",
       "rich_text_saved",
       "merge_rich_text_draft",
@@ -378,7 +385,7 @@ function readEditorState(output: Uint8Array) {
     endpoint(3),
     endpoint(4),
   ];
-  return { nodes: new TreeReader(output.subarray(20)).nodes(), selection };
+  return { nodes: versionNodes(output.subarray(20)), selection };
 }
 
 function bindSharing(
@@ -578,6 +585,13 @@ export async function loadMarkdown(
     },
     sharing,
     captureDraft,
+    /** Return the visible tree only. Operation counts are local to this replica. */
+    version(count = captureDraft.count()) {
+      if (!Number.isInteger(count) || count < 0 || count > captureDraft.count()) {
+        throw new RangeError("Invalid version");
+      }
+      return convert(new Uint8Array(), () => api.rich_text_version(count)).slice();
+    },
     mergeDraft(this: void, saved: Uint8Array) {
       return convert(saved, () => api.merge_rich_text_draft()).slice();
     },

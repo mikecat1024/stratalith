@@ -6,6 +6,7 @@ use deltalith_store::{
     index::{RowIndex, RowSpan},
     page,
 };
+use std::borrow::Cow;
 use std::sync::OnceLock;
 
 pub(crate) const WIDTH: usize = 256;
@@ -422,30 +423,53 @@ impl Archive {
         replica: &mut super::Replica,
         len: usize,
     ) -> Result<(), String> {
-        let mut texts = super::checkpoint::TextArchive::new();
-        let mut remaining = len;
-        for page in self.pages {
-            if remaining == 0 {
-                break;
-            }
-            let size = remaining.min(WIDTH);
-            remaining -= size;
-            if size == WIDTH
-                && let Some(run) = Run::read(&page.encoded)
-                && replica.index_run(&run, &page.encoded, &mut texts)?
-            {
-                continue;
-            }
-            let operations = decode(&page.encoded).ok_or("Invalid operation page")?;
-            replica.index_page(&operations[..size], &mut texts)?;
-            if size == WIDTH {
-                replica.log.freeze(page.encoded);
-            }
-        }
-        replica.index_page(&self.recent[..remaining], &mut texts)?;
+        let pages = self.pages.into_iter().map(|page| Cow::Owned(page.encoded));
+        let texts = Self::index_prefix(replica, len, pages, &self.recent)?;
         replica.finish_texts(texts);
         replica.log.release_pages();
         Ok(())
+    }
+
+    pub(crate) fn preview_into(
+        &self,
+        replica: &mut super::Replica,
+        len: usize,
+    ) -> Result<super::checkpoint::TextArchive, String> {
+        if len > self.len() {
+            return Err("Invalid operation count".into());
+        }
+        let pages = self
+            .pages
+            .iter()
+            .map(|page| Cow::Borrowed(page.encoded.as_slice()));
+        Self::index_prefix(replica, len, pages, &self.recent)
+    }
+
+    fn index_prefix<'a>(
+        replica: &mut super::Replica,
+        len: usize,
+        pages: impl Iterator<Item = Cow<'a, [u8]>>,
+        recent: &[DocumentOperation],
+    ) -> Result<super::checkpoint::TextArchive, String> {
+        let mut texts = super::checkpoint::TextArchive::new();
+        let mut remaining = len;
+        for encoded in pages.take(len.div_ceil(WIDTH)) {
+            let size = remaining.min(WIDTH);
+            remaining -= size;
+            if size == WIDTH
+                && let Some(run) = Run::read(&encoded)
+                && replica.index_run(&run, &encoded, &mut texts)?
+            {
+                continue;
+            }
+            let operations = decode(&encoded).ok_or("Invalid operation page")?;
+            replica.index_page(&operations[..size], &mut texts)?;
+            if size == WIDTH {
+                replica.log.freeze(encoded.into_owned());
+            }
+        }
+        replica.index_page(&recent[..remaining], &mut texts)?;
+        Ok(texts)
     }
 
     pub(super) fn register_run(&mut self, run: &Run, data: &[u8]) -> Result<(), String> {

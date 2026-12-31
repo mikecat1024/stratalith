@@ -9,6 +9,7 @@ export {
   type MarkdownNode,
   blockSelectionTag,
   loadMarkdown,
+  versionNodes,
 } from "./wasm.js";
 export type { Presentation } from "./editor.js";
 export { markExtension } from "./rich-text.js";
