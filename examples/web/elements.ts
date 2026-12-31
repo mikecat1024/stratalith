@@ -13,3 +13,11 @@ export function buttonById(id: string) {
   }
   return button;
 }
+
+export function dialogById(id: string) {
+  const dialog = elementById(id);
+  if (!(dialog instanceof HTMLDialogElement)) {
+    throw new Error(`Expected a dialog for #${id}`);
+  }
+  return dialog;
+}

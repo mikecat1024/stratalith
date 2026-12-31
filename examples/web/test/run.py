@@ -1234,6 +1234,91 @@ def check_delete_inactive_note(page: Page, url: str) -> None:
     expect(page.locator(".note-row")).to_have_count(1)
 
 
+def trash_current(page: Page) -> None:
+    row = page.locator(".note-row:has([aria-current])")
+    row.hover()
+    row.get_by_role("button", name="Delete note").click()
+    page.locator("#confirm-delete").click()
+
+
+def check_trash_with_history(page: Page, url: str) -> None:
+    open_blank_note(page, url)
+    replace_document(page, "# 旅の記録\n\n旧版")
+    page.locator("#history-open").click()
+    page.locator("#history-save").click()
+    page.locator("#version-name").fill("旅立ち")
+    page.locator("#version-confirm").click()
+    expect(page.locator("#history-select option:checked")).to_have_text("旅立ち")
+    page.keyboard.press("Escape")
+    replace_document(page, "# 旅の記録\n\n帰宅後")
+    expect(page.locator("#draft-status")).to_have_text("Saved locally")
+
+    trash_current(page)
+    expect(page.locator("#editor h1")).to_have_text("Field notes")
+    page.reload()
+    page.locator("#trash-open").click()
+    expect(page.locator("#trash-list strong")).to_have_text("旅の記録")
+    page.locator("#trash-list").get_by_role("button", name="Restore").click()
+
+    expect(page.locator("#editor h1")).to_have_text("旅の記録")
+    expect(page.locator("#editor p")).to_have_text("帰宅後")
+    page.locator("#history-open").click()
+    page.locator("#history-select").select_option(label="旅立ち")
+    expect(page.locator("#history-content")).to_contain_text("旧版")
+
+
+def check_undo_trash(page: Page, url: str) -> None:
+    page.goto(url)
+    expect(page.locator("#editor h1")).to_have_text("Field notes")
+
+    trash_current(page)
+    expect(page.locator("#editor")).to_be_empty()
+    page.locator("#undo-trash").click()
+
+    expect(page.locator("#editor h1")).to_have_text("Field notes")
+    expect(page.locator("#trash-notice")).to_be_hidden()
+    expect(page.locator("#trash-count")).to_be_empty()
+    page.reload()
+    expect(page.locator("#editor h1")).to_have_text("Field notes")
+
+
+def check_other_tab_restores_note(page: Page, url: str) -> None:
+    page.goto(url)
+    expect(page.locator("#editor h1")).to_have_text("Field notes")
+    trash_current(page)
+    expect(page.locator("#editor")).to_be_empty()
+    other = page.context.new_page()
+    other.goto(url)
+    expect(other.locator("#editor[contenteditable=true]")).to_be_empty()
+    page.locator("#trash-open").click()
+    page.locator("#trash-list .danger").click()
+    expect(page.locator("#purge-dialog")).to_be_visible()
+
+    other.locator("#trash-open").click()
+    other.locator("#trash-list").get_by_role("button", name="Restore").click()
+
+    expect(page.locator("#purge-dialog")).to_be_hidden()
+    expect(page.locator("#trash-empty")).to_be_visible()
+    expect(other.locator("#editor h1")).to_have_text("Field notes")
+    other.close()
+
+
+def check_create_failure_preserves_original(page: Page, url: str) -> None:
+    page.goto(url)
+    expect(page.locator("#editor h1")).to_have_text("Field notes")
+    page.evaluate("""() => {
+        Storage.prototype.setItem = () => {
+            throw new DOMException("Full", "QuotaExceededError");
+        };
+    }""")
+
+    page.locator("#new-note").click()
+
+    expect(page.locator("#create-error")).to_be_visible()
+    expect(page.locator(".note-row")).to_have_count(1)
+    expect(page.locator("#editor h1")).to_have_text("Field notes")
+
+
 def check_delete_last_note(page: Page, url: str) -> None:
     page.goto(url)
     expect(page.locator("#editor h1")).to_have_text("Field notes")
@@ -1250,6 +1335,15 @@ def check_delete_last_note(page: Page, url: str) -> None:
     expect(stale.locator("#editor")).to_have_text("")
     stale.close()
     expect(page.locator("#editor")).to_be_focused()
+    page.locator("#trash-open").click()
+    page.locator("#trash-list .danger").click()
+    expect(page.locator("#purge-cancel")).to_be_focused()
+    page.keyboard.press("Escape")
+    expect(page.locator("#trash-list strong")).to_have_text("Field notes")
+    page.locator("#trash-list .danger").click()
+    page.locator("#purge-confirm").click()
+    expect(page.locator("#trash-empty")).to_be_visible()
+    page.locator("#trash-close").click()
     assert (
         page.evaluate(
             """() => new Promise((resolve, reject) => {
@@ -1265,6 +1359,7 @@ def check_delete_last_note(page: Page, url: str) -> None:
         )
         == 0
     )
+    page.locator("#editor").focus()
     page.keyboard.insert_text("Fresh start")
     expect(page.locator("#draft-status")).to_have_text("Saved locally")
     page.reload()
@@ -2449,6 +2544,10 @@ def main() -> None:
                     check_delete_selected_note,
                     check_delete_inactive_note,
                     check_delete_last_note,
+                    check_trash_with_history,
+                    check_undo_trash,
+                    check_other_tab_restores_note,
+                    check_create_failure_preserves_original,
                     check_source_visible_from_end_of_note,
                     check_source_returns_to_selection,
                     check_source_with_an_unfinished_paragraph,

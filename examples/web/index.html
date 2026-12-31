@@ -259,10 +259,15 @@
       <kbd id="new-key" aria-hidden="true">⌥ N</kbd>
     </button>
     <div class="label"><span>Notes</span><span id="note-count"></span></div>
+    <p id="create-error" role="alert" hidden>Couldn’t save a new note. Check this browser’s storage and try again.</p>
     <div id="notes"></div>
     <div id="empty" hidden>No matching notes</div>
   </nav>
   <div class="sidebar-end">
+    <button id="trash-open" type="button" aria-haspopup="dialog" hidden>
+      <svg aria-hidden="true"><use href="#trash"/></svg>
+      <span>Trash</span><span id="trash-count"></span>
+    </button>
     <input type="file" id="file-input" accept=".md,.markdown,text/markdown" hidden>
     <button id="import-note" type="button" title="Import a Markdown file as a new note" hidden>
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 15v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4M12 15V3m-5 5 5-5 5 5"/></svg>
@@ -453,10 +458,34 @@
 </dialog>
 <dialog id="delete-dialog" aria-labelledby="delete-heading" aria-describedby="delete-description">
   <h2 id="delete-heading">Delete “<span id="delete-title"></span>”?</h2>
-  <p id="delete-description">This note and its edit history will be deleted from this browser. This cannot be undone.</p>
+  <p id="delete-description">You can restore this note and its history from Trash on this device.</p>
   <div class="actions">
     <button id="cancel-delete" type="button" autofocus>Cancel</button>
     <button id="confirm-delete" type="button">Delete</button>
+  </div>
+</dialog>
+<aside id="trash-notice" class="notice" hidden>
+  <span role="status">Moved to Trash</span>
+  <button id="undo-trash" type="button">Undo</button>
+</aside>
+<dialog id="trash-dialog" class="sheet" aria-labelledby="trash-heading">
+  <div class="sheet-title">
+    <h2 id="trash-heading">Trash</h2>
+    <form method="dialog"><button type="submit" id="trash-close" aria-label="Close" title="Close">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
+    </button></form>
+  </div>
+  <p>Notes stay in this browser until you permanently delete them or clear site data.</p>
+  <ul id="trash-list"></ul>
+  <p id="trash-empty" hidden>Trash is empty.</p>
+  <span id="trash-message" role="status"></span>
+</dialog>
+<dialog id="purge-dialog" aria-labelledby="purge-heading" aria-describedby="purge-description">
+  <h2 id="purge-heading">Permanently delete “<span id="purge-name"></span>”?</h2>
+  <p id="purge-description">This removes the note and every version from this browser. This cannot be undone.</p>
+  <div class="actions">
+    <button id="purge-cancel" type="button" autofocus>Cancel</button>
+    <button id="purge-confirm" type="button">Delete forever</button>
   </div>
 </dialog>
 <script type="module" src="./examples/web/main.js"></script>
