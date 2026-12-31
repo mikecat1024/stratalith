@@ -27,7 +27,7 @@ def check_japanese_editor(page: Page, url: str) -> None:
     page.get_by_role("button", name="新規ノート").click()
     expect(page.locator("#editor")).to_be_empty()
     page.keyboard.type("/")
-    page.get_by_role("textbox", name="スラッシュコマンド").fill("h1")
+    page.get_by_role("combobox", name="スラッシュコマンド").fill("h1")
     page.keyboard.press("Enter")
     page.keyboard.insert_text("Notes")
     page.keyboard.press("Enter")
@@ -127,6 +127,56 @@ def check_long_note_heading(page: Page, url: str) -> None:
     expect(page.locator("#title")).to_contain_text("波打ち際")
     expect(page.locator("#draft-status")).to_have_text("Saved locally")
     assert page.locator("header").evaluate("header => header.offsetHeight < 80")
+
+
+def check_reading_order(page: Page, url: str) -> None:
+    page.goto(url)
+    title = page.get_by_role("heading", level=1)
+    expect(title).to_have_count(1)
+    expect(title).to_have_text("Field notes")
+    page.locator("#new-note").focus()
+    page.keyboard.press("Tab")
+    expect(page.locator("#search")).to_be_focused()
+    page.keyboard.press("Shift+Tab")
+    page.keyboard.press("Enter")
+    expect(title).to_have_text("Untitled")
+    expect(page.locator("#editor")).to_have_accessible_description(
+        "Untitled Ready to write"
+    )
+
+    page.keyboard.type("# Coast")
+
+    expect(page.locator("#editor h1")).to_have_text("Coast")
+    expect(title).to_have_count(1)
+    expect(page.locator("#title")).to_have_text("Coast")
+    page.locator("#markdown").click()
+    expect(title).to_have_text("Coast")
+    expect(page.locator("#source")).to_have_accessible_description("Coast")
+    page.locator("#markdown").click()
+    expect(title).to_have_count(1)
+    expect(page.locator("#editor")).to_be_focused()
+
+
+def check_command_selection(page: Page, url: str) -> None:
+    open_blank_note(page, url)
+    page.keyboard.type("/")
+    query = page.get_by_role("combobox", name="Slash command")
+    choices = page.get_by_role("listbox", name="Slash command")
+    expect(query).to_be_focused()
+    assert query.get_attribute("aria-controls") == choices.get_attribute("id")
+    active = choices.get_by_role("option", selected=True)
+    expect(active).to_contain_text("/h1")
+    assert query.get_attribute("aria-activedescendant") == active.get_attribute("id")
+
+    page.keyboard.press("ArrowDown")
+
+    expect(active).to_contain_text("/h2")
+    assert query.get_attribute("aria-activedescendant") == active.get_attribute("id")
+    query.fill("unknown-command")
+    expect(choices.get_by_role("option")).to_be_disabled()
+    assert query.get_attribute("aria-activedescendant") is None
+    page.keyboard.press("Escape")
+    expect(page.locator("#editor")).to_be_focused()
 
 
 def check_writing_shortcuts(page: Page, url: str) -> None:
@@ -1539,7 +1589,8 @@ def check_mobile_note_selection_closes_sidebar(page: Page, url: str) -> None:
     page.get_by_role("button", name="Toggle sidebar").click()
     expect(page.get_by_role("searchbox")).to_be_focused()
 
-    page.keyboard.press("Tab")
+    page.keyboard.press("Shift+Tab")
+    expect(page.locator("#new-note")).to_be_focused()
     page.keyboard.press("Enter")
 
     expect(page.get_by_role("navigation", name="Notes")).to_be_hidden()
@@ -3756,6 +3807,8 @@ def main() -> None:
                     check_language_switch,
                     check_long_note_heading,
                     check_writing_shortcuts,
+                    check_reading_order,
+                    check_command_selection,
                     check_workspace_isolation,
                     check_demo_consent,
                     check_invalid_demo,
