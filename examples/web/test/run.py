@@ -797,6 +797,100 @@ def check_naming_and_removing_an_earlier_edit(page: Page, url: str) -> None:
     expect(page.locator(".history-line.saved")).to_contain_text("Field notes")
 
 
+def check_copy_only_the_selected_version(page: Page, url: str) -> None:
+    open_blank_note(page, url)
+    replace_document(page, "# Travel\n\nDiscarded draft")
+    replace_document(page, "# Travel\n\n| Place |\n| --- |\n| 京都 |\n\n**Night**")
+    page.locator("#history-open").click()
+    page.locator("#history-save").click()
+    page.locator("#version-name").fill("With table")
+    page.locator("#version-confirm").click()
+    expect(page.locator("#history-summary")).to_have_text("0 changes")
+    page.keyboard.press("Escape")
+    replace_document(page, "# Travel\n\nOriginal ending")
+    page.locator("#markdown").click()
+    page.locator("#history-open").click()
+    page.locator("#history-select").select_option(label="With table")
+    expect(page.locator("#history-content td")).to_have_text("京都")
+
+    page.get_by_role("button", name="Open as copy").click()
+
+    expect(page.locator("#title")).to_have_text("Copy of Travel")
+    expect(page.locator("#source")).to_be_hidden()
+    expect(page.locator("#editor")).to_be_focused()
+    expect(page.locator("#editor h1")).to_have_text("Travel")
+    expect(page.locator("#editor td")).to_have_text("京都")
+    expect(page.locator("#editor strong")).to_have_text("Night")
+    page.reload()
+    expect(page.locator("#title")).to_have_text("Copy of Travel")
+    page.locator("#history-open").click()
+    expect(page.locator("#history-range")).to_have_attribute("max", "1")
+    expect(page.locator("#history-select")).to_be_hidden()
+    page.locator("#history-older").click()
+    expect(page.locator("#history-copy")).to_be_disabled()
+    page.locator("#history-preview").click()
+    expect(page.locator("#history-content")).not_to_contain_text("Discarded draft")
+    page.keyboard.press("Escape")
+    page.locator("#editor h1").evaluate(
+        "node => getSelection().selectAllChildren(node)"
+    )
+    page.keyboard.insert_text("Kyoto at night")
+    expect(page.locator("#title")).to_have_text("Kyoto at night")
+    page.get_by_role("button", name="Travel", exact=True).click()
+    expect(page.locator("#title")).to_have_text("Travel")
+    expect(page.locator("#editor p")).to_have_text("Original ending")
+    page.locator("#history-open").click()
+    expect(page.locator("#history-select option")).to_have_count(2)
+
+
+def check_copy_preserves_unfinished_paragraphs(page: Page, url: str) -> None:
+    open_blank_note(page, url)
+    page.keyboard.insert_text("First")
+    page.keyboard.press("Enter")
+    page.keyboard.press("Enter")
+    page.keyboard.insert_text("Last")
+    page.set_viewport_size({"width": 320, "height": 568})
+    page.locator("#history-open").click()
+    page.locator("#history-newer").click()
+    expect(page.locator("#history-copy")).to_be_in_viewport()
+    assert page.locator("#history-dialog").evaluate(
+        "node => node.scrollWidth === node.clientWidth"
+    )
+
+    page.locator("#history-copy").click()
+
+    expect(page.locator("#title")).to_have_text("Copy of Untitled")
+    expect(page.locator("#editor > p")).to_have_text(["First", "", "Last"])
+    page.reload()
+    expect(page.locator("#editor > p")).to_have_text(["First", "", "Last"])
+    page.locator("#history-open").click()
+    page.locator("#history-copy").click()
+    expect(page.locator("#title")).to_have_text("Copy 2 of Untitled")
+
+
+def check_copy_failure_preserves_original(page: Page, url: str) -> None:
+    page.goto(url)
+    page.locator("#history-open").click()
+    page.evaluate("""() => {
+        const setItem = Storage.prototype.setItem;
+        Storage.prototype.setItem = function(key, value) {
+            if (key === "stratalith-notes:local") {
+                throw new DOMException("Note storage full", "QuotaExceededError");
+            }
+            return setItem.call(this, key, value);
+        };
+    }""")
+
+    page.locator("#history-copy").click()
+
+    expect(page.locator("#status")).to_contain_text("Note storage full")
+    expect(page.locator(".note-row")).to_have_count(1)
+    expect(page.locator("#editor h1")).to_have_text("Field notes")
+    page.reload()
+    expect(page.locator(".note-row")).to_have_count(1)
+    expect(page.locator("#editor h1")).to_have_text("Field notes")
+
+
 def check_history_rejects_a_stale_comparison(page: Page, url: str) -> None:
     open_blank_note(page, url)
     replace_document(page, "# Draft\n\nStart")
@@ -2074,6 +2168,9 @@ def main() -> None:
                     check_history_requires_confirmation,
                     check_named_version_after_reload,
                     check_naming_and_removing_an_earlier_edit,
+                    check_copy_only_the_selected_version,
+                    check_copy_preserves_unfinished_paragraphs,
+                    check_copy_failure_preserves_original,
                     check_history_rejects_a_stale_comparison,
                     check_cancel_delete,
                     check_delete_selected_note,
