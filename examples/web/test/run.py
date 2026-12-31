@@ -3046,6 +3046,135 @@ def check_inline_atom(page: Page, url: str) -> None:
     expect(wiki).to_have_text("記事")
 
 
+def check_note_link(page: Page, url: str) -> None:
+    page.goto(url)
+    title = page.locator("#editor h1")
+    link = page.locator("#editor").get_by_role("link", name="Tide times")
+    expect(title).to_have_text("Field notes")
+    title.click()
+    title.evaluate("(node) => getSelection().collapse(node.firstChild, 5)")
+    link.click()
+    expect(page.locator("#linked-title")).to_have_text("Tide times")
+    page.locator("#linked-create").click()
+    expect(title).to_have_text("Tide times")
+    expect(page.locator("#editor")).to_be_focused()
+    page.keyboard.insert_text("High tide")
+    expect(page.locator("#editor p")).to_have_text("High tide")
+
+    page.get_by_role("button", name="Back to Field notes").click()
+    expect(title).to_have_text("Field notes")
+    expect(page.locator("#linked-back")).to_be_hidden()
+    page.keyboard.insert_text(" trip")
+    expect(title).to_have_text("Field trip notes")
+    link.focus()
+    page.keyboard.press("Enter")
+
+    expect(title).to_have_text("Tide times")
+    expect(page.locator("#editor p")).to_have_text("High tide")
+    page.keyboard.insert_text(" at 6")
+    expect(page.locator("#editor p")).to_have_text("High tide at 6")
+    expect(page.locator("#notes .note-row")).to_have_count(2)
+    page.locator("#markdown").click()
+    page.get_by_role("button", name="Back to Field trip notes").click()
+    expect(title).to_have_text("Field trip notes")
+    page.reload()
+    link.click()
+    expect(title).to_have_text("Tide times")
+    expect(page.locator("#editor p")).to_have_text("High tide at 6")
+
+
+def check_literal_link_title(page: Page, url: str) -> None:
+    page.goto(url)
+    expect(page.locator("#editor h1")).to_be_visible()
+    name = "**Draft** & ![cover](https://example.org/) #"
+    drop_file(page, f"# Guide\n\nSee [[{name}]]")
+    page.locator("#editor [role=link]").click()
+
+    page.locator("#linked-create").click()
+
+    expect(page.locator("#editor h1")).to_have_text(name)
+    expect(page.locator("#editor h1 :is(strong, a, img, button)")).to_have_count(0)
+    expect(page.locator("#editor > p")).to_be_empty()
+    expect(page.locator("#draft-status")).to_have_text("Saved locally")
+
+
+def check_ambiguous_note_link(page: Page, url: str) -> None:
+    page.goto(url)
+    expect(page.locator("#editor h1")).to_be_visible()
+    drop_file(page, "# Tide times\n\nFirst forecast")
+    expect(page.locator("#editor h1")).to_have_text("Tide times")
+    expect(page.locator("#editor p")).to_have_text("First forecast")
+    drop_file(page, "# ＴＩＤＥ　ＴＩＭＥＳ\n\nSecond forecast")
+    expect(page.locator("#editor h1")).to_have_text("ＴＩＤＥ　ＴＩＭＥＳ")
+    expect(page.locator("#editor p")).to_have_text("Second forecast")
+    page.get_by_role("button", name="Field notes").click()
+
+    page.locator("#editor [role=link]").click()
+    choices = page.locator("#linked-choices button")
+    expect(choices).to_have_count(2)
+    choices.last.click()
+
+    expect(page.locator("#editor h1")).to_have_text("ＴＩＤＥ　ＴＩＭＥＳ")
+    expect(page.locator("#editor p")).to_have_text("Second forecast")
+    expect(page.locator("#notes .note-row")).to_have_count(3)
+
+
+def check_link_in_trash(page: Page, url: str) -> None:
+    page.goto(url)
+    link = page.locator("#editor [role=link]")
+    link.click()
+    page.locator("#linked-create").click()
+    expect(page.locator("#editor h1")).to_have_text("Tide times")
+    trash_current(page)
+
+    link.click()
+    page.locator("#linked-trash").click()
+
+    expect(page.locator("#trash-list strong")).to_have_text("Tide times")
+    page.locator("#trash-list").get_by_role("button", name="Restore").click()
+    expect(page.locator("#editor h1")).to_have_text("Tide times")
+    expect(page.locator("#notes .note-row")).to_have_count(2)
+
+
+def check_note_link_in_two_tabs(page: Page, url: str) -> None:
+    page.goto(url)
+    page.locator("#editor [role=link]").click()
+    expect(page.locator("#linked-create")).to_be_visible()
+    other = page.context.new_page()
+    other.goto(url)
+    other.locator("#editor [role=link]").click()
+
+    other.locator("#linked-create").click()
+    expect(other.locator("#editor h1")).to_have_text("Tide times")
+    expect(page.locator("#linked-create")).to_be_hidden()
+    expect(page.locator("#linked-choices button")).to_have_count(1)
+    trash_current(other)
+
+    expect(page.locator("#linked-trash")).to_be_visible()
+    expect(page.locator("#linked-choices button")).to_have_count(0)
+    expect(page.locator("#notes .note-row")).to_have_count(1)
+    other.close()
+
+
+def check_japanese_note_link(page: Page, url: str) -> None:
+    page.set_viewport_size({"width": 320, "height": 640})
+    page.goto(url)
+    link = page.locator("#editor").get_by_role("link", name="潮見表")
+    link.click()
+    page.keyboard.press("Escape")
+    expect(page.locator("#notes .note-row")).to_have_count(1)
+
+    link.click()
+    page.get_by_role("button", name="ノートを作成", exact=True).click()
+
+    expect(page.locator("#editor h1")).to_have_text("潮見表")
+    back = page.get_by_role("button", name="「海辺の散歩」に戻る")
+    expect(back).to_be_visible()
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    back.click()
+    expect(page.locator("#editor h1")).to_have_text("海辺の散歩")
+
+
 def check_inline_shortcut(page: Page, url: str) -> None:
     page.goto(url)
     editor = page.locator("#editor")
@@ -3114,6 +3243,7 @@ def main() -> None:
                     check_japanese_editor,
                     check_japanese_mobile,
                     check_japanese_format_toolbar,
+                    check_japanese_note_link,
                 ):
                     with browser.new_context(
                         locale="ja-JP", service_workers="block"
@@ -3259,6 +3389,11 @@ def main() -> None:
                     check_drag_blocks,
                     check_atomic_block,
                     check_inline_atom,
+                    check_note_link,
+                    check_literal_link_title,
+                    check_ambiguous_note_link,
+                    check_link_in_trash,
+                    check_note_link_in_two_tabs,
                     check_inline_shortcut,
                     check_typed_quote,
                     check_composed_quote,

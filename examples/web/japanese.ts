@@ -13,6 +13,12 @@ export const japanese = new Map<string, string>([
   ["Import a Markdown file as a new note", "Markdownファイルを新しいノートとして開く"],
   ["Import Markdown", "Markdownを読み込む"],
   ["Writing guide", "使い方"],
+  ["Create note", "ノートを作成"],
+  ["Open Trash", "ゴミ箱を開く"],
+  [
+    "Type [[Note title]] to link to a note. Follow the link to open it or create it.",
+    "[[ノートのタイトル]] と入力すると、別のノートにリンクできます。リンク先がなければ、開いたときに作成できます。",
+  ],
   ["Storage & backups", "保存とバックアップ"],
   ["Drop a Markdown file to create a new note", "ここにドロップして新しいノートを作成"],
   ["One UTF-8 file, up to 2 MB", "UTF-8のMarkdownファイル1件、2 MBまで"],

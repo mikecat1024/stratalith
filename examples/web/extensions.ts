@@ -30,6 +30,11 @@ export const renderInline: RenderExtensionInline = (node) => {
     { "example.wiki": "span", "example.math": "var" }[node.id],
   );
   element.textContent = node.data;
+  if (node.id === "example.wiki") {
+    element.setAttribute("role", "link");
+    element.tabIndex = 0;
+    element.title = local("Open note · " + node.data, "「" + node.data + "」を開く");
+  }
   return element;
 };
 

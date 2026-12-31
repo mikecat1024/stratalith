@@ -314,10 +314,23 @@
   <p id="import-error"></p>
   <form method="dialog" class="actions"><button type="submit">Close</button></form>
 </dialog>
+<dialog id="linked-dialog" class="sheet" aria-labelledby="linked-title" aria-describedby="linked-detail">
+  <h2 id="linked-title"></h2>
+  <p id="linked-detail"></p>
+  <div id="linked-choices"></div>
+  <div class="actions">
+    <form method="dialog"><button autofocus>Close</button></form>
+    <button id="linked-trash" type="button" hidden>Open Trash</button>
+    <button id="linked-create" type="button" hidden>Create note</button>
+  </div>
+</dialog>
 <main id="workspace">
   <header>
     <button id="toggle" aria-label="Toggle sidebar" title="Toggle sidebar" aria-controls="sidebar" aria-expanded="true">
       <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="3"/><path d="M9 4v16"/></svg>
+    </button>
+    <button id="linked-back" type="button" hidden>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 5l-7 7 7 7M3 12h17"/></svg>
     </button>
     <span class="crumb desktop">Notes</span>
     <svg class="crumb desktop" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
@@ -454,6 +467,7 @@
     <p id="guide-start">Use <b>New note</b> for a fresh page. Type <kbd>#</kbd> and a space for a title. Use <kbd>/</kbd> on an empty line to insert a heading, list or table.</p>
     <p>Select text in a paragraph or heading for formatting options. Press Alt + F10 to focus the toolbar.</p>
     <p id="import-help">Drop a Markdown file to open a new note. Keep the original file. Markdown formatting may change on export.</p>
+    <p id="guide-links">Type [[Note title]] to link to a note. Follow the link to open it or create it.</p>
     <h3>Keep a first draft</h3>
     <p id="guide-preserve">Open <b>Version history</b> and choose <b>Save version</b>. Later, bring back a paragraph or open that draft as a separate note.</p>
     <h3>Your notes</h3>

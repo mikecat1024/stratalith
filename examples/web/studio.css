@@ -200,6 +200,16 @@ header {
 header button { flex: none; padding: 8px; gap: 7px; justify-content: center; min-height: 36px; }
 header button:hover { color: var(--ink); }
 header #toggle { margin-right: 4px; }
+#linked-back { color: var(--accent); }
+#linked-back:not([hidden]) ~ .crumb { display: none; }
+#linked-dialog .actions { flex-wrap: wrap; }
+#linked-create { background: var(--solid); color: var(--on-solid); border-color: transparent; }
+#linked-choices:not(:empty) { display: grid; gap: 8px; max-height: 39dvh; overflow: auto; margin-bottom: 16px; }
+#linked-choices button { justify-content: space-between; padding: 10px 14px; text-align: start; }
+#linked-choices span { overflow-wrap: anywhere; }
+#linked-choices small { flex: none; color: var(--muted); }
+#editor [role=link] { cursor: pointer; }
+#editor [role=link]:is(:hover, :focus-visible) { background: var(--active); border-radius: 3px; }
 header .crumb { flex: none; }
 header svg.crumb { width: 14px; height: 14px; }
 .document-meta { flex: 1; min-width: 0; display: flex; align-items: center; gap: 12px; }
@@ -325,6 +335,8 @@ dialog:not(#history-dialog) { max-height: calc(100dvh - 80px); overscroll-behavi
   #sidebar input { font-size: 16px; }
 }
 @media (max-width: 520px) {
+  header:has(#linked-back:not([hidden])) .document-meta { order: 1; flex: 1 1 100%; flex-direction: row; gap: 10px; padding: 2px 8px; }
+  header #linked-back { margin-right: auto; }
   header:has(#sync:not([hidden])) .document-meta { order: 1; flex: 1 1 100%; padding: 2px 8px; }
   #sync { margin-right: auto; font-size: 12px; }
 }

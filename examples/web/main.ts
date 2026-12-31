@@ -8,6 +8,7 @@ import { cloudPanel } from "./cloud.js";
 import { type CloudAccount, connectCloud } from "./cloud-relay.js";
 import { setupCompletion } from "./completion.js";
 import { setupFormatting } from "./formatting.js";
+import { setupNoteLinks } from "./note-links.js";
 import { setupOffline } from "./offline.js";
 import { forgetAppearance, pageAppearance, writingTools } from "./appearance.js";
 import { buttonById, elementById } from "./elements.js";
@@ -124,6 +125,7 @@ syncButton.hidden = workspace.kind === "local";
 if (workspace.kind === "demo") {
   buttonById("device").removeAttribute("aria-haspopup");
   elementById("import-help").hidden = true;
+  elementById("guide-links").hidden = true;
   elementById("device").querySelector("span")?.replaceChildren(ui("Shared demo"));
   elementById("storage-help").textContent = ui(
     "This demo shares edits and history with everyone on the relay. Keep private notes out of the demo.",
@@ -133,7 +135,9 @@ if (workspace.kind === "demo") {
   );
 }
 
-type NoteContent = { version: Uint8Array; blocks: number } | { markdown: string };
+type NoteContent =
+  | { version: Uint8Array; blocks: number }
+  | { markdown: string; linkedTitle?: string };
 type Page = HistoryPage & {
   element: HTMLElement;
   toggleFormat: ReturnType<typeof attachEditor>["toggleFormat"];
@@ -309,6 +313,27 @@ markdownButton.addEventListener("click", () => {
 });
 
 const filterNotes = bindSearch(search);
+const refreshLinks = setupNoteLinks({
+  notebook: catalog,
+  canCreate: workspace.kind === "local",
+  current() {
+    if (opening || !active) {
+      return undefined;
+    }
+    return selected;
+  },
+  async navigate(note, linkedTitle) {
+    if (!linkedTitle) {
+      search.value = "";
+      await openNote(note, false);
+      return;
+    }
+    // A note title is literal user text, even if it resembles a link or an image.
+    const markdown = "# " + linkedTitle.replaceAll(/[!-/:-@\x5b-\x60{-~]/gu, "\\$&");
+    await openNote(note, false, { markdown, linkedTitle });
+  },
+  resume: resumeWriting,
+});
 
 async function selectNote(note: Note, block?: string) {
   if (opening) {
@@ -332,6 +357,7 @@ async function selectNote(note: Note, block?: string) {
 }
 
 function renderNotes() {
+  refreshLinks(notes, selected);
   list.replaceChildren(
     ...notes.map((note) => {
       const row = document.createElement("div");
@@ -460,6 +486,20 @@ function pageInitializer(page: HistoryPage, note: Note, copy?: NoteContent) {
         !markdown.edit(EditCommand.Paste, markdown.current().selection, copy.markdown)
       ) {
         throw new Error(ui("This Markdown could not be read."));
+      }
+      if (copy.linkedTitle) {
+        const state = markdown.current();
+        if (
+          noteTitle(state.nodes) !== copy.linkedTitle ||
+          !markdown.edit(EditCommand.Enter, state.selection)
+        ) {
+          throw new Error(
+            local(
+              "Could not create the linked note.",
+              "リンク先のノートを作成できませんでした。",
+            ),
+          );
+        }
       }
     };
   }
