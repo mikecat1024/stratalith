@@ -64,18 +64,39 @@
   @media (hover: hover) and (pointer: fine) {
     .note-row:not(:hover, :focus-within) .delete-note { opacity: 0; }
   }
-  #delete-dialog {
+  dialog {
     width: min(360px, calc(100vw - 80px)); padding: 22px;
     color: var(--ink); background: var(--paper); border: 1px solid var(--line);
     border-radius: 12px; box-shadow: 0 12px 48px #0002;
   }
-  #delete-dialog::backdrop { background: #0005; }
-  #delete-dialog h2 { font-size: 17px; letter-spacing: -.02em; margin: 0; overflow-wrap: anywhere; max-height: 30dvh; overflow: auto; }
-  #delete-dialog p { margin: 8px 0 22px; color: var(--muted); }
-  #delete-dialog .actions { display: flex; justify-content: flex-end; gap: 8px; }
-  #delete-dialog button { border: 1px solid var(--line); padding: 6px 14px; font-weight: 500; }
-  #delete-dialog #confirm-delete { background: var(--ink); color: var(--paper); border-color: var(--ink); }
+  dialog::backdrop { background: #0005; }
+  dialog h2 { font-size: 17px; letter-spacing: -.02em; margin: 0; overflow-wrap: anywhere; max-height: 30dvh; overflow: auto; }
+  dialog p { margin: 8px 0 22px; color: var(--muted); }
+  dialog .actions { display: flex; justify-content: flex-end; gap: 8px; }
+  dialog button { border: 1px solid var(--line); padding: 6px 14px; font-weight: 500; }
+  dialog #confirm-delete, #ai-start { background: var(--ink); color: var(--paper); border-color: var(--ink); }
   #confirm-delete:hover { opacity: .85; }
+  #ai-open { gap: 6px; }
+  #ai-open::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--line); }
+  #ai-open[data-mode=loading]::before { background: #c58b32; }
+  #ai-open[data-mode=ready]::before { background: #38a37d; }
+  #ai-dialog section { padding: 12px; background: var(--surface); border-radius: 8px; margin-bottom: 16px; }
+  #ai-dialog section p { font-size: 13px; margin: 4px 0 0; }
+  #ai-dialog label { display: block; margin-bottom: 16px; }
+  #ai-progress { width: 100%; }
+  #ai-hint {
+    position: fixed; z-index: 4; width: max-content;
+    color: light-dark(#8993a4, #808b9e);
+    pointer-events: none; white-space: pre;
+  }
+  #ai-hint.compact::after { display: none; }
+  #ai-hint.preview {
+    white-space: pre-wrap; overflow-wrap: anywhere; box-sizing: border-box;
+    padding: 6px 10px; border: 1px solid var(--line); border-radius: 6px;
+    background: var(--paper); box-shadow: 0 3px 12px #0001;
+    color: var(--muted); font: 14px/1.5 system-ui !important;
+  }
+  #ai-hint::after { content: "Tab"; color: var(--muted); font: 11px system-ui; margin-left: 6px; padding: 1px 4px; border: 1px solid var(--line); border-radius: 4px; }
   #empty { color: var(--muted); padding: 6px 10px; }
   .github { margin-top: auto; color: var(--muted); text-decoration: none; font-size: 13px; }
   main { flex: 1; min-width: 0; min-height: 100dvh; display: flex; flex-direction: column; --gutter: max(52px, (100% - 720px) / 2); }
@@ -229,7 +250,7 @@
   .slash-menu input::placeholder { color: var(--muted); }
   @media (pointer: coarse) {
     .delete-note { padding: 12px; margin-right: 0; }
-    #delete-dialog button { padding: 10px 16px; }
+    dialog button { padding: 10px 16px; }
     .editor-controls .drag-handle:not(.table-edge)::after { content: ""; position: absolute; inset: -4px; }
     .editor-controls .editor-menu button { padding-block: 10px; }
     header button { min-width: 36px; min-height: 36px; justify-content: center; }
@@ -329,6 +350,7 @@
       <span id="draft-status" role="status"></span>
     </div>
     <button id="sync" type="button" hidden disabled>Resume sync</button>
+    <button id="ai-open" type="button" aria-haspopup="dialog" aria-controls="ai-dialog" title="Local suggestions" aria-label="Local suggestions">AI</button>
     <button id="markdown" title="Markdown source" aria-label="Markdown source" aria-controls="editor source" aria-pressed="false" disabled>
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m7 7-5 5 5 5m10-10 5 5-5 5M14 4l-4 16"/></svg>
     </button>
@@ -342,6 +364,21 @@
   <div id="editor" role="textbox" aria-label="Visual editor" aria-multiline="true"
        data-placeholder="Start typing, or type / for commands."></div>
 </main>
+<span id="ai-hint" hidden aria-live="polite"></span>
+<dialog id="ai-dialog" aria-labelledby="ai-heading">
+  <h2 id="ai-heading">Local suggestions</h2>
+  <p>Gemma 3 1B runs in this tab. The first download is about 900 MB. Suggestions use your GPU and can increase battery use. No text is sent to an AI service.</p>
+  <section role="status">
+    <strong id="ai-state">Off</strong>
+    <progress id="ai-progress" max="100" aria-label="Loading model" hidden></progress>
+    <p id="ai-detail">A short speed check runs after loading. Slower devices start in manual mode. Turn off suggestions to free memory.</p>
+  </section>
+  <label><input type="checkbox" id="ai-manual"> Only suggest when I press Alt / Option + /</label>
+  <div class="actions">
+    <form method="dialog"><button id="ai-close" autofocus>Close</button></form>
+    <button id="ai-start">Enable for this tab</button>
+  </div>
+</dialog>
 <dialog id="delete-dialog" aria-labelledby="delete-heading" aria-describedby="delete-description">
   <h2 id="delete-heading">Delete “<span id="delete-title"></span>”?</h2>
   <p id="delete-description">This note and its edit history will be deleted from this browser. This cannot be undone.</p>

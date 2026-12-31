@@ -1,4 +1,5 @@
 import { isNoteId, locateNote, original, workspaceFor } from "./workspace.js";
+import { setupCompletion } from "./completion.js";
 import { deleteDraft, openDraft } from "./draft.js";
 import { connectRelay } from "./relay.js";
 import { renderExtensions, renderInline } from "./extensions.js";
@@ -45,6 +46,7 @@ function buttonById(id: string) {
   return button;
 }
 
+setupCompletion();
 const template = elementById("editor");
 const source = elementById("source");
 const status = elementById("status");

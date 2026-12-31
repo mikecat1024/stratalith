@@ -5,6 +5,8 @@
 # ]
 # ///
 
+import json
+import os
 import sys
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -30,6 +32,246 @@ def check_workspace_isolation(page: Page, url: str) -> None:
 
     expect(heading).to_have_text("Private draft")
     expect(page.locator("#sync")).to_be_hidden()
+
+
+def check_without_webgpu(page: Page, url: str) -> None:
+    page.add_init_script("Object.defineProperty(navigator, 'gpu', {value: undefined})")
+    page.goto(url)
+
+    page.locator("#ai-open").click()
+
+    expect(page.locator("#ai-start")).to_be_disabled()
+    expect(page.locator("#ai-detail")).to_contain_text("WebGPU")
+
+
+def enable_suggestions(page: Page, url: str, worker: str, markdown: str = "") -> None:
+    page.add_init_script("Object.defineProperty(navigator, 'gpu', {value: {}})")
+    page.route(
+        "**/completion-worker.js",
+        lambda route: route.fulfill(content_type="text/javascript", body=worker),
+    )
+    if markdown:
+        paste_document(page, url, markdown)
+    else:
+        page.goto(url)
+    page.locator("#ai-open").click()
+    page.locator("#ai-start").click()
+
+
+def check_suggestion_failure(page: Page, url: str) -> None:
+    enable_suggestions(page, url, "postMessage({type:'failed'})")
+    expect(page.locator("#ai-state")).to_have_text("Suggestions stopped")
+    page.locator("#ai-close").click()
+
+    page.locator("#new-note").click()
+    expect(page.locator("#editor")).to_be_empty()
+    page.keyboard.insert_text("引き続き編集")
+
+    expect(page.locator("#editor")).to_have_text("引き続き編集")
+
+
+def check_local_model_completion(page: Page, url: str) -> None:
+    page.goto(url)
+    page.locator("#ai-open").click()
+    page.locator("#ai-start").click()
+    expect(page.locator("#ai-open")).to_have_attribute(
+        "data-mode", "ready", timeout=180_000
+    )
+    page.locator("#ai-manual").uncheck()
+    page.locator("#ai-close").click()
+    page.locator("#new-note").click()
+    editor = page.locator("#editor")
+    expect(editor).to_be_empty()
+    editor.click()
+
+    page.keyboard.insert_text("よろしく")
+    hint = page.locator("#ai-hint")
+    expect(hint).to_be_visible(timeout=8_000)
+    suggestion = hint.inner_text()
+    page.keyboard.press("Tab")
+
+    expect(editor).to_have_text("よろしく" + suggestion)
+    expect(hint).to_be_hidden()
+
+
+def check_markdown_completion(
+    page: Page, url: str, selector: str, prefix: str, prompt: str
+) -> None:
+    markdown = prompt.removesuffix(prefix) + "仮"
+    enable_suggestions(
+        page,
+        url,
+        f"const expected = {json.dumps(prompt)};\n"
+        """
+        self.onmessage = ({data}) => {
+            if (data === expected) postMessage({type:'result', text:'候補'});
+        };
+        postMessage({type:'ready', slow:false});
+        """,
+        markdown,
+    )
+    expect(page.locator("#ai-state")).to_have_text("Ready")
+    page.locator("#ai-close").click()
+    block = page.locator("#editor " + selector).last
+    block.click()
+    block.evaluate("(node) => getSelection().selectAllChildren(node)")
+
+    page.keyboard.insert_text(prefix)
+
+    expect(page.locator("#ai-hint")).to_have_text("候補")
+
+
+def check_empty_cell_completion(page: Page, url: str) -> None:
+    enable_suggestions(
+        page,
+        url,
+        """
+        self.onmessage = () => postMessage({type:'result', text:'東京 | 余分な列 |'});
+        postMessage({type:'ready', slow:true});
+        """,
+        "| 国 | 首都 |\n| --- | --- |\n| 日本 | |",
+    )
+    expect(page.locator("#ai-manual")).to_be_checked()
+    page.locator("#ai-close").click()
+    cells = page.locator("#editor td")
+    cells.last.click()
+
+    page.keyboard.press("Alt+/")
+    expect(page.locator("#ai-hint")).to_have_text("東京")
+    page.keyboard.press("Tab")
+
+    expect(cells).to_have_text(["日本", "東京"])
+    expect(page.locator("#ai-hint")).to_be_hidden()
+
+
+def start_inline_completion(page: Page, url: str, worker: str) -> None:
+    enable_suggestions(page, url, worker + "\npostMessage({type:'ready', slow:false});")
+    expect(page.locator("#ai-state")).to_have_text("Ready")
+    page.locator("#ai-close").click()
+    page.locator("#new-note").click()
+    expect(page.locator("#editor")).to_be_empty()
+
+
+def check_matching_typing(page: Page, url: str) -> None:
+    start_inline_completion(
+        page,
+        url,
+        """
+        self.onmessage = () => {
+            postMessage({type:'result', text:' world'});
+            self.onmessage = null;
+        };
+        """,
+    )
+    page.keyboard.insert_text("Hello")
+    hint = page.locator("#ai-hint")
+    expect(hint).to_be_visible()
+
+    page.keyboard.type(" wo")
+    expect(hint).to_have_text("rld")
+    page.keyboard.press("Tab")
+
+    expect(page.locator("#editor")).to_have_text("Hello world")
+    expect(hint).to_be_hidden()
+
+
+def check_latest_completion(page: Page, url: str) -> None:
+    start_inline_completion(
+        page,
+        url,
+        """
+        self.onmessage = ({data}) => {
+            console.log("generating " + data);
+            const text = data === "first" ? " stale" : " latest";
+            setTimeout(() => postMessage({type:'result', text}), 650);
+        };
+        """,
+    )
+    with page.expect_console_message(lambda msg: msg.text == "generating first"):
+        page.keyboard.insert_text("first")
+
+    page.keyboard.insert_text(" second")
+
+    expect(page.locator("#ai-hint")).to_have_text(" latest")
+    expect(page.locator("#editor")).to_have_text("first second")
+
+
+def check_dismissed_completion(page: Page, url: str) -> None:
+    start_inline_completion(
+        page,
+        url,
+        "self.onmessage = () => postMessage({type:'result', text:' world'});",
+    )
+    page.keyboard.insert_text("Hello")
+    hint = page.locator("#ai-hint")
+    expect(hint).to_be_visible()
+
+    page.keyboard.press("Escape")
+
+    expect(hint).to_be_hidden()
+    expect(page.locator("#editor")).to_have_text("Hello")
+
+
+def check_narrow_cell_preview(page: Page, url: str) -> None:
+    page.set_viewport_size({"width": 390, "height": 720})
+    enable_suggestions(
+        page,
+        url,
+        """
+        self.onmessage = () =>
+            postMessage({type:'result', text:'末までに資料を準備する'});
+        postMessage({type:'ready', slow:true});
+        """,
+        "| 項目 | 期限 | 担当 |\n| --- | ---: | --- |\n| 企画 | 今月 | 田中 |",
+    )
+    expect(page.locator("#ai-manual")).to_be_checked()
+    page.locator("#ai-close").click()
+    cell = page.locator("#editor td").nth(1)
+    cell.click()
+    cell.locator("p").evaluate("(p) => getSelection().collapse(p.firstChild, 2)")
+
+    page.keyboard.press("Alt+/")
+
+    hint = page.locator("#ai-hint")
+    expect(hint).to_be_visible()
+    box = hint.bounding_box()
+    bounds = cell.locator("p").bounding_box()
+    assert box and bounds
+    assert 0 <= box["x"] and box["x"] + box["width"] <= 390
+    assert box["y"] >= bounds["y"] + bounds["height"] - 6
+    hint.evaluate("(node) => node.style.pointerEvents = 'auto'")
+    assert hint.evaluate(
+        """node => {
+            const rect = node.getBoundingClientRect();
+            return document.elementFromPoint(
+                rect.left + rect.width / 2, rect.top + rect.height / 2
+            ) === node;
+        }"""
+    )
+
+
+def check_manual_completion(page: Page, url: str) -> None:
+    enable_suggestions(
+        page,
+        url,
+        """
+        self.onmessage = () => postMessage({type:'result', text:'お願いします。'});
+        postMessage({type:'ready', slow:true});
+        """,
+    )
+    expect(page.locator("#ai-manual")).to_be_checked()
+    page.locator("#ai-close").click()
+    page.locator("#new-note").click()
+    expect(page.locator("#editor")).to_be_empty()
+    page.keyboard.insert_text("よろしく")
+    page.keyboard.press("Alt+/")
+    expect(page.locator("#ai-hint")).to_have_text("お願いします。")
+    expect(page.locator("#editor")).to_have_text("よろしく")
+
+    page.keyboard.press("Tab")
+
+    expect(page.locator("#editor")).to_have_text("よろしくお願いします。")
+    expect(page.locator("#ai-hint")).to_be_hidden()
 
 
 def check_markdown_download(page: Page, url: str) -> None:
@@ -1421,7 +1663,15 @@ def main() -> None:
         Thread(target=server.serve_forever, daemon=True).start()
         try:
             with sync_playwright() as playwright:
-                browser = playwright.chromium.launch(channel="chrome")
+                # Opt in because the WebGPU test downloads about 900 MB.
+                test_model = os.getenv("STRATALITH_TEST_MODEL") == "1"
+                browser = playwright.chromium.launch(
+                    channel="chrome", headless=not test_model
+                )
+                if test_model:
+                    check_local_model_completion(
+                        browser.new_page(), f"http://127.0.0.1:{server.server_port}/"
+                    )
                 page = browser.new_page()
                 page.goto(f"http://127.0.0.1:{server.server_port}/contracts.html")
                 expect(page.locator("body")).to_have_text("PASS", timeout=30_000)
@@ -1429,6 +1679,35 @@ def main() -> None:
                     check_rtl_navigation,
                     check_markdown_download,
                     check_workspace_isolation,
+                    check_without_webgpu,
+                    check_suggestion_failure,
+                    check_manual_completion,
+                    check_matching_typing,
+                    check_latest_completion,
+                    check_dismissed_completion,
+                    check_narrow_cell_preview,
+                    check_empty_cell_completion,
+                    partial(
+                        check_markdown_completion,
+                        selector="td p",
+                        prefix="東",
+                        prompt=(
+                            "| 国 | 首都 |\n| --- | --- |\n"
+                            "| 英国 | ロンドン |\n| 日本 | 東"
+                        ),
+                    ),
+                    partial(
+                        check_markdown_completion,
+                        selector="h2",
+                        prefix="手順",
+                        prompt="## 手順",
+                    ),
+                    partial(
+                        check_markdown_completion,
+                        selector="li p",
+                        prefix="設計",
+                        prompt="- 企画\n- 設計",
+                    ),
                     check_autosave,
                     check_notes,
                     check_cancel_delete,

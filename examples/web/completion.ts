@@ -1,0 +1,578 @@
+import type { Update } from "./completion-worker.js";
+
+function tablePrompt(cell: HTMLTableCellElement) {
+  const table = cell.closest("table");
+  const row = cell.closest("tr");
+  if (!table || !row) {
+    return "";
+  }
+
+  const column = cell.cellIndex;
+  const first = Math.max(0, column - 4);
+  const values = (line: HTMLTableRowElement) =>
+    Array.from(line.cells)
+      .slice(first, column + 1)
+      .map((item) => item.textContent.trim().slice(-48).replaceAll("|", "\\|"));
+  const current = "| " + values(row).join(" | ");
+  if (row.rowIndex === 0) {
+    return current;
+  }
+
+  const headers = values(table.rows[0]);
+  const lines = [
+    "| " + headers.join(" | ") + " |",
+    "| " + headers.map(() => "---").join(" | ") + " |",
+  ];
+  if (row.rowIndex > 1) {
+    lines.push("| " + values(table.rows[row.rowIndex - 1]).join(" | ") + " |");
+  }
+  return [...lines, current].join("\n");
+}
+
+function markdownPrompt(block: HTMLElement) {
+  const text = block.textContent.slice(-240);
+  let line = text;
+  if (/^H[1-6]$/u.test(block.tagName)) {
+    line = "#".repeat(Number(block.tagName[1])) + " " + text;
+  }
+
+  const item = block.closest("li");
+  const list = item?.parentElement;
+  if (item && list) {
+    const marker = (entry: Element) => {
+      if (list instanceof HTMLOListElement) {
+        return String(list.start + Array.from(list.children).indexOf(entry)) + ". ";
+      }
+      const task = entry.querySelector<HTMLInputElement>(
+        ":scope > p > input[data-extension-inline='gfm.task']",
+      );
+      if (!task) {
+        return "- ";
+      }
+      if (task.checked) {
+        return "- [x] ";
+      }
+      return "- [ ] ";
+    };
+    line = marker(item) + line;
+    const previous = item.previousElementSibling;
+    if (previous) {
+      line =
+        marker(previous) +
+        (previous.firstElementChild?.textContent ?? "").slice(-100) +
+        "\n" +
+        line;
+    }
+  }
+  if (block.closest("blockquote")) {
+    line = "> " + line.replaceAll("\n", "\n> ");
+  }
+  return line;
+}
+
+function editorSelection() {
+  const selection = document.getSelection();
+  const node = selection?.focusNode;
+  const editor = document.activeElement;
+  if (
+    !selection?.isCollapsed ||
+    !node ||
+    !(editor instanceof HTMLElement) ||
+    editor.id !== "editor" ||
+    !editor.contains(node)
+  ) {
+    return undefined;
+  }
+  let element = node.parentElement;
+  if (node instanceof HTMLElement) {
+    element = node;
+  }
+  if (!element) {
+    return undefined;
+  }
+  return { node, editor, element, range: selection.getRangeAt(0) };
+}
+
+function atEnd(range: Range, block: HTMLElement) {
+  const node = range.startContainer;
+  if (node === block && block.matches(":has(> br:only-child)") && !block.textContent) {
+    return !!block.closest("td,th");
+  }
+  if (!(node instanceof Text) || range.startOffset !== node.length) {
+    return false;
+  }
+  const tail = range.cloneRange();
+  tail.setEnd(block, block.childNodes.length);
+  return !tail.toString() && !tail.cloneContents().querySelector("img,br");
+}
+
+function caret() {
+  const position = editorSelection();
+  if (!position) {
+    return undefined;
+  }
+  const { element, range } = position;
+  const block = element.closest<HTMLElement>("p,h1,h2,h3,h4,h5,h6");
+  if (
+    !block ||
+    element.closest("code, a, [data-extension-inline]") ||
+    block.textContent.trimStart().startsWith("/") ||
+    !atEnd(range, block)
+  ) {
+    return undefined;
+  }
+
+  const cell = block.closest<HTMLTableCellElement>("td,th");
+  if (cell) {
+    return { ...position, block, cell, prompt: tablePrompt(cell) };
+  }
+  const prompt = markdownPrompt(block);
+  if (prompt.trim().length < 3) {
+    return undefined;
+  }
+  return { ...position, block, cell, prompt };
+}
+
+function placePreview(hint: HTMLElement, rect: DOMRect) {
+  const { style, classList } = hint;
+  classList.add("preview");
+  style.maxWidth = Math.min(420, innerWidth - 32) + "px";
+  style.left = "16px";
+  const { width, height } = hint.getBoundingClientRect();
+  style.left = Math.max(16, Math.min(rect.left, innerWidth - width - 16)) + "px";
+  let top = rect.bottom + 6;
+  if (top + height > innerHeight - 8) {
+    top = rect.top - height - 6;
+  }
+  style.top = top + "px";
+  return top >= 54;
+}
+
+function visibleCaret(rect: DOMRect) {
+  return (
+    rect.height > 0 &&
+    rect.top >= 54 &&
+    rect.bottom <= innerHeight &&
+    rect.left >= 0 &&
+    rect.left <= innerWidth
+  );
+}
+
+function positionHint(
+  hint: HTMLElement,
+  before: NonNullable<ReturnType<typeof caret>>,
+  text: string,
+) {
+  const { cell, block, node, element, range, editor } = before;
+  let rect = range.getBoundingClientRect();
+  if (node === block) {
+    rect = block.getBoundingClientRect();
+  }
+  const right = Math.min(
+    innerWidth - 16,
+    (cell ?? editor).getBoundingClientRect().right,
+  );
+  if (!visibleCaret(rect)) {
+    return false;
+  }
+  const overlay = hint;
+  const { style, classList } = overlay;
+  classList.remove("preview", "compact");
+  overlay.textContent = text;
+  overlay.hidden = false;
+  style.left = rect.left + "px";
+  style.top = rect.top + "px";
+  style.maxWidth = "none";
+  const computed = getComputedStyle(element);
+  style.font = computed.font;
+  style.letterSpacing = computed.letterSpacing;
+  style.lineHeight = rect.height + "px";
+  if (overlay.getBoundingClientRect().right > right) {
+    classList.add("compact");
+    if (overlay.getBoundingClientRect().right > right && !placePreview(overlay, rect)) {
+      overlay.hidden = true;
+      return false;
+    }
+  }
+  return true;
+}
+
+function suggestionText(result: string, before: NonNullable<ReturnType<typeof caret>>) {
+  let text = result;
+  if (before.cell) {
+    text = result.split(/[|\r\n]/u, 1)[0].trimEnd();
+  }
+  if (
+    /(.{1,12})\1\1/u.test(text) ||
+    !/[\p{L}\p{N}]/u.test(text) ||
+    /<\w+_of_turn>|^\s*(?:```|#{1,6} |[-*] |\d+\. )/u.test(text) ||
+    (before.block.textContent.length >= 3 && text.startsWith(before.block.textContent))
+  ) {
+    return "";
+  }
+  return text;
+}
+
+function manualShortcut(event: KeyboardEvent) {
+  return event.altKey && event.code === "Slash";
+}
+
+function typingKey(event: KeyboardEvent) {
+  return (
+    event.key === "Shift" ||
+    (event.key.length === 1 && !event.metaKey && !event.ctrlKey && !event.altKey)
+  );
+}
+
+function eligibleKey(event: KeyboardEvent, composing: boolean) {
+  return (
+    !composing &&
+    !event.isComposing &&
+    !event.shiftKey &&
+    !event.metaKey &&
+    !event.ctrlKey
+  );
+}
+
+function bindSuggestions(
+  signal: AbortSignal,
+  manual: HTMLInputElement,
+  overlay: HTMLElement,
+  request: (prompt: string, show: (text: string) => void) => void,
+) {
+  const hint = overlay;
+  let timer: number | undefined;
+  let version = 0;
+  let composing = false;
+  let busy = false;
+  let queued = false;
+  let accept:
+    | {
+        text: string;
+        prefix: string;
+        valid: () => boolean;
+        insert: () => void;
+      }
+    | undefined;
+  const dismiss = () => {
+    clearTimeout(timer);
+    version++;
+    queued = false;
+    accept = undefined;
+    hint.hidden = true;
+    hint.textContent = "";
+  };
+  const show = (before: NonNullable<ReturnType<typeof caret>>, text: string) => {
+    if (!text || !positionHint(hint, before, text)) {
+      return;
+    }
+    accept = {
+      text,
+      prefix: before.block.textContent,
+      valid: () => {
+        const now = caret();
+        return now?.node === before.node && now.prompt === before.prompt;
+      },
+      insert: () => {
+        before.editor.dispatchEvent(
+          new InputEvent("beforeinput", {
+            inputType: "insertText",
+            data: text,
+            bubbles: true,
+            cancelable: true,
+          }),
+        );
+      },
+    };
+  };
+  const suggest = (): boolean => {
+    const before = caret();
+    if (!before || composing) {
+      return false;
+    }
+    if (busy) {
+      queued = true;
+      return true;
+    }
+    busy = true;
+    const current = version;
+    request(before.prompt, (result) => {
+      busy = false;
+      if (queued) {
+        queued = false;
+        suggest();
+        return;
+      }
+      const now = caret();
+      if (
+        current !== version ||
+        now?.node !== before.node ||
+        now.prompt !== before.prompt
+      ) {
+        return;
+      }
+      const text = suggestionText(result, before);
+      if (text) {
+        show(now, text);
+      }
+    });
+    return true;
+  };
+  const schedule = () => {
+    dismiss();
+    if (!manual.checked && !composing) {
+      timer = window.setTimeout(suggest, 250);
+    }
+  };
+  const options = { capture: true, signal };
+  // The editor applies insertText synchronously before the event bubbles here.
+  document.addEventListener(
+    "beforeinput",
+    (event) => {
+      if (event.inputType !== "insertText" || event.isComposing) {
+        dismiss();
+        return;
+      }
+      const typed = event.data;
+      if (accept && typed && accept.text.startsWith(typed)) {
+        const next = caret();
+        if (next?.block.textContent === accept.prefix + typed) {
+          const rest = accept.text.slice(typed.length);
+          dismiss();
+          show(next, rest);
+          return;
+        }
+      }
+      schedule();
+    },
+    { signal },
+  );
+  document.addEventListener(
+    "compositionstart",
+    () => {
+      composing = true;
+      dismiss();
+    },
+    options,
+  );
+  document.addEventListener(
+    "compositionend",
+    () => {
+      composing = false;
+      schedule();
+    },
+    options,
+  );
+  document.addEventListener(
+    "keydown",
+    (event) => {
+      if (typingKey(event)) {
+        return;
+      }
+      const insert = accept;
+      if (eligibleKey(event, composing)) {
+        if (!event.altKey && ["Tab", "Escape"].includes(event.key) && insert?.valid()) {
+          event.preventDefault();
+          event.stopPropagation();
+          if (event.key === "Tab") {
+            insert.insert();
+          }
+          dismiss();
+          return;
+        }
+        if (manualShortcut(event)) {
+          dismiss();
+          if (suggest()) {
+            event.preventDefault();
+            event.stopPropagation();
+          }
+          return;
+        }
+      }
+      dismiss();
+    },
+    options,
+  );
+  for (const name of ["pointerdown", "blur", "scroll", "resize", "visibilitychange"]) {
+    window.addEventListener(name, dismiss, options);
+  }
+  signal.addEventListener("abort", dismiss);
+  document.addEventListener(
+    "selectionchange",
+    () => {
+      if (accept && !accept.valid()) {
+        dismiss();
+      }
+    },
+    { signal },
+  );
+}
+
+function supported() {
+  return Boolean(navigator.gpu && window.Worker);
+}
+
+export function setupCompletion() {
+  const dialog = document.querySelector<HTMLDialogElement>("#ai-dialog");
+  const open = document.querySelector<HTMLButtonElement>("#ai-open");
+  const start = document.querySelector<HTMLButtonElement>("#ai-start");
+  const manual = document.querySelector<HTMLInputElement>("#ai-manual");
+  const progress = document.querySelector<HTMLProgressElement>("#ai-progress");
+  const state = document.getElementById("ai-state");
+  const detail = document.getElementById("ai-detail");
+  const hint = document.getElementById("ai-hint");
+  if (
+    !dialog ||
+    !open ||
+    !start ||
+    !manual ||
+    !state ||
+    !detail ||
+    !hint ||
+    !progress
+  ) {
+    return;
+  }
+
+  let worker: Worker | undefined;
+  let listeners: AbortController | undefined;
+  let timeout: number | undefined;
+  const status = (title: string, message: string) => {
+    state.textContent = title;
+    detail.textContent = message;
+    open.title = "Local suggestions · " + title;
+    open.setAttribute("aria-label", open.title);
+    open.textContent = "AI";
+    if (open.dataset.mode === "ready" && manual.checked) {
+      open.textContent = "AI · Manual";
+    }
+  };
+  const stop = (title: string, message: string) => {
+    clearTimeout(timeout);
+    listeners?.abort();
+    worker?.terminate();
+    worker = undefined;
+    open.dataset.mode = "off";
+    progress.hidden = true;
+    start.textContent = "Enable for this tab";
+    status(title, message);
+  };
+  const unavailable = () => {
+    stop(
+      "Unavailable on this device",
+      "Requires WebGPU and HTTPS or localhost. You can keep editing without suggestions.",
+    );
+    start.disabled = true;
+    manual.disabled = true;
+  };
+  const fail = () =>
+    stop(
+      "Suggestions stopped",
+      "Check your connection or free up memory and try again. Editing still works.",
+    );
+  open.addEventListener("click", () => dialog.showModal());
+  const showMode = () => {
+    if (open.dataset.mode !== "ready") {
+      return;
+    }
+    if (manual.checked) {
+      status(
+        "Manual",
+        "Press Alt / Option + / at the end of a block or in a table cell, then Tab to accept.",
+      );
+    } else {
+      status(
+        "Ready",
+        "At the end of a block or in a table cell, press Tab to accept or Esc to dismiss.",
+      );
+    }
+  };
+  manual.addEventListener("change", showMode);
+  if (!supported()) {
+    unavailable();
+    return;
+  }
+
+  start.addEventListener("click", () => {
+    if (worker) {
+      stop("Off", "Model unloaded. Your browser may keep the download cached.");
+      return;
+    }
+    try {
+      worker = new Worker(new URL("./completion-worker.js", import.meta.url), {
+        type: "module",
+      });
+    } catch {
+      fail();
+      return;
+    }
+    const active = worker;
+    timeout = window.setTimeout(fail, 120000);
+    active.addEventListener("error", () => {
+      if (active === worker) {
+        fail();
+      }
+    });
+    open.dataset.mode = "loading";
+    start.textContent = "Cancel";
+    status("Checking device…", "You can close this window and keep editing.");
+    let pending: ((text: string) => void) | undefined;
+    let started = 0;
+    const slow = () => {
+      manual.checked = true;
+      status(
+        "Manual · slow response",
+        "Automatic suggestions paused. Press Alt / Option + / at the end of a block or in a table cell, then Tab to accept.",
+      );
+    };
+    active.addEventListener("message", (event: MessageEvent<Update>) => {
+      if (active !== worker) {
+        return;
+      }
+      const update = event.data;
+      switch (update.type) {
+        case "unavailable":
+          unavailable();
+          return;
+        case "failed":
+          fail();
+          return;
+        case "progress":
+          clearTimeout(timeout);
+          timeout = window.setTimeout(fail, 120000);
+          progress.hidden = false;
+          progress.value = update.percent;
+          status(
+            "Loading · " + update.percent + "%",
+            "You can close this window and keep editing.",
+          );
+          return;
+        case "ready":
+          clearTimeout(timeout);
+          open.dataset.mode = "ready";
+          start.textContent = "Turn off";
+          progress.hidden = true;
+          showMode();
+          if (update.slow) {
+            slow();
+          }
+          listeners = new AbortController();
+          bindSuggestions(listeners.signal, manual, hint, (prompt, show) => {
+            pending = show;
+            started = performance.now();
+            timeout = window.setTimeout(fail, 8000);
+            active.postMessage(prompt, []);
+          });
+          return;
+        case "result":
+          clearTimeout(timeout);
+          if (performance.now() - started > 1200) {
+            slow();
+          }
+          const deliver = pending;
+          pending = undefined;
+          deliver?.(update.text);
+      }
+    });
+  });
+}
