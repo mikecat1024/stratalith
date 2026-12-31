@@ -186,6 +186,9 @@ impl Document {
                     len: 1,
                 });
             }
+            Edit::MoveListItem { item, list, gap } => self.move_list_item(item, list, gap)?,
+            Edit::MoveListItemToRoot { item, gap } => self.move_list_item_to_root(item, gap)?,
+            Edit::NestListItem { item, parent } => self.nest_list_item(item, parent)?,
             Edit::IndentListItem(item) => self.indent_item(item)?,
             Edit::OutdentListItem(item) => self.outdent_item(item)?,
             Edit::JoinListItem { item, depth } => {

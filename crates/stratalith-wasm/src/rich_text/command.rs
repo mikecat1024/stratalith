@@ -203,6 +203,42 @@ extern "C" fn edit_rich_text(
                     };
                     command
                 }
+                48..=50 => {
+                    // The target indices identify containers, not text positions.
+                    let doc = editor.document();
+                    let block = |index| {
+                        super::selection::blocks(doc)
+                            .nth(index)
+                            .ok_or("Invalid list block")
+                    };
+                    let item = block(target_anchor)?;
+                    let edit = if op == 50 {
+                        stratalith_document::Edit::MoveListItemToRoot { item, gap }
+                    } else if op == 49 {
+                        stratalith_document::Edit::NestListItem {
+                            item,
+                            parent: block(target_focus)?,
+                        }
+                    } else {
+                        let list = block(target_focus)?;
+                        let siblings = doc.node(list).unwrap().children();
+                        if siblings.get(gap) == Some(&item)
+                            || gap.checked_sub(1).and_then(|i| siblings.get(i)) == Some(&item)
+                        {
+                            return Ok(Vec::new());
+                        }
+                        stratalith_document::Edit::MoveListItem { item, list, gap }
+                    };
+                    let caret = editor
+                        .view()
+                        .resolve_selection(dispatch)
+                        .map_err(|e| e.to_string())?
+                        .focus();
+                    Command::ApplyTransaction {
+                        transaction: stratalith_document::Transaction::new([edit]),
+                        caret,
+                    }
+                }
                 _ => return Err("Unknown rich-text command".into()),
             };
             moved_caret = matches!(command, Command::MoveCaret(_) | Command::Select(_));

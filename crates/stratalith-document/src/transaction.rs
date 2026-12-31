@@ -41,6 +41,24 @@ pub enum Edit {
         count: usize,
         gap: usize,
     },
+    /// Move the item and its descendants to a gap in the destination list,
+    /// measured before removal. An emptied source list is removed.
+    MoveListItem {
+        item: NodeId,
+        list: NodeId,
+        gap: usize,
+    },
+    /// Move an item and its descendants to a top-level gap measured before
+    /// removal, keeping the list marker and joining a compatible neighbor.
+    MoveListItemToRoot {
+        item: NodeId,
+        gap: usize,
+    },
+    /// Append an item and its subtree under a parent item, creating a child list if needed.
+    NestListItem {
+        item: NodeId,
+        parent: NodeId,
+    },
     /// Update a block or inline extension without changing its identity or cursor length.
     SetExtensionData {
         block: NodeId,

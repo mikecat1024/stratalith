@@ -21,14 +21,22 @@ pub(super) fn stage(
         && let Some(&first) = block.children().first()
         && let NodeKind::Text(kind::Text(text)) = doc.node(first)?.kind()
         && at.offset <= text.chars().count()
-        && let Some(marker) = Marker::parse(
-            &text[..text
-                .char_indices()
-                .nth(at.offset)
-                .map_or(text.len(), |(i, _)| i)],
-        )
     {
-        return convert_marker(doc, marker, at);
+        let prefix = &text[..text
+            .char_indices()
+            .nth(at.offset)
+            .map_or(text.len(), |(i, _)| i)];
+        // An IME can commit the marker and the quoted text together. Only
+        // trigger when this insertion completed the marker, including its space.
+        if let Some(body) = prefix.trim_start_matches(' ').strip_prefix("> ") {
+            let width = prefix.len() - body.len();
+            if start < width {
+                return convert_marker(doc, Marker::Quote, at, width);
+            }
+        }
+        if let Some(marker) = Marker::parse(prefix) {
+            return convert_marker(doc, marker, at, at.offset);
+        }
     }
     let mut chars = shortcut_chars(&text_block);
     if at.offset > chars.len() {
@@ -89,9 +97,10 @@ fn convert_marker(
     doc: &Document,
     marker: Marker,
     at: TextBlockPosition,
+    width: usize,
 ) -> Option<(Document, TextBlockPosition)> {
     let block = at.block;
-    let mut edits = vec![delete_range(block, 0, at.offset)];
+    let mut edits = vec![delete_range(block, 0, width)];
     let convert = match marker {
         Marker::Heading(level) => Edit::SetHeading { block, level },
         Marker::Quote => Edit::WrapInQuote(block),
@@ -112,8 +121,12 @@ fn convert_marker(
     Some((
         doc,
         TextBlockPosition {
-            offset: 0,
-            affinity: Affinity::Downstream,
+            offset: at.offset - width,
+            affinity: if at.offset == width {
+                Affinity::Downstream
+            } else {
+                at.affinity
+            },
             ..at
         },
     ))

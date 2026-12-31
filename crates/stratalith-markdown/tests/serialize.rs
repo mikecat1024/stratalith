@@ -1,8 +1,8 @@
 #![cfg(feature = "commonmark")]
 
-use stratalith_document::HeadingLevel;
 use stratalith_document::builder::{block, document, paragraph, text, text_block};
 use stratalith_document::kind;
+use stratalith_document::{HeadingLevel, ListKind};
 use stratalith_markdown::*;
 
 #[test]
@@ -15,6 +15,90 @@ fn numbers_ordered_list_items_and_aligns_their_continuation_lines() {
 
     assert_eq!(fragment, markdown);
     assert_eq!(output, format!("{markdown}\n"));
+}
+
+#[test]
+fn writes_a_single_item_left_in_a_loose_list() {
+    let list = kind::List {
+        kind: ListKind::Ordered { start: 7 },
+        tight: false,
+    };
+    let item = block(kind::ListItem, [paragraph([text("remaining")])]);
+    let doc = document([block(list, [item])]).unwrap();
+
+    let output = serialize(&doc).unwrap();
+
+    assert_eq!(output, "7. remaining\n");
+}
+
+#[test]
+fn separates_paragraphs_of_an_item_previously_moved_into_a_tight_list() {
+    let list = kind::List {
+        kind: ListKind::Bullet,
+        tight: true,
+    };
+    let moved = block(
+        kind::ListItem,
+        [paragraph([text("first")]), paragraph([text("more")])],
+    );
+    let other = block(kind::ListItem, [paragraph([text("second")])]);
+    let doc = document([block(list, [moved, other])]).unwrap();
+
+    let output = serialize(&doc).unwrap();
+
+    assert_eq!(output, "- first\n\n  more\n\n- second\n");
+}
+
+#[test]
+fn separates_an_empty_nested_marker_from_its_parent_label() {
+    let bullets = kind::List {
+        kind: ListKind::Bullet,
+        tight: true,
+    };
+    let empty = block(kind::ListItem, [paragraph([])]);
+    let nested = block(bullets.clone(), [empty]);
+    let parent = block(kind::ListItem, [paragraph([text("parent")]), nested]);
+    let doc = document([block(bullets, [parent])]).unwrap();
+
+    let output = serialize(&doc).unwrap();
+
+    assert_eq!(output, "- parent\n\n  - \n");
+}
+
+#[test]
+fn preserves_the_sublist_when_its_parent_has_an_empty_editable_label() {
+    let bullets = kind::List {
+        kind: ListKind::Bullet,
+        tight: true,
+    };
+    let item = block(kind::ListItem, [paragraph([text("child")])]);
+    let nested = block(bullets.clone(), [item]);
+    let parent = block(kind::ListItem, [paragraph([]), nested]);
+    let doc = document([block(bullets, [parent])]).unwrap();
+
+    let output = serialize(&doc).unwrap();
+
+    assert_eq!(output, "- - child\n");
+}
+
+#[test]
+fn ordered_sublist_starting_at_seven_cannot_interrupt_a_paragraph() {
+    let bullets = kind::List {
+        kind: ListKind::Bullet,
+        tight: true,
+    };
+    let numbers = kind::List {
+        kind: ListKind::Ordered { start: 7 },
+        tight: true,
+    };
+    let item = block(kind::ListItem, [paragraph([text("child")])]);
+    let nested = block(numbers, [item]);
+    let parent = block(kind::ListItem, [paragraph([text("parent")]), nested]);
+    let doc = document([block(bullets, [parent])]).unwrap();
+
+    let output = serialize(&doc).unwrap();
+
+    assert_eq!(output, "- parent\n\n  7. child\n");
 }
 
 #[test]
@@ -50,6 +134,28 @@ fn serializes_editor_created_html_verbatim() {
     let markdown = serialize(&doc).unwrap();
 
     assert_eq!(markdown, html);
+}
+
+#[test]
+fn keeps_the_final_editor_line_after_moving_its_preceding_list() {
+    let doc = document([paragraph([text("last")]), paragraph([])]).unwrap();
+
+    let output = serialize(&doc).unwrap();
+
+    assert_eq!(output, "last\n\n\n");
+}
+
+#[test]
+fn writes_typed_code_before_the_closing_fence() {
+    let code = kind::CodeBlock {
+        language: Some("txt".to_owned()),
+        code: "> こんにちは".to_owned(),
+    };
+    let doc = document([block(code, [])]).unwrap();
+
+    let output = serialize(&doc).unwrap();
+
+    assert_eq!(output, "```txt\n> こんにちは\n```\n");
 }
 
 #[test]

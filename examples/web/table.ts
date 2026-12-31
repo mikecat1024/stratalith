@@ -1,7 +1,4 @@
-import {
-  type RenderExtensionBlock,
-  markExtension,
-} from "../../browser/src/index.js";
+import { type RenderExtensionBlock, markExtension } from "../../browser/src/index.js";
 
 const alignments: Readonly<Record<string, string>> = {
   l: "left",
@@ -41,5 +38,6 @@ export const renderTable: RenderExtensionBlock = (node, rows) => {
   if (!body.rows.length) {
     body.remove();
   }
+  table.style.setProperty("--table-columns", String(table.rows[0].cells.length));
   return table;
 };

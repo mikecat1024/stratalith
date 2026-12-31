@@ -3,7 +3,7 @@
 
 use std::borrow::Cow;
 use stratalith_document::kind;
-use stratalith_document::{Document, Node, NodeId, NodeKind};
+use stratalith_document::{Document, ListKind, Node, NodeId, NodeKind};
 
 pub(super) enum Child<'a> {
     Text(Cow<'a, str>),
@@ -52,25 +52,89 @@ pub(super) fn children<'a>(
     })
 }
 
+fn empty_paragraph(doc: &Document, id: NodeId) -> bool {
+    doc.node(id)
+        .is_some_and(|node| node.is_kind(kind::Paragraph) && node.children().is_empty())
+}
+
 pub(super) fn equivalent(left: &Document, right: &Document) -> bool {
-    // Leaving a list or pasting an atomic block at EOF creates an empty caret paragraph.
+    // The editor keeps an empty caret paragraph after leaving a list or quote.
+    // Moving the preceding block can leave any kind of block before the caret.
+    // Interior empty paragraphs still count as document boundaries.
     let roots = match left.blocks() {
-        [.., previous, tail]
-            if left.node(*previous).is_some_and(|node| {
-                matches!(node.kind(), NodeKind::List(_))
-                    || matches!(
-                        node.kind(),
-                        NodeKind::ThematicBreak(_) | NodeKind::ExtensionBlock(_)
-                    ) && node.children().is_empty()
-            }) && left.node(*tail).is_some_and(|node| {
-                matches!(node.kind(), NodeKind::Paragraph(_)) && node.children().is_empty()
-            }) =>
-        {
-            &left.blocks()[..left.blocks().len() - 1]
-        }
+        [blocks @ .., tail] if empty_paragraph(left, *tail) => blocks,
         roots => roots,
     };
     same_children(left, roots, right, right.blocks())
+}
+
+// An item can have an editable, empty label above a sublist. In Markdown
+// the sublist itself is the first block of that item.
+pub(super) fn item_blocks(doc: &Document, item: NodeId) -> &[NodeId] {
+    let children = doc.node(item).expect("linked list item").children();
+    match children {
+        [label] if empty_paragraph(doc, *label) => &[],
+        [label, first, ..]
+            if empty_paragraph(doc, *label)
+                && doc
+                    .node(*first)
+                    .is_some_and(|node| matches!(node.kind(), NodeKind::List(_))) =>
+        {
+            &children[1..]
+        }
+        _ => children,
+    }
+}
+
+// Moving items can leave a list with spacing that Markdown cannot encode.
+// Derive it from the current blocks so older drafts can be exported as well.
+pub(super) fn list_tightness(doc: &Document, items: &[NodeId], tight: bool) -> bool {
+    let node = |id| doc.node(id).expect("linked document node");
+    if let [item] = items
+        && item_blocks(doc, *item).len() <= 1
+    {
+        return true;
+    }
+    tight
+        && !items.iter().any(|&item| {
+            item_blocks(doc, item).windows(2).any(|pair| {
+                node(pair[0]).is_kind(kind::Paragraph) && needs_blank_line(doc, node(pair[1]))
+            })
+        })
+}
+
+// A second paragraph, an empty marker or an ordered marker other than 1
+// cannot interrupt a paragraph in CommonMark.
+fn needs_blank_line(doc: &Document, next: &Node) -> bool {
+    match next.kind() {
+        NodeKind::Paragraph(_) => true,
+        NodeKind::List(list) => {
+            matches!(list.kind, ListKind::Ordered { start } if start != 1)
+                || next
+                    .children()
+                    .first()
+                    .is_some_and(|&first| item_blocks(doc, first).is_empty())
+        }
+        _ => false,
+    }
+}
+
+fn same_kind(doc: &Document, original: &Node, parsed: &Node) -> bool {
+    match (original.kind(), parsed.kind()) {
+        (NodeKind::List(a), NodeKind::List(b)) => {
+            a.kind == b.kind && list_tightness(doc, original.children(), a.tight) == b.tight
+        }
+        // The closing fence must start on a fresh line even when the last
+        // character typed in the editor was not a newline.
+        (NodeKind::CodeBlock(a), NodeKind::CodeBlock(b)) => {
+            a == b
+                || (a.language == b.language
+                    && !a.code.is_empty()
+                    && !a.code.ends_with('\n')
+                    && b.code.strip_suffix('\n') == Some(a.code.as_str()))
+        }
+        (a, b) => a == b,
+    }
 }
 
 fn same_children(
@@ -85,18 +149,13 @@ fn same_children(
         match (a.next(), b.next()) {
             (None, None) => return true,
             (Some(Child::Text(a)), Some(Child::Text(b))) if a == b => {}
-            (Some(Child::Node(a)), Some(Child::Node(b))) if a.kind() == b.kind() => {
-                // Empty containers have an editable paragraph only in the editor.
-                if matches!(a.kind(), NodeKind::ListItem(_) | NodeKind::BlockQuote(_))
-                    && b.children().is_empty()
-                    && let [only] = a.children()
-                    && left.node(*only).is_some_and(|node| {
-                        node.is_kind(kind::Paragraph) && node.children().is_empty()
-                    })
-                {
-                    continue;
-                }
-                if !same_children(left, a.children(), right, b.children()) {
+            (Some(Child::Node(a)), Some(Child::Node(b))) if same_kind(left, a, b) => {
+                let children = match (a.kind(), a.children()) {
+                    (NodeKind::ListItem(_), _) => item_blocks(left, a.id()),
+                    (NodeKind::BlockQuote(_), [only]) if empty_paragraph(left, *only) => &[],
+                    (_, children) => children,
+                };
+                if !same_children(left, children, right, b.children()) {
                     return false;
                 }
             }

@@ -4,18 +4,44 @@ import {
   type Markdown,
   blockSelectionTag,
 } from "./wasm.js";
-import { rootAtHeight } from "./rich-text.js";
+import { renderedBlock, renderedIndex, rootAtHeight } from "./rich-text.js";
+import { scrollAtEdge } from "./block-drag.js";
 
 type Edit = Markdown["edit"];
-type Axis = "row" | "column" | "block";
+type Axis = "row" | "column" | "block" | "item";
 
-function place(element: HTMLElement, left: number, top: number) {
+type Move = {
+  selection: () => DocumentSelection | null;
+} & (
+  | {
+      axis: "item";
+      item: HTMLLIElement;
+      container: HTMLElement;
+      command: typeof EditCommand.MoveListItem;
+    }
+  | {
+      axis: "row" | "column" | "block";
+      items: Element[];
+      container: Element;
+      command: EditCommand;
+    }
+);
+
+function position(element: HTMLElement, left: number, top: number) {
   Object.assign(element.style, {
     position: "fixed",
     zIndex: "10",
-    left: Math.max(0, Math.min(innerWidth - element.offsetWidth, left)) + "px",
-    top: Math.max(0, Math.min(innerHeight - element.offsetHeight, top)) + "px",
+    left: left + "px",
+    top: top + "px",
   });
+}
+
+function place(element: HTMLElement, left: number, top: number) {
+  position(
+    element,
+    Math.max(0, Math.min(innerWidth - element.offsetWidth, left)),
+    Math.max(0, Math.min(innerHeight - element.offsetHeight, top)),
+  );
 }
 
 function button(label: string, title: string) {
@@ -37,9 +63,16 @@ function insertion(
 ) {
   const vertical = axis === "column";
   const boxes = items.map((item) => item.getBoundingClientRect());
-  let gap = boxes.findIndex((box) => {
+  let gap = boxes.findIndex((box, index) => {
     if (vertical) {
       return event.clientX < box.left + box.width / 2;
+    }
+    if (axis === "item") {
+      // A nested list belongs to the item, but is not part of its label.
+      const first = items[index].firstElementChild?.getBoundingClientRect();
+      if (first) {
+        return event.clientY < first.top + first.height / 2;
+      }
     }
     return event.clientY < box.top + box.height / 2;
   });
@@ -47,14 +80,249 @@ function insertion(
     gap = boxes.length;
   }
   const last = boxes[boxes.length - 1];
+  line.setAttribute("data-axis", axis);
   if (vertical) {
     Object.assign(line.style, { width: "2px", height: bounds.height + "px" });
     place(line, boxes[gap]?.left ?? last.right, bounds.top);
   } else {
     Object.assign(line.style, { width: bounds.width + "px", height: "2px" });
-    place(line, bounds.left, boxes[gap]?.top ?? last.bottom);
+    const lower = boxes[gap]?.top ?? last.bottom;
+    const upper = boxes[gap - 1]?.bottom ?? lower;
+    place(line, bounds.left, (upper + lower) / 2 - 1);
   }
   return gap;
+}
+
+function listAtHeight(editor: HTMLElement, clientY: number) {
+  const root = rootAtHeight(editor, clientY)?.element;
+  if (root instanceof HTMLElement && root.matches("ul,ol")) {
+    const bounds = root.getBoundingClientRect();
+    if (clientY >= bounds.top && clientY <= bounds.bottom) {
+      return root;
+    }
+  }
+  return undefined;
+}
+
+function destinationList(
+  editor: HTMLElement,
+  move: Extract<Move, { axis: "item" }>,
+  event: PointerEvent,
+) {
+  // A straight drag along the gutter stays at the original nesting level.
+  const source = move.container.getBoundingClientRect();
+  if (
+    event.clientX < source.left &&
+    event.clientY >= source.top &&
+    event.clientY <= source.bottom
+  ) {
+    return move.container;
+  }
+
+  // Pointer capture keeps event.target on the grip while crossing list levels.
+  const hit = document.elementFromPoint(event.clientX, event.clientY);
+  const hovered = hit?.closest<HTMLElement>("ul,ol");
+  if (hovered && editor.contains(hovered)) {
+    if (move.item.contains(hovered)) {
+      return move.container;
+    }
+    return hovered;
+  }
+  return listAtHeight(editor, event.clientY);
+}
+
+function afterParent(editor: HTMLElement, list: HTMLElement, line?: HTMLElement) {
+  const parent = list.parentElement;
+  const outer = parent?.parentElement;
+  if (!(parent instanceof HTMLLIElement) || !outer) {
+    return undefined;
+  }
+  const index = renderedIndex(editor, outer);
+  if (index !== undefined) {
+    if (line) {
+      itemGuide(
+        line,
+        outer.getBoundingClientRect().left,
+        parent.getBoundingClientRect(),
+      );
+    }
+    return { list: index, gap: Array.from(outer.children).indexOf(parent) + 1 };
+  }
+  return undefined;
+}
+
+function itemGuide(line: HTMLElement, left: number, bounds: DOMRect) {
+  line.setAttribute("data-axis", "item");
+  Object.assign(line.style, { width: bounds.right - left + "px", height: "2px" });
+  place(line, left, bounds.bottom);
+}
+
+function underItem(editor: HTMLElement, parent: Element | null, line?: HTMLElement) {
+  if (!(parent instanceof HTMLLIElement)) {
+    return undefined;
+  }
+  const index = renderedIndex(editor, parent);
+  if (index === undefined) {
+    return undefined;
+  }
+  if (line) {
+    const bounds = parent.getBoundingClientRect();
+    const left = parent.firstElementChild?.getBoundingClientRect().left ?? bounds.left;
+    itemGuide(line, left, bounds);
+  }
+  return { parent: index };
+}
+
+function siblingAtPoint(item: HTMLLIElement, event: PointerEvent) {
+  const hovered = document
+    .elementFromPoint(event.clientX, event.clientY)
+    ?.closest("li");
+  if (hovered && hovered !== item && hovered.parentElement === item.parentElement) {
+    return hovered;
+  }
+  return null;
+}
+
+function changeDepth(
+  editor: HTMLElement,
+  move: Extract<Move, { axis: "item" }>,
+  event: PointerEvent,
+  line: HTMLElement,
+  delta: number,
+) {
+  const label = move.item.firstElementChild?.getBoundingClientRect();
+  if (!label || Math.abs(delta) < 16) {
+    return undefined;
+  }
+  const sameRow = event.clientY >= label.top - 4 && event.clientY <= label.bottom + 4;
+  if (sameRow) {
+    if (delta < 0) {
+      return afterParent(editor, move.container, line);
+    }
+    return underItem(editor, move.item.previousElementSibling, line);
+  }
+
+  // Leave the start of another label available for ordinary reordering.
+  if (event.clientX < label.left + 20) {
+    return undefined;
+  }
+  return underItem(editor, siblingAtPoint(move.item, event), line);
+}
+
+function documentBlocks(editor: HTMLElement) {
+  return Array.from(editor.children).filter(
+    (element) => !element.hasAttribute("data-paragraph-exit"),
+  );
+}
+
+function itemRootGap(editor: HTMLElement, event: PointerEvent, line: HTMLElement) {
+  const blocks = documentBlocks(editor);
+  const tail = blocks.at(-1);
+  // The trailing caret stays after the last block, even on a drop below it.
+  if (
+    tail instanceof HTMLParagraphElement &&
+    tail.childNodes.length === 1 &&
+    tail.firstChild instanceof HTMLBRElement
+  ) {
+    blocks.pop();
+  }
+  return insertion(blocks, "block", event, line, blocks[0].getBoundingClientRect());
+}
+
+function dropTarget(
+  editor: HTMLElement,
+  move: Move,
+  event: PointerEvent,
+  line: HTMLElement,
+  startX: number,
+) {
+  if (move.axis !== "item") {
+    let bounds = move.container.getBoundingClientRect();
+    if (move.axis === "block") {
+      bounds = move.items[0].getBoundingClientRect();
+    }
+    return { gap: insertion(move.items, move.axis, event, line, bounds) };
+  }
+
+  const itemIndex = renderedIndex(editor, move.item);
+  if (itemIndex === undefined) {
+    return undefined;
+  }
+  const depth = changeDepth(editor, move, event, line, event.clientX - startX);
+  if (depth) {
+    return { item: itemIndex, ...depth };
+  }
+
+  const list = destinationList(editor, move, event);
+  if (!list) {
+    return { item: itemIndex, rootGap: itemRootGap(editor, event, line) };
+  }
+  const listIndex = renderedIndex(editor, list);
+  if (listIndex === undefined || !list.children.length) {
+    return undefined;
+  }
+  const gap = insertion(
+    Array.from(list.children),
+    "item",
+    event,
+    line,
+    list.getBoundingClientRect(),
+  );
+  return { item: itemIndex, list: listIndex, gap };
+}
+
+function followDrop(
+  editor: HTMLElement,
+  move: Move,
+  line: HTMLElement,
+  start: PointerEvent,
+  signal: AbortSignal,
+) {
+  let pointer = start;
+  let frame = 0;
+  const redraw = () => {
+    if (line.isConnected) {
+      dropTarget(editor, move, pointer, line, start.clientX);
+    }
+  };
+  const scroll = () => {
+    frame = 0;
+    if (scrollAtEdge(pointer.clientY)) {
+      frame = requestAnimationFrame(scroll);
+    }
+  };
+  signal.addEventListener("abort", () => cancelAnimationFrame(frame), { once: true });
+  window.addEventListener("scroll", redraw, { capture: true, signal });
+  return (event: PointerEvent) => {
+    pointer = event;
+    redraw();
+    if (
+      !frame &&
+      move.axis !== "column" &&
+      Math.abs(pointer.clientY - start.clientY) > 4
+    ) {
+      frame = requestAnimationFrame(scroll);
+    }
+  };
+}
+
+function hoverTarget(element: HTMLElement, target: Element, clientY: number) {
+  const box = element.getBoundingClientRect();
+  if (clientY < box.top - 12 || clientY > box.bottom + 12) {
+    return undefined;
+  }
+  if (element.hasAttribute("data-block-selected")) {
+    return element;
+  }
+  if (target !== element.parentElement && !target.matches("ul,ol,li")) {
+    return target.closest("td, th, pre[data-code-block], li") ?? element;
+  }
+  // Hit-test inside the content column even when approaching from the gutter.
+  const row = document.elementFromPoint(box.right - 1, clientY)?.closest("li");
+  if (row && element.contains(row)) {
+    return row;
+  }
+  return element;
 }
 
 export function bindControls(
@@ -68,17 +336,39 @@ export function bindControls(
   layer.style.position = "fixed";
   layer.className = "editor-controls";
   const line = document.createElement("div");
-  Object.assign(line.style, { background: "Highlight", pointerEvents: "none" });
+  Object.assign(line.style, {
+    background: "var(--stratalith-drop-color, Highlight)",
+    pointerEvents: "none",
+  });
   const holder = document.createElement("div");
   const tools = document.createElement("div");
   layer.append(holder, tools);
   document.body.append(layer);
-  let dragging = false;
+  let dragging: AbortController | undefined;
   let pinned = false;
   let active: Element | undefined;
+  let tableHover:
+    | { area: DOMRect; table: HTMLTableElement; alignColumn: () => void }
+    | undefined;
+  const overTable = ({ clientX, clientY }: PointerEvent) => {
+    const area = tableHover?.area;
+    return (
+      area &&
+      clientX >= area.left &&
+      clientX <= area.right &&
+      clientY >= area.top &&
+      clientY <= area.bottom
+    );
+  };
+  const stopDrag = () => {
+    dragging?.abort();
+    dragging = undefined;
+  };
   const hide = () => {
-    dragging = false;
+    stopDrag();
     pinned = false;
+    tableHover = undefined;
+    active?.removeAttribute("data-item-active");
     active = undefined;
     layer.hidden = true;
     holder.replaceChildren();
@@ -86,8 +376,28 @@ export function bindControls(
     line.remove();
   };
   hide();
-  signal.addEventListener("abort", () => layer.remove(), { once: true });
-  window.addEventListener("scroll", hide, { signal, capture: true });
+  signal.addEventListener(
+    "abort",
+    () => {
+      stopDrag();
+      layer.remove();
+    },
+    { once: true },
+  );
+  window.addEventListener(
+    "scroll",
+    (event) => {
+      if (dragging) {
+        return;
+      }
+      if (tableHover && event.target === tableHover.table && !pinned) {
+        tableHover.alignColumn();
+        return;
+      }
+      hide();
+    },
+    { signal, capture: true },
+  );
   window.addEventListener("resize", hide, { signal });
   window.addEventListener("blur", hide, { signal });
   document.addEventListener(
@@ -118,38 +428,27 @@ export function bindControls(
     { signal, capture: true },
   );
 
-  const handle = (
-    control: HTMLButtonElement,
-    {
-      axis,
-      container,
-      items,
-      selection,
-      command,
-    }: {
-      axis: Axis;
-      container: Element;
-      items: Element[];
-      selection: () => DocumentSelection | null;
-      command: EditCommand;
-    },
-    click: () => void,
-  ) => {
+  const handle = (control: HTMLButtonElement, move: Move, click: () => void) => {
     control.classList.add("drag-handle");
     Object.assign(control.style, { touchAction: "none" });
     control.addEventListener("pointerdown", (start) => {
-      const gesture = new AbortController();
       if (start.button !== 0 || !start.isPrimary) {
         return;
       }
       start.preventDefault();
-      const source = selection();
+      if (pinned) {
+        hide();
+        editor.focus({ preventScroll: true });
+        return;
+      }
+      const source = move.selection();
       if (!source) {
         return;
       }
-      dragging = true;
+      const gesture = new AbortController();
+      dragging = gesture;
       control.setPointerCapture(start.pointerId);
-      let gap: number | undefined;
+      const track = followDrop(editor, move, line, start, gesture.signal);
       control.addEventListener(
         "pointermove",
         (event) => {
@@ -157,40 +456,39 @@ export function bindControls(
             return;
           }
           if (
-            gap === undefined &&
+            !line.isConnected &&
             Math.hypot(event.clientX - start.clientX, event.clientY - start.clientY) < 4
           ) {
             return;
           }
-          layer.append(line);
-          gap = insertion(items, axis, event, line, container.getBoundingClientRect());
-        },
-        { signal: gesture.signal },
-      );
-      control.addEventListener(
-        "lostpointercapture",
-        () => {
-          gesture.abort();
-          if (dragging) {
-            hide();
+          if (!line.isConnected) {
+            layer.append(line);
+            if (move.axis === "item") {
+              move.item.setAttribute("data-item-active", "");
+            }
           }
+          track(event);
         },
         { signal: gesture.signal },
       );
+      control.addEventListener("lostpointercapture", hide, { signal: gesture.signal });
       control.addEventListener(
         "pointerup",
         (event) => {
           if (!dragging || event.pointerId !== start.pointerId) {
             return;
           }
-          dragging = false;
-          if (gap === undefined) {
+          if (!line.isConnected) {
+            stopDrag();
             click();
             return;
           }
+          const destination = dropTarget(editor, move, event, line, start.clientX);
           hide();
           editor.focus({ preventScroll: true });
-          edit(command, source, undefined, undefined, { gap });
+          if (destination) {
+            edit(move.command, source, undefined, undefined, destination);
+          }
         },
         { signal: gesture.signal },
       );
@@ -201,6 +499,120 @@ export function bindControls(
       }
     });
   };
+  const showMenu = (anchor: HTMLElement, panel: HTMLElement) => {
+    pinned = true;
+    panel.classList.add("editor-menu");
+    const rect = anchor.getBoundingClientRect();
+    tools.replaceChildren(panel);
+    let top = rect.bottom + 4;
+    if (top + panel.offsetHeight > innerHeight) {
+      top = rect.top - panel.offsetHeight - 4;
+    }
+    place(panel, rect.left, top);
+    panel.addEventListener("keydown", (event) => {
+      if (event.key !== "ArrowDown" && event.key !== "ArrowUp") {
+        return;
+      }
+      event.preventDefault();
+      const entries = Array.from(
+        panel.querySelectorAll<HTMLButtonElement>("button:enabled"),
+      );
+      const index = entries.findIndex((entry) => entry === document.activeElement);
+      const step = { ArrowUp: -1, ArrowDown: 1 }[event.key];
+      entries[(index + step + entries.length) % entries.length]?.focus({
+        preventScroll: true,
+      });
+    });
+    panel
+      .querySelector<HTMLButtonElement>("button:enabled")
+      ?.focus({ preventScroll: true });
+  };
+  const listHandle = (item: HTMLLIElement) => {
+    const list = item.parentElement;
+    if (!list) {
+      return;
+    }
+    const grip = button("⠿", "Move list item");
+    const rect = item.getBoundingClientRect();
+    const height = parseFloat(getComputedStyle(item).lineHeight) || rect.height;
+    holder.replaceChildren(grip);
+    tools.replaceChildren();
+    place(grip, list.getBoundingClientRect().left - 24, rect.top + (height - 20) / 2);
+    const selection = () => at(item) ?? current();
+    handle(
+      grip,
+      {
+        axis: "item",
+        item,
+        container: list,
+        selection,
+        command: EditCommand.MoveListItem,
+      },
+      () => {
+        const itemIndex = renderedIndex(editor, item);
+        const listIndex = renderedIndex(editor, list);
+        if (itemIndex === undefined || listIndex === undefined) {
+          return;
+        }
+        const panel = document.createElement("div");
+        const option = (title: string, enabled: boolean, action: () => void) => {
+          if (!enabled) {
+            return;
+          }
+          const entry = button(title, title);
+          entry.addEventListener("click", () => {
+            hide();
+            editor.focus({ preventScroll: true });
+            action();
+          });
+          panel.append(entry);
+        };
+        const move = (gap: number) => {
+          edit(EditCommand.MoveListItem, selection(), undefined, undefined, {
+            item: itemIndex,
+            list: listIndex,
+            gap,
+          });
+        };
+        const index = Array.from(list.children).indexOf(item);
+        option("Move up", index > 0, () => move(index - 1));
+        option("Move down", index + 1 < list.children.length, () => move(index + 2));
+        const inner = underItem(editor, item.previousElementSibling);
+        if (inner) {
+          option("Indent", true, () =>
+            edit(EditCommand.MoveListItem, selection(), undefined, undefined, {
+              item: itemIndex,
+              ...inner,
+            }),
+          );
+        }
+        const outer = afterParent(editor, list);
+        if (outer) {
+          option("Outdent", true, () =>
+            edit(EditCommand.MoveListItem, selection(), undefined, undefined, {
+              item: itemIndex,
+              ...outer,
+            }),
+          );
+        }
+        option("Select list", list.parentElement === editor, () =>
+          edit(EditCommand.SetSelection, [
+            listIndex,
+            0,
+            listIndex,
+            0,
+            blockSelectionTag,
+          ]),
+        );
+        if (!panel.childElementCount) {
+          edit(EditCommand.ToggleBlock, selection());
+          return;
+        }
+        item.setAttribute("data-item-active", "");
+        showMenu(grip, panel);
+      },
+    );
+  };
   const tableTools = (cell: HTMLTableCellElement, table: HTMLTableElement) => {
     const row = cell.parentElement;
     if (!(row instanceof HTMLTableRowElement)) {
@@ -209,19 +621,45 @@ export function bindControls(
     const box = table.getBoundingClientRect();
     const slot = cell.getBoundingClientRect();
     const source = () => at(cell.firstElementChild ?? cell);
+    const restoreTable = (index: number, command: EditCommand, scroll: number) => {
+      const updated = renderedBlock(editor, index);
+      if (!(updated instanceof HTMLTableElement)) {
+        return;
+      }
+      let next;
+      if (command === EditCommand.AppendRow) {
+        updated.scrollLeft = scroll;
+        next = updated.rows[updated.rows.length - 1]?.cells[cell.cellIndex];
+      } else {
+        updated.scrollLeft = updated.scrollWidth;
+        const cells = updated.rows[row.rowIndex]?.cells;
+        next = cells?.[cells.length - 1];
+      }
+      if (next) {
+        const rect = next.getBoundingClientRect();
+        showAt(next, rect.top + rect.height / 2);
+      }
+    };
     const action = (control: HTMLButtonElement, command: EditCommand, gap = 0) => {
       control.addEventListener("click", () => {
         const selection = source();
         if (selection) {
+          const append =
+            command === EditCommand.AppendRow || command === EditCommand.AppendColumn;
+          const index = append && renderedIndex(editor, table);
+          const scroll = table.scrollLeft;
           editor.focus({ preventScroll: true });
-          edit(command, selection, undefined, undefined, { gap });
+          if (
+            edit(command, selection, undefined, undefined, { gap }) &&
+            typeof index === "number"
+          ) {
+            restoreTable(index, command, scroll);
+          }
         }
       });
     };
-    const menu = (anchor: HTMLElement, axis: Axis) => {
-      pinned = true;
+    const menu = (anchor: HTMLElement, axis: "row" | "column") => {
       const panel = document.createElement("div");
-      panel.className = "table-menu";
       const option = (title: string, command: EditCommand, gap?: number) => {
         const item = button(title, title);
         panel.append(item);
@@ -238,20 +676,45 @@ export function bindControls(
         option("Delete column", EditCommand.DeleteColumn).disabled =
           row.cells.length === 1;
       }
-      const rect = anchor.getBoundingClientRect();
-      tools.replaceChildren(panel);
-      place(panel, rect.left, rect.bottom);
-      panel.querySelector("button")?.focus();
+      showMenu(anchor, panel);
     };
     const rows = button("⠿", "Row options or drag to move");
     const columns = button("⠿", "Column options or drag to move");
+    rows.classList.add("table-edge", "row-handle");
+    columns.classList.add("table-edge", "column-handle");
     const addRow = button("+", "Append row");
     const addColumn = button("+", "Append column");
+    addRow.className = "table-add";
+    addColumn.className = "table-add";
+    // Center the plus on the visible span, keeping the bar outside the cells.
+    const start = Math.max(0, box.left);
+    const upper = Math.max(0, box.top);
+    addRow.style.width = Math.min(innerWidth, box.right) - start + "px";
+    addColumn.style.height = Math.min(innerHeight, box.bottom) - upper + "px";
     tools.replaceChildren(rows, columns, addRow, addColumn);
-    place(rows, box.left - 22, slot.top + (slot.height - 20) / 2);
-    place(columns, slot.left + (slot.width - 20) / 2, box.top - 20);
-    place(addRow, box.left + (box.width - 20) / 2, box.bottom);
-    place(addColumn, box.right, box.top + (box.height - 20) / 2);
+    const leftEdge = box.left - 12;
+    const topEdge = box.top - 12;
+    position(rows, leftEdge, slot.top + (slot.height - rows.offsetHeight) / 2);
+    const alignColumn = () => {
+      const bounds = cell.getBoundingClientRect();
+      const left = Math.max(bounds.left, box.left);
+      const right = Math.min(bounds.right, box.right);
+      columns.hidden = right - left < 20;
+      position(columns, (left + right - columns.offsetWidth) / 2, topEdge);
+    };
+    alignColumn();
+    position(addRow, start, box.bottom + 3);
+    position(addColumn, box.right + 3, upper);
+
+    // Keep the entire path from the cells to the block grip and add buttons active.
+    const left = holder.firstElementChild?.getBoundingClientRect().left ?? leftEdge;
+    const area = new DOMRect(
+      left,
+      topEdge,
+      addColumn.getBoundingClientRect().right - left,
+      addRow.getBoundingClientRect().bottom - topEdge,
+    );
+    tableHover = { area, table, alignColumn };
     handle(
       rows,
       {
@@ -339,38 +802,29 @@ export function bindControls(
       }
     });
   };
-  const show = (event: PointerEvent) => {
-    if (dragging || pinned || event.buttons || !(event.target instanceof Element)) {
-      return;
-    }
-    const root = rootAtHeight(editor, event.clientY);
-    if (!root || !(root.element instanceof HTMLElement)) {
-      return;
-    }
-    const element = root.element;
-    const target = event.target.closest("td, th, pre[data-code-block]") ?? element;
-    if (active === target) {
-      return;
-    }
-    active = target;
+  const blockHandle = (element: HTMLElement, index: number) => {
     const box = element.getBoundingClientRect();
-    const index = root.firstIndex;
     const source = (): DocumentSelection => {
       if (element.hasAttribute("data-block-selected")) {
         return current();
       }
       return [index, 0, index, 0, blockSelectionTag];
     };
-    layer.hidden = false;
-    const grip = button("⠿", "Move block");
+    let label = "Move block";
+    let height = parseFloat(getComputedStyle(element).lineHeight) || box.height;
+    if (element instanceof HTMLTableElement) {
+      label = "Move table";
+      height = element.rows[0]?.getBoundingClientRect().height ?? height;
+    }
+    const grip = button("⠿", label);
     holder.replaceChildren(grip);
-    place(grip, box.left - 46, box.top);
+    place(grip, box.left - 46, box.top + (Math.min(height, box.height) - 20) / 2);
     handle(
       grip,
       {
         axis: "block",
         container: editor,
-        items: Array.from(editor.children),
+        items: documentBlocks(editor),
         selection: source,
         command: EditCommand.MoveBlocksTo,
       },
@@ -378,7 +832,41 @@ export function bindControls(
         edit(EditCommand.SetSelection, source());
       },
     );
-    showTools(target, element);
+  };
+  const show = (event: PointerEvent) => {
+    if (dragging || pinned || event.buttons || !(event.target instanceof Element)) {
+      return;
+    }
+    if (overTable(event) && !event.target.closest("td,th")) {
+      return;
+    }
+    showAt(event.target, event.clientY);
+  };
+  const showAt = (element: Element, clientY: number) => {
+    const root = rootAtHeight(editor, clientY);
+    if (!root || !(root.element instanceof HTMLElement)) {
+      return;
+    }
+    const target = hoverTarget(root.element, element, clientY);
+    if (active === target) {
+      return;
+    }
+    if (!target) {
+      hide();
+      return;
+    }
+    if (tableHover) {
+      tableHover = undefined;
+      tools.replaceChildren();
+    }
+    active = target;
+    layer.hidden = false;
+    if (target instanceof HTMLLIElement) {
+      listHandle(target);
+      return;
+    }
+    blockHandle(root.element, root.firstIndex);
+    showTools(target, root.element);
   };
   const showTools = (target: Element, element: Element) => {
     const cell = target.closest("td,th");
@@ -398,5 +886,37 @@ export function bindControls(
   };
   editor.addEventListener("pointermove", show, { signal });
   editor.addEventListener("pointerup", show, { signal });
+  const leave = (event: PointerEvent) => {
+    const next = event.relatedTarget;
+    if (
+      dragging ||
+      pinned ||
+      event.pointerType === "touch" ||
+      (next && overTable(event)) ||
+      (next instanceof Node && (editor.contains(next) || layer.contains(next)))
+    ) {
+      return;
+    }
+    hide();
+  };
+  editor.addEventListener("pointerleave", leave, { signal });
+  layer.addEventListener("pointerleave", leave, { signal });
+  document.addEventListener(
+    "pointermove",
+    (event) => {
+      if (
+        tableHover &&
+        !dragging &&
+        !pinned &&
+        !overTable(event) &&
+        event.target instanceof Node &&
+        !layer.contains(event.target) &&
+        !editor.contains(event.target)
+      ) {
+        hide();
+      }
+    },
+    { signal },
+  );
   return hide;
 }

@@ -1,4 +1,4 @@
-import { openDraft } from "./draft.js";
+import { deleteDraft, openDraft } from "./draft.js";
 import { connectRelay } from "./relay.js";
 import { renderExtensions, renderInline } from "./extensions.js";
 import {
@@ -49,7 +49,28 @@ const source = elementById("source");
 const status = elementById("status");
 const saveButton = buttonById("save");
 const newButton = buttonById("new-note");
+const dialog = elementById("delete-dialog");
+if (!(dialog instanceof HTMLDialogElement)) {
+  throw new Error("Expected a dialog for #delete-dialog");
+}
+const deleteDialog = dialog;
+const deleteTitle = elementById("delete-title");
+const cancelDelete = buttonById("cancel-delete");
+const confirmDelete = buttonById("confirm-delete");
 const list = elementById("notes");
+const titleLabel = elementById("title");
+const sidebar = elementById("sidebar");
+const workspace = elementById("workspace");
+const toggle = buttonById("toggle");
+const shade = elementById("shade");
+const compact = matchMedia("(max-width: 760px)");
+const searchInput = elementById("search");
+if (!(searchInput instanceof HTMLInputElement)) {
+  throw new Error("Expected an input for #search");
+}
+const search = searchInput;
+const empty = elementById("empty");
+const markdownButton = buttonById("markdown");
 const draftStatus = elementById("draft-status");
 const relay = new URLSearchParams(location.search).get("relay");
 const syncButton = buttonById("sync");
@@ -58,6 +79,8 @@ const original = "original";
 let catalogKey = "stratalith-notes:local";
 if (relay) {
   catalogKey = `stratalith-notes:${new URL(relay, location.href).href}`;
+  elementById("delete-description").textContent =
+    "This deletes the note and its history from this browser and stops syncing it. The shared copy stays on the server.";
 }
 
 type Note = { id: string; title: string };
@@ -67,6 +90,7 @@ type Page = {
   status: string;
   error: string;
   focus: () => void;
+  dispose: () => void;
   disconnect?: () => void;
   toggleSync: () => void;
 };
@@ -82,16 +106,39 @@ function isNote(value: unknown): value is Note {
   );
 }
 
+function originalNote(): Note {
+  if (relay) {
+    return { id: original, title: "" };
+  }
+  return { id: original, title: "Field notes" };
+}
+
 function readNotes(): Note[] {
+  let notes: Note[] = [];
   try {
     const saved: unknown = JSON.parse(localStorage.getItem(catalogKey) ?? "null");
+    if (
+      saved &&
+      typeof saved === "object" &&
+      "notes" in saved &&
+      Array.isArray(saved.notes)
+    ) {
+      const entries = saved.notes.filter(isNote);
+      if (entries.length) {
+        return entries;
+      }
+    }
     if (Array.isArray(saved)) {
-      return saved.filter(isNote);
+      notes = saved.filter(isNote);
     }
   } catch (error) {
     showError(error);
   }
-  return [];
+  // Older catalogs left the sample implicit until its title changed.
+  if (!notes.some(({ id }) => id === original)) {
+    notes.unshift(originalNote());
+  }
+  return notes;
 }
 
 function showError(error: unknown) {
@@ -99,47 +146,144 @@ function showError(error: unknown) {
   status.hidden = false;
 }
 
-const notes = readNotes();
-let firstNote = notes.find(({ id }) => id === original);
-if (!firstNote) {
-  firstNote = { id: original, title: "" };
-  if (!relay) {
-    firstNote.title = "Field notes";
-  }
-  notes.unshift(firstNote);
-}
+let notes = readNotes();
+const firstNote = notes.find(({ id }) => id === original) ?? notes[0];
 const pages = new Map<string, Page>();
 let active: Page | undefined;
-let selected = original;
+let selected = firstNote.id;
+let pendingDelete: Note | undefined;
 
-function storeNote(note: Note) {
+function writeNotes(entries: Note[]) {
+  localStorage.setItem(catalogKey, JSON.stringify({ notes: entries }));
+}
+
+function storeNote(note: Note, create = false) {
   try {
     const saved = new Map(readNotes().map((entry) => [entry.id, entry]));
-    saved.set(note.id, note);
-    localStorage.setItem(catalogKey, JSON.stringify([...saved.values()]));
-    for (const entry of saved.values()) {
-      if (!notes.some(({ id }) => id === entry.id)) {
-        notes.push(entry);
-      }
+    // A delayed autosave must not bring back a note deleted in another tab.
+    if (!create && !saved.has(note.id)) {
+      return;
     }
+    saved.set(note.id, note);
+    const entries = [...saved.values()];
+    writeNotes(entries);
+    notes = entries;
   } catch (error) {
     showError(error);
   }
 }
 
+function draftIdFor(id: string) {
+  if (relay) {
+    return `${catalogKey}:${id}`;
+  }
+  return id;
+}
+
+function setSidebar(open: boolean) {
+  sidebar.hidden = !open;
+  workspace.inert = compact.matches && open;
+  shade.hidden = !workspace.inert;
+  toggle.setAttribute("aria-expanded", String(open));
+}
+
+setSidebar(!compact.matches);
+compact.addEventListener("change", () => setSidebar(!compact.matches));
+toggle.addEventListener("click", () => {
+  setSidebar(!!sidebar.hidden);
+  if (!sidebar.hidden) {
+    search.focus();
+  }
+});
+shade.addEventListener("click", () => {
+  setSidebar(false);
+  toggle.focus();
+});
+sidebar.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && !event.isComposing) {
+    if (event.target === search && search.value) {
+      return;
+    }
+    setSidebar(false);
+    toggle.focus();
+  }
+});
+let editorScroll = 0;
+
+function displayPage(page: Page, showSource: boolean) {
+  page.element.toggleAttribute("hidden", showSource);
+  source.hidden = !showSource;
+  markdownButton.setAttribute("aria-pressed", String(showSource));
+  if (showSource) {
+    markdownButton.title = "Back to visual editor";
+    updateSource(page);
+    window.scrollTo(0, 0);
+  } else {
+    markdownButton.title = "Markdown source";
+    source.textContent = "";
+    page.focus();
+    window.scrollTo(0, editorScroll);
+  }
+}
+
+markdownButton.addEventListener("click", () => {
+  if (!active) {
+    return;
+  }
+  if (source.hidden) {
+    editorScroll = window.scrollY;
+  }
+  displayPage(active, !!source.hidden);
+});
+
+function filterNotes() {
+  const query = search.value.trim().toLowerCase();
+  for (const row of list.querySelectorAll<HTMLElement>(".note-row")) {
+    row.hidden = !(row.textContent ?? "").toLowerCase().includes(query);
+  }
+  empty.hidden = !!list.querySelector(".note-row:not([hidden])");
+}
+
+search.addEventListener("input", filterNotes);
+
 function renderNotes() {
   list.replaceChildren(
     ...notes.map((note) => {
+      const row = document.createElement("div");
+      row.className = "note-row";
       const button = document.createElement("button");
       button.type = "button";
-      button.textContent = note.title || "Untitled";
+      const label = document.createElement("span");
+      label.id = `note-${note.id}`;
+      label.textContent = note.title || "Untitled";
+      button.title = label.textContent;
+      button.innerHTML = '<svg aria-hidden="true"><use href="#file"/></svg>';
+      button.append(label);
       if (note.id === selected) {
         button.setAttribute("aria-current", "page");
+        titleLabel.textContent = label.textContent;
       }
       button.addEventListener("click", () => void openNote(note));
-      return button;
+      const remove = document.createElement("button");
+      remove.type = "button";
+      remove.className = "delete-note";
+      remove.title = "Delete note";
+      remove.setAttribute("aria-label", remove.title);
+      remove.setAttribute("aria-describedby", label.id);
+      remove.setAttribute("aria-haspopup", "dialog");
+      remove.innerHTML = '<svg aria-hidden="true"><use href="#trash"/></svg>';
+      remove.addEventListener("click", () => {
+        if (!opening) {
+          pendingDelete = note;
+          deleteTitle.textContent = note.title || "Untitled";
+          deleteDialog.showModal();
+        }
+      });
+      row.append(button, remove);
+      return row;
     }),
   );
+  filterNotes();
 }
 
 function heading(nodes: MarkdownNode[]): MarkdownNode | undefined {
@@ -184,7 +328,7 @@ function updateTitle(noteId: string, nodes: MarkdownNode[]) {
 
 function updateSource(page: Page) {
   try {
-    source.textContent = page.markdown.toMarkdown();
+    source.textContent = page.markdown.toMarkdown({ preview: true });
   } catch (error) {
     source.textContent = String(error);
   }
@@ -216,10 +360,7 @@ async function createPage(note: Note) {
     connection = message;
     renderStatus();
   };
-  let draftId = note.id;
-  if (relay) {
-    draftId = `${catalogKey}:${note.id}`;
-  }
+  const draftId = draftIdFor(note.id);
   const pausedKey = `stratalith-paused:${draftId}`;
   const autosave = async (
     stored: Awaited<ReturnType<typeof openDraft>>,
@@ -241,7 +382,12 @@ async function createPage(note: Note) {
     }
   };
   const markdown = await loadMarkdown("./stratalith.wasm", (snapshot, nodes) => {
-    if (page === active) {
+    if (page === active && status.querySelector("button")) {
+      // A local or shared edit may have moved the paragraph named by the warning.
+      status.replaceChildren();
+      status.hidden = true;
+    }
+    if (page === active && !source.hidden) {
       updateSource(page);
     }
     if (draft) {
@@ -256,6 +402,13 @@ async function createPage(note: Note) {
     status: "",
     error: "",
     focus: () => mounted.focus(),
+    dispose() {
+      latest++;
+      page.disconnect?.();
+      mounted.destroy();
+      draft?.close();
+      draft = undefined;
+    },
     toggleSync() {
       if (!relay) {
         return;
@@ -333,12 +486,26 @@ syncButton.addEventListener("click", () => {
 });
 
 let opening = false;
-async function openNote(note: Note) {
+let refreshPending = false;
+function finishOpening() {
+  opening = false;
+  newButton.disabled = false;
+  markdownButton.disabled = !active;
+  if (refreshPending) {
+    refreshNotes();
+  }
+}
+
+async function openNote(note: Note, showSource = !source.hidden) {
+  if (compact.matches) {
+    setSidebar(false);
+  }
   if (opening || (active && note.id === selected)) {
     return;
   }
   opening = true;
   newButton.disabled = true;
+  markdownButton.disabled = true;
   try {
     let page = pages.get(note.id);
     if (!page) {
@@ -349,31 +516,146 @@ async function openNote(note: Note) {
     active = page;
     renderSyncButton();
     selected = note.id;
-    page.focus();
+    editorScroll = 0;
+    displayPage(page, showSource);
     draftStatus.textContent = page.status;
     status.hidden = !page.error;
     status.textContent = page.error;
-    updateSource(page);
     renderNotes();
     saveButton.disabled = false;
   } catch (error) {
     showError(error);
   } finally {
-    opening = false;
-    newButton.disabled = false;
+    finishOpening();
   }
 }
 
-newButton.addEventListener("click", () => {
+function blankNote(): Note {
   const id = Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) =>
     byte.toString(16).padStart(2, "0"),
   ).join("");
-  const note = { id, title: "" };
+  return { id, title: "" };
+}
+
+newButton.addEventListener("click", () => {
+  search.value = "";
+  const note = blankNote();
   notes.push(note);
-  storeNote(note);
+  storeNote(note, true);
   renderNotes();
-  void openNote(note);
+  void openNote(note, false);
 });
+
+function refreshNotes() {
+  if (opening) {
+    refreshPending = true;
+    return;
+  }
+  refreshPending = false;
+  const index = notes.findIndex(({ id }) => id === selected);
+  notes = readNotes();
+  const present = new Set(notes.map(({ id }) => id));
+  if (pendingDelete && !present.has(pendingDelete.id)) {
+    deleteDialog.close();
+  }
+  for (const [id, page] of pages) {
+    if (!present.has(id)) {
+      page.dispose();
+      pages.delete(id);
+    }
+  }
+  renderNotes();
+  if (present.has(selected)) {
+    return;
+  }
+
+  active?.element.replaceWith(template);
+  active = undefined;
+  saveButton.disabled = true;
+  renderSyncButton();
+  source.hidden = true;
+  source.textContent = "";
+  search.value = "";
+  void openNote(notes[index] ?? notes[notes.length - 1], false);
+}
+
+window.addEventListener("storage", (event) => {
+  if (event.key === catalogKey) {
+    refreshNotes();
+  }
+});
+
+async function removeNote(note: Note) {
+  const id = draftIdFor(note.id);
+  confirmDelete.disabled = true;
+  cancelDelete.disabled = true;
+  try {
+    await deleteDraft(id, () => {
+      const remaining = readNotes().filter((entry) => entry.id !== note.id);
+      if (!remaining.length) {
+        remaining.push(blankNote());
+      }
+      writeNotes(remaining);
+    });
+    deleteDialog.close();
+    refreshNotes();
+    localStorage.removeItem(`stratalith-paused:${id}`);
+  } catch (error) {
+    deleteDialog.close();
+    showError(error);
+  } finally {
+    confirmDelete.disabled = false;
+    cancelDelete.disabled = false;
+  }
+}
+
+deleteDialog.addEventListener("cancel", (event) => {
+  if (confirmDelete.disabled) {
+    event.preventDefault();
+  }
+});
+deleteDialog.addEventListener("close", () => {
+  pendingDelete = undefined;
+  deleteTitle.textContent = "";
+});
+cancelDelete.addEventListener("click", () => deleteDialog.close());
+confirmDelete.addEventListener("click", () => {
+  if (pendingDelete) {
+    void removeNote(pendingDelete);
+  }
+});
+
+function showExportError(page: Page, error: unknown) {
+  const { nodes } = page.markdown.current();
+  const index = nodes.findIndex(
+    (node, position) =>
+      position < nodes.length - 1 && node.kind === "paragraph" && !node.children.length,
+  );
+  if (index < 0) {
+    showError(error);
+    return;
+  }
+  showError(
+    "Markdown can’t keep this empty paragraph. Add text or remove it to export.",
+  );
+  const locate = document.createElement("button");
+  locate.type = "button";
+  locate.textContent = "Go to empty paragraph";
+  locate.addEventListener("click", () => {
+    status.hidden = true;
+    status.replaceChildren();
+    if (!source.hidden) {
+      displayPage(page, false);
+    } else {
+      page.focus();
+    }
+    const paragraph = page.element.children[index];
+    document.getSelection()?.collapse(paragraph, 0);
+    paragraph.scrollIntoView({ block: "center" });
+  });
+  status.append(locate);
+  status.scrollIntoView({ block: "nearest" });
+}
 
 function save() {
   if (!active) {
@@ -391,7 +673,7 @@ function save() {
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
     status.hidden = true;
   } catch (error) {
-    showError(error);
+    showExportError(active, error);
   }
 }
 saveButton.addEventListener("click", save);
