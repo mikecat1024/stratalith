@@ -32,15 +32,34 @@ case "${1:-}" in
     *) echo "Usage: $0 [--sync|--test]" >&2; exit 2 ;;
 esac
 node --input-type=module -e '
-    import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+    import { createHash } from "node:crypto";
+    import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
     import { stripTypeScriptTypes } from "node:module";
-    import { dirname } from "node:path";
+    import { basename, dirname } from "node:path";
     const [assetDir, ...files] = process.argv.slice(1);
-    for (const file of files) {
+    const assets = ["stratalith.wasm"];
+    for (const file of files.sort()) {
+        if (!file.endsWith(".ts")) {
+            copyFileSync(file, assetDir + "/" + basename(file));
+            assets.push(basename(file));
+            continue;
+        }
         const source = readFileSync(file, "utf8");
-        const output = assetDir + "/" + file.replace(/\.ts$/, ".js");
+        const relative = file.replace(/\.ts$/, ".js");
+        const output = assetDir + "/" + relative;
         mkdirSync(dirname(output), { recursive: true });
         writeFileSync(output, stripTypeScriptTypes(source));
+        if (!file.startsWith("examples/web/test/")) assets.push(relative);
     }
-' "$asset_dir" browser/src/*.ts examples/web/*.ts "$@"
-cp examples/web/index.html examples/web/*.css examples/web/*.svg "$asset_dir/"
+    // Only this build’s runtime files enter the offline bundle, even in a reused directory.
+    const worker = stripTypeScriptTypes(readFileSync("examples/web/offline/worker.ts", "utf8"));
+    const entries = assets.map(path => {
+        const bytes = readFileSync(assetDir + "/" + path);
+        return [path, "sha256-" + createHash("sha256").update(bytes).digest("base64")];
+    });
+    const manifest = JSON.stringify(entries);
+    const version = createHash("sha256").update(worker).update(manifest).digest("hex");
+    writeFileSync(assetDir + "/offline-worker.js",
+        `const version = "${version}";\nconst entries = ${manifest};\n${worker}`);
+' "$asset_dir" browser/src/*.ts examples/web/*.ts examples/web/index.html \
+    examples/web/*.css examples/web/*.svg examples/web/manifest.webmanifest "$@"

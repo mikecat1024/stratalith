@@ -6,6 +6,7 @@ import { bindSearch, revealResult } from "./search.js";
 import { setupBackup } from "./backup.js";
 import { setupCompletion } from "./completion.js";
 import { setupFormatting } from "./formatting.js";
+import { setupOffline } from "./offline.js";
 import { forgetAppearance, pageAppearance, writingTools } from "./appearance.js";
 import { buttonById, elementById } from "./elements.js";
 import { download, filename, previewImage, setupImport } from "./files.js";
@@ -1014,3 +1015,6 @@ document.addEventListener("keydown", (event) => {
 });
 renderNotes();
 await openNote(firstNote);
+if (workspace.kind === "local" && active) {
+  setupOffline();
+}

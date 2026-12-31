@@ -81,6 +81,7 @@ export const japanese = new Map<string, string>([
   ],
   ["Find a note", "ノートを探す"],
   ["Undo", "元に戻す"],
+  ["Try again", "再試行"],
   ["Text formatting", "文字の装飾"],
   ["Bold", "太字"],
   ["Italic", "斜体"],
