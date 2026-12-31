@@ -239,6 +239,28 @@ extern "C" fn edit_rich_text(
                         caret,
                     }
                 }
+                51 => {
+                    // The ranges are half-open root indices in the live and
+                    // saved trees. Reject a comparison made before another edit.
+                    if gap != editor.operation_count() {
+                        return Err("The document changed. Compare the versions again.".into());
+                    }
+                    let version = stratalith_document::binary::decode(input)?;
+                    let selected = version
+                        .blocks()
+                        .get(target_focus..target_end)
+                        .ok_or("Invalid source block range")?;
+                    let fragment = match (selected.first(), selected.last()) {
+                        (Some(&first), Some(&last)) => version
+                            .extract_blocks(first, last)
+                            .map_err(|error| error.to_string())?,
+                        _ => stratalith_document::Document::new(),
+                    };
+                    Command::ReplaceBlocks {
+                        range: target_anchor..target_start,
+                        fragment,
+                    }
+                }
                 _ => return Err("Unknown rich-text command".into()),
             };
             moved_caret = matches!(command, Command::MoveCaret(_) | Command::Select(_));
