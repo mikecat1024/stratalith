@@ -427,6 +427,71 @@ function namedVersions(
 
 export type NamedVersions = ReturnType<typeof namedVersions>;
 
+export interface ArchivedDraft {
+  snapshot?: Uint8Array;
+  versions: Omit<NamedVersion, "id">[];
+}
+
+async function readForBackup(
+  store: IDBObjectStore,
+  id: string,
+): Promise<ArchivedDraft> {
+  const [{ snapshot }, versions] = await Promise.all([
+    loadDraft(store, id, (name) => draftKey(id, name)),
+    read<unknown[]>(store.getAll(versionRange(id))),
+  ]);
+  if (!versions.every(isNamedVersion)) {
+    throw new Error("Could not read every saved version.");
+  }
+  return { snapshot, versions };
+}
+
+export async function readDrafts(ids: string[]) {
+  const database = await draftDatabase();
+  try {
+    // All snapshots and named versions come from the same read transaction.
+    const store = database.transaction("draft").objectStore("draft");
+    return await Promise.all(ids.map((id) => readForBackup(store, id)));
+  } finally {
+    database.close();
+  }
+}
+
+export async function addDrafts(copies: Map<string, ArchivedDraft>) {
+  const database = await draftDatabase();
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const transaction = database.transaction("draft", "readwrite");
+      const store = transaction.objectStore("draft");
+      transaction.addEventListener("complete", () => resolve());
+      transaction.addEventListener("abort", () =>
+        reject(transaction.error ?? new Error("Could not save the backup.")),
+      );
+      try {
+        for (const [id, copy] of copies) {
+          if (copy.snapshot) {
+            // A standalone snapshot is converted into paged storage on first open.
+            store.add(copy.snapshot, draftKey(id, "snapshot"));
+          }
+          for (const item of copy.versions) {
+            const version = { ...item, id: newId() };
+            store.add(version, versionKey(id, version));
+          }
+        }
+      } catch (error) {
+        transaction.abort();
+        if (error instanceof Error) {
+          reject(error);
+        } else {
+          reject(new Error(String(error)));
+        }
+      }
+    });
+  } finally {
+    database.close();
+  }
+}
+
 export async function deleteDraft(id: string, removeFromCatalog?: () => void) {
   const database = await draftDatabase();
   try {

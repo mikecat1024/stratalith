@@ -122,9 +122,29 @@ svg {
 #editor [data-markdown-image] button:hover { background: var(--active); }
 #editor [data-markdown-image] img { max-width: 100%; }
 #device {
-  display: flex; align-items: center; gap: 9px; padding: 16px 10px 6px;
-  border-top: 1px solid var(--edge); margin-top: 9px;
+  width: 100%; padding: 13px 10px 9px; margin-top: 8px;
+  box-shadow: 0 -1px var(--edge);
 }
+#device svg:last-child { margin-left: auto; width: 15px; height: 15px; }
+#device:disabled { opacity: 1; }
+#device:disabled svg:last-child { display: none; }
+#storage-dialog { width: min(408px, calc(100vw - 86px)); }
+#storage-dialog h3 { font-size: 15px; margin: 0; }
+#storage-dialog p { line-height: 1.65; margin: 6px 0 14px; }
+#storage-dialog hr { border: none; border-top: 1px solid var(--line); margin-block: 20px; }
+#storage-dialog section button { padding: 9px 14px; font-size: 14px; font-weight: 550; justify-content: center; }
+#backup-options button { width: 100%; }
+#backup-save, #backup-add { background: var(--solid); color: var(--on-solid); border-color: var(--solid); }
+#backup-save:not(:disabled):hover, #backup-add:not(:disabled):hover { filter: brightness(1.1); }
+#backup-save + p { margin-top: 10px; font-size: 13px; }
+#backup-items {
+  max-height: 38dvh; overflow: auto; padding: 12px 14px 12px 32px; border-radius: 9px;
+  background: var(--surface); overflow-wrap: anywhere;
+}
+#backup-items li { padding-block: 3px; }
+#backup-status:not(:empty) { margin-top: 14px; font-size: 13px; }
+#backup-status[data-error] { color: var(--danger); }
+#backup-finished { padding: 14px 20px; }
 #guide-open:hover { color: var(--ink); }
 @media (hover: hover) and (pointer: fine) {
   .note-row:not(:hover, :focus-within) .delete-note { opacity: 0; }
