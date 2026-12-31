@@ -623,6 +623,36 @@ export function bindEditor(
   return {
     destroy,
     selection: selectionNow,
+    /** Capture the label before the URL field takes focus. A newer document
+     * invalidates this action, even if the selection still fits its length. */
+    prepareLink(this: void, label: Selection | StaticRange) {
+      if (composition || listeners.signal.aborted) {
+        return undefined;
+      }
+      const selection = read(label);
+      if (
+        !selection ||
+        selection[0] !== selection[2] ||
+        selection[1] === selection[3]
+      ) {
+        return undefined;
+      }
+      const revision = markdown.captureDraft.count();
+      return async (url: string | null) => {
+        await settle();
+        if (
+          composition ||
+          listeners.signal.aborted ||
+          markdown.captureDraft.count() !== revision
+        ) {
+          return false;
+        }
+        if (url === null) {
+          return edit(EditCommand.RemoveLink, selection);
+        }
+        return edit(EditCommand.SetLink, selection, url);
+      };
+    },
     /** Apply a toolbar action to the live selection, never a stale caret after blur. */
     toggleFormat(this: void, style: "bold" | "italic" | "code") {
       if (

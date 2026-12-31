@@ -163,6 +163,9 @@ function renderDestination(
   const link = containerElement("a", node, options);
   if (safeUrl(node.url)) {
     link.setAttribute("href", node.url);
+  } else {
+    // Keep the original destination editable without making it navigable.
+    link.dataset.linkUrl = node.url;
   }
   if (node.title !== null) {
     link.title = node.title;

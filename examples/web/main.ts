@@ -141,6 +141,7 @@ type NoteContent =
 type Page = HistoryPage & {
   element: HTMLElement;
   toggleFormat: ReturnType<typeof attachEditor>["toggleFormat"];
+  prepareLink: ReturnType<typeof attachEditor>["prepareLink"];
   appearance(): void;
   resume(): void;
   canReuse(): Promise<boolean>;
@@ -176,10 +177,16 @@ const last = lastNote(catalogKey);
 const firstNote = notes.find(({ id }) => id === last) ?? notes[0];
 const pages = new Map<string, Page>();
 let active: Page | undefined;
+let opening = false;
 let selected = firstNote.id;
 let pendingDelete: Note | undefined;
 
-setupFormatting(() => active);
+setupFormatting(() => {
+  if (!opening && source.hidden) {
+    return active;
+  }
+  return undefined;
+});
 
 function storeNote(note: Note, create = false) {
   try {
@@ -633,6 +640,9 @@ async function createPage(note: Note, copy?: NoteContent) {
     toggleFormat(style) {
       return mounted.toggleFormat(style);
     },
+    prepareLink(label) {
+      return mounted.prepareLink(label);
+    },
     get versions() {
       return draft?.versions;
     },
@@ -782,7 +792,6 @@ historyButton.addEventListener("click", () => {
   }
 });
 
-let opening = false;
 let refreshPending = false;
 function finishOpening() {
   opening = false;

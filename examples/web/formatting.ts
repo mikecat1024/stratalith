@@ -1,4 +1,5 @@
 import { buttonById, elementById } from "./elements.js";
+import { type LinkPage, setupWebLinks } from "./web-links.js";
 
 const actions = [
   { style: "bold", selector: "strong,b" },
@@ -7,10 +8,8 @@ const actions = [
 ] as const;
 type Style = (typeof actions)[number]["style"];
 
-interface FormattingPage {
-  element: HTMLElement;
+interface FormattingPage extends LinkPage {
   toggleFormat(style: Style): boolean;
-  resume(): void;
 }
 
 function elementFor(node: Node) {
@@ -129,11 +128,11 @@ function place(bar: HTMLElement, range: Range) {
 }
 
 function bindNavigation(bar: HTMLElement, current: () => FormattingPage | undefined) {
-  const buttons = [...bar.querySelectorAll("button")];
+  const first = buttonById("format-bold");
   document.addEventListener("keydown", (event) => {
     if (!bar.hidden && event.altKey && event.key === "F10" && !event.isComposing) {
       event.preventDefault();
-      buttons[0].focus({ preventScroll: true });
+      first.focus({ preventScroll: true });
     }
   });
   bar.addEventListener("keydown", (event) => {
@@ -144,6 +143,7 @@ function bindNavigation(bar: HTMLElement, current: () => FormattingPage | undefi
     }
     if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
       event.preventDefault();
+      const buttons = [...bar.querySelectorAll<HTMLButtonElement>("button:enabled")];
       let step = 1;
       if (event.key === "ArrowLeft") {
         step = -1;
@@ -158,6 +158,7 @@ function bindNavigation(bar: HTMLElement, current: () => FormattingPage | undefi
 
 export function setupFormatting(current: () => FormattingPage | undefined) {
   const bar = elementById("format-bar");
+  const refreshLink = setupWebLinks({ current, select: selectedRange, place });
   const tools = actions.map((action) => ({
     ...action,
     button: buttonById("format-" + action.style),
@@ -183,6 +184,7 @@ export function setupFormatting(current: () => FormattingPage | undefined) {
       hide();
       return;
     }
+    refreshLink(target);
     for (const { button, selector } of tools) {
       button.setAttribute("aria-pressed", pressedState(target.text, selector));
     }

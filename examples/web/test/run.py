@@ -785,6 +785,176 @@ def check_format_keyboard_navigation(page: Page, url: str) -> None:
     )
 
 
+def check_add_web_link(page: Page, url: str) -> None:
+    page.goto(url)
+    heading = page.locator("#editor h1")
+    heading.evaluate("(node) => getSelection().selectAllChildren(node)")
+    page.locator("#format-link").click()
+    address = page.get_by_role("textbox", name="Web address")
+    expect(address).to_be_focused()
+    expect(page.locator("#link-label")).to_have_text("Field notes")
+    expect(page.locator("#link-remove")).to_be_hidden()
+    expect(page.locator("#link-apply")).to_be_disabled()
+    for invalid in ("data:,abc", "https://somewhere@elsewhere.org/", "https:///path"):
+        address.fill(invalid)
+        address.press("Enter")
+        expect(address).to_have_attribute("aria-invalid", "true")
+        expect(page.locator("#link-error")).to_be_visible()
+        expect(heading.locator("a")).to_have_count(0)
+
+    address.fill("https://example.org/a(b)?ref=1#walk")
+    address.press("Enter")
+
+    expect(heading.locator("a")).to_have_attribute(
+        "href", "https://example.org/a(b)?ref=1#walk"
+    )
+    expect(page.locator("#editor")).to_be_focused()
+    expect(page.locator("#format-link")).to_have_attribute("aria-pressed", "true")
+    page.keyboard.press("ControlOrMeta+z")
+    expect(heading.locator("a")).to_have_count(0)
+    page.keyboard.press("ControlOrMeta+Shift+z")
+    expect(heading.locator("a")).to_have_text("Field notes")
+    expect(page.locator("#draft-status")).to_have_text("Saved locally")
+    page.reload()
+    expect(heading.locator("a")).to_have_attribute(
+        "href", "https://example.org/a(b)?ref=1#walk"
+    )
+
+
+def check_edit_web_link(page: Page, url: str) -> None:
+    page.goto(url)
+    page.locator("#editor h1").wait_for()
+    drop_file(page, 'See [**shore** here](https://example.org/map "Guide").')
+    label = page.locator("#editor a")
+    label.locator("strong").click()
+    host = page.locator("#link-open")
+    expect(host).to_have_text("example.org")
+    expect(host).to_have_attribute("href", "https://example.org/map")
+    expect(host).to_have_attribute("target", "_blank")
+    expect(host).to_have_attribute("rel", "noopener noreferrer")
+    page.locator("#link-edit").click()
+    address = page.locator("#link-url")
+    expect(address).to_have_value("https://example.org/map")
+    expect(page.locator("#link-label")).to_have_text("shore here")
+    expect(page.locator("#link-apply")).to_be_disabled()
+
+    address.fill("https://example.org/hike")
+    page.locator("#link-apply").click()
+
+    expect(label).to_have_attribute("href", "https://example.org/hike")
+    expect(label).to_have_attribute("title", "Guide")
+    expect(label.locator("strong")).to_have_text("shore")
+    label.click()
+    expect(host).to_have_attribute("href", "https://example.org/hike")
+    page.keyboard.press("Escape")
+    expect(host).to_be_hidden()
+
+
+def check_remove_web_link(page: Page, url: str) -> None:
+    page.goto(url)
+    page.locator("#editor h1").wait_for()
+    drop_file(page, "前[**海辺**の🌊](https://example.org/map)後")
+    label = page.locator("#editor a strong")
+    label.evaluate("(node) => getSelection().collapse(node.firstChild, 1)")
+    page.keyboard.press("ControlOrMeta+k")
+    expect(page.locator("#link-label")).to_have_text("海辺の🌊")
+
+    page.locator("#link-remove").click()
+
+    expect(page.locator("#editor")).to_be_focused()
+    expect(page.locator("#editor a")).to_have_count(0)
+    expect(page.locator("#editor strong")).to_have_text("海辺")
+    expect(page.locator("#title")).to_have_text("前海辺の🌊後")
+    page.keyboard.press("ControlOrMeta+z")
+    expect(label).to_have_text("海辺")
+
+
+def check_imported_link(page: Page, url: str) -> None:
+    page.goto(url)
+    page.locator("#editor h1").wait_for()
+    drop_file(page, "[Book](javascript:void) [Chapter](./chapter.md)")
+    unsafe = page.locator("#editor a").first
+    expect(unsafe).to_have_text("Book")
+    assert unsafe.get_attribute("href") is None
+    unsafe.click()
+    expect(page.locator("#link-local")).to_be_visible()
+    assert page.locator("#link-open").get_attribute("href") is None
+    page.locator("#link-edit").click()
+    expect(page.locator("#link-url")).to_have_value("javascript:void")
+
+    page.locator("#link-url").fill("https://example.org/book")
+    page.locator("#link-apply").click()
+
+    expect(unsafe).to_have_attribute("href", "https://example.org/book")
+    page.locator("#editor a").last.click()
+    expect(page.locator("#link-local")).to_be_visible()
+    expect(page.locator("#link-open")).to_be_hidden()
+    page.locator("#link-edit").click()
+    expect(page.locator("#link-url")).to_have_value("./chapter.md")
+
+
+def check_mixed_links(page: Page, url: str) -> None:
+    page.goto(url)
+    page.locator("#editor h1").wait_for()
+    drop_file(page, "[First](https://example.org/) and [Second](https://example.net/)")
+    expect(page.locator("#editor a")).to_have_count(2)
+
+    page.locator("#editor p").evaluate(
+        "(node) => getSelection().selectAllChildren(node)"
+    )
+
+    expect(page.locator("#format-bar")).to_be_visible()
+    expect(page.locator("#format-link")).to_be_disabled()
+    page.keyboard.press("Alt+F10")
+    page.keyboard.press("ArrowRight")
+    page.keyboard.press("ArrowRight")
+    expect(page.locator("#format-code")).to_be_focused()
+
+
+def check_web_link_cancel(page: Page, url: str) -> None:
+    page.goto(url)
+    label = page.locator("#editor td p").first
+    label.evaluate("(node) => getSelection().selectAllChildren(node)")
+    page.keyboard.press("ControlOrMeta+k")
+    expect(page.locator("#link-label")).to_have_text("Coast")
+    page.locator("#link-url").fill("https://example.org/")
+
+    page.keyboard.press("Escape")
+
+    expect(page.locator("#editor")).to_be_focused()
+    assert page.evaluate("getSelection().toString()") == "Coast"
+    expect(label.locator("a")).to_have_count(0)
+    page.keyboard.press("ArrowRight")
+    page.keyboard.press("ControlOrMeta+k")
+    expect(page.locator("#search")).to_be_focused()
+
+
+def check_japanese_web_link(page: Page, url: str) -> None:
+    page.set_viewport_size({"width": 320, "height": 480})
+    page.goto(url)
+    heading = page.locator("#editor h1")
+    heading.evaluate("(node) => getSelection().selectAllChildren(node)")
+    page.locator("#format-link").click()
+    address = page.get_by_role("textbox", name="リンク先のURL")
+    address.fill("https://example.org/海辺")
+
+    page.get_by_role("button", name="適用").click()
+    heading.locator("a").click()
+
+    expect(page.locator("#link-open")).to_have_text("example.org")
+    assert page.locator("#link-preview").evaluate(
+        """(bar) => {
+            const box = bar.getBoundingClientRect();
+            return box.left >= 0 && box.right <= innerWidth;
+        }"""
+    )
+    page.get_by_role("button", name="リンクを編集").click()
+    expect(page.locator("#link-label")).to_have_text("海辺の散歩")
+    expect(address).to_have_value("https://example.org/海辺")
+    page.get_by_role("button", name="リンクを解除").click()
+    expect(heading.locator("a")).to_have_count(0)
+
+
 def check_format_mixed_selection(page: Page, url: str) -> None:
     page.goto(url)
     text = page.locator("#editor > p").first
@@ -3244,6 +3414,7 @@ def main() -> None:
                     check_japanese_mobile,
                     check_japanese_format_toolbar,
                     check_japanese_note_link,
+                    check_japanese_web_link,
                 ):
                     with browser.new_context(
                         locale="ja-JP", service_workers="block"
@@ -3263,6 +3434,12 @@ def main() -> None:
                     check_format_toolbar,
                     check_format_keyboard_navigation,
                     check_format_mixed_selection,
+                    check_add_web_link,
+                    check_edit_web_link,
+                    check_remove_web_link,
+                    check_imported_link,
+                    check_mixed_links,
+                    check_web_link_cancel,
                     check_demo_blocks_import,
                     check_import_image_privacy,
                     check_writing_preferences,
