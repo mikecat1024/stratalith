@@ -521,7 +521,19 @@ export async function openDraft(
       initial = await loadDraft(current(), id, key, editor);
       ({ committed, checkpoint, revision, independentSeed } = initial);
     }
-    return { found: true, snapshot: undefined, save, close };
+    initial = { ...initial, found: true, snapshot: undefined };
   }
-  return { found: initial.found, snapshot: initial.snapshot, save, close };
+  return {
+    found: initial.found,
+    snapshot: initial.snapshot,
+    // A merged snapshot may include edits that this tab has not rendered.
+    revision() {
+      if (!branched) {
+        return revision;
+      }
+      return undefined;
+    },
+    save,
+    close,
+  };
 }
