@@ -46,8 +46,15 @@ function writePages(
   target: IDBObjectStore,
   id: string,
   update: Uint8Array,
-  keepOperations: number,
-  keepUndo: number,
+  {
+    keepOperations,
+    keepUndo,
+    storeBlobs,
+  }: {
+    keepOperations: number;
+    keepUndo: number;
+    storeBlobs: boolean;
+  },
 ) {
   const view = new DataView(update.buffer, update.byteOffset, update.byteLength);
   let offset = headerSize + 4;
@@ -83,7 +90,7 @@ function writePages(
     // A short final page can stay inline. At most one such page is read
     // eagerly, and a small note needs no separate Blob storage.
     const key = [id, stateKey + 1 + index];
-    if ((index + 1) * checkpointInterval <= groups) {
+    if (storeBlobs && (index + 1) * checkpointInterval <= groups) {
       target.add(new Blob([frame]), key);
     } else {
       target.add(frame, key);
@@ -328,6 +335,27 @@ async function draftDatabase() {
   return database;
 }
 
+let blobSupport: Promise<boolean> | undefined;
+
+// Some browser profiles allow IndexedDB but abort transactions that contain
+// a Blob. Probe once, without leaving a record or aborting an actual autosave.
+function canStoreBlobs(database: IDBDatabase) {
+  blobSupport ??= new Promise<boolean>((resolve) => {
+    try {
+      const tx = database.transaction("draft", "readwrite");
+      tx.addEventListener("complete", () => resolve(true));
+      tx.addEventListener("abort", () => resolve(false));
+      const store = tx.objectStore("draft");
+      const key = ["blob-check", newId()];
+      store.add(new Blob(["ok"]), key);
+      store.delete(key);
+    } catch {
+      resolve(false);
+    }
+  });
+  return blobSupport;
+}
+
 export interface NamedVersion {
   id: string;
   name: string;
@@ -339,7 +367,13 @@ function isTimestamp(value: unknown) {
   return typeof value === "number" && Number.isFinite(new Date(value).getTime());
 }
 
-function isNamedVersion(value: unknown): value is NamedVersion {
+type StoredVersion = Omit<NamedVersion, "content"> & { content: Blob | ArrayBuffer };
+
+function isStoredContent(value: unknown) {
+  return value instanceof Blob || value instanceof ArrayBuffer;
+}
+
+function isStoredVersion(value: unknown): value is StoredVersion {
   return (
     !!value &&
     typeof value === "object" &&
@@ -350,8 +384,15 @@ function isNamedVersion(value: unknown): value is NamedVersion {
     "created" in value &&
     isTimestamp(value.created) &&
     "content" in value &&
-    value.content instanceof Blob
+    isStoredContent(value.content)
   );
+}
+
+function readVersion(record: StoredVersion): NamedVersion {
+  if (record.content instanceof Blob) {
+    return { ...record, content: record.content };
+  }
+  return { ...record, content: new Blob([record.content]) };
 }
 
 // Named versions live outside the numeric ranges rewritten by checkpoint saves.
@@ -368,6 +409,7 @@ function namedVersions(
   database: IDBDatabase,
   id: string,
   matches: (value: unknown) => boolean,
+  storeBlobs: boolean,
 ) {
   function write(update: (store: IDBObjectStore) => void) {
     return new Promise<void>((resolve, reject) => {
@@ -402,7 +444,7 @@ function namedVersions(
     async list() {
       const source = database.transaction("draft").objectStore("draft");
       const records = await read<unknown[]>(source.getAll(versionRange(id)));
-      return records.filter(isNamedVersion);
+      return records.filter(isStoredVersion).map(readVersion);
     },
     async add(label: string, tree: Uint8Array) {
       const name = label.trim();
@@ -410,13 +452,18 @@ function namedVersions(
         throw new Error("Enter a version name of up to 80 characters.");
       }
       // Store the exact tree, independent of later merges that can reorder operations.
+      const content = tree.slice();
       const version = {
         id: newId(),
         name,
         created: Date.now(),
-        content: new Blob([tree.slice()]),
+        content: new Blob([content]),
       };
-      await write((target) => target.add(version, versionKey(id, version)));
+      let record: StoredVersion = version;
+      if (!storeBlobs) {
+        record = { ...version, content: content.buffer };
+      }
+      await write((target) => target.add(record, versionKey(id, version)));
       return version;
     },
     remove(version: NamedVersion) {
@@ -465,10 +512,10 @@ async function readForBackup(
     loadDraft(store, id, (name) => draftKey(id, name)),
     read<unknown[]>(store.getAll(versionRange(id))),
   ]);
-  if (!versions.every(isNamedVersion)) {
+  if (!versions.every(isStoredVersion)) {
     throw new Error("Could not read every saved version.");
   }
-  return { snapshot, versions };
+  return { snapshot, versions: versions.map(readVersion) };
 }
 
 export async function readDrafts(ids: string[]) {
@@ -485,6 +532,21 @@ export async function readDrafts(ids: string[]) {
 export async function addDrafts(copies: Map<string, ArchivedDraft>) {
   const database = await draftDatabase();
   try {
+    // Finish binary conversions before opening the atomic write transaction.
+    const storeBlobs = await canStoreBlobs(database);
+    const versions = await Promise.all(
+      [...copies].flatMap(([id, copy]) =>
+        copy.versions.map(async (item) => {
+          const version = { ...item, id: newId() };
+          const key = versionKey(id, version);
+          if (storeBlobs) {
+            return { key, version };
+          }
+          const content = await item.content.arrayBuffer();
+          return { key, version: { ...version, content } };
+        }),
+      ),
+    );
     await new Promise<void>((resolve, reject) => {
       const transaction = database.transaction("draft", "readwrite");
       const store = transaction.objectStore("draft");
@@ -498,10 +560,9 @@ export async function addDrafts(copies: Map<string, ArchivedDraft>) {
             // A standalone snapshot is converted into paged storage on first open.
             store.add(copy.snapshot, draftKey(id, "snapshot"));
           }
-          for (const item of copy.versions) {
-            const version = { ...item, id: newId() };
-            store.add(version, versionKey(id, version));
-          }
+        }
+        for (const { key, version } of versions) {
+          store.add(version, key);
         }
       } catch (error) {
         transaction.abort();
@@ -559,6 +620,7 @@ export async function openDraft(
   const range = rangeFor(id);
   const key = (name: string) => draftKey(id, name);
   const database = await draftDatabase();
+  const storeBlobs = await canStoreBlobs(database);
   const close = () => database.close();
   const current = () => database.transaction("draft").objectStore("draft");
   let initial = await loadDraft(current(), id, key, editor);
@@ -606,7 +668,11 @@ export async function openDraft(
             nextCheckpoint = checkpointCount(update);
             keptUndoPages = undo;
             if (update[3] === 5) {
-              writePages(target, id, update, operations, undo);
+              writePages(target, id, update, {
+                keepOperations: operations,
+                keepUndo: undo,
+                storeBlobs,
+              });
               target.put(true, key("paged"));
             } else {
               target.delete(key("paged"));
@@ -718,7 +784,7 @@ export async function openDraft(
   return {
     found: initial.found,
     snapshot: initial.snapshot,
-    versions: namedVersions(database, id, matches),
+    versions: namedVersions(database, id, matches, storeBlobs),
     async isCurrent() {
       const latest = await read<unknown>(current().get(key("revision")));
       return matches(latest);

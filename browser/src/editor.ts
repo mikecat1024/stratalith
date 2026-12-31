@@ -245,6 +245,25 @@ function queueEdits(
   };
 }
 
+// Some browsers clear the native selection before firing blur. Remember
+// keyboard and pointer moves while the editor still owns the selection.
+function trackSelection(
+  editor: HTMLElement,
+  signal: AbortSignal,
+  remember: () => void,
+) {
+  document.addEventListener(
+    "selectionchange",
+    () => {
+      if (document.activeElement === editor) {
+        remember();
+      }
+    },
+    { signal },
+  );
+  editor.addEventListener("blur", remember, { signal });
+}
+
 export function bindEditor(
   editor: HTMLElement,
   markdown: Markdown,
@@ -508,9 +527,10 @@ export function bindEditor(
     editor.setAttribute("contenteditable", "true");
     editor.focus();
     restore(markdown.current());
-    listen("blur", () => {
-      // The native caret may have moved since the last command rendered it.
-      renderedSelection = selectionNow();
+    trackSelection(editor, listeners.signal, () => {
+      if (!composition) {
+        renderedSelection = selectionNow();
+      }
     });
   } catch (error) {
     destroy();
