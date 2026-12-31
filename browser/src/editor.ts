@@ -14,6 +14,7 @@ import {
   type RenderExtensionInline,
   renderEditableDocument,
   renderedBlock,
+  watchComposition,
 } from "./rich-text.js";
 import {
   type DocumentSelection,
@@ -210,7 +211,7 @@ export function bindEditor(
   let renderedSelection: DocumentSelection;
   let pending: { edit: InputEdit | null; before: DocumentSelection } | undefined;
   let composition:
-    | { before: DocumentSelection; target?: DocumentSelection }
+    | { before: DocumentSelection; target?: DocumentSelection; finish: () => boolean }
     | undefined;
 
   const restore = ({ nodes, selection }: State, reuse = false) => {
@@ -228,8 +229,8 @@ export function bindEditor(
   };
   const selectionNow = () =>
     exits.source() ?? read(document.getSelection()) ?? renderedSelection;
-  const restoreAt = (selection: DocumentSelection) =>
-    restore({ ...markdown.current(), selection });
+  const restoreAt = (selection: DocumentSelection, reuse = false) =>
+    restore({ ...markdown.current(), selection }, reuse);
   const listeners = new AbortController();
   const exits = paragraphExit(editor, markdown, listeners.signal);
   const listen = <EventName extends keyof HTMLElementEventMap>(
@@ -369,30 +370,36 @@ export function bindEditor(
     }
   });
   listen("compositionstart", () => {
-    composition = { before: selectionNow() };
+    composition ??= {
+      before: selectionNow(),
+      finish: watchComposition(editor, listeners.signal),
+    };
     pending = undefined;
   });
   listen("compositionend", (event) => {
     const current = composition;
     composition = undefined;
-    if (current && !exits.source() && /^[／/]/u.test(event.data)) {
-      restoreAt(current.before);
+    if (!current) {
+      return;
+    }
+    const reuse = current.finish();
+    if (!exits.source() && /^[／/]/u.test(event.data)) {
+      restoreAt(current.before, reuse);
       if (slash.open(current.before, event.data)) {
         return;
       }
     }
     if (
-      current &&
-      (!event.data ||
-        !commit(false, [
-          EditCommand.ReplaceRange,
-          current.before,
-          event.data,
-          undefined,
-          current.target ?? current.before,
-        ]))
+      !event.data ||
+      !commit(reuse, [
+        EditCommand.ReplaceRange,
+        current.before,
+        event.data,
+        undefined,
+        current.target ?? current.before,
+      ])
     ) {
-      restoreAt(current.before);
+      restoreAt(current.before, reuse);
     }
   });
   listen("keydown", (event) => {

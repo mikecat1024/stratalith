@@ -389,14 +389,96 @@ function nativePoints(selection: Selection | StaticRange) {
 
 interface RenderedRoot {
   elements: HTMLElement[];
-  key: string;
-  element: Node;
+  key: string | undefined;
+  element: HTMLElement;
   firstIndex: number;
   nextIndex: number;
   leaves: RenderedBlock[];
 }
 
 const renderedRoots = new WeakMap<HTMLElement, RenderedRoot[]>();
+
+// An IME can change nodes outside its target range. Only reuse subtrees the
+// browser left intact, even if composition was canceled or committed the same text.
+export function watchComposition(editor: HTMLElement, signal: AbortSignal) {
+  const dirty = new Set<Node>();
+  const collect = (records: MutationRecord[]) => {
+    for (const record of records) {
+      let node = record.target;
+      while (node !== editor && node.parentNode && node.parentNode !== editor) {
+        node = node.parentNode;
+      }
+      dirty.add(node);
+    }
+  };
+  const observer = new MutationObserver(collect);
+  const stop = () => observer.disconnect();
+  signal.addEventListener("abort", stop, { once: true });
+  observer.observe(editor, {
+    childList: true,
+    subtree: true,
+    characterData: true,
+    attributes: true,
+  });
+  return () => {
+    collect(observer.takeRecords());
+    stop();
+    signal.removeEventListener("abort", stop);
+    if (dirty.has(editor)) {
+      return false;
+    }
+    for (const root of renderedRoots.get(editor) ?? []) {
+      if (dirty.has(root.element)) {
+        root.key = undefined;
+      }
+    }
+    return true;
+  };
+}
+
+// Match the unchanged tail from the end. Adding a paragraph near the top
+// should not replace every DOM node that follows it.
+function alignRoots(editor: HTMLElement, keys: string[]) {
+  const previous = renderedRoots.get(editor);
+  if (!previous || previous.length === keys.length) {
+    return previous;
+  }
+  let before = previous.length;
+  let after = keys.length;
+  while (before && after && previous[before - 1].key === keys[after - 1]) {
+    before--;
+    after--;
+  }
+  const aligned: (RenderedRoot | undefined)[] = previous.slice(
+    0,
+    Math.min(before, after),
+  );
+  for (let index = after; index < before; index++) {
+    const { element } = previous[index];
+    if (element.parentNode === editor) {
+      element.remove();
+    }
+  }
+  // Empty slots are insertions before the next retained root.
+  aligned.length = after;
+  for (let index = before; index < previous.length; index++) {
+    aligned.push(previous[index]);
+  }
+  return aligned;
+}
+
+function reindexRoot(root: RenderedRoot, firstIndex: number) {
+  const shift = firstIndex - root.firstIndex;
+  if (!shift) {
+    return root;
+  }
+  return {
+    ...root,
+    firstIndex,
+    nextIndex: root.nextIndex + shift,
+    leaves: root.leaves.map((leaf) => ({ ...leaf, index: leaf.index + shift })),
+  };
+}
 
 export function renderedBlock(editor: HTMLElement, index: number) {
   const root = renderedRoots
@@ -488,9 +570,10 @@ export function renderEditableDocument(
     renderInline?: RenderExtensionInline;
   } = {},
 ) {
-  let previous: RenderedRoot[] | undefined;
+  const keys = nodes.map((node) => JSON.stringify(node));
+  let previous: ReturnType<typeof alignRoots>;
   if (reuse) {
-    previous = renderedRoots.get(editor);
+    previous = alignRoots(editor, keys);
   }
   const roots: RenderedRoot[] = [];
   const leaves: RenderedBlock[] = [];
@@ -537,12 +620,13 @@ export function renderEditableDocument(
   }
   let current = editor.firstChild;
   nodes.forEach((node, index) => {
-    const key = JSON.stringify(node);
+    const key = keys[index];
     const old = previous?.[index];
-    if (old?.key === key && old.element === current && old.firstIndex === nextIndex) {
-      roots.push(old);
-      nextIndex = old.nextIndex;
-      for (const leaf of old.leaves) {
+    if (old?.key === key && old.element === current) {
+      const retained = reindexRoot(old, nextIndex);
+      roots.push(retained);
+      nextIndex = retained.nextIndex;
+      for (const leaf of retained.leaves) {
         leaves.push(leaf);
       }
       current = current.nextSibling;
@@ -552,12 +636,12 @@ export function renderEditableDocument(
     const element = renderNode(node, renderInline);
     const firstIndex = nextIndex;
     const firstLeaf = leaves.length;
-    if (current) {
+    if (current && old) {
       const next = current.nextSibling;
       editor.replaceChild(element, current);
       current = next;
     } else {
-      editor.appendChild(element);
+      editor.insertBefore(element, current);
     }
     elements = [];
     const root = visit(node, element);
