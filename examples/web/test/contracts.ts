@@ -208,6 +208,12 @@ async function tabBindings() {
 }
 
 async function incrementalRender() {
+  await typingPreservesOtherParagraphs();
+  await paragraphChangesPreserveLaterListItems();
+  await compositionRepairsOnlyMutatedParagraphs();
+}
+
+async function typingPreservesOtherParagraphs() {
   const { editor } = await fixture((markdown) => {
     insert(markdown, "keep");
     markdown.edit(EditCommand.Enter, markdown.current().selection);
@@ -225,6 +231,62 @@ async function incrementalRender() {
   unchanged.data = "outside the engine";
   editor.dispatchEvent(new InputEvent("input", { inputType: "insertText", data: "!" }));
   equal(editor.textContent, "keepedit字!");
+}
+
+async function paragraphChangesPreserveLaterListItems() {
+  const { host, editor } = await fixture((markdown) => {
+    markdown.edit(
+      EditCommand.Paste,
+      markdown.current().selection,
+      "AB\n\n- Item\n  - Child",
+    );
+  });
+  const child = nodeAt(editor, "li li p");
+  document.getSelection()?.collapse(nodeAt(editor, "p"), 1);
+
+  input(editor, "insertParagraph");
+
+  equal(editor.children.length, 3);
+  equal(nodeAt(editor, "li li p") === child, true);
+  document.getSelection()?.collapse(child, 2);
+  input(editor, "insertText", "字");
+  equal(host.toMarkdown().includes("Ch字ild"), true);
+  input(editor, "historyUndo");
+  const restored = nodeAt(editor, "li li p");
+  input(editor, "historyUndo");
+  equal(editor.children.length, 2);
+  equal(nodeAt(editor, "li li p") === restored, true);
+  document.getSelection()?.collapse(restored, 5);
+  input(editor, "insertText", "語");
+  equal(host.toMarkdown().includes("Child語"), true);
+}
+
+async function compositionRepairsOnlyMutatedParagraphs() {
+  const { host, editor } = await fixture((markdown) => {
+    markdown.edit(EditCommand.Paste, markdown.current().selection, "A\n\nB\n\nC");
+  });
+  const first = nodeAt(editor, "p");
+  const middle = nodeAt(editor, "p:nth-child(2)");
+  const last = nodeAt(editor, "p:last-child");
+  document.getSelection()?.collapse(first, 1);
+  editor.dispatchEvent(new CompositionEvent("compositionstart"));
+  first.data = "Aかんじ";
+  middle.data = "unrelated native mutation";
+  await Promise.resolve();
+
+  editor.dispatchEvent(new CompositionEvent("compositionend", { data: "漢字" }));
+
+  equal(editor.textContent, "A漢字BC");
+  equal(host.toMarkdown(), "A漢字\n\nB\n\nC\n");
+  equal(nodeAt(editor, "p:last-child") === last, true);
+  editor.dispatchEvent(new CompositionEvent("compositionstart"));
+  last.data = "canceled";
+  editor.dispatchEvent(new CompositionEvent("compositionend"));
+  equal(editor.textContent, "A漢字BC");
+  editor.dispatchEvent(new CompositionEvent("compositionstart"));
+  editor.prepend("native");
+  editor.dispatchEvent(new CompositionEvent("compositionend"));
+  equal(editor.textContent, "A漢字BC");
 }
 
 async function cancellation() {
