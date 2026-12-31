@@ -1107,6 +1107,31 @@ def check_code_language(page: Page, url: str) -> None:
     expect(code).to_have_text("code")
 
 
+def check_drag_heading_text(page: Page, url: str) -> None:
+    word = "First"
+    paste_document(page, url, f"{word} paragraph")
+    heading = page.locator("#editor > h1")
+    left, right, y = heading.evaluate(
+        """(heading, word) => {
+            const range = document.createRange();
+            range.setStart(heading.firstChild, 0);
+            range.setEnd(heading.firstChild, word.length);
+            const { left, right, top, height } = range.getBoundingClientRect();
+            return [left, right, top + height / 2];
+        }""",
+        word,
+    )
+
+    page.mouse.move(left + 1, y)
+    page.mouse.down()
+    page.mouse.move(right, y, steps=5)
+    page.mouse.up()
+    selection = page.evaluate("getSelection().toString()")
+
+    expect(page.locator("#editor > [data-block-selected]")).to_have_count(0)
+    assert selection == word
+
+
 def check_drag_blocks(page: Page, url: str) -> None:
     paste_document(page, url, "First paragraph\n\n| a | b |\n| --- | --- |\n\nLast")
     editor = page.locator("#editor")
@@ -1119,14 +1144,6 @@ def check_drag_blocks(page: Page, url: str) -> None:
     right = first["x"] + first["width"] + 12
     top = first["y"] + 12
     middle = table["y"] + 12
-
-    page.mouse.move(first["x"] + 1, top)
-    page.mouse.down()
-    page.mouse.move(first["x"] + 85, top, steps=5)
-    page.mouse.up()
-
-    expect(selected).to_have_count(0)
-    assert page.evaluate("getSelection().toString()").strip().startswith("First")
 
     page.mouse.move(left, top)
     page.mouse.down()
@@ -1434,6 +1451,7 @@ def main() -> None:
                     check_move_blocks,
                     check_move_history,
                     check_code_language,
+                    check_drag_heading_text,
                     check_drag_blocks,
                     check_atomic_block,
                     check_inline_atom,
