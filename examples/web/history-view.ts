@@ -107,6 +107,12 @@ function changeBody(
   current: MarkdownNode[],
 ) {
   const rows = document.createDocumentFragment();
+  if (!saved.length) {
+    return changeRow("Current", "current", paper(markdown, current));
+  }
+  if (!current.length) {
+    return changeRow("Earlier", "saved", paper(markdown, saved));
+  }
   const left = paper(markdown, saved);
   const right = paper(markdown, current);
   const before = plainText(saved);
@@ -116,12 +122,10 @@ function changeBody(
     left.firstElementChild?.replaceChildren(marked.saved);
     right.firstElementChild?.replaceChildren(marked.current);
   }
-  if (saved.length) {
-    rows.append(changeRow("Earlier", "saved", left));
-  }
-  if (current.length) {
-    rows.append(changeRow("Current", "current", right));
-  }
+  rows.append(
+    changeRow("Earlier", "saved", left),
+    changeRow("Current", "current", right),
+  );
   return rows;
 }
 
@@ -157,12 +161,14 @@ export function versionChanges(
   let start = 0;
   const append = () => {
     more.remove();
+    let first: HTMLElement | undefined;
     for (const change of changes.slice(start, start + 30)) {
       const before = saved.slice(change.saved.start, change.saved.end);
       const after = current.slice(change.current.start, change.current.end);
       const section = element("section", "history-change");
       const title = element("div", "history-change-title");
       const heading = element("h3", "", changeTitle(change, before, after));
+      first ??= heading;
       heading.id = `change-${start}`;
       section.setAttribute("aria-labelledby", heading.id);
       title.append(heading);
@@ -175,6 +181,10 @@ export function versionChanges(
     }
     if (start < changes.length) {
       list.append(more);
+    }
+    if (list.isConnected && first) {
+      first.tabIndex = -1;
+      first.focus();
     }
   };
   more.addEventListener("click", append);

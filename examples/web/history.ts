@@ -97,11 +97,25 @@ function invalidate(reason: string) {
   message.textContent = reason;
 }
 
+// The editor keeps one empty paragraph for the caret in an empty note.
+// Empty paragraphs within a longer document are part of the author's draft.
+function writtenBlocks(nodes: MarkdownNode[]) {
+  if (
+    nodes.length === 1 &&
+    nodes[0].kind === "paragraph" &&
+    !nodes[0].children.length
+  ) {
+    return [];
+  }
+  return nodes;
+}
+
 function showChanges(comparison: Comparison) {
   save.disabled = !comparison.operationCount;
   const { changes, saved, current, page } = comparison;
-  copy.disabled =
-    saved.length === 1 && saved[0].kind === "paragraph" && !saved[0].children.length;
+  const before = writtenBlocks(saved);
+  const after = writtenBlocks(current);
+  copy.disabled = !before.length;
   const total = changes.length;
   summary.textContent = `${total} changes`;
   if (total === 1) {
@@ -121,8 +135,13 @@ function showChanges(comparison: Comparison) {
     content.replaceChildren(versionPreview(page.markdown, saved));
   } else {
     content.replaceChildren(
-      versionChanges(page.markdown, saved, current, changes, (change) => {
-        void apply(comparison, change);
+      versionChanges(page.markdown, before, after, changes, (change) => {
+        // Replace the caret paragraph instead of inserting an extra blank line.
+        let target = change.current;
+        if (!after.length) {
+          target = { start: 0, end: current.length };
+        }
+        void apply(comparison, { saved: change.saved, current: target });
       }),
     );
   }
@@ -131,7 +150,7 @@ function showChanges(comparison: Comparison) {
 
 function display(comparison: Comparison, version: Uint8Array) {
   const saved = versionNodes(version);
-  const changes = blockChanges(saved, comparison.current);
+  const changes = blockChanges(writtenBlocks(saved), writtenBlocks(comparison.current));
   review = { ...comparison, saved, version, changes };
   showChanges(review);
 }

@@ -891,6 +891,48 @@ def check_copy_failure_preserves_original(page: Page, url: str) -> None:
     expect(page.locator("#editor h1")).to_have_text("Field notes")
 
 
+def check_restore_one_paragraph_after_clear(page: Page, url: str) -> None:
+    open_blank_note(page, url)
+    paragraphs = [f"第{index}段落の記録" for index in range(1, 66)]
+    replace_document(page, "\n\n".join(paragraphs))
+    page.keyboard.press("Control+a")
+    page.keyboard.press("Backspace")
+    expect(page.locator("#editor")).to_be_empty()
+    page.locator("#history-open").click()
+    expect(page.locator("#history-summary")).to_have_text("65 changes")
+    expect(page.locator(".history-change")).to_have_count(30)
+
+    more = page.get_by_role("button", name="Show more changes")
+    more.press("Enter")
+    expect(page.locator("#change-30")).to_be_focused()
+    more.press("Enter")
+    expect(page.locator("#change-60")).to_be_focused()
+    expect(more).to_have_count(0)
+    page.locator(".history-change").last.get_by_role(
+        "button", name="Bring back"
+    ).click()
+
+    expect(page.locator("#editor > p")).to_have_text([paragraphs[-1]])
+    page.keyboard.press("Control+z")
+    expect(page.locator("#editor")).to_be_empty()
+    page.keyboard.press("Control+z")
+    expect(page.locator("#editor > p")).to_have_text(paragraphs)
+
+
+def check_remove_an_addition_from_the_first_edit(page: Page, url: str) -> None:
+    open_blank_note(page, url)
+    replace_document(page, "First\n\nSecond\n\nLast")
+    page.locator("#history-open").click()
+    page.locator("#history-older").click()
+    expect(page.locator("#history-summary")).to_have_text("3 changes")
+
+    page.get_by_role("button", name="Remove addition").nth(1).click()
+
+    expect(page.locator("#editor > p")).to_have_text(["First", "Last"])
+    page.keyboard.press("Control+z")
+    expect(page.locator("#editor > p")).to_have_text(["First", "Second", "Last"])
+
+
 def check_history_rejects_a_stale_comparison(page: Page, url: str) -> None:
     open_blank_note(page, url)
     replace_document(page, "# Draft\n\nStart")
@@ -2171,6 +2213,8 @@ def main() -> None:
                     check_copy_only_the_selected_version,
                     check_copy_preserves_unfinished_paragraphs,
                     check_copy_failure_preserves_original,
+                    check_restore_one_paragraph_after_clear,
+                    check_remove_an_addition_from_the_first_edit,
                     check_history_rejects_a_stale_comparison,
                     check_cancel_delete,
                     check_delete_selected_note,

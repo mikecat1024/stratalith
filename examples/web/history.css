@@ -62,6 +62,9 @@
   }
   & .history-paper { line-height: 1.7; font-size: 16px; white-space: pre-wrap; min-width: 0; }
   & .history-paper > * { margin: 0; }
+  & .history-paper > :is(p,pre,blockquote,ul,ol,aside,figure) {
+    content-visibility: auto; contain-intrinsic-block-size: auto 4lh;
+  }
   & .history-paper > * + * { margin-top: 14px; }
   & .history-paper p { margin: 0; min-height: 1lh; color: inherit; }
   & .history-paper :is(h1,h2,h3,h4,h5,h6) { line-height: 1.4; max-height: none; margin: 0; }
