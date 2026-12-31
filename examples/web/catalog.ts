@@ -1,3 +1,4 @@
+import { ui } from "./language.js";
 import { isNoteId, newId, original } from "./workspace.js";
 
 export type Note = { id: string; title: string; copyLabel?: string };
@@ -38,7 +39,7 @@ export function blankNote(): Note {
 }
 
 export function noteLabel(note: Note) {
-  return note.copyLabel ?? (note.title || "Untitled");
+  return note.copyLabel ?? (note.title || ui("Untitled"));
 }
 
 function legacy(saved: unknown[] | null, seed: Note): Catalog {
@@ -65,7 +66,7 @@ function parseCatalog(saved: unknown, seed: Note): Catalog {
     !saved.notes.length ||
     !saved.notes.every(isNote)
   ) {
-    throw new Error("Could not read the note list in this browser.");
+    throw new Error(ui("Could not read the note list in this browser."));
   }
   return { notes: saved.notes, trash: readTrash(saved) };
 }
@@ -75,7 +76,7 @@ function readTrash(saved: object): TrashedNote[] {
     return [];
   }
   if (!Array.isArray(saved.trash) || !saved.trash.every(isTrashed)) {
-    throw new Error("Could not read the notes in Trash.");
+    throw new Error(ui("Could not read the notes in Trash."));
   }
   return saved.trash;
 }
@@ -114,7 +115,7 @@ export function createCatalog(
     const catalog = read();
     const position = catalog.trash.findIndex((item) => sameEntry(item, entry));
     if (position < 0 || catalog.notes.some((note) => note.id === entry.note.id)) {
-      throw new Error("Trash changed in another tab. Reopen Trash and try again.");
+      throw new Error(ui("Trash changed in another tab. Reopen Trash and try again."));
     }
     const [current] = catalog.trash.splice(position, 1);
     if (restore) {
@@ -140,7 +141,7 @@ export function createCatalog(
       const { trash } = read();
       const removed = new Set(trash.map((entry) => entry.note.id));
       if (notes.some((note) => removed.has(note.id))) {
-        throw new Error("This note was moved to Trash in another tab.");
+        throw new Error(ui("This note was moved to Trash in another tab."));
       }
       save({ notes, trash });
     },

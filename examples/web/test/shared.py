@@ -136,7 +136,7 @@ def check_paged_backfill(first: Page, second: Page, move_to_end: str) -> None:
     expect(receiver).to_have_text(expected, timeout=15000)
     browser = first.context.browser
     assert browser is not None
-    with browser.new_page() as fresh:
+    with browser.new_page(locale="en-US") as fresh:
         fresh.goto(first.url)
         expect(fresh.locator("#editor")).to_have_text(expected, timeout=15000)
         check_delete_shared_note(fresh, second, expected)
@@ -182,8 +182,8 @@ def main() -> None:
         try:
             with sync_playwright() as playwright:
                 browser = playwright.chromium.launch(channel="chrome")
-                first = browser.new_page()
-                second = browser.new_page()
+                first = browser.new_page(locale="en-US")
+                second = browser.new_page(locale="en-US")
                 for page in (first, second):
                     page.goto(
                         f"http://127.0.0.1:{server.server_port}/?relay=ws://{address}"

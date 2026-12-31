@@ -1,3 +1,4 @@
+import { ui } from "./language.js";
 import { elementById } from "./elements.js";
 import type { Hit, Query, Results } from "./search-worker.js";
 
@@ -45,9 +46,9 @@ function updateMessage(pending: boolean, incomplete = false) {
   empty.hidden = pending || incomplete || !!list.querySelector(visible);
   status.hidden = !pending && !incomplete;
   if (incomplete) {
-    status.textContent = "Some notes couldn’t be searched.";
+    status.textContent = ui("Some notes couldn’t be searched.");
   } else if (pending) {
-    status.textContent = "Searching text…";
+    status.textContent = ui("Searching text…");
   }
   list.setAttribute("aria-busy", String(pending));
 }

@@ -1,3 +1,4 @@
+import type { ControlHost } from "./controls.js";
 import {
   type DocumentSelection,
   EditCommand,
@@ -6,19 +7,18 @@ import {
 } from "./wasm.js";
 
 export function slashMenu(
-  editor: HTMLElement,
+  { editor, signal, controlLabel }: ControlHost,
   markdown: Markdown,
   edit: (...args: InputEdit) => boolean,
   restore: (target: DocumentSelection) => void,
-  signal: AbortSignal,
 ) {
   const panel = document.createElement("div");
   panel.className = "slash-menu";
   panel.style.cssText =
     "position:fixed;z-index:10000;width:min(290px,95vw);background:Canvas;color:CanvasText;border:1px solid #8886;border-radius:10px;padding:6px;box-sizing:border-box;box-shadow:0 6px 24px #0002;font:14px system-ui;color-scheme:light dark";
   const query = document.createElement("input");
-  query.placeholder = "コマンドを検索 / Search";
-  query.setAttribute("aria-label", "Slash command");
+  query.placeholder = controlLabel("Search commands");
+  query.setAttribute("aria-label", controlLabel("Slash command"));
   query.style.cssText =
     "width:100%;box-sizing:border-box;padding:8px;background:transparent;color:inherit;font:inherit;border:none;border-bottom:1px solid #8884";
   const list = document.createElement("div");
@@ -83,7 +83,7 @@ export function slashMenu(
         const alias = document.createElement("span");
         alias.textContent = "/" + name;
         alias.style.opacity = "0.65";
-        button.append(label, alias);
+        button.append(controlLabel(label), alias);
         button.addEventListener("pointermove", () => {
           const next = items.findIndex((item) => item.name === name);
           if (index !== next) {
@@ -95,7 +95,7 @@ export function slashMenu(
         list.append(button);
       }
       if (!items.length) {
-        list.textContent = "候補なし / No matches";
+        list.textContent = controlLabel("No matches");
       }
       panel.style.left =
         Math.max(0, Math.min(rect.left, innerWidth - panel.offsetWidth - 6)) + "px";

@@ -1,3 +1,4 @@
+import { local, ui } from "./language.js";
 import { buttonById, elementById } from "./elements.js";
 
 const importButton = buttonById("import-note");
@@ -8,14 +9,17 @@ export function previewImage(image: HTMLImageElement, url: string) {
   const placeholder = document.createElement("span");
   if (!/^https?:\/\//iu.test(url)) {
     placeholder.title = url;
-    placeholder.textContent = image.alt || "Local image";
+    placeholder.textContent = image.alt || ui("Local image");
     placeholder.className = "local-image";
     return placeholder;
   }
   const host = new URL(url).host;
   const button = document.createElement("button");
   button.type = "button";
-  button.textContent = [image.alt, "Load image from " + host]
+  button.textContent = [
+    image.alt,
+    local("Load image from " + host, host + " から画像を読み込む"),
+  ]
     .filter(Boolean)
     .join(" · ");
   button.title = url;
@@ -26,13 +30,16 @@ export function previewImage(image: HTMLImageElement, url: string) {
     event.preventDefault();
     event.stopPropagation();
     button.disabled = true;
-    button.textContent = "Loading image…";
+    button.textContent = ui("Loading image…");
     image.setAttribute("src", url);
   });
   image.addEventListener("load", () => placeholder.replaceChildren(image));
   image.addEventListener("error", () => {
     button.disabled = false;
-    button.textContent = "Couldn’t load image. Retry " + host;
+    button.textContent = local(
+      "Couldn’t load image. Retry " + host,
+      host + " から再読み込み",
+    );
   });
   return placeholder;
 }
@@ -68,23 +75,23 @@ export function download(file: Blob, name: string) {
 async function readMarkdown(files: File[]) {
   const [file] = files;
   if (files.length !== 1 || !/\.(md|markdown)$/iu.test(file.name)) {
-    throw new Error("Choose one Markdown file (.md or .markdown).");
+    throw new Error(ui("Choose one Markdown file (.md or .markdown)."));
   }
   if (file.size > fileLimit) {
-    throw new Error("Choose a Markdown file up to 2 MB.");
+    throw new Error(ui("Choose a Markdown file up to 2 MB."));
   }
   const bytes = await file.arrayBuffer();
   let source: string;
   try {
     source = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
   } catch {
-    throw new Error("Save the file as UTF-8 and try again.");
+    throw new Error(ui("Save the file as UTF-8 and try again."));
   }
   if (source.includes("\0")) {
-    throw new Error("Choose a UTF-8 text file.");
+    throw new Error(ui("Choose a UTF-8 text file."));
   }
   if (!source.trim()) {
-    throw new Error("This file is empty. Choose a file with text.");
+    throw new Error(ui("This file is empty. Choose a file with text."));
   }
   return source.replace(/\r\n?/gu, "\n");
 }
@@ -137,7 +144,7 @@ function dropFiles(allowed: () => boolean, accept: (files: File[]) => void) {
 }
 
 export function setupImport(
-  local: boolean,
+  personal: boolean,
   available: () => boolean,
   open: (source: string) => Promise<void>,
   report: (message: string) => void,
@@ -146,10 +153,10 @@ export function setupImport(
   if (!(picker instanceof HTMLInputElement)) {
     throw new Error("Missing file picker");
   }
-  importButton.hidden = !local;
+  importButton.hidden = !personal;
   let reading = false;
   const allowed = () =>
-    local && !reading && available() && !document.querySelector("dialog[open]");
+    personal && !reading && available() && !document.querySelector("dialog[open]");
   const accept = async (files: File[]) => {
     if (!allowed()) {
       return;
@@ -159,7 +166,7 @@ export function setupImport(
     try {
       const contents = await readMarkdown(files);
       if (!available() || document.querySelector("dialog[open]")) {
-        throw new Error("Finish the current action and import again.");
+        throw new Error(ui("Finish the current action and import again."));
       }
       await open(contents);
     } catch (error) {
@@ -176,7 +183,7 @@ export function setupImport(
   dropFiles(allowed, (files) => {
     void accept(files);
   });
-  if (!local) {
+  if (!personal) {
     return;
   }
   importButton.addEventListener("click", () => {

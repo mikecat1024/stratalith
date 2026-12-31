@@ -1,3 +1,4 @@
+import { controlLabel, isJapanese, issue, local, setLanguage, ui } from "./language.js";
 import { locateNote, original, workspaceFor } from "./workspace.js";
 import { type Note, blankNote, createCatalog, noteLabel } from "./catalog.js";
 import { setupTrash } from "./trash.js";
@@ -32,7 +33,8 @@ import {
   loadMarkdown,
 } from "../../browser/src/index.js";
 
-const sample = `# Field notes
+const sample = local(
+  `# Field notes
 
 > Take the scenic route.
 
@@ -49,7 +51,34 @@ Check [[Tide times]] before heading out.
 
 - Explore the coast
   - Walk the headland
-- Pack a camera`;
+- Pack a camera`,
+  `# 海辺の散歩
+
+> 今日は少し遠回りして帰ろう。
+
+次は、**小さな港**に寄ってみる。
+
+| 場所 | 楽しみ |
+| --- | --- |
+| 海岸 | 朝の散歩 |
+| 港 | とれたての魚で昼ごはん |
+
+:::note
+出かける前に[[潮見表]]を確認する。
+:::
+
+- 海沿いを歩く
+  - 岬の灯台まで足を延ばす
+- カメラを忘れずに`,
+);
+
+setLanguage(
+  () =>
+    !opening &&
+    [...pages.values()].every(
+      (page) => !page.status.startsWith("Autosave") && page.status !== "Saving…",
+    ),
+);
 
 setupCompletion();
 const template = elementById("editor");
@@ -87,11 +116,13 @@ syncButton.hidden = workspace.kind === "local";
 if (workspace.kind === "demo") {
   buttonById("device").removeAttribute("aria-haspopup");
   elementById("import-help").hidden = true;
-  elementById("device").querySelector("span")?.replaceChildren("Shared demo");
-  elementById("storage-help").textContent =
-    "This demo shares edits and history with everyone on the relay. Keep private notes out of the demo.";
-  elementById("delete-description").textContent =
-    "This deletes the note and its history from this browser and stops syncing it. The shared copy stays on the server.";
+  elementById("device").querySelector("span")?.replaceChildren(ui("Shared demo"));
+  elementById("storage-help").textContent = ui(
+    "This demo shares edits and history with everyone on the relay. Keep private notes out of the demo.",
+  );
+  elementById("delete-description").textContent = ui(
+    "This deletes the note and its history from this browser and stops syncing it. The shared copy stays on the server.",
+  );
 }
 
 type NoteContent = { version: Uint8Array; blocks: number } | { markdown: string };
@@ -112,7 +143,7 @@ function originalNote(): Note {
   if (workspace.kind === "demo") {
     return { id: original, title: "" };
   }
-  return { id: original, title: "Field notes" };
+  return { id: original, title: local("Field notes", "海辺の散歩") };
 }
 
 const catalog = createCatalog(catalogKey, originalNote, showError);
@@ -122,7 +153,7 @@ function readNotes() {
 }
 
 function showError(error: unknown) {
-  status.textContent = String(error);
+  status.textContent = issue(error);
   status.hidden = false;
 }
 
@@ -156,10 +187,10 @@ function storeNote(note: Note, create = false) {
 
 function copyName(entries: Note[], title: string) {
   const labels = new Set(entries.map(noteLabel));
-  const base = title || "Untitled";
-  let copyLabel = `Copy of ${base}`;
+  const base = title || ui("Untitled");
+  let copyLabel = local(`Copy of ${base}`, `${base}のコピー`);
   for (let index = 2; labels.has(copyLabel); index++) {
-    copyLabel = `Copy ${index} of ${base}`;
+    copyLabel = local(`Copy ${index} of ${base}`, `${base}のコピー ${index}`);
   }
   return copyLabel;
 }
@@ -249,11 +280,11 @@ function displayPage(page: Page, showSource: boolean) {
   page.appearance();
   markdownButton.setAttribute("aria-pressed", String(showSource));
   if (showSource) {
-    markdownButton.title = "Back to visual editor";
+    markdownButton.title = ui("Back to visual editor");
     updateSource(page);
     window.scrollTo(0, 0);
   } else {
-    markdownButton.title = "Markdown source";
+    markdownButton.title = ui("Markdown source");
     source.textContent = "";
     page.focus();
   }
@@ -318,7 +349,7 @@ function renderNotes() {
       const remove = document.createElement("button");
       remove.type = "button";
       remove.className = "delete-note";
-      remove.title = "Delete note";
+      remove.title = ui("Delete note");
       remove.setAttribute("aria-label", remove.title);
       remove.setAttribute("aria-describedby", label.id);
       remove.setAttribute("aria-haspopup", "dialog");
@@ -418,7 +449,7 @@ function pageInitializer(page: HistoryPage, note: Note, copy?: NoteContent) {
       if (
         !markdown.edit(EditCommand.Paste, markdown.current().selection, copy.markdown)
       ) {
-        throw new Error("This Markdown could not be read.");
+        throw new Error(ui("This Markdown could not be read."));
       }
     };
   }
@@ -439,7 +470,7 @@ function pageInitializer(page: HistoryPage, note: Note, copy?: NoteContent) {
         },
       );
       if (!result) {
-        throw new Error("Could not copy this version.");
+        throw new Error(ui("Could not copy this version."));
       }
     };
   }
@@ -452,12 +483,15 @@ function pageInitializer(page: HistoryPage, note: Note, copy?: NoteContent) {
 }
 
 function showDraftStatus(message: string) {
-  draftStatus.textContent = message;
+  draftStatus.textContent = ui(message);
   draftStatus.removeAttribute("data-state");
   if (message === "Saved locally") {
     draftStatus.dataset.state = "saved";
   } else if (message.startsWith("Autosave")) {
     draftStatus.dataset.state = "error";
+    if (isJapanese) {
+      draftStatus.textContent = "未保存・書き出して保管してください";
+    }
   }
 }
 
@@ -465,7 +499,7 @@ function showSampleCover(note: Note) {
   return (
     workspace.kind === "local" &&
     note.id === original &&
-    note.title === originalNote().title
+    ["Field notes", "海辺の散歩"].includes(note.title)
   );
 }
 
@@ -635,7 +669,7 @@ async function createPage(note: Note, copy?: NoteContent) {
     element,
     page.markdown,
     (error) => {
-      page.error = String(error);
+      page.error = issue(error);
       if (page === active) {
         showError(error);
       }
@@ -644,6 +678,7 @@ async function createPage(note: Note, copy?: NoteContent) {
       renderExtension: renderExtensions(markdown.preview),
       renderInline,
       renderImage: previewImage,
+      controlLabel,
     },
   );
   if (sync && !localStorage.getItem(sync.pausedKey)) {
@@ -654,9 +689,9 @@ async function createPage(note: Note, copy?: NoteContent) {
 
 function renderSyncButton() {
   syncButton.disabled = !active;
-  syncButton.textContent = "Resume sync";
+  syncButton.textContent = ui("Resume sync");
   if (active?.disconnect) {
-    syncButton.textContent = "Pause sync";
+    syncButton.textContent = ui("Pause sync");
   }
 }
 
@@ -805,7 +840,7 @@ setupImport(
   () => !opening && !!active,
   (markdown) => openNote(blankNote(), false, { markdown }),
   (message) => {
-    elementById("import-error").textContent = message;
+    elementById("import-error").textContent = ui(message);
     const failure = elementById("import-dialog");
     if (failure instanceof HTMLDialogElement) {
       failure.showModal();
@@ -920,11 +955,11 @@ function showExportError(page: Page, error: unknown) {
     return;
   }
   showError(
-    "Markdown can’t keep this empty paragraph. Add text or remove it to export.",
+    ui("Markdown can’t keep this empty paragraph. Add text or remove it to export."),
   );
   const locate = document.createElement("button");
   locate.type = "button";
-  locate.textContent = "Go to empty paragraph";
+  locate.textContent = ui("Go to empty paragraph");
   locate.addEventListener("click", () => {
     status.hidden = true;
     status.replaceChildren();

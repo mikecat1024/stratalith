@@ -1,3 +1,4 @@
+import { issue, ui } from "./language.js";
 import {
   type Note,
   type Notebook,
@@ -28,17 +29,17 @@ function trashRow(entry: TrashedNote, restore: () => void, discard: () => void) 
   const when = document.createElement("time");
   const date = new Date(entry.deletedAt);
   when.dateTime = date.toISOString();
-  when.textContent = date.toLocaleString(undefined, {
+  when.textContent = date.toLocaleString(document.documentElement.lang, {
     dateStyle: "medium",
     timeStyle: "short",
   });
   summary.append(label, when);
   const bringBack = document.createElement("button");
-  bringBack.textContent = "Restore";
+  bringBack.textContent = ui("Restore");
   bringBack.setAttribute("aria-describedby", label.id);
   bringBack.addEventListener("click", restore);
   const remove = document.createElement("button");
-  remove.title = "Delete forever";
+  remove.title = ui("Delete forever");
   remove.setAttribute("aria-describedby", label.id);
   remove.setAttribute("aria-label", remove.title);
   remove.setAttribute("aria-haspopup", "dialog");
@@ -50,7 +51,7 @@ function trashRow(entry: TrashedNote, restore: () => void, discard: () => void) 
 }
 
 function failure(error: unknown) {
-  message.textContent = String(error);
+  message.textContent = issue(error);
   if (!panel.open) {
     panel.showModal();
   }

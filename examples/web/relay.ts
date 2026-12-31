@@ -1,3 +1,4 @@
+import { local, ui } from "./language.js";
 import type { attachEditor } from "../../browser/src/index.js";
 
 export function connectRelay(
@@ -42,7 +43,7 @@ export function connectRelay(
     writable,
   );
   const connect = () => {
-    setStatus("Connecting to shared document…");
+    setStatus(ui("Connecting to shared document…"));
     const connection = new WebSocket(url);
     socket = connection;
     sent = 0;
@@ -70,7 +71,7 @@ export function connectRelay(
             !stopped &&
             socket === connection
           ) {
-            setStatus("Shared document · Connected");
+            setStatus(ui("Shared document · Connected"));
           }
         })
         .catch((error: unknown) => {
@@ -78,13 +79,18 @@ export function connectRelay(
             return;
           }
           failed = true;
-          setStatus(`Sync failed: ${String(error)}`);
+          setStatus(
+            local(
+              `Sync failed: ${String(error)}`,
+              "同期できません。接続を確認してください。",
+            ),
+          );
           connection.close();
         });
     });
     connection.addEventListener("close", () => {
       if (!stopped && !failed) {
-        setStatus("Disconnected · Reconnecting…");
+        setStatus(ui("Disconnected · Reconnecting…"));
         retry = window.setTimeout(connect, 1000);
       }
     });

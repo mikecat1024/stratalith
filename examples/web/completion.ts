@@ -1,3 +1,4 @@
+import { local, ui } from "./language.js";
 import type { Update } from "./completion-worker.js";
 
 function tablePrompt(cell: HTMLTableCellElement) {
@@ -468,11 +469,15 @@ export function setupCompletion() {
   const status = (title: string, message: string) => {
     state.textContent = title;
     detail.textContent = message;
-    open.title = "Local suggestions · " + title;
+    open.title = ui("Local suggestions") + " · " + title;
     open.setAttribute("aria-label", open.title);
-    open.textContent = "AI";
+    const label = open.querySelector("span");
+    if (!label) {
+      return;
+    }
+    label.textContent = "AI";
     if (open.dataset.mode === "ready" && manual.checked) {
-      open.textContent = "AI · Manual";
+      label.textContent = ui("AI · Manual");
     }
   };
   const stop = (title: string, message: string) => {
@@ -482,13 +487,15 @@ export function setupCompletion() {
     worker = undefined;
     open.dataset.mode = "off";
     progress.hidden = true;
-    start.textContent = "Enable suggestions";
+    start.textContent = ui("Enable suggestions");
     status(title, message);
   };
   const unavailable = () => {
     stop(
-      "Unavailable on this device",
-      "Requires WebGPU and HTTPS or localhost. You can keep editing without suggestions.",
+      ui("Unavailable on this device"),
+      ui(
+        "Requires WebGPU and HTTPS or localhost. You can keep editing without suggestions.",
+      ),
     );
     start.disabled = true;
     manual.disabled = true;
@@ -497,13 +504,13 @@ export function setupCompletion() {
   const fail = () => {
     if (open.dataset.mode === "ready" && !recovering) {
       recovering = true;
-      stop("Restarting…", "Reloading the local model.");
+      stop(ui("Restarting…"), ui("Reloading the local model."));
       enable();
       return;
     }
     stop(
-      "Suggestions stopped",
-      "Check your connection or free up memory and try again. Editing still works.",
+      ui("Suggestions stopped"),
+      ui("Check your connection or free up memory and try again. Editing still works."),
     );
   };
   open.addEventListener("click", () => dialog.showModal());
@@ -513,13 +520,17 @@ export function setupCompletion() {
     }
     if (manual.checked) {
       status(
-        "Manual",
-        "Press Alt / Option + / at the end of a block or in a table cell, then Tab to accept.",
+        ui("Manual"),
+        ui(
+          "Press Alt / Option + / at the end of a block or in a table cell, then Tab to accept.",
+        ),
       );
     } else {
       status(
-        "Ready",
-        "At the end of a block or in a table cell, press Tab to accept or Esc to dismiss.",
+        ui("Ready"),
+        ui(
+          "At the end of a block or in a table cell, press Tab to accept or Esc to dismiss.",
+        ),
       );
     }
   };
@@ -551,8 +562,8 @@ export function setupCompletion() {
       }
     });
     open.dataset.mode = "loading";
-    start.textContent = "Cancel";
-    status("Checking device…", "You can close this window and keep editing.");
+    start.textContent = ui("Cancel");
+    status(ui("Checking device…"), ui("You can close this window and keep editing."));
     let pending: ((text: string) => void) | undefined;
     active.addEventListener("message", (event: MessageEvent<Update>) => {
       if (active !== worker) {
@@ -572,14 +583,14 @@ export function setupCompletion() {
           progress.hidden = false;
           progress.value = update.percent;
           status(
-            "Loading · " + update.percent + "%",
-            "You can close this window and keep editing.",
+            local("Loading · ", "読み込み中・") + update.percent + "%",
+            ui("You can close this window and keep editing."),
           );
           return;
         case "ready":
           clearTimeout(timeout);
           open.dataset.mode = "ready";
-          start.textContent = "Turn off";
+          start.textContent = ui("Turn off");
           progress.hidden = true;
           showMode();
           listeners = new AbortController();
@@ -603,7 +614,7 @@ export function setupCompletion() {
     recovering = false;
     rememberMode(!worker, manual.checked);
     if (worker) {
-      stop("Off", "Model unloaded. Your browser may keep the download cached.");
+      stop(ui("Off"), ui("Model unloaded. Your browser may keep the download cached."));
       return;
     }
     enable();

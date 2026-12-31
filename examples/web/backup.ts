@@ -1,3 +1,4 @@
+import { isJapanese, local, ui } from "./language.js";
 import { type Backup, createBackup } from "./archive.js";
 import type { CheckedBackup } from "./archive-worker.js";
 import { type Note, type Notebook, blankNote, noteLabel } from "./catalog.js";
@@ -18,7 +19,7 @@ const options = elementById("backup-options");
 const items = elementById("backup-items");
 
 function status(text: string, error = false) {
-  message.textContent = text;
+  message.textContent = ui(text);
   message.toggleAttribute("data-error", error);
 }
 
@@ -29,6 +30,9 @@ function busy(working: boolean) {
 }
 
 function noteCount(count: number) {
+  if (isJapanese) {
+    return `ノート${count}件`;
+  }
   if (count === 1) {
     return "1 note";
   }
@@ -38,16 +42,18 @@ function noteCount(count: number) {
 function previewBackup(backup: Backup) {
   options.hidden = true;
   preview.hidden = false;
-  elementById("backup-count").textContent =
-    noteCount(backup.notes.length) + " in this backup";
+  elementById("backup-count").textContent = local(
+    noteCount(backup.notes.length) + " in this backup",
+    "復元する" + noteCount(backup.notes.length),
+  );
   elementById("backup-date").textContent = new Date(backup.created).toLocaleString(
-    undefined,
+    document.documentElement.lang,
     { dateStyle: "long", timeStyle: "short" },
   );
   items.replaceChildren(
     ...backup.notes.map((note) => {
       const row = document.createElement("li");
-      row.textContent = note.copyLabel ?? (note.title || "Untitled");
+      row.textContent = note.copyLabel ?? (note.title || ui("Untitled"));
       return row;
     }),
   );
@@ -60,7 +66,7 @@ function assignLabels(existing: Note[], notes: Note[]) {
     const label = noteLabel(note);
     let next = label;
     for (let number = 1; used.has(next); number++) {
-      next = label + " (restored " + number + ")";
+      next = local(`${label} (restored ${number})`, `${label}（復元 ${number}）`);
     }
     if (next !== label) {
       note.copyLabel = next;
@@ -95,24 +101,24 @@ async function restore(catalog: Notebook, backup: Backup) {
 async function saveNotes(catalog: Notebook, ready: () => boolean) {
   if (!ready()) {
     status(
-      "Some changes haven’t been saved. Check the save status before backing up.",
+      ui("Some changes haven’t been saved. Check the save status before backing up."),
       true,
     );
     return;
   }
   busy(true);
-  status("Preparing backup…");
+  status(ui("Preparing backup…"));
   try {
     const entries = catalog.active();
     const backup = await createBackup(entries);
     const day = new Date().toISOString().slice(0, 10);
     download(backup, "Stratalith-" + day + ".stratalith");
-    status("Download started. Check your downloads before clearing site data.");
+    status(ui("Download started. Check your downloads before clearing site data."));
   } catch (error) {
     if (error instanceof Error) {
       status(error.message, true);
     } else {
-      status("Couldn’t prepare the backup.", true);
+      status(ui("Couldn’t prepare the backup."), true);
     }
   } finally {
     busy(false);
@@ -141,11 +147,11 @@ function inspect(file: File, onRead: (backup: Backup) => void) {
   });
   worker.addEventListener("error", () => {
     done();
-    status("Couldn’t check this backup. Try opening it again.", true);
+    status(ui("Couldn’t check this backup. Try opening it again."), true);
   });
   choose.disabled = true;
   save.disabled = true;
-  status("Checking the backup…");
+  status(ui("Checking the backup…"));
   worker.postMessage(file, []);
 }
 
@@ -169,13 +175,16 @@ export function setupBackup(
   };
   const addNotes = async (backup: Backup) => {
     busy(true);
-    status("Restoring notes…");
+    status(ui("Restoring notes…"));
     try {
       const notes = await restore(catalog, backup);
       dialog.close();
       reopen(notes[0]);
       const notice = elementById("backup-finished");
-      notice.textContent = "Restored " + noteCount(notes.length);
+      notice.textContent = local(
+        "Restored " + noteCount(notes.length),
+        noteCount(notes.length) + "を復元しました",
+      );
       notice.hidden = false;
       window.clearTimeout(timer);
       timer = window.setTimeout(() => {
@@ -183,7 +192,9 @@ export function setupBackup(
       }, 5000);
     } catch {
       status(
-        "Couldn’t restore the notes. Check the free space on this device and try again.",
+        ui(
+          "Couldn’t restore the notes. Check the free space on this device and try again.",
+        ),
         true,
       );
     } finally {
@@ -192,8 +203,11 @@ export function setupBackup(
   };
   open.disabled = false;
   open.addEventListener("click", () => {
-    elementById("storage-count").textContent =
-      noteCount(catalog.list().notes.length) + " on this device";
+    const count = noteCount(catalog.list().notes.length);
+    elementById("storage-count").textContent = local(
+      count + " on this device",
+      "この端末の" + count,
+    );
     dialog.showModal();
   });
   dialog.addEventListener("cancel", (event) => {
