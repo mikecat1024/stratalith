@@ -82,6 +82,7 @@ Check [[Tide times]] before heading out.
 setLanguage(
   () =>
     !opening &&
+    !recovery.hasRemoved() &&
     [...pages.values()].every(
       (page) => !page.status.startsWith("Autosave") && page.status !== "Saving…",
     ),
@@ -188,7 +189,13 @@ const recovery = setupRecovery({
     active?.retrySave();
     resumeWriting();
   },
+  async keep(snapshot) {
+    const note = blankNote();
+    await openNote(note, false, snapshot);
+    return selected === note.id;
+  },
   download: save,
+  resume: resumeWriting,
 });
 
 setupFormatting(() => {
@@ -936,7 +943,11 @@ function setupLocalNotebook() {
   if (workspace.kind !== "local") {
     return undefined;
   }
-  setupBackup(catalog, () => !opening && [...pages.values()].every(canRelease), reopen);
+  setupBackup(
+    catalog,
+    () => !opening && !recovery.hasRemoved() && [...pages.values()].every(canRelease),
+    reopen,
+  );
   return setupTrash(catalog, () => !opening, reopen);
 }
 const trash = setupLocalNotebook();
@@ -981,6 +992,11 @@ function refreshNotes() {
   }
   for (const [id, page] of pages) {
     if (!present.has(id)) {
+      recovery.preserve(
+        id,
+        page,
+        () => noteTitle(page.markdown.current().nodes) || ui("Untitled"),
+      );
       page.dispose();
       pages.delete(id);
       forgetPosition(locateNote(workspace, id).draftId);

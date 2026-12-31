@@ -618,6 +618,30 @@
     <button id="ai-start">Enable suggestions</button>
   </div>
 </dialog>
+<dialog id="removed-dialog" class="sheet" aria-labelledby="removed-heading" aria-describedby="removed-help">
+  <div class="sheet-title">
+    <h2 id="removed-heading">Unsaved draft</h2>
+    <form method="dialog"><button id="removed-close" type="submit" aria-label="Close" autofocus>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
+    </button></form>
+  </div>
+  <p id="removed-help">The original note was removed. Save a separate copy or download the draft before you close this tab.</p>
+  <strong id="removed-name" dir="auto"></strong>
+  <pre id="removed-preview" dir="auto" tabindex="0"></pre>
+  <p id="removed-message" role="alert"></p>
+  <div id="removed-actions" class="actions">
+    <button type="button" id="removed-discard">Discard…</button>
+    <button type="button" id="removed-download"></button>
+    <button type="button" id="removed-save">Save as new note</button>
+  </div>
+  <div id="removed-confirm" hidden>
+    <p>Discard these unsaved changes? This cannot be undone.</p>
+    <div class="actions">
+      <button type="button" id="removed-cancel">Cancel</button>
+      <button type="button" id="removed-forget">Discard changes</button>
+    </div>
+  </div>
+</dialog>
 <dialog id="delete-dialog" aria-labelledby="delete-heading" aria-describedby="delete-description">
   <h2 id="delete-heading">Delete “<span id="delete-title"></span>”?</h2>
   <p id="delete-description">You can restore this note and its history from Trash on this device.</p>

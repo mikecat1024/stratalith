@@ -2076,6 +2076,84 @@ def trash_current(page: Page) -> None:
     page.locator("#confirm-delete").click()
 
 
+def remove_unsaved_in_another_tab(page: Page, url: str) -> None:
+    page.goto(url)
+    heading = page.locator("#editor h1")
+    heading.evaluate("(node) => getSelection().selectAllChildren(node)")
+    with page.context.new_page() as peer:
+        peer.goto(url)
+        peer.locator("#editor h1").wait_for()
+        fail_draft_writes(page)
+        page.keyboard.insert_text("Keep this page")
+        expect(page.locator("#retry-save")).to_be_visible()
+        peer.locator(".note-row").hover()
+        peer.locator(".delete-note").click()
+        peer.locator("#confirm-delete").click()
+        expect(peer.locator("#editor")).to_be_empty()
+    expect(page.locator("#trash-count")).to_have_text("1")
+    expect(page.locator("#editor")).to_be_empty()
+    expect(page.locator("#unsaved-open")).to_be_visible()
+    assert would_warn_on_exit(page)
+    page.locator("#unsaved-open").click()
+
+
+def check_removed_unsaved(page: Page, url: str) -> None:
+    remove_unsaved_in_another_tab(page, url)
+    expect(page.locator("#removed-preview")).to_contain_text("# Keep this page")
+    with page.expect_download() as event:
+        page.locator("#removed-download").click()
+    assert event.value.suggested_filename == "Keep this page.md"
+    assert "Keep this page" in event.value.path().read_text(encoding="utf-8")
+    page.keyboard.press("Escape")
+    assert would_warn_on_exit(page)
+    page.locator("#unsaved-open").click()
+    page.evaluate("delete document.body.dataset.full")
+
+    page.get_by_role("button", name="Save as new note").click()
+
+    expect(page.locator("#removed-dialog")).to_be_hidden()
+    expect(page.locator("#editor h1")).to_have_text("Keep this page")
+    expect(page.locator("#editor")).to_be_focused()
+    expect(page.locator("#editor td p").first).to_have_text("Coast")
+    expect(page.locator("#editor strong").first).to_have_text("one more stop")
+    expect(page.locator("#save-warning")).to_be_hidden()
+    assert not would_warn_on_exit(page)
+    page.reload()
+    expect(page.locator("#editor h1")).to_have_text("Keep this page")
+    page.locator("#trash-open").click()
+    expect(page.locator("#trash-list strong")).to_have_text("Field notes")
+
+
+def check_discard_removed(page: Page, url: str) -> None:
+    remove_unsaved_in_another_tab(page, url)
+    page.locator("#removed-discard").click()
+    expect(page.locator("#removed-cancel")).to_be_focused()
+    page.locator("#removed-cancel").click()
+    expect(page.locator("#removed-name")).to_have_text("Keep this page")
+    assert would_warn_on_exit(page)
+
+    page.locator("#removed-discard").click()
+    page.locator("#removed-forget").click()
+
+    expect(page.locator("#removed-dialog")).to_be_hidden()
+    expect(page.locator("#save-warning")).to_be_hidden()
+    assert not would_warn_on_exit(page)
+
+
+def check_japanese_removed(page: Page, url: str) -> None:
+    remove_unsaved_in_another_tab(page, url)
+    page.set_viewport_size({"width": 320, "height": 600})
+    expect(page.locator("#removed-heading")).to_have_text("未保存の原稿")
+    assert page.locator("#removed-dialog").evaluate(
+        "(dialog) => dialog.scrollWidth <= dialog.clientWidth"
+    )
+
+    page.get_by_role("button", name="別のノートに保存").click()
+
+    expect(page.locator("#editor h1")).to_have_text("Keep this page")
+    expect(page.locator("#save-warning")).to_be_hidden()
+
+
 def check_trash_with_history(page: Page, url: str) -> None:
     open_blank_note(page, url)
     replace_document(page, "# 旅の記録\n\n旧版")
@@ -3646,6 +3724,7 @@ def main() -> None:
                     check_japanese_web_link,
                     check_japanese_demo,
                     check_japanese_unsaved,
+                    check_japanese_removed,
                 ):
                     with browser.new_context(
                         locale="ja-JP", service_workers="block"
@@ -3749,6 +3828,8 @@ def main() -> None:
                     check_delete_inactive_note,
                     check_delete_last_note,
                     check_trash_with_history,
+                    check_removed_unsaved,
+                    check_discard_removed,
                     check_undo_trash,
                     check_other_tab_restores_note,
                     check_create_failure_preserves_original,

@@ -161,6 +161,18 @@ export const japanese = new Map<string, string>([
   ["Open unsaved note", "未保存のノートを開く"],
   ["Retry save", "再保存"],
   ["Download a copy", "このノートを書き出す"],
+  ["Unsaved draft", "未保存の原稿"],
+  [
+    "The original note was removed. Save a separate copy or download the draft before you close this tab.",
+    "元のノートは削除されました。タブを閉じる前に、原稿を別のノートに保存するか、書き出してください。",
+  ],
+  ["Discard…", "破棄…"],
+  ["Save as new note", "別のノートに保存"],
+  [
+    "Discard these unsaved changes? This cannot be undone.",
+    "未保存の変更を破棄しますか？この操作は取り消せません。",
+  ],
+  ["Discard changes", "変更を破棄"],
   ["Join the shared demo?", "共有デモに参加しますか？"],
   [
     "Anyone on this server can read and edit the demo note. Its history includes deleted text.",
