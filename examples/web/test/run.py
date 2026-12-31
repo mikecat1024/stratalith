@@ -726,6 +726,77 @@ def check_history_requires_confirmation(page: Page, url: str) -> None:
     expect(heading).to_have_text("新しい表題")
 
 
+def check_named_version_after_reload(page: Page, url: str) -> None:
+    open_blank_note(page, url)
+    replace_document(page, "# 原稿\n\n初めの言葉。\n\n次の段落。")
+    page.locator("#history-open").click()
+    page.locator("#history-save").click()
+    name = page.get_by_role("textbox", name="Version name")
+    expect(name).to_be_focused()
+    name.fill("  ")
+    expect(page.locator("#version-confirm")).to_be_disabled()
+    name.fill("  初稿  ")
+    name.press("Enter")
+    expect(page.locator("#history-select option:checked")).to_have_text("初稿")
+    expect(page.locator("#history-summary")).to_have_text("0 changes")
+    page.keyboard.press("Escape")
+    replace_document(page, "# 原稿\n\n新しい言葉。\n\n次の段落。\n\n結び。")
+    expect(page.locator("#draft-status")).to_have_text("Saved locally")
+    page.reload()
+
+    page.locator("#history-open").click()
+    page.get_by_role("combobox", name="Compare with").select_option(label="初稿")
+    expect(page.locator("#history-summary")).to_have_text("2 changes")
+    page.locator(".history-apply").first.click()
+
+    paragraphs = page.locator("#editor > p")
+    expect(paragraphs).to_have_text(["初めの言葉。", "次の段落。", "結び。"])
+    page.keyboard.press("Control+z")
+    expect(paragraphs.first).to_have_text("新しい言葉。")
+    page.locator("#new-note").click()
+    expect(page.locator("#editor")).to_be_empty()
+    page.locator("#history-open").click()
+    expect(page.locator("#history-select")).to_be_hidden()
+    expect(page.locator("#history-save")).to_be_disabled()
+
+
+def check_naming_and_removing_an_earlier_edit(page: Page, url: str) -> None:
+    page.set_viewport_size({"width": 320, "height": 640})
+    page.goto(url)
+    page.locator("#editor h1").evaluate(
+        "node => getSelection().selectAllChildren(node)"
+    )
+    page.keyboard.insert_text("新しい表題")
+    page.locator("#history-open").click()
+    page.locator("#history-save").click()
+    page.locator("#version-source").select_option(value="earlier")
+    page.locator("#version-name").fill("見出しを変える前" * 9)
+    page.locator("#version-confirm").click()
+    expect(page.locator("#history-remove")).to_be_visible()
+    expect(page.locator("#history-remove")).to_be_enabled()
+    page.locator("#history-preview").click()
+    expect(page.locator("#history-content h1")).to_have_text("Field notes")
+    assert page.locator("#history-dialog").evaluate(
+        "node => node.scrollWidth === node.clientWidth"
+    )
+
+    page.locator("#history-remove").click()
+    expect(page.locator("#version-cancel")).to_be_focused()
+    page.keyboard.press("Escape")
+    expect(page.locator("#history-remove")).to_be_visible()
+    page.locator("#history-remove").click()
+    page.locator("#version-confirm").click()
+
+    expect(page.locator("#history-select")).to_be_hidden()
+    expect(page.locator("#history-range")).to_be_focused()
+    expect(page.locator("#history-content h1")).to_have_text("Field notes")
+    page.reload()
+    expect(page.locator("#editor h1")).to_have_text("新しい表題")
+    page.locator("#history-open").click()
+    expect(page.locator("#history-select")).to_be_hidden()
+    expect(page.locator(".history-line.saved")).to_contain_text("Field notes")
+
+
 def check_history_rejects_a_stale_comparison(page: Page, url: str) -> None:
     open_blank_note(page, url)
     replace_document(page, "# Draft\n\nStart")
@@ -2001,6 +2072,8 @@ def main() -> None:
                     check_history_restores_one_paragraph,
                     check_history_brings_back_a_table,
                     check_history_requires_confirmation,
+                    check_named_version_after_reload,
+                    check_naming_and_removing_an_earlier_edit,
                     check_history_rejects_a_stale_comparison,
                     check_cancel_delete,
                     check_delete_selected_note,

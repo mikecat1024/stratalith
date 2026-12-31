@@ -1,5 +1,11 @@
 export const original = "original";
 
+export function newId() {
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) =>
+    byte.toString(16).padStart(2, "0"),
+  ).join("");
+}
+
 export function isNoteId(value: unknown): value is string {
   return (
     typeof value === "string" && (value === original || /^[0-9a-f]{32}$/.test(value))

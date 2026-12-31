@@ -372,21 +372,29 @@
   <div class="history-title">
     <h2 id="history-heading">Version history</h2>
     <span id="history-note"></span>
+    <button type="button" id="history-save" aria-haspopup="dialog" hidden>Save version</button>
     <form method="dialog">
       <button aria-label="Close history" title="Close history" class="quiet">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
       </button>
     </form>
   </div>
-  <div id="history-timeline">
-    <button id="history-older" aria-label="Older version" title="Older version" type="button">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14 6-6 6 6 6"/></svg>
+  <div class="history-choices">
+    <select id="history-select" aria-label="Compare with" hidden></select>
+    <div id="history-timeline">
+      <button id="history-older" aria-label="Older version" title="Older version" type="button">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14 6-6 6 6 6"/></svg>
+      </button>
+      <input id="history-range" type="range" min="0" step="1" aria-label="Revision" autofocus>
+      <button id="history-newer" aria-label="Newer version" title="Newer version" type="button">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m10 6 6 6-6 6"/></svg>
+      </button>
+      <output id="history-number" for="history-range"></output>
+    </div>
+    <span id="history-time" hidden></span>
+    <button id="history-remove" class="quiet" type="button" aria-haspopup="dialog" aria-label="Delete named version" title="Delete named version" hidden>
+      <svg aria-hidden="true"><use href="#trash"/></svg>
     </button>
-    <input id="history-range" type="range" min="0" step="1" aria-label="Revision" autofocus>
-    <button id="history-newer" aria-label="Newer version" title="Newer version" type="button">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m10 6 6 6-6 6"/></svg>
-    </button>
-    <output id="history-number" for="history-range"></output>
   </div>
   <div class="history-toolbar">
     <span id="history-summary" aria-live="polite"></span>
@@ -401,6 +409,19 @@
     <button type="button" id="history-cancel" hidden>Cancel</button>
     <button type="button" id="history-restore">Restore version</button>
   </div>
+</dialog>
+<dialog id="version-dialog" aria-labelledby="version-heading">
+  <form id="version-form">
+    <h2 id="version-heading"></h2>
+    <p id="version-description"></p>
+    <select id="version-source" aria-label="Version to save"></select>
+    <input id="version-name" aria-label="Version name" placeholder="Version name" maxlength="80" required autocomplete="off" autofocus>
+    <p id="version-error" role="alert" hidden></p>
+    <div class="actions">
+      <button type="button" id="version-cancel">Cancel</button>
+      <button type="submit" id="version-confirm"></button>
+    </div>
+  </form>
 </dialog>
 <span id="ai-hint" hidden aria-live="polite"></span>
 <dialog id="ai-dialog" aria-labelledby="ai-heading">
