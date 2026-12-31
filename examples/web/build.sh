@@ -43,4 +43,4 @@ node --input-type=module -e '
         writeFileSync(output, stripTypeScriptTypes(source));
     }
 ' "$asset_dir" browser/src/*.ts examples/web/*.ts "$@"
-cp examples/web/index.html examples/web/history.css "$asset_dir/"
+cp examples/web/index.html examples/web/*.css examples/web/*.svg "$asset_dir/"

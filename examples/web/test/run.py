@@ -17,6 +17,69 @@ from assets import AssetServer
 from playwright.sync_api import Page, expect, sync_playwright
 
 
+def check_writing_preferences(page: Page, url: str) -> None:
+    page.goto(url)
+    expect(page.locator("#cover")).to_be_visible()
+    page.locator("#markdown").click()
+    expect(page.locator("#cover")).to_be_hidden()
+    original = page.locator("#source").inner_text()
+    page.locator("#markdown").click()
+
+    page.locator("#display-open").click()
+    page.get_by_text("Dark", exact=True).click()
+    page.get_by_text("Sans", exact=True).click()
+    page.get_by_text("Large", exact=True).click()
+    page.locator("#wide-page").check()
+    page.locator("#show-cover").uncheck()
+    page.keyboard.press("Escape")
+    expect(page.locator("#editor")).to_be_focused()
+    page.reload()
+
+    expect(page.locator("#editor h1")).to_have_text("Field notes")
+    expect(page.locator("html")).to_have_attribute("data-scheme", "dark")
+    expect(page.locator("#editor")).to_have_css("color-scheme", "dark")
+    expect(page.locator("html")).to_have_attribute("data-face", "sans")
+    expect(page.locator("html")).to_have_attribute("data-scale", "large")
+    expect(page.locator("html")).to_have_attribute("data-wide", "")
+    expect(page.locator("#cover")).to_be_hidden()
+    page.locator("#markdown").click()
+    expect(page.locator("#source")).to_have_text(original)
+
+
+def check_long_note_heading(page: Page, url: str) -> None:
+    page.set_viewport_size({"width": 840, "height": 700})
+    page.goto(url)
+    heading = page.locator("#editor h1")
+    heading.evaluate("(node) => document.getSelection().selectAllChildren(node)")
+
+    page.keyboard.insert_text("波打ち際の散歩道" * 12)
+
+    expect(page.locator("#title")).to_contain_text("波打ち際")
+    expect(page.locator("#draft-status")).to_have_text("Saved locally")
+    assert page.locator("header").evaluate("header => header.offsetHeight < 80")
+
+
+def check_writing_shortcuts(page: Page, url: str) -> None:
+    page.set_viewport_size({"width": 360, "height": 780})
+    page.goto(url)
+    expect(page.locator("#editor h1")).to_have_text("Field notes")
+
+    page.keyboard.press("Control+Alt+n")
+    expect(page.locator("#editor")).to_be_empty()
+    expect(page.locator("#cover")).to_be_hidden()
+    page.keyboard.press("Control+/")
+    expect(page.locator("#guide-dialog")).to_be_visible()
+    page.keyboard.press("Control+Alt+n")
+    page.keyboard.press("Escape")
+    page.keyboard.press("Control+k")
+
+    expect(page.locator("#search")).to_be_focused()
+    expect(page.locator(".note-row")).to_have_count(2)
+    page.get_by_role("button", name="Field notes", exact=True).click()
+    expect(page.locator("#cover")).to_be_visible()
+    expect(page.locator("#sidebar")).to_be_hidden()
+
+
 def check_workspace_isolation(page: Page, url: str) -> None:
     page.goto(url)
     heading = page.get_by_role("heading", level=1)
@@ -2217,6 +2280,9 @@ def main() -> None:
                 for check in (
                     check_rtl_navigation,
                     check_markdown_download,
+                    check_writing_preferences,
+                    check_long_note_heading,
+                    check_writing_shortcuts,
                     check_workspace_isolation,
                     check_without_webgpu,
                     check_suggestion_failure,

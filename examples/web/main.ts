@@ -1,5 +1,6 @@
 import { isNoteId, locateNote, newId, original, workspaceFor } from "./workspace.js";
 import { setupCompletion } from "./completion.js";
+import { forgetAppearance, pageAppearance, writingTools } from "./appearance.js";
 import { buttonById, elementById } from "./elements.js";
 import {
   type HistoryPage,
@@ -80,6 +81,9 @@ const { catalogKey } = workspace;
 const syncButton = buttonById("sync");
 syncButton.hidden = workspace.kind === "local";
 if (workspace.kind === "demo") {
+  elementById("device").querySelector("span")?.replaceChildren("Shared demo");
+  elementById("storage-help").textContent =
+    "This demo shares edits and history with everyone on the relay. Keep private notes out of the demo.";
   elementById("delete-description").textContent =
     "This deletes the note and its history from this browser and stops syncing it. The shared copy stays on the server.";
 }
@@ -88,6 +92,7 @@ type Note = { id: string; title: string; copyLabel?: string };
 type NoteContent = { version: Uint8Array; blocks: number };
 type Page = HistoryPage & {
   element: HTMLElement;
+  appearance(): void;
   status: string;
   error: string;
   remember: () => void;
@@ -202,6 +207,19 @@ function setSidebar(open: boolean) {
 }
 
 setSidebar(!compact.matches);
+writingTools(
+  search,
+  () => setSidebar(true),
+  () => {
+    if (active && source.hidden && !workspaceElement.inert) {
+      active.element.focus({ preventScroll: true });
+    }
+  },
+);
+buttonById("close-sidebar").addEventListener("click", () => {
+  setSidebar(false);
+  toggle.focus();
+});
 compact.addEventListener("change", () => setSidebar(!compact.matches));
 toggle.addEventListener("click", () => {
   setSidebar(!!sidebar.hidden);
@@ -239,6 +257,7 @@ document.addEventListener("visibilitychange", () => {
 function displayPage(page: Page, showSource: boolean) {
   page.element.toggleAttribute("hidden", showSource);
   source.hidden = !showSource;
+  page.appearance();
   markdownButton.setAttribute("aria-pressed", String(showSource));
   if (showSource) {
     markdownButton.title = "Back to visual editor";
@@ -270,6 +289,7 @@ function filterNotes() {
 search.addEventListener("input", filterNotes);
 
 function renderNotes() {
+  elementById("note-count").textContent = String(notes.length);
   list.replaceChildren(
     ...notes.map((note) => {
       const row = document.createElement("div");
@@ -285,6 +305,7 @@ function renderNotes() {
       if (note.id === selected) {
         button.setAttribute("aria-current", "page");
         titleLabel.textContent = label.textContent;
+        document.title = label.textContent + " · Stratalith";
       }
       button.addEventListener("click", () => void openNote(note));
       const remove = document.createElement("button");
@@ -393,6 +414,24 @@ function pageInitializer(page: HistoryPage, note: Note, copy?: NoteContent) {
   return undefined;
 }
 
+function showDraftStatus(message: string) {
+  draftStatus.textContent = message;
+  draftStatus.removeAttribute("data-state");
+  if (message === "Saved locally") {
+    draftStatus.dataset.state = "saved";
+  } else if (message.startsWith("Autosave")) {
+    draftStatus.dataset.state = "error";
+  }
+}
+
+function showSampleCover(note: Note) {
+  return (
+    workspace.kind === "local" &&
+    note.id === original &&
+    note.title === originalNote().title
+  );
+}
+
 async function createPage(note: Note, copy?: NoteContent) {
   const element = template.cloneNode(false);
   if (!(element instanceof HTMLElement)) {
@@ -408,7 +447,7 @@ async function createPage(note: Note, copy?: NoteContent) {
       page.status = connection;
     }
     if (page === active) {
-      draftStatus.textContent = page.status;
+      showDraftStatus(page.status);
     }
   };
   const setStatus = (message: string) => {
@@ -420,6 +459,7 @@ async function createPage(note: Note, copy?: NoteContent) {
     renderStatus();
   };
   const { draftId, sync } = locateNote(workspace, note.id);
+  const sampleCover = showSampleCover(note);
   const autosave = async (
     stored: Awaited<ReturnType<typeof openDraft>>,
     snapshot: DraftCapture,
@@ -460,6 +500,9 @@ async function createPage(note: Note, copy?: NoteContent) {
     element,
     markdown,
     shared: !!sync,
+    appearance() {
+      pageAppearance(draftId, sampleCover);
+    },
     get versions() {
       return draft?.versions;
     },
@@ -529,6 +572,8 @@ async function createPage(note: Note, copy?: NoteContent) {
     const stored = await openDraft(draftId, page.markdown, initialize);
     if (stored.found) {
       setStatus("Saved locally");
+    } else if (!sync) {
+      setStatus("Ready to write");
     }
     draft = stored;
     const revision = stored.revision();
@@ -647,7 +692,7 @@ async function openNote(note: Note, showSource = !source.hidden, copy?: NoteCont
     selected = note.id;
     rememberNote(catalogKey, note.id);
     displayPage(page, showSource);
-    draftStatus.textContent = page.status;
+    showDraftStatus(page.status);
     status.hidden = !page.error;
     status.textContent = page.error;
     renderNotes();
@@ -727,6 +772,7 @@ async function removeNote(note: Note) {
     deleteDialog.close();
     refreshNotes();
     forgetPosition(draftId);
+    forgetAppearance(draftId);
     if (sync) {
       localStorage.removeItem(sync.pausedKey);
     }
