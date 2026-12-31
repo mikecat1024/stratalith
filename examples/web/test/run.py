@@ -14,6 +14,7 @@ from pathlib import Path
 from threading import Thread
 
 from assets import AssetServer
+from offline import check_offline
 from playwright.sync_api import Page, expect, sync_playwright
 
 
@@ -2949,12 +2950,15 @@ def main() -> None:
                 page = browser.new_page(locale="en-US")
                 page.goto(f"http://127.0.0.1:{server.server_port}/contracts.html")
                 expect(page.locator("body")).to_have_text("PASS", timeout=30_000)
+                check_offline(browser, assets)
                 for localized in (
                     check_japanese_editor,
                     check_japanese_mobile,
                     check_japanese_format_toolbar,
                 ):
-                    with browser.new_context(locale="ja-JP") as context:
+                    with browser.new_context(
+                        locale="ja-JP", service_workers="block"
+                    ) as context:
                         localized(
                             context.new_page(),
                             f"http://127.0.0.1:{server.server_port}/",
@@ -3141,7 +3145,9 @@ def main() -> None:
                     partial(check_preview_selection, key="Shift+ArrowRight"),
                     partial(check_preview_selection, key="Shift+ArrowDown"),
                 ):
-                    with browser.new_context(locale="en-US") as context:
+                    with browser.new_context(
+                        locale="en-US", service_workers="block"
+                    ) as context:
                         check(
                             context.new_page(),
                             f"http://127.0.0.1:{server.server_port}/",

@@ -1,0 +1,12 @@
+{
+  "name": "Stratalith",
+  "short_name": "Stratalith",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#fffefa",
+  "theme_color": "#215f58",
+  "icons": [
+    { "src": "./mark.svg", "sizes": "any", "type": "image/svg+xml" }
+  ]
+}

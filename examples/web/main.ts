@@ -8,6 +8,7 @@ import { cloudPanel } from "./cloud.js";
 import { type CloudAccount, connectCloud } from "./cloud-relay.js";
 import { setupCompletion } from "./completion.js";
 import { setupFormatting } from "./formatting.js";
+import { setupOffline } from "./offline.js";
 import { forgetAppearance, pageAppearance, writingTools } from "./appearance.js";
 import { buttonById, elementById } from "./elements.js";
 import { download, filename, previewImage, setupImport } from "./files.js";
@@ -1068,4 +1069,6 @@ if (cloud) {
     },
     (account, id) => active?.toggleCloud(account, id),
   );
+} else if (workspace.kind === "local" && active) {
+  setupOffline();
 }

@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Stratalith</title>
 <link rel="icon" href="./mark.svg" type="image/svg+xml">
+<link rel="manifest" href="./manifest.webmanifest">
 <link rel="stylesheet" href="./history.css">
 <style>
   #cloud-dialog { max-width: min(390px, 80vw); border: 1px solid var(--line); border-radius: 14px; padding: 22px; background: var(--paper); color: var(--ink); }
@@ -368,6 +369,10 @@
   </div>
   <section id="backup-options">
     <h3 id="storage-count"></h3>
+    <div id="offline" hidden>
+      <span id="offline-state" role="status"></span>
+      <button id="offline-retry" type="button" hidden>Try again</button>
+    </div>
     <p>Your notes are stored in this browser on this device. Clearing site data removes them. Keep a backup somewhere safe.</p>
     <button id="backup-save" type="button">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 15v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4M12 15V3m-5 7 5 5 5-5"/></svg>
