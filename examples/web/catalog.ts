@@ -124,6 +124,9 @@ export function createCatalog(
     return current.note;
   }
   return {
+    active() {
+      return read().notes;
+    },
     list(): Catalog {
       try {
         return read();

@@ -1303,6 +1303,155 @@ def check_other_tab_restores_note(page: Page, url: str) -> None:
     other.close()
 
 
+def download_backup(page: Page) -> Path:
+    page.locator("#device").click()
+    with page.expect_download() as event:
+        page.locator("#backup-save").click()
+    assert event.value.suggested_filename.endswith(".stratalith")
+    page.locator("#storage-close").click()
+    return event.value.path()
+
+
+def choose_backup(page: Page, file: Path) -> None:
+    page.locator("#device").click()
+    with page.expect_file_chooser() as event:
+        page.locator("#backup-pick").click()
+    event.value.set_files(file)
+    expect(page.locator("#backup-preview")).to_be_visible()
+
+
+def check_restore_in_fresh_browser(page: Page, url: str) -> None:
+    page.goto(url)
+    expect(page.locator("#editor h1")).to_have_text("Field notes")
+    trash_current(page)
+    expect(page.locator("#editor[contenteditable=true]")).to_be_empty()
+    replace_document(page, "# 旅の記録\n\n朝の港")
+    page.locator("#history-open").click()
+    page.locator("#history-save").click()
+    page.locator("#version-name").fill("出発")
+    page.locator("#version-confirm").click()
+    expect(page.locator("#history-select option:checked")).to_have_text("出発")
+    page.keyboard.press("Escape")
+    replace_document(page, "# 旅の記録\n\n夜の港")
+    expect(page.locator("#draft-status")).to_have_text("Saved locally")
+    file = download_backup(page)
+    browser = page.context.browser
+    assert browser
+
+    with browser.new_context(locale="en-US") as context:
+        other = context.new_page()
+        other.goto(url)
+        expect(other.locator("#editor h1")).to_have_text("Field notes")
+        choose_backup(other, file)
+        expect(other.locator("#backup-items li")).to_have_text(["旅の記録"])
+        other.locator("#backup-add").click()
+        expect(other.locator("#editor h1")).to_have_text("旅の記録")
+        other.reload()
+
+        expect(other.locator("#editor > p")).to_have_text("夜の港")
+        expect(other.locator(".note-row")).to_have_count(2)
+        other.locator("#history-open").click()
+        other.locator("#history-select").select_option(label="出発")
+        expect(other.locator("#history-content")).to_contain_text("朝の港")
+        other.keyboard.press("Escape")
+        expect(other.locator("#editor")).to_be_focused()
+        other.keyboard.press("Control+z")
+        expect(other.locator("#editor > p")).to_have_text("朝の港")
+    expect(page.locator("#editor > p")).to_have_text("夜の港")
+
+
+def check_backup_keeps_existing_notes(page: Page, url: str) -> None:
+    page.goto(url)
+    expect(page.locator("#editor h1")).to_have_text("Field notes")
+    file = download_backup(page)
+    replace_document(page, "# Field notes\n\nNewer text")
+    expect(page.locator("#draft-status")).to_have_text("Saved locally")
+    choose_backup(page, file)
+    page.locator("#backup-back").click()
+    expect(page.locator("#backup-options")).to_be_visible()
+    page.locator("#storage-close").click()
+    expect(page.locator(".note-row")).to_have_count(1)
+
+    choose_backup(page, file)
+    page.locator("#backup-add").click()
+
+    expect(page.locator("#title")).to_have_text("Field notes (restored 1)")
+    expect(page.locator("#editor")).to_contain_text("Take the scenic route.")
+    page.locator("#notes").get_by_text("Field notes", exact=True).click()
+    expect(page.locator("#editor")).to_have_text("Field notesNewer text")
+
+
+def check_backup_with_unfinished_notes(page: Page, url: str) -> None:
+    open_blank_note(page, url)
+    page.keyboard.insert_text("はじめに")
+    page.keyboard.press("Enter")
+    page.keyboard.press("Enter")
+    page.keyboard.insert_text("おわりに")
+    expect(page.locator("#draft-status")).to_have_text("Saved locally")
+    page.locator("#new-note").click()
+    expect(page.locator("#editor")).to_be_empty()
+
+    choose_backup(page, download_backup(page))
+    page.locator("#backup-add").click()
+    expect(page.locator(".note-row")).to_have_count(6)
+    page.locator("#notes").get_by_text("はじめに (restored 1)").click()
+
+    expect(page.locator("#editor > p")).to_have_text(["はじめに", "", "おわりに"])
+    choose_backup(page, download_backup(page))
+    expect(page.locator("#backup-items li")).to_have_count(6)
+
+
+def check_corrupt_backup(page: Page, url: str) -> None:
+    page.goto(url)
+    expect(page.locator("#editor h1")).to_have_text("Field notes")
+    file = bytearray(download_backup(page).read_bytes())
+    file[-40] ^= 1
+    page.locator("#device").click()
+
+    page.locator("#backup-file").set_input_files(
+        {
+            "name": "draft.stratalith",
+            "mimeType": "application/octet-stream",
+            "buffer": bytes(file),
+        }
+    )
+
+    expect(page.locator("#backup-status")).to_contain_text("Couldn’t read")
+    expect(page.locator("#backup-add")).to_be_hidden()
+    expect(page.locator(".note-row")).to_have_count(1)
+    expect(page.locator("#editor h1")).to_have_text("Field notes")
+
+
+def check_backup_catalog_full(page: Page, url: str) -> None:
+    page.goto(url)
+    expect(page.locator("#editor h1")).to_have_text("Field notes")
+    file = download_backup(page)
+    choose_backup(page, file)
+    page.evaluate("""() => {
+        Storage.prototype.setItem = () => {
+            throw new DOMException("Full", "QuotaExceededError");
+        };
+    }""")
+    count = """async () => {
+        const db = await new Promise((ok,reject) => {
+            const open = indexedDB.open('stratalith-editor');
+            open.onsuccess = () => ok(open.result);
+            open.onerror = () => reject(open.error);
+        });
+        const request = db.transaction('draft').objectStore('draft').count();
+        db.close();
+        return new Promise(ok => { request.onsuccess = () => ok(request.result); });
+    }"""
+    initial = page.evaluate(count)
+
+    page.locator("#backup-add").click()
+
+    expect(page.locator("#backup-status")).to_contain_text("Couldn’t restore")
+    assert page.evaluate(count) == initial
+    expect(page.locator(".note-row")).to_have_count(1)
+    expect(page.locator("#editor h1")).to_have_text("Field notes")
+
+
 def check_create_failure_preserves_original(page: Page, url: str) -> None:
     page.goto(url)
     expect(page.locator("#editor h1")).to_have_text("Field notes")
@@ -2548,6 +2697,11 @@ def main() -> None:
                     check_undo_trash,
                     check_other_tab_restores_note,
                     check_create_failure_preserves_original,
+                    check_restore_in_fresh_browser,
+                    check_backup_keeps_existing_notes,
+                    check_corrupt_backup,
+                    check_backup_with_unfinished_notes,
+                    check_backup_catalog_full,
                     check_source_visible_from_end_of_note,
                     check_source_returns_to_selection,
                     check_source_with_an_unfinished_paragraph,

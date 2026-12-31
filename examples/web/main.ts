@@ -1,6 +1,7 @@
 import { locateNote, original, workspaceFor } from "./workspace.js";
 import { type Note, blankNote, createCatalog, noteLabel } from "./catalog.js";
 import { setupTrash } from "./trash.js";
+import { setupBackup } from "./backup.js";
 import { setupCompletion } from "./completion.js";
 import { forgetAppearance, pageAppearance, writingTools } from "./appearance.js";
 import { buttonById, elementById } from "./elements.js";
@@ -84,6 +85,7 @@ const { catalogKey } = workspace;
 const syncButton = buttonById("sync");
 syncButton.hidden = workspace.kind === "local";
 if (workspace.kind === "demo") {
+  buttonById("device").removeAttribute("aria-haspopup");
   elementById("import-help").hidden = true;
   elementById("device").querySelector("span")?.replaceChildren("Shared demo");
   elementById("storage-help").textContent =
@@ -718,21 +720,28 @@ async function openNote(note: Note, showSource = !source.hidden, copy?: NoteCont
   }
 }
 
-function localTrash() {
+function reopen(note: Note) {
+  search.value = "";
+  refreshNotes();
+  void openNote(note, false);
+}
+
+function setupLocalNotebook() {
   if (workspace.kind !== "local") {
     return undefined;
   }
-  return setupTrash(
+  setupBackup(
     catalog,
-    () => !opening,
-    (note) => {
-      search.value = "";
-      refreshNotes();
-      void openNote(note, false);
-    },
+    () =>
+      !opening &&
+      [...pages.values()].every(
+        (page) => !page.status.startsWith("Autosave") && page.status !== "Saving…",
+      ),
+    reopen,
   );
+  return setupTrash(catalog, () => !opening, reopen);
 }
-const trash = localTrash();
+const trash = setupLocalNotebook();
 
 setupImport(
   workspace.kind === "local",

@@ -277,10 +277,11 @@
       <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M9 9a3 3 0 0 1 6 .4c0 2.7-3 2.1-3 4.4M12 17h.01"/></svg>
       <span>Writing guide</span><kbd id="guide-key" aria-hidden="true">⌘ /</kbd>
     </button>
-    <div id="device">
+    <button id="device" type="button" aria-haspopup="dialog" disabled>
       <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="13" rx="2"/><path d="M2 20h20M10 14h4"/></svg>
-      <span>On this device</span>
-    </div>
+      <span>Storage &amp; backups</span>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
+    </button>
   </div>
 </aside>
 <div id="shade" hidden></div>
@@ -334,6 +335,40 @@
   <div id="editor" role="textbox" aria-label="Visual editor" aria-multiline="true"
        data-placeholder="Start typing, or type / for commands."></div>
 </main>
+<dialog id="storage-dialog" class="sheet" aria-labelledby="storage-heading">
+  <div class="sheet-title">
+    <h2 id="storage-heading">Storage &amp; backups</h2>
+    <form method="dialog"><button type="submit" id="storage-close" aria-label="Close" title="Close">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
+    </button></form>
+  </div>
+  <section id="backup-options">
+    <h3 id="storage-count"></h3>
+    <p>Your notes are stored in this browser on this device. Clearing site data removes them. Keep a backup somewhere safe.</p>
+    <button id="backup-save" type="button">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 15v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4M12 15V3m-5 7 5 5 5-5"/></svg>
+      Download backup
+    </button>
+    <p>The unencrypted file includes edit history, deleted passages and named versions. Notes in Trash are excluded.</p>
+    <hr>
+    <h3>Restore a backup</h3>
+    <p>Choose a .stratalith file to review it here. Restored notes are added as new copies.</p>
+    <button id="backup-pick" type="button">Choose backup</button>
+    <input id="backup-file" type="file" accept=".stratalith" hidden>
+  </section>
+  <section id="backup-preview" hidden>
+    <h3 id="backup-count"></h3>
+    <p id="backup-date"></p>
+    <ul id="backup-items"></ul>
+    <p>Only restore files you trust. Your existing notes will stay as they are.</p>
+    <div class="actions">
+      <button id="backup-back" type="button">Cancel</button>
+      <button id="backup-add" type="button">Add notes</button>
+    </div>
+  </section>
+  <div id="backup-status" role="status"></div>
+</dialog>
+<aside id="backup-finished" class="notice" role="status" hidden></aside>
 <dialog id="display-dialog" class="sheet" aria-labelledby="display-title">
   <div class="sheet-title">
     <h2 id="display-title">Writing preferences</h2>
