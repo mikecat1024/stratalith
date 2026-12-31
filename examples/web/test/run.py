@@ -933,6 +933,58 @@ def check_remove_an_addition_from_the_first_edit(page: Page, url: str) -> None:
     expect(page.locator("#editor > p")).to_have_text(["First", "Second", "Last"])
 
 
+def check_resume_after_review(page: Page, url: str) -> None:
+    open_blank_note(page, url)
+    replace_document(page, "\n\n".join(f"散歩道 {index}" for index in range(120)))
+    paragraph = page.locator("#editor > p").nth(65)
+    paragraph.evaluate("""node => {
+        node.scrollIntoView({block: "center"});
+        getSelection().collapse(node.firstChild, 2);
+    }""")
+    # Locator.click scrolls the sticky header into view before the first pointer event.
+    button = page.locator("#history-open").bounding_box()
+    assert button is not None
+    offset = page.evaluate("window.scrollY")
+    page.mouse.click(
+        button["x"] + button["width"] / 2, button["y"] + button["height"] / 2
+    )
+    page.locator("#history-preview").click()
+    page.locator("#history-content p").last.scroll_into_view_if_needed()
+
+    page.keyboard.press("Escape")
+
+    expect(page.locator("#editor")).to_be_focused()
+    assert page.evaluate("window.scrollY") == offset
+    page.keyboard.insert_text("の帰り")
+    expect(paragraph).to_have_text("散歩の帰り道 65")
+    page.locator("#history-open").click()
+    page.get_by_role("button", name="Close history").click()
+    expect(page.locator("#editor")).to_be_focused()
+    page.keyboard.insert_text("の")
+    expect(paragraph).to_have_text("散歩の帰りの道 65")
+
+
+def check_history_landscape_and_source(page: Page, url: str) -> None:
+    page.set_viewport_size({"width": 667, "height": 375})
+    page.goto(url)
+    page.locator("#editor h1").evaluate(
+        "node => getSelection().collapse(node.firstChild, 5)"
+    )
+    page.locator("#markdown").click()
+    page.locator("#history-open").click()
+    page.locator("#history-preview").click()
+
+    height = page.locator("#history-content").evaluate("node => node.clientHeight")
+    page.keyboard.press("Escape")
+
+    assert height >= 150
+    expect(page.locator("#source")).to_be_visible()
+    expect(page.locator("#editor")).to_be_hidden()
+    page.locator("#markdown").click()
+    page.keyboard.insert_text("work")
+    expect(page.locator("#editor h1")).to_have_text("Fieldwork notes")
+
+
 def check_history_rejects_a_stale_comparison(page: Page, url: str) -> None:
     open_blank_note(page, url)
     replace_document(page, "# Draft\n\nStart")
@@ -2215,6 +2267,8 @@ def main() -> None:
                     check_copy_failure_preserves_original,
                     check_restore_one_paragraph_after_clear,
                     check_remove_an_addition_from_the_first_edit,
+                    check_resume_after_review,
+                    check_history_landscape_and_source,
                     check_history_rejects_a_stale_comparison,
                     check_cancel_delete,
                     check_delete_selected_note,

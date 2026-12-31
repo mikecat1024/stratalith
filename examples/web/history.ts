@@ -14,6 +14,7 @@ export interface HistoryPage {
   markdown: Markdown;
   readonly shared: boolean;
   readonly versions?: NamedVersions;
+  focus(): void;
   openCopy(version: Uint8Array, blocks: number): void;
   isCurrent(): Promise<boolean>;
   restore(change: BlockReplacement): Promise<boolean>;
@@ -408,6 +409,15 @@ export function closeHistory(page: HistoryPage) {
   }
 }
 
+function dismiss(event: Event) {
+  event.preventDefault();
+  const page = session;
+  dialog.close();
+  page?.focus();
+}
+
+dialog.addEventListener("cancel", dismiss);
+elementById("history-close").addEventListener("click", dismiss);
 dialog.addEventListener("close", () => {
   if (dialog.open) {
     return;

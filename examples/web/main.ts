@@ -90,7 +90,6 @@ type Page = HistoryPage & {
   element: HTMLElement;
   status: string;
   error: string;
-  focus: () => void;
   remember: () => void;
   dispose: () => void;
   disconnect?: () => void;
@@ -482,6 +481,9 @@ async function createPage(note: Note, copy?: NoteContent) {
     status: "",
     error: "",
     focus() {
+      if (page !== active || !source.hidden) {
+        return;
+      }
       mounted.focus();
       restoreScroll(element, position);
     },
