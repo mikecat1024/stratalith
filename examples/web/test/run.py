@@ -178,12 +178,26 @@ def check_without_webgpu(page: Page, url: str) -> None:
     expect(page.locator("#ai-detail")).to_contain_text("WebGPU")
 
 
-def enable_suggestions(page: Page, url: str, worker: str, markdown: str = "") -> None:
-    page.add_init_script("Object.defineProperty(navigator, 'gpu', {value: {}})")
+def suggestion_device(
+    page: Page, worker: str, *, cores: int = 8, memory: int = 8
+) -> None:
+    page.add_init_script(
+        f"""
+        Object.defineProperties(navigator, {{
+            gpu: {{value: {{}}}},
+            hardwareConcurrency: {{value: {cores}}},
+            deviceMemory: {{value: {memory}}}
+        }})
+        """
+    )
     page.route(
         "**/completion-worker.js",
         lambda route: route.fulfill(content_type="text/javascript", body=worker),
     )
+
+
+def enable_suggestions(page: Page, url: str, worker: str, markdown: str = "") -> None:
+    suggestion_device(page, worker)
     if markdown:
         paste_document(page, url, markdown)
     else:
@@ -202,6 +216,82 @@ def check_suggestion_failure(page: Page, url: str) -> None:
     page.keyboard.insert_text("引き続き編集")
 
     expect(page.locator("#editor")).to_have_text("引き続き編集")
+    page.reload()
+    expect(page.locator("#ai-open")).to_be_visible()
+    expect(page.locator("#ai-state")).to_have_text("Off")
+
+
+def check_manual_device_default(
+    page: Page, url: str, *, cores: int, memory: int
+) -> None:
+    suggestion_device(page, "postMessage({type:'ready'})", cores=cores, memory=memory)
+    page.goto(url)
+    page.locator("#ai-open").click()
+    expect(page.locator("#ai-manual")).to_be_checked()
+    expect(page.locator("#ai-remember")).not_to_be_checked()
+    expect(page.locator("#ai-detail")).to_contain_text("reduce GPU use")
+
+    page.locator("#ai-start").click()
+    expect(page.locator("#ai-state")).to_have_text("Manual")
+    page.locator("#ai-manual").uncheck()
+    expect(page.locator("#ai-state")).to_have_text("Ready")
+    page.reload()
+
+    expect(page.locator("#editor h1")).to_be_visible()
+    expect(page.locator("#ai-state")).to_have_text("Off")
+    expect(page.locator("#ai-manual")).to_be_checked()
+
+
+def check_discard_suggestion_preference(page: Page, url: str) -> None:
+    enable_suggestions(page, url, "postMessage({type:'ready'})")
+    expect(page.locator("#ai-state")).to_have_text("Ready")
+
+    page.locator("#ai-remember").uncheck()
+    page.locator("#ai-close").click()
+    expect(page.locator("#editor")).to_be_focused()
+    expect(page.locator("#ai-state")).to_have_text("Ready")
+    page.reload()
+
+    expect(page.locator("#editor h1")).to_be_visible()
+    expect(page.locator("#ai-state")).to_have_text("Off")
+
+
+def check_interrupted_suggestion_download(page: Page, url: str) -> None:
+    enable_suggestions(page, url, "postMessage({type:'progress',percent:12})")
+    expect(page.locator("#ai-progress")).to_have_attribute("value", "12")
+
+    page.locator("#ai-manual").check()
+    page.reload()
+
+    expect(page.locator("#editor h1")).to_be_visible()
+    expect(page.locator("#ai-state")).to_have_text("Off")
+
+
+def check_metered_suggestions(page: Page, url: str) -> None:
+    enable_suggestions(page, url, "postMessage({type:'ready'})")
+    expect(page.locator("#ai-state")).to_have_text("Ready")
+    page.add_init_script(
+        "Object.defineProperty(navigator, 'connection', {value: {saveData: true}})"
+    )
+
+    page.reload()
+    page.locator("#ai-open").click()
+
+    expect(page.locator("#ai-state")).to_have_text("Off")
+    expect(page.locator("#ai-detail")).to_contain_text("Data saver")
+    expect(page.locator("#ai-remember")).to_be_checked()
+    expect(page.locator("#ai-start")).to_be_enabled()
+
+
+def check_unavailable_adapter(page: Page, url: str) -> None:
+    enable_suggestions(page, url, "postMessage({type:'unavailable'})")
+    expect(page.locator("#ai-state")).to_have_text("Unavailable on this device")
+    expect(page.locator("#ai-options")).to_be_hidden()
+
+    page.reload()
+
+    expect(page.locator("#editor h1")).to_be_visible()
+    expect(page.locator("#ai-state")).to_have_text("Off")
 
 
 def check_restore_suggestions(page: Page, url: str) -> None:
@@ -3035,6 +3125,12 @@ def main() -> None:
                     check_workspace_isolation,
                     check_without_webgpu,
                     check_suggestion_failure,
+                    partial(check_manual_device_default, cores=4, memory=8),
+                    partial(check_manual_device_default, cores=8, memory=4),
+                    check_discard_suggestion_preference,
+                    check_interrupted_suggestion_download,
+                    check_metered_suggestions,
+                    check_unavailable_adapter,
                     check_restore_suggestions,
                     check_restore_automatic_suggestions,
                     check_suggestion_recovery,

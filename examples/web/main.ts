@@ -84,7 +84,6 @@ setLanguage(
     ),
 );
 
-setupCompletion();
 const template = elementById("editor");
 const source = elementById("source");
 const status = elementById("status");
@@ -229,15 +228,13 @@ function setSidebar(open: boolean) {
 }
 
 setSidebar(!compact.matches);
-writingTools(
-  search,
-  () => setSidebar(true),
-  () => {
-    if (active && source.hidden && !workspaceElement.inert) {
-      active.resume();
-    }
-  },
-);
+function resumeWriting() {
+  if (active && source.hidden && !workspaceElement.inert) {
+    active.resume();
+  }
+}
+writingTools(search, () => setSidebar(true), resumeWriting);
+setupCompletion(resumeWriting);
 buttonById("close-sidebar").addEventListener("click", () => {
   setSidebar(false);
   toggle.focus();
