@@ -12,7 +12,7 @@ Stratalith is a Rust engine for WYSIWYG Markdown editing.
 
 ## Run the web editor
 
-With Task, rustup and Node.js 24 or later, install the Wasm target with
+With Task, rustup, Python 3 and Node.js 24 or later, install the Wasm target with
 `rustup target add wasm32-unknown-unknown`. Run `task web:run` and open
 <http://localhost:8081>. To reopen a draft from port 8080, run
 `task web:run PORT=8080` and open it with the hostname you used before.
@@ -22,6 +22,8 @@ With Docker Compose installed, run `task demo` and open
 in both windows, then type in either one. Run `docker compose down` to stop the demo.
 
 Use **New note** to start a document and the sidebar to reopen earlier notes.
+Reloading the tab reopens the last note you viewed there. If the saved
+revision still matches, the editor restores your selection and scroll position.
 The first level-one heading becomes the note's label. The note list is stored
 on each client. In the synced demo, edits to each note are stored in the
 relay's SQLite database, and new clients start on the same shared note.
@@ -37,6 +39,31 @@ blocks to start a separate list. Its children move with it.
 Hover over a table or tap a cell to add rows along the bottom edge and
 columns along the right edge. Use **Markdown source** in the header to
 switch between the visual editor and the read-only Markdown text.
+
+### Review and restore earlier versions
+
+Open **Version history** (the clock in the header). Use the slider or arrows
+to move through edits. **Changes** compares the selected revision with the
+current note. **Preview** shows the whole revision. Press Esc to close
+version history. In the visual editor you can resume typing where you left off.
+
+- Before a rewrite, choose **Save version** and give the version a name.
+  You can save the current note or an earlier revision. Choose a named
+  version from the menu above the changes, or choose **Edit history** to
+  return to the slider.
+- To recover a paragraph or table, use the button beside that change.
+  To replace the entire note, choose **Restore version** and confirm.
+  Each restore counts as one edit. Press Cmd+Z or Ctrl+Z to undo it.
+- In a local notebook, **Open as copy** starts a new note from the selected
+  version. The copy has its own history. Its label starts with “Copy” until
+  you edit the first level-one heading.
+
+Named versions stay in this browser. Clearing site data or deleting the note
+removes them. Deleting just a named version leaves the note and its edit
+history intact. In the shared demo, other writers receive restored edits
+when sync is on.
+
+### Storage and sync
 
 Every browser session saves the selection and CRDT operations to IndexedDB.
 In the synced demo, use **Pause sync** to keep editing locally and **Resume sync**
