@@ -1,4 +1,6 @@
-import { isNoteId, locateNote, newId, original, workspaceFor } from "./workspace.js";
+import { locateNote, original, workspaceFor } from "./workspace.js";
+import { type Note, blankNote, createCatalog, noteLabel } from "./catalog.js";
+import { setupTrash } from "./trash.js";
 import { setupCompletion } from "./completion.js";
 import { forgetAppearance, pageAppearance, writingTools } from "./appearance.js";
 import { buttonById, elementById } from "./elements.js";
@@ -90,7 +92,6 @@ if (workspace.kind === "demo") {
     "This deletes the note and its history from this browser and stops syncing it. The shared copy stays on the server.";
 }
 
-type Note = { id: string; title: string; copyLabel?: string };
 type NoteContent = { version: Uint8Array; blocks: number } | { markdown: string };
 type Page = HistoryPage & {
   element: HTMLElement;
@@ -103,17 +104,6 @@ type Page = HistoryPage & {
   toggleSync: () => void;
 };
 
-function isNote(value: unknown): value is Note {
-  if (!value || typeof value !== "object" || !("id" in value) || !("title" in value)) {
-    return false;
-  }
-  return (
-    typeof value.title === "string" &&
-    isNoteId(value.id) &&
-    (!("copyLabel" in value) || typeof value.copyLabel === "string")
-  );
-}
-
 function originalNote(): Note {
   if (workspace.kind === "demo") {
     return { id: original, title: "" };
@@ -121,32 +111,10 @@ function originalNote(): Note {
   return { id: original, title: "Field notes" };
 }
 
-function readNotes(): Note[] {
-  let notes: Note[] = [];
-  try {
-    const saved: unknown = JSON.parse(localStorage.getItem(catalogKey) ?? "null");
-    if (
-      saved &&
-      typeof saved === "object" &&
-      "notes" in saved &&
-      Array.isArray(saved.notes)
-    ) {
-      const entries = saved.notes.filter(isNote);
-      if (entries.length) {
-        return entries;
-      }
-    }
-    if (Array.isArray(saved)) {
-      notes = saved.filter(isNote);
-    }
-  } catch (error) {
-    showError(error);
-  }
-  // Older catalogs left the sample implicit until its title changed.
-  if (!notes.some(({ id }) => id === original)) {
-    notes.unshift(originalNote());
-  }
-  return notes;
+const catalog = createCatalog(catalogKey, originalNote, showError);
+const { writeNotes } = catalog;
+function readNotes() {
+  return catalog.list().notes;
 }
 
 function showError(error: unknown) {
@@ -162,28 +130,24 @@ let active: Page | undefined;
 let selected = firstNote.id;
 let pendingDelete: Note | undefined;
 
-function writeNotes(entries: Note[]) {
-  localStorage.setItem(catalogKey, JSON.stringify({ notes: entries }));
-}
-
 function storeNote(note: Note, create = false) {
   try {
     const saved = new Map(readNotes().map((entry) => [entry.id, entry]));
     // A delayed autosave must not bring back a note deleted in another tab.
     if (!create && !saved.has(note.id)) {
-      return;
+      return false;
     }
     saved.set(note.id, note);
     const entries = [...saved.values()];
     writeNotes(entries);
     notes = entries;
+    return true;
   } catch (error) {
-    showError(error);
+    if (!create) {
+      showError(error);
+    }
+    return false;
   }
-}
-
-function noteLabel(note: Note) {
-  return note.copyLabel ?? (note.title || "Untitled");
 }
 
 function copyName(entries: Note[], title: string) {
@@ -754,9 +718,21 @@ async function openNote(note: Note, showSource = !source.hidden, copy?: NoteCont
   }
 }
 
-function blankNote(): Note {
-  return { id: newId(), title: "" };
+function localTrash() {
+  if (workspace.kind !== "local") {
+    return undefined;
+  }
+  return setupTrash(
+    catalog,
+    () => !opening,
+    (note) => {
+      search.value = "";
+      refreshNotes();
+      void openNote(note, false);
+    },
+  );
 }
+const trash = localTrash();
 
 setupImport(
   workspace.kind === "local",
@@ -772,10 +748,13 @@ setupImport(
 );
 
 newButton.addEventListener("click", () => {
-  search.value = "";
   const note = blankNote();
-  notes.push(note);
-  storeNote(note, true);
+  const warning = elementById("create-error");
+  warning.hidden = storeNote(note, true);
+  if (!warning.hidden) {
+    return;
+  }
+  search.value = "";
   renderNotes();
   void openNote(note, false);
 });
@@ -786,6 +765,7 @@ function refreshNotes() {
     return;
   }
   refreshPending = false;
+  trash?.render();
   const index = notes.findIndex(({ id }) => id === selected);
   notes = readNotes();
   const present = new Set(notes.map(({ id }) => id));
@@ -825,20 +805,19 @@ async function removeNote(note: Note) {
   confirmDelete.disabled = true;
   cancelDelete.disabled = true;
   try {
-    await deleteDraft(draftId, () => {
-      const remaining = readNotes().filter((entry) => entry.id !== note.id);
-      if (!remaining.length) {
-        remaining.push(blankNote());
+    if (sync) {
+      await deleteDraft(draftId, () => catalog.remove(note.id, false));
+      forgetAppearance(draftId);
+      localStorage.removeItem(sync.pausedKey);
+    } else {
+      const entry = catalog.remove(note.id, true);
+      if (entry) {
+        trash?.notify(entry);
       }
-      writeNotes(remaining);
-    });
+    }
     deleteDialog.close();
     refreshNotes();
     forgetPosition(draftId);
-    forgetAppearance(draftId);
-    if (sync) {
-      localStorage.removeItem(sync.pausedKey);
-    }
   } catch (error) {
     deleteDialog.close();
     showError(error);
