@@ -52,3 +52,75 @@ fn bold() -> Command {
 fn toggle(#[case] input: Scenario, #[case] steps: impl IntoIterator<Item = (Command, Scenario)>) {
     run(input, steps);
 }
+
+fn titled_link(url: &str) -> NodeBuilder<'static, InlineKind> {
+    inline(
+        kind::Link {
+            url: url.into(),
+            title: Some("Source".into()),
+        },
+        [strong([text("地図")]), text("を開く")],
+    )
+}
+
+fn link() -> Command {
+    Command::SetLink(Some(WEB_URL.into()))
+}
+
+#[stratalith_macros::stratest]
+#[case::link_and_unlink_formatted_text(
+    Scenario::new([paragraph([text("前🌊"), strong([text("景色")]), text("後")])]).select(&[0], 1..4),
+    [
+        (link(), Scenario::new([paragraph([text("前"), web_link([text("🌊"), strong([text("景色")])]), text("後")])]).select(&[0], 1..4)),
+        (Command::SetLink(None), Scenario::new([paragraph([text("前🌊"), strong([text("景色")]), text("後")])]).select(&[0], 1..4)),
+        (Command::Undo, Scenario::new([paragraph([text("前"), web_link([text("🌊"), strong([text("景色")])]), text("後")])]).select(&[0], 1..4)),
+        (Command::Redo, Scenario::new([paragraph([text("前🌊"), strong([text("景色")]), text("後")])]).select(&[0], 1..4)),
+    ],
+)]
+#[case::change_destination_from_part_of_label(
+    Scenario::new([paragraph([titled_link("old.md")])]).select(&[0], 1..3),
+    [
+        (link(), Scenario::new([paragraph([titled_link(WEB_URL)])]).select(&[0], 1..3)),
+        (Command::Undo, Scenario::new([paragraph([titled_link("old.md")])]).select(&[0], 1..3)),
+        (Command::SetLink(None), Scenario::new([paragraph([strong([text("地図")]), text("を開く")])]).select(&[0], 1..3)),
+    ],
+)]
+#[case::target_the_second_of_adjacent_links(
+    Scenario::new([paragraph([web_link([text("a")]), titled_link("other")])]).select(&[0], 1..6),
+    [(link(),Scenario::new([paragraph([web_link([text("a")]), titled_link(WEB_URL)])]).select(&[0], 1..6))],
+)]
+#[case::mixed_range_never_replaces_a_label(
+    Scenario::new([paragraph([text("a"), web_link([text("bc")])])]).select(&[0], 0..2),
+    [
+        (link(), Scenario::new([paragraph([text("a"), web_link([text("bc")])])]).select(&[0], 0..2)),
+        (Command::SetLink(None), Scenario::new([paragraph([text("a"), web_link([text("bc")])])]).select(&[0], 0..2)),
+    ],
+)]
+#[case::selection_crossing_two_links(
+    Scenario::new([paragraph([web_link([text("a")]), titled_link("other")])]).select(&[0], 0..3),
+    [
+        (link(), Scenario::new([paragraph([web_link([text("a")]), titled_link("other")])]).select(&[0], 0..3)),
+        (Command::SetLink(None), Scenario::new([paragraph([web_link([text("a")]), titled_link("other")])]).select(&[0], 0..3)),
+    ],
+)]
+#[case::same_destination(
+    Scenario::new([paragraph([web_link([text("label")])])]).select(&[0], 0..5),
+    [(link(), Scenario::new([paragraph([web_link([text("label")])])]).select(&[0], 0..5))],
+)]
+#[case::preserve_enclosed_link(
+    Scenario::new([paragraph([text("a"), web_link([text("b")]), text("c")])]).select(&[0], 0..3),
+    [(link(), Scenario::new([paragraph([text("a"), web_link([text("b")]), text("c")])]).select(&[0], 0..3))],
+)]
+#[case::no_destination_or_invalid_url(
+    Scenario::new([paragraph([text("label")])]).select(&[0], 0..5),
+    [
+        (Command::SetLink(None), Scenario::new([paragraph([text("label")])]).select(&[0], 0..5)),
+        (Command::SetLink(Some("data:text/plain,unsafe".into())), Scenario::new([paragraph([text("label")])]).select(&[0], 0..5)),
+    ],
+)]
+fn edit_links(
+    #[case] input: Scenario,
+    #[case] steps: impl IntoIterator<Item = (Command, Scenario)>,
+) {
+    run(input, steps);
+}

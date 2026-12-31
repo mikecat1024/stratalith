@@ -136,6 +136,13 @@ pub enum Edit {
         target: BlockSpan,
         url: String,
     },
+    /// Link an unlinked selection, or update the whole link containing it.
+    /// A missing URL unwraps the existing link. A range crossing a link
+    /// boundary is rejected so adjacent destinations cannot be lost.
+    SetLink {
+        target: BlockSpan,
+        url: Option<String>,
+    },
     /// Insert the fragment at the selection. A position beyond the replaced
     /// range follows the original suffix even when it moves to a separate block.
     ///
