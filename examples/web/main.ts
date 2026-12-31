@@ -5,6 +5,7 @@ import { setupTrash } from "./trash.js";
 import { bindSearch, revealResult } from "./search.js";
 import { setupBackup } from "./backup.js";
 import { setupCompletion } from "./completion.js";
+import { setupFormatting } from "./formatting.js";
 import { forgetAppearance, pageAppearance, writingTools } from "./appearance.js";
 import { buttonById, elementById } from "./elements.js";
 import { download, filename, previewImage, setupImport } from "./files.js";
@@ -128,6 +129,7 @@ if (workspace.kind === "demo") {
 type NoteContent = { version: Uint8Array; blocks: number } | { markdown: string };
 type Page = HistoryPage & {
   element: HTMLElement;
+  toggleFormat: ReturnType<typeof attachEditor>["toggleFormat"];
   appearance(): void;
   resume(): void;
   canReuse(): Promise<boolean>;
@@ -164,6 +166,8 @@ const pages = new Map<string, Page>();
 let active: Page | undefined;
 let selected = firstNote.id;
 let pendingDelete: Note | undefined;
+
+setupFormatting(() => active);
 
 function storeNote(note: Note, create = false) {
   try {
@@ -576,6 +580,9 @@ async function createPage(note: Note, copy?: NoteContent) {
     },
     resume() {
       mounted.focus();
+    },
+    toggleFormat(style) {
+      return mounted.toggleFormat(style);
     },
     get versions() {
       return draft?.versions;
