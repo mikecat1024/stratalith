@@ -1598,6 +1598,122 @@ def check_mobile_note_selection_closes_sidebar(page: Page, url: str) -> None:
     expect(page.locator("#title")).to_have_text("Untitled")
 
 
+def check_pinned_note(page: Page, url: str) -> None:
+    open_blank_note(page, url)
+    page.keyboard.insert_text("Daily journal")
+    names = page.locator(".note-name")
+    expect(names).to_have_text(["Field notes", "Daily journal"])
+    row = page.locator(".note-row").filter(has_text="Daily journal")
+    row.hover()
+    pin = row.get_by_role("button", name="Pin note")
+    expect(pin).to_have_attribute("aria-pressed", "false")
+
+    pin.click()
+
+    expect(names).to_have_text(["Daily journal", "Field notes"])
+    expect(pin).to_be_focused()
+    expect(pin).to_have_attribute("aria-pressed", "true")
+    expect(pin).to_have_attribute("title", "Unpin note")
+    page.reload()
+    expect(names).to_have_text(["Daily journal", "Field notes"])
+    expect(pin).to_have_attribute("aria-pressed", "true")
+    trash_current(page)
+    expect(page.locator("#editor h1")).to_have_text("Field notes")
+    page.locator("#undo-trash").click()
+    expect(page.locator("#editor")).to_have_text("Daily journal")
+    expect(names).to_have_text(["Daily journal", "Field notes"])
+    pin.focus()
+    page.keyboard.press("Enter")
+    expect(names).to_have_text(["Field notes", "Daily journal"])
+    expect(pin).to_have_attribute("aria-pressed", "false")
+    expect(pin).to_be_focused()
+
+
+def check_pin_in_two_tabs(page: Page, url: str) -> None:
+    open_blank_note(page, url)
+    page.keyboard.insert_text("Draft")
+    expect(page.locator("#title")).to_have_text("Draft")
+    with page.context.new_page() as other:
+        other.goto(url)
+        other.locator(".note-row").last.hover()
+        other.locator(".pin-note").last.click()
+        expect(page.locator(".note-name").first).to_have_text("Draft")
+
+        page.locator("#editor p").evaluate(
+            "(node) => getSelection().collapse(node.firstChild, 5)"
+        )
+        page.keyboard.insert_text(" revised")
+
+        expect(other.locator(".note-name").first).to_have_text("Draft revised")
+        expect(other.locator(".pin-note").first).to_have_attribute(
+            "aria-pressed", "true"
+        )
+        expect(page.locator("#title")).to_have_text("Draft revised")
+
+
+def check_pin_after_import(page: Page, url: str) -> None:
+    open_blank_note(page, url)
+    page.keyboard.insert_text("Map")
+    expect(page.locator("#title")).to_have_text("Map")
+    page.locator(".note-row").last.hover()
+    page.locator(".pin-note").last.click()
+    file = download_backup(page)
+    choose_backup(page, file)
+
+    page.locator("#backup-add").click()
+
+    expect(page.locator(".note-name")).to_have_text(
+        ["Map", "Map (restored 1)", "Field notes", "Field notes (restored 1)"]
+    )
+    expect(page.locator(".pin-note[aria-pressed=true]")).to_have_count(2)
+    page.reload()
+    expect(page.locator(".pin-note[aria-pressed=true]")).to_have_count(2)
+
+
+def check_visible_active_note(page: Page, url: str) -> None:
+    page.set_viewport_size({"width": 1050, "height": 590})
+    page.goto(url)
+    page.locator("#editor h1").wait_for()
+    for index in range(12):
+        drop_file(page, f"# Note {index}\n\n" + "walk\n\n" * 30)
+        expect(page.locator("#title")).to_have_text(f"Note {index}")
+    active = page.locator("#notes [aria-current=page]")
+    expect(active).to_be_in_viewport(ratio=1)
+    page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
+    offset = page.evaluate("scrollY")
+
+    page.reload()
+
+    expect(page.locator("#title")).to_have_text("Note 11")
+    expect(active).to_be_in_viewport(ratio=1)
+    page.wait_for_function("(previous) => Math.abs(scrollY - previous) < 3", arg=offset)
+    page.keyboard.press("ControlOrMeta+k")
+    page.locator("#search").fill("Note 7")
+    page.keyboard.press("Enter")
+    expect(page.locator("#title")).to_have_text("Note 7")
+    expect(active).to_be_in_viewport(ratio=1)
+    page.locator("#new-note").click()
+    expect(page.locator("#title")).to_have_text("Untitled")
+    expect(active).to_be_in_viewport(ratio=1)
+
+
+def check_pin_failure(page: Page, url: str) -> None:
+    page.goto(url)
+    page.locator("#editor h1").wait_for()
+    page.evaluate("""() => {
+        Storage.prototype.setItem = () => {
+            throw new DOMException("Full", "QuotaExceededError");
+        };
+    }""")
+    page.locator(".note-row").hover()
+
+    page.locator(".pin-note").click()
+
+    expect(page.locator("#pin-error")).to_be_visible()
+    expect(page.locator(".pin-note")).to_have_attribute("aria-pressed", "false")
+    expect(page.locator("#editor h1")).to_have_text("Field notes")
+
+
 def check_notes(page: Page, url: str) -> None:
     page.goto(url)
     notes = page.get_by_role("navigation", name="Notes")
@@ -3860,6 +3976,11 @@ def main() -> None:
                     check_unsaved_switch,
                     check_close_unsaved,
                     check_notes,
+                    check_pinned_note,
+                    check_pin_in_two_tabs,
+                    check_pin_after_import,
+                    check_visible_active_note,
+                    check_pin_failure,
                     check_resume_writing,
                     check_resume_per_tab,
                     check_resume_after_another_tab_edits,
