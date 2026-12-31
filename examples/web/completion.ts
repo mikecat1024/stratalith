@@ -199,16 +199,28 @@ function positionHint(
   return true;
 }
 
-function suggestionText(result: string, before: NonNullable<ReturnType<typeof caret>>) {
-  let text = result;
-  if (before.cell) {
-    text = result.split(/[|\r\n]/u, 1)[0].trimEnd();
-  }
-  if (
+function containsArtifact(text: string) {
+  return (
     /(.{1,12})\1\1/u.test(text) ||
     !/[\p{L}\p{N}]/u.test(text) ||
-    /<\w+_of_turn>|^\s*(?:```|#{1,6} |[-*] |\d+\. )/u.test(text) ||
-    (before.block.textContent.length >= 3 && text.startsWith(before.block.textContent))
+    /<[^>]*_of_turn>|\uFFFD|\*\*|__|~~|``|^\s*(?:#{1,6} |[-*] |\d+\. )/u.test(text) ||
+    /(?:日本語|文章|例文)(?:を|の続きを)書いてください/u.test(text) ||
+    /https?:\/\/|\p{Nd}{1,4}(?:年|月|日|時|分|[:：/.-]\p{Nd}{1,2})/iu.test(text)
+  );
+}
+
+// A continuation only commits plain text; it cannot close an incomplete Markdown span.
+export function suggestionText(result: string, prefix: string, inTable: boolean) {
+  let text = result.split(/[\r\n]/u, 1)[0].trimEnd();
+  if (inTable) {
+    text = text.split("|", 1)[0].trimEnd();
+  }
+  if (
+    containsArtifact(text) ||
+    (!inTable &&
+      /^[\p{Script=Hiragana}\p{Script=Katakana}]{1,2}[。！？]$/u.test(text)) ||
+    (prefix.trim().length >= 3 && text.trimStart().startsWith(prefix.trimStart())) ||
+    (prefix.trimEnd().endsWith("、") && text.startsWith("、"))
   ) {
     return "";
   }
@@ -313,7 +325,7 @@ function bindSuggestions(
       ) {
         return;
       }
-      const text = suggestionText(result, before);
+      const text = suggestionText(result, before.block.textContent, !!before.cell);
       if (text) {
         show(now, text);
       }
@@ -395,7 +407,18 @@ function bindSuggestions(
     },
     options,
   );
-  for (const name of ["pointerdown", "blur", "scroll", "resize", "visibilitychange"]) {
+  // Revealing the next line can trigger a scroll just after typing. Only a
+  // visible overlay is tied to the old position. A pending one measures again.
+  window.addEventListener(
+    "scroll",
+    () => {
+      if (accept) {
+        dismiss();
+      }
+    },
+    options,
+  );
+  for (const name of ["pointerdown", "blur", "resize", "visibilitychange"]) {
     window.addEventListener(name, dismiss, options);
   }
   signal.addEventListener("abort", dismiss);

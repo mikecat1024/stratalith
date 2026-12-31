@@ -501,6 +501,23 @@ def check_latest_completion(page: Page, url: str) -> None:
     expect(page.locator("#editor")).to_have_text("first second")
 
 
+def check_scroll_during_completion(page: Page, url: str) -> None:
+    start_inline_completion(
+        page,
+        url,
+        "self.onmessage = () => postMessage({type:'result', text:' world'});",
+    )
+    hint = page.locator("#ai-hint")
+
+    page.keyboard.insert_text("Hello")
+    # A newly inserted line can scroll the caret into view before the debounce fires.
+    page.evaluate("window.dispatchEvent(new Event('scroll'))")
+
+    expect(hint).to_have_text(" world")
+    page.evaluate("window.dispatchEvent(new Event('scroll'))")
+    expect(hint).to_be_hidden()
+
+
 def check_dismissed_completion(page: Page, url: str) -> None:
     start_inline_completion(
         page,
@@ -3139,6 +3156,7 @@ def main() -> None:
                     check_manual_completion,
                     check_matching_typing,
                     check_latest_completion,
+                    check_scroll_during_completion,
                     check_dismissed_completion,
                     check_narrow_cell_preview,
                     check_empty_cell_completion,
