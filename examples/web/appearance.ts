@@ -95,12 +95,6 @@ controls.addEventListener("change", (event) => {
   }
   apply();
 });
-buttonById("cover-hide").addEventListener("click", () => {
-  show.checked = false;
-  persist(show.name, "false");
-  apply();
-  elementById("editor").focus({ preventScroll: true });
-});
 
 export function writingTools(
   search: HTMLInputElement,
@@ -108,6 +102,12 @@ export function writingTools(
   resume: () => void,
 ) {
   initializeAppearance();
+  buttonById("cover-hide").addEventListener("click", () => {
+    show.checked = false;
+    persist(show.name, "false");
+    apply();
+    resume();
+  });
   const mac = /Mac|iPhone|iPad/u.test(navigator.platform);
   let mod = "Ctrl ";
   let create = "Ctrl Alt N";

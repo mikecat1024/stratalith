@@ -1,6 +1,7 @@
 import { locateNote, original, workspaceFor } from "./workspace.js";
 import { type Note, blankNote, createCatalog, noteLabel } from "./catalog.js";
 import { setupTrash } from "./trash.js";
+import { bindSearch, revealResult } from "./search.js";
 import { setupBackup } from "./backup.js";
 import { setupCompletion } from "./completion.js";
 import { forgetAppearance, pageAppearance, writingTools } from "./appearance.js";
@@ -77,7 +78,6 @@ if (!(searchInput instanceof HTMLInputElement)) {
   throw new Error("Expected an input for #search");
 }
 const search = searchInput;
-const empty = elementById("empty");
 const markdownButton = buttonById("markdown");
 const draftStatus = elementById("draft-status");
 const workspace = workspaceFor(new URL(location.href));
@@ -98,6 +98,8 @@ type NoteContent = { version: Uint8Array; blocks: number } | { markdown: string 
 type Page = HistoryPage & {
   element: HTMLElement;
   appearance(): void;
+  resume(): void;
+  canReuse(): Promise<boolean>;
   status: string;
   error: string;
   remember: () => void;
@@ -188,7 +190,7 @@ writingTools(
   () => setSidebar(true),
   () => {
     if (active && source.hidden && !workspaceElement.inert) {
-      active.element.focus({ preventScroll: true });
+      active.resume();
     }
   },
 );
@@ -209,7 +211,18 @@ shade.addEventListener("click", () => {
 });
 sidebar.addEventListener("keydown", (event) => {
   if (event.key === "Escape" && !event.isComposing) {
-    if (event.target === search && search.value) {
+    if (event.target === search) {
+      if (search.value) {
+        return;
+      }
+      if (compact.matches) {
+        setSidebar(false);
+      }
+      if (active && source.hidden) {
+        active.resume();
+      } else {
+        toggle.focus();
+      }
       return;
     }
     setSidebar(false);
@@ -254,36 +267,54 @@ markdownButton.addEventListener("click", () => {
   displayPage(active, !!source.hidden);
 });
 
-function filterNotes() {
-  const query = search.value.trim().toLowerCase();
-  for (const row of list.querySelectorAll<HTMLElement>(".note-row")) {
-    row.hidden = !(row.textContent ?? "").toLowerCase().includes(query);
+const filterNotes = bindSearch(search);
+
+async function selectNote(note: Note, block?: string) {
+  if (opening) {
+    return;
   }
-  empty.hidden = !!list.querySelector(".note-row:not([hidden])");
+  if (search.value) {
+    search.value = "";
+    filterNotes();
+  }
+  if (block === undefined) {
+    await openNote(note);
+    return;
+  }
+  if (active && selected === note.id && !source.hidden) {
+    displayPage(active, false);
+  }
+  await openNote(note, false);
+  if (active && selected === note.id) {
+    revealResult(active.element, Number(block));
+  }
 }
 
-search.addEventListener("input", filterNotes);
-
 function renderNotes() {
-  elementById("note-count").textContent = String(notes.length);
   list.replaceChildren(
     ...notes.map((note) => {
       const row = document.createElement("div");
       row.className = "note-row";
+      row.dataset.draft = locateNote(workspace, note.id).draftId;
       const button = document.createElement("button");
       button.type = "button";
       const label = document.createElement("span");
+      label.className = "note-name";
       label.id = `note-${note.id}`;
       label.textContent = noteLabel(note);
       button.title = label.textContent;
       button.innerHTML = '<svg aria-hidden="true"><use href="#file"/></svg>';
-      button.append(label);
+      button.setAttribute("aria-labelledby", label.id);
+      const text = document.createElement("span");
+      text.className = "note-text";
+      text.append(label);
+      button.append(text);
       if (note.id === selected) {
         button.setAttribute("aria-current", "page");
         titleLabel.textContent = label.textContent;
         document.title = label.textContent + " · Stratalith";
       }
-      button.addEventListener("click", () => void openNote(note));
+      button.addEventListener("click", () => void selectNote(note, row.dataset.block));
       const remove = document.createElement("button");
       remove.type = "button";
       remove.className = "delete-note";
@@ -509,6 +540,9 @@ async function createPage(note: Note, copy?: NoteContent) {
     appearance() {
       pageAppearance(draftId, sampleCover);
     },
+    resume() {
+      mounted.focus();
+    },
     get versions() {
       return draft?.versions;
     },
@@ -519,6 +553,9 @@ async function createPage(note: Note, copy?: NoteContent) {
     },
     async isCurrent() {
       return active === page && (!draft || (await draft.isCurrent()));
+    },
+    async canReuse() {
+      return !canRelease(page) || !draft || (await draft.isCurrent());
     },
     async restore(replacement) {
       if (active !== page) {
@@ -658,10 +695,37 @@ function returnToEditor(page: Page) {
   }
 }
 
+function canRelease(page: Page) {
+  return (
+    !page.shared &&
+    (page.status === "Saved locally" || page.status === "Ready to write")
+  );
+}
+
+function trimRecentPages() {
+  // A mounted page retains its own Wasm instance, rendered tree and undo data.
+  // Keep the editor and the two most recent notes available for quick switching.
+  for (const [id, page] of pages) {
+    if (pages.size <= 3) {
+      break;
+    }
+    if (page !== active && canRelease(page)) {
+      pages.delete(id);
+      page.dispose();
+    }
+  }
+}
+
 async function preparePage(note: Note, copy?: NoteContent) {
   const existing = pages.get(note.id);
   if (existing) {
-    return existing;
+    const reuse = await existing.canReuse();
+    pages.delete(note.id);
+    if (reuse) {
+      pages.set(note.id, existing);
+      return existing;
+    }
+    existing.dispose();
   }
   const page = await createPage(note, copy);
   if (copy) {
@@ -701,6 +765,7 @@ async function openNote(note: Note, showSource = !source.hidden, copy?: NoteCont
     rememberActive();
     (active?.element ?? template).replaceWith(page.element);
     active = page;
+    trimRecentPages();
     renderSyncButton();
     selected = note.id;
     rememberNote(catalogKey, note.id);
@@ -730,15 +795,7 @@ function setupLocalNotebook() {
   if (workspace.kind !== "local") {
     return undefined;
   }
-  setupBackup(
-    catalog,
-    () =>
-      !opening &&
-      [...pages.values()].every(
-        (page) => !page.status.startsWith("Autosave") && page.status !== "Saving…",
-      ),
-    reopen,
-  );
+  setupBackup(catalog, () => !opening && [...pages.values()].every(canRelease), reopen);
   return setupTrash(catalog, () => !opening, reopen);
 }
 const trash = setupLocalNotebook();

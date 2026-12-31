@@ -427,6 +427,31 @@ function namedVersions(
 
 export type NamedVersions = ReturnType<typeof namedVersions>;
 
+/** Read only the current document, without seeding a note or publishing an edit. */
+export async function draftReader() {
+  const database = await draftDatabase();
+  return {
+    async readNote(id: string, editor: Markdown, known?: number) {
+      const store = database.transaction("draft").objectStore("draft");
+      const key = (name: string) => draftKey(id, name);
+      if (
+        known !== undefined &&
+        known === savedRevision(await read<unknown>(store.get(key("revision"))))
+      ) {
+        return undefined;
+      }
+      const { found, revision } = await loadDraft(store, id, key, editor);
+      if (!found) {
+        return { revision, nodes: [] };
+      }
+      return { revision, nodes: editor.current().nodes };
+    },
+    close() {
+      database.close();
+    },
+  };
+}
+
 export interface ArchivedDraft {
   snapshot?: Uint8Array;
   versions: Omit<NamedVersion, "id">[];

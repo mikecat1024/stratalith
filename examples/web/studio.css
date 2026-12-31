@@ -104,6 +104,16 @@ svg {
 .delete-note svg { width: 15px; height: 15px; }
 .delete-note:hover { color: var(--danger); }
 #empty { padding: 16px 10px; color: var(--muted); }
+#search-status { color: var(--muted); padding: 12px 10px; font-size: 13px; }
+#notes .note-name { display: block; }
+#notes .note-text { display: block; min-width: 0; }
+#notes .excerpt {
+  margin-top: 3px; color: var(--muted); font-size: 12px; font-weight: 400;
+  white-space: normal; overflow-wrap: anywhere; overflow: hidden;
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
+}
+#notes mark { color: var(--ink); background: light-dark(#ffe399, #725329); }
+#workspace #editor > [data-found] { background: var(--active); outline: 4px solid var(--active); border-radius: 2px; }
 .sidebar-end { padding-top: 10px; color: var(--muted); font-size: 13px; }
 #guide-open, #import-note { width: 100%; }
 #file-drop {

@@ -698,6 +698,130 @@ def check_search_filters_note_titles(page: Page, url: str) -> None:
     expect(notes.get_by_role("button", name="Untitled")).to_be_hidden()
 
 
+def check_search_jump(page: Page, url: str) -> None:
+    open_blank_note(page, url)
+    paragraphs = "木立の向こう。\n\n" * 75
+    replace_document(page, f"# 旅行記\n\n{paragraphs}岬の**灯台**へ\n\n帰り道")
+    expect(page.locator("#draft-status")).to_have_text("Saved locally")
+    page.locator("#new-note").click()
+    expect(page.locator("#editor")).to_be_empty()
+    page.reload()
+    expect(page.locator("#editor[contenteditable=true]")).to_be_empty()
+
+    page.keyboard.press("Control+k")
+    page.locator("#search").fill("灯台")
+    expect(page.locator("#notes mark")).to_have_text("灯台")
+    expect(page.locator("#notes .excerpt")).to_have_text("岬の灯台へ")
+    page.keyboard.press("ArrowDown")
+    expect(page.get_by_role("button", name="旅行記")).to_be_focused()
+    page.keyboard.press("Enter")
+
+    expect(page.locator("#editor [data-found]")).to_be_in_viewport()
+    expect(page.locator("#editor [data-found]")).to_have_text("岬の灯台へ")
+    expect(page.locator("#editor")).to_be_focused()
+    expect(page.locator("#search")).to_have_value("")
+    page.keyboard.insert_text("午後は")
+    expect(page.locator("#editor")).to_contain_text("午後は岬の灯台へ")
+
+
+def check_search_latest_query(page: Page, url: str) -> None:
+    page.goto(url)
+    expect(page.locator("#editor h1")).to_have_text("Field notes")
+    search = page.locator("#search")
+
+    search.fill("missing")
+    search.fill("ＳＣＥＮＩＣ")
+
+    expect(page.locator("#notes mark")).to_have_text("scenic")
+    expect(page.locator("#empty")).to_be_hidden()
+    search.fill("missing")
+    expect(page.locator("#empty")).to_be_visible()
+    expect(page.locator("#notes mark")).to_have_count(0)
+    search.fill("coast")
+    page.keyboard.press("Enter")
+    expect(page.locator("#editor [data-found]")).to_contain_text("Coast")
+
+
+def check_search_escape(page: Page, url: str) -> None:
+    open_blank_note(page, url)
+    page.keyboard.insert_text("岬へ")
+    page.keyboard.press("Control+k")
+    page.locator("#search").fill("海")
+
+    page.keyboard.press("Escape")
+    expect(page.locator("#search")).to_have_value("")
+    page.keyboard.press("Escape")
+
+    expect(page.locator("#editor")).to_be_focused()
+    page.keyboard.insert_text("向かう")
+    expect(page.locator("#editor")).to_have_text("岬へ向かう")
+
+
+def check_preferences_resume_selection(page: Page, url: str) -> None:
+    page.goto(url)
+    heading = page.locator("#editor h1")
+    heading.evaluate("(node) => getSelection().collapse(node.firstChild, 5)")
+
+    page.locator("#display-open").click()
+    page.locator("[value=mono] + span").click()
+    page.keyboard.press("Escape")
+    expect(page.locator("#editor")).to_be_focused()
+    page.keyboard.insert_text("work")
+
+    expect(heading).to_have_text("Fieldwork notes")
+
+
+def check_search_excludes_trash(page: Page, url: str) -> None:
+    page.goto(url)
+    expect(page.locator("#editor h1")).to_have_text("Field notes")
+    trash_current(page)
+    expect(page.locator("#editor")).to_be_empty()
+
+    page.locator("#search").fill("scenic")
+
+    expect(page.locator("#empty")).to_be_visible()
+    expect(page.locator("#notes mark")).to_have_count(0)
+    expect(page.locator("#note-count")).to_have_text("0 / 1")
+
+
+def check_reopen_recent_note_after_another_tab(page: Page, url: str) -> None:
+    page.goto(url)
+    expect(page.locator("#editor h1")).to_have_text("Field notes")
+    other = page.context.new_page()
+    other.goto(url)
+    expect(other.locator("#editor h1")).to_have_text("Field notes")
+    page.locator("#new-note").click()
+    expect(page.locator("#editor")).to_be_empty()
+    replace_document(other, "# Field notes\n\n砂浜と貝がら")
+    expect(other.locator("#draft-status")).to_have_text("Saved locally")
+    other.close()
+
+    page.locator("#search").fill("貝がら")
+    page.keyboard.press("Enter")
+
+    expect(page.locator("#editor > p")).to_have_text("砂浜と貝がら")
+
+
+def check_reopen_evicted_note(page: Page, url: str) -> None:
+    open_blank_note(page, url)
+    page.keyboard.insert_text("青い屋根")
+    expect(page.locator("#draft-status")).to_have_text("Saved locally")
+    for title in ("木立の道", "家に帰ろう", "木箱の中", "もう春だ"):
+        page.locator("#new-note").click()
+        expect(page.locator("#editor")).to_be_empty()
+        page.keyboard.insert_text(title)
+        expect(page.locator("#draft-status")).to_have_text("Saved locally")
+
+    page.locator("#notes").get_by_text("青い屋根").click()
+
+    expect(page.locator("#editor")).to_have_text("青い屋根")
+    expect(page.locator(".editor-controls")).to_have_count(3)
+    page.keyboard.insert_text("の家")
+    expect(page.locator("#editor")).to_have_text("青い屋根の家")
+    page.keyboard.press("Control+z")
+    expect(page.locator("#editor")).to_have_text("青い屋根")
+
+
 def check_mobile_note_selection_closes_sidebar(page: Page, url: str) -> None:
     page.set_viewport_size({"width": 390, "height": 844})
     page.goto(url)
@@ -2708,6 +2832,13 @@ def main() -> None:
                     check_locate_empty_paragraph_from_source,
                     check_switch_notes_in_source,
                     check_search_filters_note_titles,
+                    check_search_jump,
+                    check_search_latest_query,
+                    check_search_excludes_trash,
+                    check_search_escape,
+                    check_preferences_resume_selection,
+                    check_reopen_recent_note_after_another_tab,
+                    check_reopen_evicted_note,
                     check_mobile_note_selection_closes_sidebar,
                     check_stale_tab_preserves_saved_edits,
                     check_select_all_table,
