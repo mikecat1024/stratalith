@@ -1,0 +1,7 @@
+node_modules/
+.cloudflare/
+dist/
+/index.html
+.wrangler/
+worker-configuration.d.ts
+.dev.vars*

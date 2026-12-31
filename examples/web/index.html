@@ -8,6 +8,11 @@
 <link rel="manifest" href="./manifest.webmanifest">
 <link rel="stylesheet" href="./history.css">
 <style>
+  #cloud-dialog { max-width: min(390px, 80vw); border: 1px solid var(--line); border-radius: 14px; padding: 22px; background: var(--paper); color: var(--ink); }
+  #cloud-dialog::backdrop { background: #0005; }
+  #cloud-body { display: grid; gap: 12px; overflow-wrap: anywhere; }
+  #cloud-body input, #cloud-body button { width: 100%; min-width: 0; box-sizing: border-box; border: 1px solid var(--line); border-radius: 6px; padding: 9px; background: var(--surface); }
+  #cloud-body button:hover { background: var(--hover); }
   dialog {
     width: min(360px, calc(100vw - 80px)); padding: 22px;
     color: var(--ink); background: var(--paper); border: 1px solid var(--line);
@@ -240,6 +245,12 @@
   <symbol id="trash" viewBox="0 0 24 24"><path d="M4 6h16M9 6V3h6v3M6 6l1 14a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1l1-14M10 10v7m4-7v7"/></symbol>
   <symbol id="file" viewBox="0 0 24 24"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9zM14 3v6h6M8 13h8M8 17h5"/></symbol>
 </svg>
+<dialog id="cloud-dialog" aria-labelledby="cloud-title">
+  <form method="dialog" style="float:right"><button>Close</button></form>
+  <h2 id="cloud-title">Private sync</h2>
+  <div id="cloud-body"></div>
+  <p id="cloud-message" role="status"></p>
+</dialog>
 <aside id="sidebar">
   <div class="brand">
     <img src="./mark.svg" width="30" height="30" alt="">
@@ -266,6 +277,7 @@
     <div id="empty" hidden>No matching notes</div>
   </nav>
   <div class="sidebar-end">
+    <button id="cloud" aria-haspopup="dialog" type="button" hidden>Private sync</button>
     <button id="trash-open" type="button" aria-haspopup="dialog" hidden>
       <svg aria-hidden="true"><use href="#trash"/></svg>
       <span>Trash</span><span id="trash-count"></span>

@@ -1,0 +1,21 @@
+{
+  "name": "deltalith-cloudflare",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "check": "cf workers types && tsc --noEmit && tsc --noEmit -p ../web",
+    "dev": "cf dev",
+    "dev:test": "cf dev --mode test",
+    "build": "cf build",
+    "deploy": "cf deploy"
+  },
+  "devDependencies": {
+    "@cloudflare/vite-plugin": "2.2.3",
+    "cf": "1.4.0",
+    "typescript": "6.0.3",
+    "vite": "8.4.6"
+  },
+  "overrides": {
+    "ws": "8.23.4"
+  }
+}

@@ -23,13 +23,26 @@ case "${1:-}" in
         cp examples/web/test/contracts.html "$asset_dir/contracts.html"
         set -- examples/web/test/contracts.ts
         ;;
+    --cloudflare)
+        asset_dir=target/cloudflare-public
+        build_wasm stratalith.wasm
+        cp examples/cloudflare/_headers "$asset_dir/"
+        # Vite handles the TypeScript entry and CSS for the Cloudflare build.
+        sed -e 's/<html lang="en">/<html lang="en" data-cloud>/' \
+            -e '/rel="manifest"/d' \
+            -e 's|./examples/web/main.js|/web/main.ts|' \
+            -e 's|./history.css|/web/history.css|' \
+            -e 's|./studio.css|/web/studio.css|;s|./mark.svg|/web/mark.svg|g;s|./headland.svg|/web/headland.svg|' \
+            examples/web/index.html > examples/cloudflare/index.html
+        exit 0
+        ;;
     --sync)
         asset_dir=target/example-sync
         build_wasm stratalith.wasm
         set --
         ;;
     '') build_wasm stratalith.wasm ;;
-    *) echo "Usage: $0 [--sync|--test]" >&2; exit 2 ;;
+    *) echo "Usage: $0 [--sync|--test|--cloudflare]" >&2; exit 2 ;;
 esac
 node --input-type=module -e '
     import { createHash } from "node:crypto";

@@ -4,6 +4,8 @@ import { type Note, blankNote, createCatalog, noteLabel } from "./catalog.js";
 import { setupTrash } from "./trash.js";
 import { bindSearch, revealResult } from "./search.js";
 import { setupBackup } from "./backup.js";
+import { cloudPanel } from "./cloud.js";
+import { type CloudAccount, connectCloud } from "./cloud-relay.js";
 import { setupCompletion } from "./completion.js";
 import { setupFormatting } from "./formatting.js";
 import { setupOffline } from "./offline.js";
@@ -111,7 +113,12 @@ if (!(searchInput instanceof HTMLInputElement)) {
 const search = searchInput;
 const markdownButton = buttonById("markdown");
 const draftStatus = elementById("draft-status");
-const workspace = workspaceFor(new URL(location.href));
+const cloud = document.documentElement.hasAttribute("data-cloud");
+const workspaceUrl = new URL(location.href);
+if (cloud) {
+  workspaceUrl.searchParams.delete("relay");
+}
+const workspace = workspaceFor(workspaceUrl);
 const { catalogKey } = workspace;
 const syncButton = buttonById("sync");
 syncButton.hidden = workspace.kind === "local";
@@ -140,6 +147,7 @@ type Page = HistoryPage & {
   dispose: () => void;
   disconnect?: () => void;
   toggleSync: () => void;
+  toggleCloud: (account: CloudAccount, id: string) => void;
 };
 
 function originalNote(): Note {
@@ -519,7 +527,10 @@ async function createPage(note: Note, copy?: NoteContent) {
   let storage = "";
   const renderStatus = () => {
     page.status = storage;
-    if (connection && (storage === "Saved locally" || !storage)) {
+    if (
+      connection &&
+      (storage === "Saved locally" || storage === "Ready to write" || !storage)
+    ) {
       page.status = connection;
     }
     if (page === active) {
@@ -630,6 +641,21 @@ async function createPage(note: Note, copy?: NoteContent) {
       mounted.destroy();
       draft?.close();
       draft = undefined;
+    },
+    toggleCloud(account, id) {
+      if (page.disconnect) {
+        page.disconnect();
+        page.disconnect = undefined;
+        setConnection("");
+        return;
+      }
+      page.disconnect = connectCloud(
+        account,
+        id,
+        mounted.sharing,
+        () => noteTitle(markdown.current().nodes),
+        setConnection,
+      );
     },
     toggleSync() {
       if (!sync) {
@@ -1015,6 +1041,34 @@ document.addEventListener("keydown", (event) => {
 });
 renderNotes();
 await openNote(firstNote);
-if (workspace.kind === "local" && active) {
+if (cloud) {
+  elementById("delete-description").textContent = local(
+    "Move the local copy to Trash. Any synced copy stays on the server.",
+    "この端末のノートをゴミ箱に移します。同期済みのコピーはサーバーに残ります。",
+  );
+  cloudPanel(
+    () => ({ id: selected, connected: !!active?.disconnect }),
+    async (id) => {
+      const saved = catalog.list();
+      let note = saved.notes.find((entry) => entry.id === id);
+      if (!note) {
+        if (saved.trash.some((entry) => entry.note.id === id)) {
+          throw new Error(
+            local(
+              "Restore this note from Trash first.",
+              "先にゴミ箱からノートを復元してください。",
+            ),
+          );
+        }
+        note = { id, title: "" };
+        if (!storeNote(note, true)) {
+          throw new Error(ui("Could not read the note list in this browser."));
+        }
+      }
+      await openNote(note, false);
+    },
+    (account, id) => active?.toggleCloud(account, id),
+  );
+} else if (workspace.kind === "local" && active) {
   setupOffline();
 }
