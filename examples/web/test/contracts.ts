@@ -2124,12 +2124,33 @@ async function continuationContracts() {
   equal(inputs, ["今日は", "今日は", "明日", "明日"]);
 }
 
+async function linkContracts() {
+  const local = await loadMarkdown("./stratalith.wasm");
+  equal(local.sharing.operation(0), null);
+  const label: DocumentSelection = [0, 3, 0, 1, 0];
+  insert(local, "前🌊景後");
+  const before = local.captureDraft.count();
+
+  equal(local.edit(EditCommand.SetLink, label, "data:text/plain,hidden"), null);
+  equal(local.edit(EditCommand.RemoveLink, label), null);
+  equal(local.captureDraft.count(), before);
+  local.edit(EditCommand.SetLink, label, "https://example.org/map");
+
+  equal(local.toMarkdown(), "前[🌊景](<https://example.org/map>)後\n");
+  equal(local.current().selection, label);
+  local.edit(EditCommand.SetLink, label, "https://example.org/new");
+  equal(local.toMarkdown(), "前[🌊景](<https://example.org/new>)後\n");
+  local.edit(EditCommand.RemoveLink, label);
+  equal(local.toMarkdown(), "前🌊景後\n");
+  local.edit(EditCommand.Undo, label);
+  equal(local.toMarkdown(), "前[🌊景](<https://example.org/new>)後\n");
+}
+
 async function run() {
   await continuationContracts();
   await persistenceContracts();
   await slashMenuContracts();
-  const local = await loadMarkdown("./stratalith.wasm");
-  equal(local.sharing.operation(0), null);
+  await linkContracts();
   await presentationContracts();
   await sharedShortcutPublishesEveryLocalOperation();
   await remoteSplitPreservesCaret();

@@ -60,6 +60,9 @@ pub enum Command {
     /// Toggle the given style on text within a single paragraph or heading.
     /// Other selections are left intact. Preserve both ends for further styling.
     ToggleFormat(stratalith_document::InlineFormat),
+    /// Set the web destination for a label or remove its link with `None`.
+    /// Invalid URLs and mixed selections leave the document and undo log intact.
+    SetLink(Option<String>),
     /// Replaces a host-resolved range, recording the dispatch selection for Undo.
     /// Empty content deletes the range. A collapsed empty replacement is a no-op.
     ReplaceRange {
@@ -242,6 +245,7 @@ impl EditorEngine {
                 | Command::Paste { .. }
                 | Command::ApplyTransaction { .. }
                 | Command::ToggleFormat(_)
+                | Command::SetLink(_)
                 | Command::InsertHardBreak
                 | Command::IndentListItem
                 | Command::OutdentListItem => return Ok(()),
@@ -274,17 +278,21 @@ impl EditorEngine {
                 Ok(vec![EditStep::standalone(document, after)])
             }
             Command::InsertText(text) if text.is_empty() => Ok(Vec::new()),
-            Command::ToggleFormat(style) => {
-                let transaction = Transaction::new([Edit::ToggleFormat {
+            Command::ToggleFormat(style) => self.edit_label(
+                selection,
+                Edit::ToggleFormat {
                     target: selection,
                     style,
-                }]);
-                match transaction.stage(&self.document) {
-                    Ok((document, _)) => Ok(vec![EditStep::standalone(document, selection)]),
-                    Err(EditError::IncompatibleBlockContents) => Ok(Vec::new()),
-                    Err(error) => Err(error),
-                }
-            }
+                },
+            ),
+            Command::SetLink(Some(url)) if !is_web_url(&url) => Ok(Vec::new()),
+            Command::SetLink(url) => self.edit_label(
+                selection,
+                Edit::SetLink {
+                    target: selection,
+                    url,
+                },
+            ),
             Command::InsertText(text) => {
                 return self.apply_text_input(dispatch, selection, selection, text, now, accepts);
             }
@@ -398,6 +406,14 @@ impl EditorEngine {
         }
         let steps = replace_text(&self.document, before, target, text, now)?;
         self.commit_steps(dispatch, steps, accepts)
+    }
+
+    fn edit_label(&self, selection: BlockSpan, edit: Edit) -> Result<Vec<EditStep>, EditError> {
+        match Transaction::new([edit]).stage(&self.document) {
+            Ok((document, _)) => Ok(vec![EditStep::standalone(document, selection)]),
+            Err(EditError::IncompatibleBlockContents) => Ok(Vec::new()),
+            Err(error) => Err(error),
+        }
     }
 
     fn commit_steps(

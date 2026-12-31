@@ -311,6 +311,10 @@ impl Document {
                 let [start, end] = target.ordered_endpoints(self)?;
                 self.link_range(start, end, &url)?;
             }
+            Edit::SetLink { target, url } => {
+                let [start, end] = target.ordered_endpoints(self)?;
+                self.set_link(start, end, url)?;
+            }
             Edit::InsertFragment { target, fragment } => {
                 self.insert_fragment(target, &fragment, cursor_position_changes)?
             }

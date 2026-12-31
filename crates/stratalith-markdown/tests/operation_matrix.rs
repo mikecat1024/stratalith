@@ -126,6 +126,8 @@ fn edit_every_selection(#[case] markdown: &str) {
         for operation in [
             "type",
             "link",
+            "set link",
+            "remove link",
             "bold",
             "italic",
             "inline code",
@@ -150,6 +152,8 @@ fn edit_every_selection(#[case] markdown: &str) {
             let command = match operation {
                 "type" => Some(Command::InsertText("猫".into())),
                 "link" => Some(Command::InsertText("https://example.org".into())),
+                "set link" => Some(Command::SetLink(Some("https://example.org".into()))),
+                "remove link" => Some(Command::SetLink(None)),
                 "bold" => Some(Command::ToggleFormat(InlineFormat::Strong)),
                 "italic" => Some(Command::ToggleFormat(InlineFormat::Emphasis)),
                 "inline code" => Some(Command::ToggleFormat(InlineFormat::Code)),

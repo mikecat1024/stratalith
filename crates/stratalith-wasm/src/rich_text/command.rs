@@ -265,6 +265,12 @@ extern "C" fn edit_rich_text(
                 52 => Command::ToggleFormat(InlineFormat::Strong),
                 53 => Command::ToggleFormat(InlineFormat::Emphasis),
                 54 => Command::ToggleFormat(InlineFormat::Code),
+                55 => Command::SetLink(Some(
+                    std::str::from_utf8(input)
+                        .map_err(|error| error.to_string())?
+                        .to_owned(),
+                )),
+                56 => Command::SetLink(None),
                 _ => return Err("Unknown rich-text command".into()),
             };
             moved_caret = matches!(command, Command::MoveCaret(_) | Command::Select(_));

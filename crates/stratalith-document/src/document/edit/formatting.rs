@@ -16,6 +16,51 @@ impl InlineFormat {
 }
 
 impl Document {
+    pub(super) fn set_link(
+        &mut self,
+        mut start: TextBlockPosition,
+        mut end: TextBlockPosition,
+        url: Option<String>,
+    ) -> Result<(), EditError> {
+        if start.block != end.block || start.offset >= end.offset {
+            return Err(EditError::IncompatibleBlockContents);
+        }
+        // Look inside the selection even when two links touch at a boundary.
+        start.affinity = Affinity::Downstream;
+        end.affinity = Affinity::Upstream;
+        let first = self.enclosing_link(start)?;
+        if first != self.enclosing_link(end)? {
+            return Err(EditError::IncompatibleBlockContents);
+        }
+        match (first, url) {
+            // link_range also rejects links wholly enclosed by the selection.
+            (None, Some(url)) => self.link_range(start, end, &url),
+            (None, None) => Err(EditError::IncompatibleBlockContents),
+            (Some(id), Some(url)) => {
+                let NodeKind::Link(link) = &mut self.live_mut(id).kind else {
+                    unreachable!("expected enclosing link")
+                };
+                link.url = url;
+                Ok(())
+            }
+            (Some(id), None) => {
+                self.unwrap_inline(id)?;
+                self.join_adjacent_marks(start.block)?;
+                self.normalize(start.block);
+                Ok(())
+            }
+        }
+    }
+
+    fn enclosing_link(&self, position: TextBlockPosition) -> Result<Option<NodeId>, EditError> {
+        let leaf = position.to_node_position(self)?.node();
+        Ok(
+            std::iter::successors(Some(leaf), |&id| self.live(id).parent)
+                .take_while(|&id| !self.live(id).kind.is_block())
+                .find(|&id| matches!(self.live(id).kind, NodeKind::Link(_))),
+        )
+    }
+
     pub(super) fn toggle_format(
         &mut self,
         mut start: TextBlockPosition,
