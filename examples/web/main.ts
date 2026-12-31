@@ -1,3 +1,4 @@
+import { isNoteId, locateNote, original, workspaceFor } from "./workspace.js";
 import { setupCompletion } from "./completion.js";
 import { deleteDraft, openDraft } from "./draft.js";
 import { connectRelay } from "./relay.js";
@@ -62,7 +63,7 @@ const confirmDelete = buttonById("confirm-delete");
 const list = elementById("notes");
 const titleLabel = elementById("title");
 const sidebar = elementById("sidebar");
-const workspace = elementById("workspace");
+const workspaceElement = elementById("workspace");
 const toggle = buttonById("toggle");
 const shade = elementById("shade");
 const compact = matchMedia("(max-width: 760px)");
@@ -74,13 +75,11 @@ const search = searchInput;
 const empty = elementById("empty");
 const markdownButton = buttonById("markdown");
 const draftStatus = elementById("draft-status");
-const relay = new URLSearchParams(location.search).get("relay");
+const workspace = workspaceFor(new URL(location.href));
+const { catalogKey } = workspace;
 const syncButton = buttonById("sync");
-syncButton.hidden = !relay;
-const original = "original";
-let catalogKey = "stratalith-notes:local";
-if (relay) {
-  catalogKey = `stratalith-notes:${new URL(relay, location.href).href}`;
+syncButton.hidden = workspace.kind === "local";
+if (workspace.kind === "demo") {
   elementById("delete-description").textContent =
     "This deletes the note and its history from this browser and stops syncing it. The shared copy stays on the server.";
 }
@@ -101,15 +100,11 @@ function isNote(value: unknown): value is Note {
   if (!value || typeof value !== "object" || !("id" in value) || !("title" in value)) {
     return false;
   }
-  return (
-    typeof value.title === "string" &&
-    typeof value.id === "string" &&
-    (value.id === original || /^[0-9a-f]{32}$/.test(value.id))
-  );
+  return typeof value.title === "string" && isNoteId(value.id);
 }
 
 function originalNote(): Note {
-  if (relay) {
+  if (workspace.kind === "demo") {
     return { id: original, title: "" };
   }
   return { id: original, title: "Field notes" };
@@ -175,17 +170,10 @@ function storeNote(note: Note, create = false) {
   }
 }
 
-function draftIdFor(id: string) {
-  if (relay) {
-    return `${catalogKey}:${id}`;
-  }
-  return id;
-}
-
 function setSidebar(open: boolean) {
   sidebar.hidden = !open;
-  workspace.inert = compact.matches && open;
-  shade.hidden = !workspace.inert;
+  workspaceElement.inert = compact.matches && open;
+  shade.hidden = !workspaceElement.inert;
   toggle.setAttribute("aria-expanded", String(open));
 }
 
@@ -362,8 +350,7 @@ async function createPage(note: Note) {
     connection = message;
     renderStatus();
   };
-  const draftId = draftIdFor(note.id);
-  const pausedKey = `stratalith-paused:${draftId}`;
+  const { draftId, sync } = locateNote(workspace, note.id);
   const autosave = async (
     stored: Awaited<ReturnType<typeof openDraft>>,
     snapshot: DraftCapture,
@@ -412,30 +399,29 @@ async function createPage(note: Note) {
       draft = undefined;
     },
     toggleSync() {
-      if (!relay) {
+      if (!sync) {
         return;
       }
       if (page.disconnect) {
         page.disconnect();
         page.disconnect = undefined;
         setConnection("");
-        localStorage.setItem(pausedKey, "1");
+        localStorage.setItem(sync.pausedKey, "1");
         return;
       }
 
-      let target = new TextEncoder().encode("stratalith-demo1");
-      if (note.id !== original) {
-        target = Uint8Array.from(note.id.match(/../g) ?? [], (byte) =>
-          parseInt(byte, 16),
-        );
-      }
-      page.disconnect = connectRelay(mounted.sharing, relay, target, setConnection);
-      localStorage.removeItem(pausedKey);
+      page.disconnect = connectRelay(
+        mounted.sharing,
+        sync.relay,
+        sync.target,
+        setConnection,
+      );
+      localStorage.removeItem(sync.pausedKey);
     },
   };
   try {
     let initialize;
-    if (!relay && note.id === original) {
+    if (!sync && note.id === original) {
       initialize = () => {
         page.markdown.edit(
           EditCommand.Paste,
@@ -464,7 +450,7 @@ async function createPage(note: Note) {
     },
     { renderExtension: renderExtensions(markdown.preview), renderInline },
   );
-  if (relay && !localStorage.getItem(pausedKey)) {
+  if (sync && !localStorage.getItem(sync.pausedKey)) {
     page.toggleSync();
   }
   return page;
@@ -588,11 +574,11 @@ window.addEventListener("storage", (event) => {
 });
 
 async function removeNote(note: Note) {
-  const id = draftIdFor(note.id);
+  const { draftId, sync } = locateNote(workspace, note.id);
   confirmDelete.disabled = true;
   cancelDelete.disabled = true;
   try {
-    await deleteDraft(id, () => {
+    await deleteDraft(draftId, () => {
       const remaining = readNotes().filter((entry) => entry.id !== note.id);
       if (!remaining.length) {
         remaining.push(blankNote());
@@ -601,7 +587,9 @@ async function removeNote(note: Note) {
     });
     deleteDialog.close();
     refreshNotes();
-    localStorage.removeItem(`stratalith-paused:${id}`);
+    if (sync) {
+      localStorage.removeItem(sync.pausedKey);
+    }
   } catch (error) {
     deleteDialog.close();
     showError(error);

@@ -43,6 +43,8 @@ In the synced demo, use **Pause sync** to keep editing locally and **Resume sync
 to exchange missing operations. The pause survives a reload. After a network
 interruption the editor reconnects automatically. Each relay URL has its own
 notebook, separate from notes created without a relay.
+See [Workspaces and account sync](examples/web/workspaces.md) for storage keys
+and the proposed sign-in flow.
 
 The browser writes a compressed checkpoint on the first save and after
 every 256 new operations. Between checkpoints it appends the latest changes.

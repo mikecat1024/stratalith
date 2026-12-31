@@ -16,6 +16,24 @@ from threading import Thread
 from playwright.sync_api import Page, expect, sync_playwright
 
 
+def check_workspace_isolation(page: Page, url: str) -> None:
+    page.goto(url)
+    heading = page.get_by_role("heading", level=1)
+    heading.evaluate("(node) => document.getSelection().selectAllChildren(node)")
+    page.keyboard.insert_text("Private draft")
+    expect(page.locator("#draft-status")).to_have_text("Saved locally")
+
+    page.goto(f"{url}?relay=/demo")
+    expect(page.locator("#editor[contenteditable=true]")).to_be_empty()
+    page.locator("#editor").click()
+    page.keyboard.insert_text("Demo draft")
+    expect(page.locator("#editor")).to_have_text("Demo draft")
+    page.goto(url)
+
+    expect(heading).to_have_text("Private draft")
+    expect(page.locator("#sync")).to_be_hidden()
+
+
 def check_without_webgpu(page: Page, url: str) -> None:
     page.add_init_script("Object.defineProperty(navigator, 'gpu', {value: undefined})")
     page.goto(url)
@@ -1660,6 +1678,7 @@ def main() -> None:
                 for check in (
                     check_rtl_navigation,
                     check_markdown_download,
+                    check_workspace_isolation,
                     check_without_webgpu,
                     check_suggestion_failure,
                     check_manual_completion,
