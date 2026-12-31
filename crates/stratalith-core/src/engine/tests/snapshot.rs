@@ -1,6 +1,58 @@
 use super::*;
 
 #[test]
+fn preview_crosses_page_boundaries_without_touching_the_open_document() {
+    let mut editor = empty_editor();
+    for _ in 0..540 {
+        type_text(&mut editor, "猫", None);
+    }
+    let editor = EditorEngine::from_snapshot(&editor.snapshot()).unwrap();
+    let saved = editor.snapshot();
+
+    for count in [0, 1, 255, 256, 257, 511, 512, 513, 540] {
+        let earlier = editor.document_at(count).unwrap();
+
+        assert_eq!(
+            earlier.text_content(earlier.blocks()[0]).unwrap(),
+            "猫".repeat(count)
+        );
+    }
+    assert!(editor.document_at(541).is_err());
+    assert_eq!(editor.replica.log.decoded_pages(), 0);
+    assert_eq!(editor.snapshot(), saved);
+}
+
+#[test]
+fn preview_includes_remote_edits_and_undo_without_consuming_redo() {
+    let mut editor = empty_editor();
+    let mut peer = empty_editor();
+    type_text(&mut peer, "first", None);
+    receive(&mut editor, &peer);
+    let before = editor.operation_count();
+    let initial = editor.document().clone();
+    editor
+        .execute(Command::Enter, editor.selection(), None)
+        .unwrap();
+    let split = editor.operation_count();
+    let separated = editor.document().clone();
+    editor
+        .execute(Command::Undo, editor.selection(), None)
+        .unwrap();
+
+    let first = editor.document_at(before).unwrap();
+    let second = editor.document_at(split).unwrap();
+    let undone = editor.document_at(editor.operation_count()).unwrap();
+
+    assert_eq!(tree(&first), tree(&initial));
+    assert_eq!(tree(&second), tree(&separated));
+    assert_eq!(tree(&undone), tree(&initial));
+    editor
+        .execute(Command::Redo, editor.selection(), None)
+        .unwrap();
+    assert_eq!(tree(editor.document()), tree(&separated));
+}
+
+#[test]
 fn deep_snapshot_reopens_with_its_selection() {
     let mut doc = Document::new();
     let mut parent = None;

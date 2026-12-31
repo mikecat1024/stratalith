@@ -240,6 +240,35 @@ impl EditorEngine {
         }
     }
 
+    /// Render the first `count` operations in this replica's commit order.
+    /// A count of zero gives the initial empty paragraph. The returned node IDs
+    /// belong to the preview. The current selection and undo cursor do not move.
+    ///
+    /// ```
+    /// use stratalith_core::{builder::*, Affinity, BlockSpan, Command, EditorEngine, TextBlockPosition};
+    /// let doc = document([paragraph([])])?;
+    /// let at = TextBlockPosition { block: doc.blocks()[0], offset: 0, affinity: Affinity::Downstream };
+    /// let mut editor = EditorEngine::new(doc, BlockSpan::caret(at))?;
+    /// editor.execute(Command::InsertText("one".into()), editor.selection(), None)?;
+    /// let version = editor.operation_count();
+    /// editor.execute(Command::Enter, editor.selection(), None)?;
+    ///
+    /// let earlier = editor.document_at(version)?;
+    ///
+    /// assert_eq!(earlier.text_content(earlier.blocks()[0]).as_deref(), Some("one"));
+    /// assert_eq!(earlier.blocks().len(), 1);
+    /// assert_eq!(editor.document().blocks().len(), 2);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn document_at(&self, count: usize) -> Result<Document, String> {
+        let mut preview = Self::empty_snapshot();
+        let texts = self.replica.log.preview_into(&mut preview.replica, count)?;
+        preview
+            .replica
+            .finish_checkpoint(&mut preview.document, texts)?;
+        Ok(preview.document().clone())
+    }
+
     /// Selection and visible tree for rendering, without the operation log.
     ///
     /// ```
