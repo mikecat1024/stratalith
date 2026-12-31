@@ -118,6 +118,7 @@ export function writingTools(
   elementById("search-key").textContent = mod + "K";
   elementById("new-key").textContent = create;
   elementById("guide-search").textContent = mod + "K";
+  elementById("import-key").textContent = mod + "O";
   elementById("guide-new").textContent = create;
   elementById("guide-export").textContent = mod + "S";
   elementById("guide-undo").textContent = mod + "Z";

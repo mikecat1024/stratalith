@@ -263,6 +263,11 @@
     <div id="empty" hidden>No matching notes</div>
   </nav>
   <div class="sidebar-end">
+    <input type="file" id="file-input" accept=".md,.markdown,text/markdown" hidden>
+    <button id="import-note" type="button" title="Import a Markdown file as a new note" hidden>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 15v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4M12 15V3m-5 5 5-5 5 5"/></svg>
+      <span>Import Markdown</span><kbd id="import-key" aria-hidden="true">⌘ O</kbd>
+    </button>
     <button id="guide-open" type="button" aria-haspopup="dialog">
       <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M9 9a3 3 0 0 1 6 .4c0 2.7-3 2.1-3 4.4M12 17h.01"/></svg>
       <span>Writing guide</span><kbd id="guide-key" aria-hidden="true">⌘ /</kbd>
@@ -274,6 +279,15 @@
   </div>
 </aside>
 <div id="shade" hidden></div>
+<div id="file-drop" hidden>
+  <strong>Drop a Markdown file to create a new note</strong>
+  <span>One UTF-8 file, up to 2 MB</span>
+</div>
+<dialog id="import-dialog" aria-labelledby="import-heading" aria-describedby="import-error">
+  <h2 id="import-heading">Couldn’t import this file</h2>
+  <p id="import-error"></p>
+  <form method="dialog" class="actions"><button type="submit">Close</button></form>
+</dialog>
 <main id="workspace">
   <header>
     <button id="toggle" aria-label="Toggle sidebar" title="Toggle sidebar" aria-controls="sidebar" aria-expanded="true">
@@ -354,6 +368,7 @@
   <div class="guide">
     <h3>Start writing</h3>
     <p>Use <b>New note</b> for a fresh page. Type <kbd>#</kbd> and a space for a title. Use <kbd>/</kbd> on an empty line to insert a heading, list or table.</p>
+    <p id="import-help">Drop a Markdown file to open a new note. Keep the original file. Markdown formatting may change on export.</p>
     <h3>Keep a first draft</h3>
     <p>Open <b>Version history</b> and choose <b>Save version</b>. Later, bring back a paragraph or open that draft as a separate note.</p>
     <h3>Your notes</h3>

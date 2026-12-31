@@ -76,6 +76,7 @@ export function safeUrl(value: string, image = false): boolean {
 }
 
 interface RenderOptions {
+  renderImage?: (image: HTMLImageElement, url: string) => HTMLElement;
   renderInline?: RenderExtensionInline;
   renderExtension?: RenderExtensionBlock;
   /** Show destinations as text without loading remote images or enabling links. */
@@ -117,6 +118,28 @@ function imageDescription(nodes: MarkdownNode[]): string {
     .join("");
 }
 
+function imageElement(
+  node: Extract<MarkdownNode, { kind: "image" | "link" }>,
+  options: RenderOptions,
+) {
+  const image = document.createElement("img");
+  image.alt = imageDescription(node.children);
+  if (node.title !== null) {
+    image.title = node.title;
+  }
+  if (safeUrl(node.url, true)) {
+    if (options.renderImage) {
+      const result = options.renderImage(image, node.url);
+      result.contentEditable = "false";
+      result.setAttribute("data-markdown-image", "");
+      return result;
+    } else {
+      image.setAttribute("src", node.url);
+    }
+  }
+  return image;
+}
+
 function renderDestination(
   node: Extract<MarkdownNode, { kind: "image" | "link" }>,
   options: RenderOptions,
@@ -135,15 +158,7 @@ function renderDestination(
     );
   }
   if (node.kind === "image") {
-    const image = document.createElement("img");
-    image.alt = imageDescription(node.children);
-    if (safeUrl(node.url, true)) {
-      image.setAttribute("src", node.url);
-    }
-    if (node.title !== null) {
-      image.title = node.title;
-    }
-    return image;
+    return imageElement(node, options);
   }
   const link = containerElement("a", node, options);
   if (safeUrl(node.url)) {
@@ -262,14 +277,14 @@ interface RenderedBlock {
   spans: Map<Node, Span>;
 }
 
+const atom =
+  "img, [data-markdown-image], [data-markdown-break], [data-raw-html], [data-extension-inline]";
+
 function indexInline(node: Node, start: number, spans: Map<Node, Span>): number {
   let end = start;
   if (node instanceof Text) {
     end += Array.from(node.data.slice(inlineBoundaryLength(node))).length;
-  } else if (
-    node instanceof HTMLElement &&
-    node.matches("img, [data-markdown-break], [data-raw-html], [data-extension-inline]")
-  ) {
+  } else if (node instanceof HTMLElement && node.matches(atom)) {
     end++;
   } else {
     for (const child of node.childNodes) {
@@ -316,13 +331,7 @@ function caretPoint(block: RenderedBlock, offset: number, upstream: boolean): Po
       if (offset < span.end || upstream || prefix) {
         return last;
       }
-    } else if (
-      node instanceof HTMLElement &&
-      node.matches(
-        "img, [data-markdown-break], [data-raw-html], [data-extension-inline]",
-      ) &&
-      node.parentNode
-    ) {
+    } else if (node instanceof HTMLElement && node.matches(atom) && node.parentNode) {
       const index = [...node.parentNode.childNodes].indexOf(node);
       last = [node.parentNode, index + Number(offset === span.end)];
       if (offset === span.start || upstream) {
@@ -603,13 +612,7 @@ export function renderEditableDocument(
   nodes: MarkdownNode[],
   coordinates: DocumentSelection,
   reuse = false,
-  {
-    renderExtension,
-    renderInline,
-  }: {
-    renderExtension?: RenderExtensionBlock;
-    renderInline?: RenderExtensionInline;
-  } = {},
+  { renderExtension, renderInline, renderImage }: Omit<RenderOptions, "showUrls"> = {},
 ) {
   const keys = nodes.map((node) => JSON.stringify(node));
   let previous: ReturnType<typeof alignRoots>;
@@ -674,7 +677,7 @@ export function renderEditableDocument(
       return;
     }
 
-    const element = renderNode(node, { renderInline });
+    const element = renderNode(node, { renderInline, renderImage });
     const firstIndex = nextIndex;
     const firstLeaf = leaves.length;
     if (current && old) {
