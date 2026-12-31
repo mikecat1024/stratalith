@@ -1105,6 +1105,155 @@ def check_import_image_privacy(page: Page, url: str) -> None:
     expect(page.locator("#source")).to_contain_text(f"![海辺](<{image}>)")
 
 
+def fail_draft_writes(page: Page) -> None:
+    page.evaluate(
+        """() => {
+            const put = IDBObjectStore.prototype.put;
+            document.body.dataset.full = "yes";
+            IDBObjectStore.prototype.put = function(value, key) {
+                if (document.body.dataset.full && this.name === "draft"
+                        && key === "revision") {
+                    throw new DOMException("No space", "QuotaExceededError");
+                }
+                return put.call(this, value, key);
+            };
+        }"""
+    )
+
+
+def would_warn_on_exit(page: Page) -> bool:
+    return page.evaluate(
+        """() => !window.dispatchEvent(new Event("beforeunload", {cancelable: true}))"""
+    )
+
+
+def check_save_failure(page: Page, url: str) -> None:
+    page.goto(url)
+    heading = page.locator("#editor h1")
+    heading.evaluate("(node) => getSelection().selectAllChildren(node)")
+    assert not would_warn_on_exit(page)
+    fail_draft_writes(page)
+    page.keyboard.insert_text("First draft")
+    warning = page.locator("#save-warning")
+    expect(warning).to_contain_text("Storage is full")
+    expect(page.locator("#draft-status")).to_have_text("Not saved")
+    assert would_warn_on_exit(page)
+    with page.expect_download() as event:
+        warning.get_by_role("button", name="Download a copy").click()
+    assert event.value.path().read_text(encoding="utf-8").startswith("# First draft")
+    expect(warning).to_be_visible()
+    page.evaluate("delete document.body.dataset.full")
+
+    warning.get_by_role("button", name="Retry save").click()
+
+    expect(warning).to_be_hidden()
+    expect(page.locator("#draft-status")).to_have_text("Saved locally")
+    expect(page.locator("#editor")).to_be_focused()
+    expect(page.locator("#title")).to_have_text("First draft")
+    assert not would_warn_on_exit(page)
+    page.reload()
+    expect(heading).to_have_text("First draft")
+    page.keyboard.press("ControlOrMeta+z")
+    expect(heading).to_have_text("Field notes")
+
+
+def check_unavailable_drafts(page: Page, url: str) -> None:
+    page.goto(url)
+    heading = page.locator("#editor h1")
+    heading.evaluate("(node) => getSelection().selectAllChildren(node)")
+    page.keyboard.insert_text("Keep this title")
+    expect(page.locator("#title")).to_have_text("Keep this title")
+    with page.context.new_page() as limited:
+        limited.add_init_script(
+            """Object.defineProperty(window, "indexedDB", {
+                get() { throw new DOMException("Unavailable", "InvalidStateError"); }
+            })"""
+        )
+        limited.goto(url)
+        expect(limited.locator("#save-problem")).to_contain_text("Can’t access")
+        expect(limited.locator("#retry-save")).to_be_hidden()
+        assert not would_warn_on_exit(limited)
+
+        limited.locator("#editor").click()
+        limited.keyboard.insert_text("Temporary text")
+
+        expect(limited.locator("#title")).to_have_text("Keep this title")
+        assert would_warn_on_exit(limited)
+        with limited.expect_download() as event:
+            limited.locator("#recover-export").click()
+        assert "Temporary text" in event.value.path().read_text(encoding="utf-8")
+    page.reload()
+    expect(heading).to_have_text("Keep this title")
+
+
+def check_unsaved_switch(page: Page, url: str) -> None:
+    page.goto(url)
+    heading = page.locator("#editor h1")
+    heading.evaluate("(node) => getSelection().selectAllChildren(node)")
+    fail_draft_writes(page)
+    page.keyboard.insert_text("At risk")
+    expect(page.locator("#retry-save")).to_be_visible()
+    page.locator("#new-note").click()
+    expect(page.locator("#editor")).to_be_empty()
+    page.keyboard.insert_text("Another note")
+    expect(page.locator("#draft-status")).to_have_text("Saved locally")
+    expect(page.locator("#recover-export")).to_be_hidden()
+    assert would_warn_on_exit(page)
+
+    page.get_by_role("button", name="Open unsaved note").click()
+
+    expect(heading).to_have_text("At risk")
+    page.evaluate("delete document.body.dataset.full")
+    page.locator("#retry-save").click()
+    expect(page.locator("#save-warning")).to_be_hidden()
+    assert not would_warn_on_exit(page)
+    page.reload()
+    expect(heading).to_have_text("At risk")
+
+
+def check_close_unsaved(page: Page, url: str) -> None:
+    page.goto(url)
+    heading = page.locator("#editor h1")
+    heading.click()
+    heading.evaluate("(node) => getSelection().selectAllChildren(node)")
+    fail_draft_writes(page)
+    page.keyboard.insert_text("Keep this draft")
+    expect(page.locator("#retry-save")).to_be_visible()
+    page.locator("#new-note").click()
+    expect(page.locator("#unsaved-open")).to_be_visible()
+
+    with page.expect_event("dialog") as event:
+        page.close(run_before_unload=True)
+    assert event.value.type == "beforeunload"
+    event.value.dismiss()
+
+    page.locator("#unsaved-open").click()
+    expect(heading).to_have_text("Keep this draft")
+    page.evaluate("delete document.body.dataset.full")
+    page.locator("#retry-save").click()
+    expect(page.locator("#save-warning")).to_be_hidden()
+    with page.expect_event("close"):
+        page.close(run_before_unload=True)
+
+
+def check_japanese_unsaved(page: Page, url: str) -> None:
+    page.set_viewport_size({"width": 320, "height": 480})
+    page.goto(url)
+    heading = page.locator("#editor h1")
+    heading.evaluate("(node) => getSelection().selectAllChildren(node)")
+    fail_draft_writes(page)
+    page.keyboard.insert_text("大事な原稿")
+    expect(page.locator("#save-problem")).to_contain_text("空き容量が足りません")
+    expect(page.get_by_role("button", name="このノートを書き出す")).to_be_visible()
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    page.evaluate("delete document.body.dataset.full")
+
+    page.get_by_role("button", name="再保存").click()
+
+    expect(page.locator("#draft-status")).to_have_text("端末に保存済み")
+    expect(page.locator("#save-warning")).to_be_hidden()
+
+
 def check_autosave(page: Page, url: str) -> None:
     page.goto(url)
     heading = page.get_by_role("heading", level=1)
@@ -3496,6 +3645,7 @@ def main() -> None:
                     check_japanese_note_link,
                     check_japanese_web_link,
                     check_japanese_demo,
+                    check_japanese_unsaved,
                 ):
                     with browser.new_context(
                         locale="ja-JP", service_workers="block"
@@ -3573,6 +3723,10 @@ def main() -> None:
                         prompt="- 企画\n- 設計",
                     ),
                     check_autosave,
+                    check_save_failure,
+                    check_unavailable_drafts,
+                    check_unsaved_switch,
+                    check_close_unsaved,
                     check_notes,
                     check_resume_writing,
                     check_resume_per_tab,

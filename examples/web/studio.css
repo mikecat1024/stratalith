@@ -278,6 +278,20 @@ header svg.crumb { width: 14px; height: 14px; }
   content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); flex: none;
 }
 #draft-status[data-state="error"] { color: var(--danger); }
+header:has(#save-warning:not([hidden])) { flex-wrap: wrap; }
+#save-warning {
+  display: flex; gap: 6px; flex-wrap: wrap; align-items: center; order: 2; flex: 1 1 100%;
+  margin-top: 6px; padding: 8px 10px; border-radius: 8px; line-height: 1.55;
+  color: var(--danger); background: color-mix(in srgb, var(--danger) 8%, var(--paper));
+}
+#save-problem { flex: 1 1 248px; padding-inline: 4px; }
+#save-warning button { font-weight: 550; min-height: 36px; background: var(--paper); border: 1px solid var(--edge); color: var(--ink); }
+#save-warning button:not(:disabled):hover { color: var(--accent); border-color: var(--accent); }
+#save-warning #retry-save { background: var(--solid); color: var(--on-solid); border-color: var(--solid); }
+#save-warning #retry-save:not(:disabled):hover { filter: brightness(1.1); }
+@media (max-height: 540px) {
+  header:has(#save-warning:not([hidden])) { position: static; }
+}
 #save, #sync {
   border: 1px solid var(--edge); padding: 7px 12px; font-weight: 550; color: var(--ink);
   box-shadow: 0 1px 2px #112d2308;

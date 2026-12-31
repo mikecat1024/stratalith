@@ -1,10 +1,11 @@
-import { controlLabel, isJapanese, issue, local, setLanguage, ui } from "./language.js";
+import { controlLabel, issue, local, setLanguage, ui } from "./language.js";
 import { chooseWorkspace } from "./shared-demo.js";
 import { locateNote, original } from "./workspace.js";
 import { type Note, blankNote, createCatalog, noteLabel } from "./catalog.js";
 import { setupTrash } from "./trash.js";
 import { bindSearch, revealResult } from "./search.js";
 import { setupBackup } from "./backup.js";
+import { setupRecovery } from "./recovery.js";
 import { cloudPanel } from "./cloud.js";
 import { type CloudAccount, connectCloud } from "./cloud-relay.js";
 import { setupCompletion } from "./completion.js";
@@ -133,6 +134,7 @@ type Page = HistoryPage & {
   prepareLink: ReturnType<typeof attachEditor>["prepareLink"];
   appearance(): void;
   resume(): void;
+  retrySave(): void;
   canReuse(): Promise<boolean>;
   status: string;
   error: string;
@@ -169,6 +171,25 @@ let active: Page | undefined;
 let opening = false;
 let selected = firstNote.id;
 let pendingDelete: Note | undefined;
+const recovery = setupRecovery({
+  current() {
+    if (active) {
+      return selected;
+    }
+    return undefined;
+  },
+  open(id) {
+    const note = notes.find((entry) => entry.id === id);
+    if (note) {
+      void selectNote(note);
+    }
+  },
+  retry() {
+    active?.retrySave();
+    resumeWriting();
+  },
+  download: save,
+});
 
 setupFormatting(() => {
   if (!opening && source.hidden) {
@@ -535,9 +556,7 @@ function showDraftStatus(message: string) {
     draftStatus.dataset.state = "saved";
   } else if (message.startsWith("Autosave")) {
     draftStatus.dataset.state = "error";
-    if (isJapanese) {
-      draftStatus.textContent = "未保存・書き出して保管してください";
-    }
+    draftStatus.textContent = local("Not saved", "未保存");
   }
 }
 
@@ -555,6 +574,7 @@ async function createPage(note: Note, copy?: NoteContent) {
     throw new Error("Invalid editor template");
   }
   let draft: Awaited<ReturnType<typeof openDraft>> | undefined;
+  let mountedForWriting = false;
   let latest = 0;
   let connection = "";
   let storage = "";
@@ -586,16 +606,23 @@ async function createPage(note: Note, copy?: NoteContent) {
     nodes: MarkdownNode[],
   ) => {
     const change = ++latest;
+    recovery.saving(note.id);
     setStatus("Saving…");
     try {
       await stored.save(snapshot, page.markdown.mergeDraft);
       if (change === latest) {
+        recovery.clear(note.id);
         updateTitle(note.id, nodes);
         setStatus("Saved locally");
       }
     } catch (error) {
       if (change === latest) {
-        setStatus(`Autosave failed: ${String(error)}`);
+        if (error instanceof DOMException && error.name === "QuotaExceededError") {
+          recovery.problem(note.id, "full", true);
+        } else {
+          recovery.problem(note.id, "failed", true);
+        }
+        setStatus("Autosave failed");
       }
     }
   };
@@ -611,8 +638,9 @@ async function createPage(note: Note, copy?: NoteContent) {
     }
     if (draft) {
       void autosave(draft, snapshot, nodes);
-    } else {
-      updateTitle(note.id, nodes);
+    } else if (mountedForWriting) {
+      // Never replace the catalog title if the original draft could not be read.
+      recovery.problem(note.id, "unavailable", true);
     }
   });
   let position: ReturnType<typeof rememberPosition>;
@@ -625,6 +653,11 @@ async function createPage(note: Note, copy?: NoteContent) {
     },
     resume() {
       mounted.focus();
+    },
+    retrySave() {
+      if (draft && page === active && page.status === "Autosave failed") {
+        void autosave(draft, markdown.captureDraft, markdown.current().nodes);
+      }
     },
     toggleFormat(style) {
       return mounted.toggleFormat(style);
@@ -672,6 +705,7 @@ async function createPage(note: Note, copy?: NoteContent) {
     },
     dispose() {
       closeHistory(page);
+      recovery.clear(note.id);
       latest++;
       page.disconnect?.();
       mounted.destroy();
@@ -733,7 +767,8 @@ async function createPage(note: Note, copy?: NoteContent) {
       draft?.close();
       throw error;
     }
-    setStatus(`Autosave unavailable: ${String(error)}`);
+    recovery.problem(note.id, "unavailable", false);
+    setStatus("Autosave unavailable");
   }
   const mounted = attachEditor(
     element,
@@ -751,6 +786,7 @@ async function createPage(note: Note, copy?: NoteContent) {
       controlLabel,
     },
   );
+  mountedForWriting = true;
   if (sync && !localStorage.getItem(sync.pausedKey)) {
     page.toggleSync();
   }
@@ -875,6 +911,7 @@ async function openNote(note: Note, showSource = !source.hidden, copy?: NoteCont
     rememberNote(catalogKey, note.id);
     displayPage(page, showSource);
     showDraftStatus(page.status);
+    recovery.render();
     status.hidden = !page.error;
     status.textContent = page.error;
     renderNotes();
