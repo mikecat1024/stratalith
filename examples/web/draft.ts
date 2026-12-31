@@ -427,7 +427,7 @@ function namedVersions(
 
 export type NamedVersions = ReturnType<typeof namedVersions>;
 
-export async function deleteDraft(id: string, removeFromCatalog: () => void) {
+export async function deleteDraft(id: string, removeFromCatalog?: () => void) {
   const database = await draftDatabase();
   try {
     await new Promise<void>((resolve, reject) => {
@@ -441,7 +441,7 @@ export async function deleteDraft(id: string, removeFromCatalog: () => void) {
       const chunks = store.delete(rangeFor(id));
       chunks.onsuccess = () => {
         try {
-          removeFromCatalog();
+          removeFromCatalog?.();
         } catch (error) {
           tx.abort();
           if (error instanceof Error) {

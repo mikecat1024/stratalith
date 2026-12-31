@@ -14,6 +14,7 @@ export interface HistoryPage {
   markdown: Markdown;
   readonly shared: boolean;
   readonly versions?: NamedVersions;
+  openCopy(version: Uint8Array, blocks: number): void;
   isCurrent(): Promise<boolean>;
   restore(change: BlockReplacement): Promise<boolean>;
 }
@@ -51,6 +52,7 @@ const message = elementById("history-message");
 const older = buttonById("history-older");
 const newer = buttonById("history-newer");
 const restore = buttonById("history-restore");
+const copy = buttonById("history-copy");
 const cancel = buttonById("history-cancel");
 const previewButton = buttonById("history-preview");
 const changesButton = buttonById("history-changes");
@@ -63,6 +65,7 @@ let pending: number | undefined;
 let preview = false;
 
 function resetConfirmation() {
+  copy.hidden = session?.shared ?? true;
   cancel.hidden = true;
   restore.textContent = "Restore version";
   message.textContent = "History on this device";
@@ -85,6 +88,7 @@ function invalidate(reason: string) {
   older.disabled = true;
   newer.disabled = true;
   restore.disabled = true;
+  copy.disabled = true;
   changesButton.disabled = true;
   previewButton.disabled = true;
   content.replaceChildren();
@@ -96,6 +100,8 @@ function invalidate(reason: string) {
 function showChanges(comparison: Comparison) {
   save.disabled = !comparison.operationCount;
   const { changes, saved, current, page } = comparison;
+  copy.disabled =
+    saved.length === 1 && saved[0].kind === "paragraph" && !saved[0].children.length;
   const total = changes.length;
   summary.textContent = `${total} changes`;
   if (total === 1) {
@@ -155,6 +161,7 @@ function navigate(index: number, defer = false) {
   if (defer) {
     window.clearTimeout(pending);
     restore.disabled = true;
+    copy.disabled = true;
     save.disabled = true;
     resetConfirmation();
     pending = window.setTimeout(() => compare(comparison, target), 80);
@@ -262,6 +269,7 @@ async function chooseVersion(version?: NamedVersion) {
   });
   resetConfirmation();
   restore.disabled = true;
+  copy.disabled = true;
   save.disabled = true;
   summary.textContent = "Loading…";
   content.replaceChildren();
@@ -404,12 +412,20 @@ cancel.addEventListener("click", () => {
   resetConfirmation();
   restore.focus();
 });
+copy.addEventListener("click", () => {
+  const comparison = review;
+  if (comparison && isActive(comparison) && !comparison.page.shared && !copy.disabled) {
+    dialog.close();
+    comparison.page.openCopy(comparison.version, comparison.saved.length);
+  }
+});
 restore.addEventListener("click", () => {
   if (!review || restore.disabled) {
     return;
   }
   if (cancel.hidden) {
     cancel.hidden = false;
+    copy.hidden = true;
     restore.textContent = "Confirm restore";
     message.textContent =
       "Replace the entire note with this version? You can undo this edit.";

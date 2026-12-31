@@ -84,7 +84,8 @@ if (workspace.kind === "demo") {
     "This deletes the note and its history from this browser and stops syncing it. The shared copy stays on the server.";
 }
 
-type Note = { id: string; title: string };
+type Note = { id: string; title: string; copyLabel?: string };
+type NoteContent = { version: Uint8Array; blocks: number };
 type Page = HistoryPage & {
   element: HTMLElement;
   status: string;
@@ -100,7 +101,11 @@ function isNote(value: unknown): value is Note {
   if (!value || typeof value !== "object" || !("id" in value) || !("title" in value)) {
     return false;
   }
-  return typeof value.title === "string" && isNoteId(value.id);
+  return (
+    typeof value.title === "string" &&
+    isNoteId(value.id) &&
+    (!("copyLabel" in value) || typeof value.copyLabel === "string")
+  );
 }
 
 function originalNote(): Note {
@@ -169,6 +174,25 @@ function storeNote(note: Note, create = false) {
   } catch (error) {
     showError(error);
   }
+}
+
+function noteLabel(note: Note) {
+  return note.copyLabel ?? (note.title || "Untitled");
+}
+
+function registerCopy(id: string, nodes: MarkdownNode[]) {
+  const entries = readNotes();
+  const labels = new Set(entries.map(noteLabel));
+  const title = titleFromHeading(nodes);
+  const base = title || "Untitled";
+  let copyLabel = `Copy of ${base}`;
+  for (let index = 2; labels.has(copyLabel); index++) {
+    copyLabel = `Copy ${index} of ${base}`;
+  }
+  entries.push({ id, title, copyLabel });
+  writeNotes(entries);
+  notes = entries;
+  search.value = "";
 }
 
 function setSidebar(open: boolean) {
@@ -255,7 +279,7 @@ function renderNotes() {
       button.type = "button";
       const label = document.createElement("span");
       label.id = `note-${note.id}`;
-      label.textContent = note.title || "Untitled";
+      label.textContent = noteLabel(note);
       button.title = label.textContent;
       button.innerHTML = '<svg aria-hidden="true"><use href="#file"/></svg>';
       button.append(label);
@@ -275,7 +299,7 @@ function renderNotes() {
       remove.addEventListener("click", () => {
         if (!opening) {
           pendingDelete = note;
-          deleteTitle.textContent = note.title || "Untitled";
+          deleteTitle.textContent = noteLabel(note);
           deleteDialog.showModal();
         }
       });
@@ -312,15 +336,20 @@ function inlineText(node: MarkdownNode): string {
   return node.children.map(inlineText).join("");
 }
 
+function titleFromHeading(nodes: MarkdownNode[]) {
+  const h1 = heading(nodes);
+  if (h1) {
+    return inlineText(h1).replace(/\s+/g, " ").trim();
+  }
+  return "";
+}
+
 function updateTitle(noteId: string, nodes: MarkdownNode[]) {
   const note = notes.find(({ id }) => id === noteId);
-  const h1 = heading(nodes);
-  let title = "";
-  if (h1) {
-    title = inlineText(h1).replace(/\s+/g, " ").trim();
-  }
+  const title = titleFromHeading(nodes);
   if (note && note.title !== title) {
     note.title = title;
+    delete note.copyLabel;
     storeNote(note);
     renderNotes();
   }
@@ -334,7 +363,38 @@ function updateSource(page: Page) {
   }
 }
 
-async function createPage(note: Note) {
+function pageInitializer(page: HistoryPage, note: Note, copy?: NoteContent) {
+  const { markdown } = page;
+  if (copy) {
+    // Only the selected tree crosses into the new note, never the original operation log.
+    return () => {
+      const initial = markdown.current();
+      const result = markdown.edit(
+        EditCommand.ReplaceBlocks,
+        initial.selection,
+        undefined,
+        undefined,
+        {
+          version: copy.version,
+          operationCount: 0,
+          current: { start: 0, end: initial.nodes.length },
+          saved: { start: 0, end: copy.blocks },
+        },
+      );
+      if (!result) {
+        throw new Error("Could not copy this version.");
+      }
+    };
+  }
+  if (!page.shared && note.id === original) {
+    return () => {
+      markdown.edit(EditCommand.Paste, markdown.current().selection, sample);
+    };
+  }
+  return undefined;
+}
+
+async function createPage(note: Note, copy?: NoteContent) {
   const element = template.cloneNode(false);
   if (!(element instanceof HTMLElement)) {
     throw new Error("Invalid editor template");
@@ -404,6 +464,11 @@ async function createPage(note: Note) {
     get versions() {
       return draft?.versions;
     },
+    openCopy(version, blocks) {
+      if (active === page && !sync) {
+        void openNote(blankNote(), false, { version, blocks });
+      }
+    },
     async isCurrent() {
       return active === page && (!draft || (await draft.isCurrent()));
     },
@@ -458,16 +523,7 @@ async function createPage(note: Note) {
     },
   };
   try {
-    let initialize;
-    if (!sync && note.id === original) {
-      initialize = () => {
-        page.markdown.edit(
-          EditCommand.Paste,
-          page.markdown.current().selection,
-          sample,
-        );
-      };
-    }
+    const initialize = pageInitializer(page, note, copy);
     const stored = await openDraft(draftId, page.markdown, initialize);
     if (stored.found) {
       setStatus("Saved locally");
@@ -479,6 +535,10 @@ async function createPage(note: Note) {
     }
     updateTitle(note.id, page.markdown.current().nodes);
   } catch (error) {
+    if (copy) {
+      draft?.close();
+      throw error;
+    }
     setStatus(`Autosave unavailable: ${String(error)}`);
   }
   const mounted = attachEditor(
@@ -541,7 +601,27 @@ function returnToEditor(page: Page) {
   }
 }
 
-async function openNote(note: Note, showSource = !source.hidden) {
+async function preparePage(note: Note, copy?: NoteContent) {
+  const existing = pages.get(note.id);
+  if (existing) {
+    return existing;
+  }
+  const page = await createPage(note, copy);
+  if (copy) {
+    // Advertise the new note to other tabs only after its contents are durable.
+    try {
+      registerCopy(note.id, page.markdown.current().nodes);
+    } catch (error) {
+      page.dispose();
+      await deleteDraft(locateNote(workspace, note.id).draftId);
+      throw error;
+    }
+  }
+  pages.set(note.id, page);
+  return page;
+}
+
+async function openNote(note: Note, showSource = !source.hidden, copy?: NoteContent) {
   if (compact.matches) {
     setSidebar(false);
   }
@@ -557,11 +637,7 @@ async function openNote(note: Note, showSource = !source.hidden) {
   markdownButton.disabled = true;
   historyButton.disabled = true;
   try {
-    let page = pages.get(note.id);
-    if (!page) {
-      page = await createPage(note);
-      pages.set(note.id, page);
-    }
+    const page = await preparePage(note, copy);
     rememberActive();
     (active?.element ?? template).replaceWith(page.element);
     active = page;

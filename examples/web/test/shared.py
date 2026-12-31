@@ -43,6 +43,7 @@ def check_remote_markdown(first: Page, second: Page) -> None:
 
 def check_shared_version_restore(first: Page, second: Page, move_to_end: str) -> None:
     first.locator("#history-open").click()
+    expect(first.locator("#history-copy")).to_be_hidden()
     first.locator("#history-save").click()
     first.locator("#version-name").fill("Local milestone")
     first.locator("#version-confirm").click()
