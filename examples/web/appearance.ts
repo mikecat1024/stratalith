@@ -1,3 +1,4 @@
+import { ui } from "./language.js";
 import { buttonById, elementById } from "./elements.js";
 
 const root = document.documentElement;
@@ -28,7 +29,7 @@ function persist(name: string, value: string) {
     localStorage.setItem("stratalith-appearance:" + name, value);
   } catch {
     notice.hidden = false;
-    notice.textContent = "This browser could not save your preferences.";
+    notice.textContent = ui("This browser could not save your preferences.");
   }
 }
 

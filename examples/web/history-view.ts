@@ -1,3 +1,4 @@
+import { local, ui } from "./language.js";
 import {
   type Markdown,
   type MarkdownNode,
@@ -30,7 +31,7 @@ function paper(markdown: Markdown, nodes: MarkdownNode[]) {
     input.disabled = true;
   }
   for (const blank of view.querySelectorAll("p:empty")) {
-    blank.append(element("span", "blank", "Empty paragraph"));
+    blank.append(element("span", "blank", ui("Empty paragraph")));
   }
   return view;
 }
@@ -67,7 +68,10 @@ function changeTitle(change: Change, saved: MarkdownNode[], current: MarkdownNod
     start = change.saved.start;
   }
   if (nodes.length > 1) {
-    return `Blocks ${start + 1}–${start + nodes.length}`;
+    return local(
+      `Blocks ${start + 1}–${start + nodes.length}`,
+      `ブロック ${start + 1}〜${start + nodes.length}`,
+    );
   }
   return blockTitle(nodes[0], start + 1);
 }
@@ -75,23 +79,23 @@ function changeTitle(change: Change, saved: MarkdownNode[], current: MarkdownNod
 function blockTitle(node: MarkdownNode, number: number) {
   switch (node.kind) {
     case "heading":
-      return `Heading · Block ${number}`;
+      return local(`Heading · Block ${number}`, `見出し ${number}`);
     case "paragraph":
-      return `Paragraph ${number}`;
+      return local(`Paragraph ${number}`, `段落 ${number}`);
     case "quote":
-      return `Quote · Block ${number}`;
+      return local(`Quote · Block ${number}`, `引用 ${number}`);
     case "codeBlock":
-      return `Code · Block ${number}`;
+      return local(`Code · Block ${number}`, `コード ${number}`);
     case "bullet":
     case "ordered":
-      return `List · Block ${number}`;
+      return local(`List · Block ${number}`, `リスト ${number}`);
     case "extensionBlock":
       if (node.id === "gfm.table") {
-        return `Table · Block ${number}`;
+        return local(`Table · Block ${number}`, `表 ${number}`);
       }
-      return `Block ${number}`;
+      return local(`Block ${number}`, `ブロック ${number}`);
     default:
-      return `Block ${number}`;
+      return local(`Block ${number}`, `ブロック ${number}`);
   }
 }
 
@@ -108,10 +112,10 @@ function changeBody(
 ) {
   const rows = document.createDocumentFragment();
   if (!saved.length) {
-    return changeRow("Current", "current", paper(markdown, current));
+    return changeRow(ui("Current"), "current", paper(markdown, current));
   }
   if (!current.length) {
-    return changeRow("Earlier", "saved", paper(markdown, saved));
+    return changeRow(ui("Earlier"), "saved", paper(markdown, saved));
   }
   const left = paper(markdown, saved);
   const right = paper(markdown, current);
@@ -123,8 +127,8 @@ function changeBody(
     right.firstElementChild?.replaceChildren(marked.current);
   }
   rows.append(
-    changeRow("Earlier", "saved", left),
-    changeRow("Current", "current", right),
+    changeRow(ui("Earlier"), "saved", left),
+    changeRow(ui("Current"), "current", right),
   );
   return rows;
 }
@@ -132,11 +136,11 @@ function changeBody(
 function restoreButton(change: Change, restore: (change: Change) => void) {
   const button = element("button", "history-apply");
   button.type = "button";
-  let label = "Restore";
+  let label = ui("Restore");
   if (change.saved.start === change.saved.end) {
-    label = "Remove addition";
+    label = ui("Remove addition");
   } else if (change.current.start === change.current.end) {
-    label = "Bring back";
+    label = ui("Bring back");
   }
   button.innerHTML =
     '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m8 4-5 5 5 5M4 9h10a6 6 0 0 1 6 6v4"/></svg>';
@@ -153,10 +157,10 @@ export function versionChanges(
   restore: (change: Change) => void,
 ) {
   if (!changes.length) {
-    return element("p", "history-empty", "This version matches the current note.");
+    return element("p", "history-empty", ui("This version matches the current note."));
   }
   const list = element("div", "history-changes");
-  const more = element("button", "history-more", "Show more changes");
+  const more = element("button", "history-more", ui("Show more changes"));
   more.type = "button";
   let start = 0;
   const append = () => {

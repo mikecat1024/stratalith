@@ -44,12 +44,12 @@ function place(element: HTMLElement, left: number, top: number) {
   );
 }
 
-function button(label: string, title: string) {
+function button(label: string, title: string, controlLabel: (label: string) => string) {
   const control = document.createElement("button");
   control.type = "button";
-  control.textContent = label;
-  control.title = title;
-  control.setAttribute("aria-label", title);
+  control.textContent = controlLabel(label);
+  control.title = controlLabel(title);
+  control.setAttribute("aria-label", control.title);
   control.addEventListener("mousedown", (event) => event.preventDefault());
   return control;
 }
@@ -329,9 +329,14 @@ function aligned(offset: { left: number; top: number } | undefined) {
   return offset?.left === window.scrollX && offset.top === window.scrollY;
 }
 
+export interface ControlHost {
+  editor: HTMLElement;
+  signal: AbortSignal;
+  controlLabel: (label: string) => string;
+}
+
 export function bindControls(
-  editor: HTMLElement,
-  signal: AbortSignal,
+  { editor, signal, controlLabel }: ControlHost,
   current: () => DocumentSelection,
   at: (element: Element) => DocumentSelection | null,
   edit: (...args: Parameters<Edit>) => boolean,
@@ -543,7 +548,7 @@ export function bindControls(
     if (!list) {
       return;
     }
-    const grip = button("⠿", "Move list item");
+    const grip = button("⠿", "Move list item", controlLabel);
     const rect = item.getBoundingClientRect();
     const height = parseFloat(getComputedStyle(item).lineHeight) || rect.height;
     holder.replaceChildren(grip);
@@ -570,7 +575,7 @@ export function bindControls(
           if (!enabled) {
             return;
           }
-          const entry = button(title, title);
+          const entry = button(title, title, controlLabel);
           entry.addEventListener("click", () => {
             hide();
             editor.focus({ preventScroll: true });
@@ -672,7 +677,7 @@ export function bindControls(
     const menu = (anchor: HTMLElement, axis: "row" | "column") => {
       const panel = document.createElement("div");
       const option = (title: string, command: EditCommand, gap?: number) => {
-        const item = button(title, title);
+        const item = button(title, title, controlLabel);
         panel.append(item);
         action(item, command, gap);
         return item;
@@ -689,12 +694,12 @@ export function bindControls(
       }
       showMenu(anchor, panel);
     };
-    const rows = button("⠿", "Row options or drag to move");
-    const columns = button("⠿", "Column options or drag to move");
+    const rows = button("⠿", "Row options or drag to move", controlLabel);
+    const columns = button("⠿", "Column options or drag to move", controlLabel);
     rows.classList.add("table-edge", "row-handle");
     columns.classList.add("table-edge", "column-handle");
-    const addRow = button("+", "Append row");
-    const addColumn = button("+", "Append column");
+    const addRow = button("+", "Append row", controlLabel);
+    const addColumn = button("+", "Append column", controlLabel);
     addRow.className = "table-add";
     addColumn.className = "table-add";
     // Center the plus on the visible span, keeping the bar outside the cells.
@@ -753,8 +758,8 @@ export function bindControls(
   };
   const language = (pre: HTMLElement) => {
     const field = document.createElement("input");
-    field.placeholder = "Plain text";
-    field.setAttribute("aria-label", "Code language");
+    field.placeholder = controlLabel("Plain text");
+    field.setAttribute("aria-label", controlLabel("Code language"));
     field.value = pre.dataset.language ?? "";
     const list = document.createElement("datalist");
     list.id =
@@ -827,7 +832,7 @@ export function bindControls(
       label = "Move table";
       height = element.rows[0]?.getBoundingClientRect().height ?? height;
     }
-    const grip = button("⠿", label);
+    const grip = button("⠿", label, controlLabel);
     holder.replaceChildren(grip);
     place(grip, box.left - 46, box.top + (Math.min(height, box.height) - 20) / 2);
     handle(

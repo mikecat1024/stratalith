@@ -1,3 +1,4 @@
+import { issue, local, ui } from "./language.js";
 import {
   type BlockReplacement,
   type Markdown,
@@ -68,11 +69,12 @@ let preview = false;
 function resetConfirmation() {
   copy.hidden = session?.shared ?? true;
   cancel.hidden = true;
-  restore.textContent = "Restore version";
-  message.textContent = "History on this device";
+  restore.textContent = ui("Restore version");
+  message.textContent = ui("History on this device");
   if (session?.shared) {
-    message.textContent =
-      "Named versions stay here. Restored edits are shared when sync is on.";
+    message.textContent = ui(
+      "Named versions stay here. Restored edits are shared when sync is on.",
+    );
   }
 }
 
@@ -93,7 +95,7 @@ function invalidate(reason: string) {
   changesButton.disabled = true;
   previewButton.disabled = true;
   content.replaceChildren();
-  summary.textContent = "Comparison unavailable";
+  summary.textContent = ui("Comparison unavailable");
   resetConfirmation();
   message.textContent = reason;
 }
@@ -118,9 +120,9 @@ function showChanges(comparison: Comparison) {
   const after = writtenBlocks(current);
   copy.disabled = !before.length;
   const total = changes.length;
-  summary.textContent = `${total} changes`;
+  summary.textContent = local(`${total} changes`, `変更${total}件`);
   if (total === 1) {
-    summary.textContent = "1 change";
+    summary.textContent = local("1 change", "変更1件");
   }
   previewButton.setAttribute("aria-pressed", String(preview));
   changesButton.setAttribute("aria-pressed", String(!preview));
@@ -130,7 +132,7 @@ function showChanges(comparison: Comparison) {
     content.replaceChildren();
     const empty = document.createElement("p");
     empty.className = "history-empty";
-    empty.textContent = "Start writing to see earlier versions here.";
+    empty.textContent = ui("Start writing to see earlier versions here.");
     content.append(empty);
   } else if (preview) {
     content.replaceChildren(versionPreview(page.markdown, saved));
@@ -162,7 +164,7 @@ function compare(comparison: Comparison, index: number) {
   try {
     display(comparison, comparison.page.markdown.version(index));
   } catch (error) {
-    invalidate(String(error));
+    invalidate(issue(error));
   }
 }
 
@@ -174,7 +176,10 @@ function navigate(index: number, defer = false) {
   const count = comparison.operationCount;
   range.valueAsNumber = Math.max(0, Math.min(count, index));
   const target = range.valueAsNumber;
-  numberLabel.textContent = `Revision ${target} of ${count}`;
+  numberLabel.textContent = local(
+    `Revision ${target} of ${count}`,
+    `履歴 ${target} / ${count}`,
+  );
   range.setAttribute("aria-valuetext", numberLabel.textContent);
   older.disabled = target === 0;
   newer.disabled = target === count;
@@ -205,19 +210,21 @@ async function apply(comparison: Comparison, change: Change) {
       return;
     }
     if (!current) {
-      invalidate("Another tab changed this note. Reload before restoring.");
+      invalidate(ui("Another tab changed this note. Reload before restoring."));
       return;
     }
     dialog.close();
     if (!(await page.restore({ version, operationCount, ...change }))) {
-      throw new Error("Could not restore this version. Reopen history and try again.");
+      throw new Error(
+        ui("Could not restore this version. Reopen history and try again."),
+      );
     }
   } catch (error) {
     if (dialog.open) {
-      invalidate(String(error));
+      invalidate(issue(error));
     } else {
       const status = elementById("status");
-      status.textContent = String(error);
+      status.textContent = issue(error);
       status.hidden = false;
     }
   }
@@ -232,7 +239,7 @@ function switchMode(showPreview: boolean) {
 
 function renderNames(selected = "") {
   const group = document.createElement("optgroup");
-  group.label = "Named versions";
+  group.label = ui("Named versions");
   const occurrences = new Map<string, number>();
   for (const item of named) {
     const count = (occurrences.get(item.name) ?? 0) + 1;
@@ -243,7 +250,7 @@ function renderNames(selected = "") {
     }
     group.append(new Option(label, item.id));
   }
-  select.replaceChildren(new Option("Edit history", ""), group);
+  select.replaceChildren(new Option(ui("Edit history"), ""), group);
   select.value = selected;
   select.hidden = named.length === 0;
 }
@@ -258,7 +265,7 @@ async function loadNames(versions: NamedVersions) {
     }
   } catch (error) {
     if (initial === named && review && dialog.open) {
-      message.textContent = String(error);
+      message.textContent = issue(error);
     }
   }
 }
@@ -283,15 +290,18 @@ async function chooseVersion(version?: NamedVersion) {
   }
   window.clearTimeout(pending);
   pending = undefined;
-  timestamp.textContent = new Date(version.created).toLocaleString(undefined, {
-    dateStyle: "medium",
-    timeStyle: "short",
-  });
+  timestamp.textContent = new Date(version.created).toLocaleString(
+    document.documentElement.lang,
+    {
+      dateStyle: "medium",
+      timeStyle: "short",
+    },
+  );
   resetConfirmation();
   restore.disabled = true;
   copy.disabled = true;
   save.disabled = true;
-  summary.textContent = "Loading…";
+  summary.textContent = ui("Loading…");
   content.replaceChildren();
   try {
     const tree = await version.content.arrayBuffer();
@@ -302,7 +312,7 @@ async function chooseVersion(version?: NamedVersion) {
     }
   } catch (error) {
     if (loading === version || (review === comparison && select.value === version.id)) {
-      invalidate(String(error));
+      invalidate(issue(error));
     }
   }
 }
@@ -397,7 +407,9 @@ export function openHistory(page: HistoryPage, title: string) {
 export function historyChanged(page: HistoryPage) {
   if (dialog.open && review?.page === page) {
     invalidate(
-      "The note changed while you were viewing it. Reopen history to compare again.",
+      ui(
+        "The note changed while you were viewing it. Reopen history to compare again.",
+      ),
     );
   }
 }
@@ -455,12 +467,14 @@ restore.addEventListener("click", () => {
   if (cancel.hidden) {
     cancel.hidden = false;
     copy.hidden = true;
-    restore.textContent = "Confirm restore";
-    message.textContent =
-      "Replace the entire note with this version? You can undo this edit.";
+    restore.textContent = ui("Confirm restore");
+    message.textContent = ui(
+      "Replace the entire note with this version? You can undo this edit.",
+    );
     if (review.page.shared) {
-      message.textContent =
-        "Replace the shared note for everyone when it syncs? You can undo this edit.";
+      message.textContent = ui(
+        "Replace the shared note for everyone when it syncs? You can undo this edit.",
+      );
     }
     cancel.focus();
     return;

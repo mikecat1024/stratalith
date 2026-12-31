@@ -17,6 +17,75 @@ from assets import AssetServer
 from playwright.sync_api import Page, expect, sync_playwright
 
 
+def check_japanese_editor(page: Page, url: str) -> None:
+    page.goto(url)
+    expect(page.locator("html")).to_have_attribute("lang", "ja")
+    expect(page.locator("#editor h1")).to_have_text("海辺の散歩")
+    expect(page.locator("#draft-status")).to_have_text("端末に保存済み")
+
+    page.get_by_role("button", name="新規ノート").click()
+    expect(page.locator("#editor")).to_be_empty()
+    page.keyboard.type("/")
+    page.get_by_role("textbox", name="スラッシュコマンド").fill("h1")
+    page.keyboard.press("Enter")
+    page.keyboard.insert_text("Notes")
+    page.keyboard.press("Enter")
+    page.keyboard.insert_text("Save version")
+
+    expect(page.locator("#title")).to_have_text("Notes")
+    expect(page.locator("#editor > p")).to_have_text("Save version")
+    page.get_by_role("button", name="変更履歴").click()
+    page.get_by_role("button", name="版を保存").click()
+    page.get_by_role("textbox", name="版の名前").fill("Current note")
+    page.locator("#version-confirm").click()
+    expect(page.locator("#history-select option:checked")).to_have_text("Current note")
+    expect(page.locator("#history-summary")).to_have_text("変更0件")
+
+
+def check_language_switch(page: Page, url: str) -> None:
+    page.goto(url)
+    expect(page.locator("#editor h1")).to_have_text("Field notes")
+    page.get_by_role("button", name="Writing preferences").click()
+
+    page.locator("#ui-language").select_option("ja")
+    expect(page.locator("html")).to_have_attribute("lang", "ja")
+
+    expect(page.locator("#editor h1")).to_have_text("Field notes")
+    expect(page.locator("#cover")).to_be_visible()
+    expect(page.get_by_role("button", name="Markdownで書き出す")).to_be_visible()
+    page.get_by_role("button", name="表示設定").click()
+    page.locator("#ui-language").select_option("en")
+    expect(page.locator("html")).to_have_attribute("lang", "en")
+    expect(page.locator("#editor h1")).to_have_text("Field notes")
+    expect(page.get_by_role("button", name="Export Markdown")).to_be_visible()
+
+
+def check_japanese_mobile(page: Page, url: str) -> None:
+    page.set_viewport_size({"width": 320, "height": 568})
+    page.add_init_script("Object.defineProperty(navigator, 'gpu', {value: undefined})")
+    page.goto(url)
+    expect(page.locator("#editor h1")).to_have_text("海辺の散歩")
+
+    page.locator("#ai-open").click()
+    expect(page.locator("#ai-state")).to_have_text("この環境では補完を使えません")
+    expect(page.locator("#ai-start")).to_be_disabled()
+    page.keyboard.press("Escape")
+    page.locator("#history-open").click()
+
+    expect(page.locator("#history-heading")).to_have_text("変更履歴")
+    expect(page.locator("#history-copy")).to_be_in_viewport()
+    assert page.locator("#history-dialog").evaluate(
+        "node => node.scrollWidth === node.clientWidth"
+    )
+    page.keyboard.press("Escape")
+    page.locator("#toggle").click()
+    page.locator("#device").click()
+    save = page.locator("#backup-save")
+    expect(save).to_have_text("バックアップを保存")
+    expect(save).to_be_in_viewport()
+    assert save.evaluate("button => button.offsetHeight < 54")
+
+
 def check_writing_preferences(page: Page, url: str) -> None:
     page.goto(url)
     expect(page.locator("#cover")).to_be_visible()
@@ -2744,11 +2813,18 @@ def main() -> None:
                 )
                 if test_model:
                     check_local_model_completion(
-                        browser.new_page(), f"http://127.0.0.1:{server.server_port}/"
+                        browser.new_page(locale="en-US"),
+                        f"http://127.0.0.1:{server.server_port}/",
                     )
-                page = browser.new_page()
+                page = browser.new_page(locale="en-US")
                 page.goto(f"http://127.0.0.1:{server.server_port}/contracts.html")
                 expect(page.locator("body")).to_have_text("PASS", timeout=30_000)
+                for localized in (check_japanese_editor, check_japanese_mobile):
+                    with browser.new_context(locale="ja-JP") as context:
+                        localized(
+                            context.new_page(),
+                            f"http://127.0.0.1:{server.server_port}/",
+                        )
                 for check in (
                     check_rtl_navigation,
                     check_markdown_download,
@@ -2758,6 +2834,7 @@ def main() -> None:
                     check_demo_blocks_import,
                     check_import_image_privacy,
                     check_writing_preferences,
+                    check_language_switch,
                     check_long_note_heading,
                     check_writing_shortcuts,
                     check_workspace_isolation,
@@ -2925,7 +3002,7 @@ def main() -> None:
                     partial(check_preview_selection, key="Shift+ArrowRight"),
                     partial(check_preview_selection, key="Shift+ArrowDown"),
                 ):
-                    with browser.new_context() as context:
+                    with browser.new_context(locale="en-US") as context:
                         check(
                             context.new_page(),
                             f"http://127.0.0.1:{server.server_port}/",

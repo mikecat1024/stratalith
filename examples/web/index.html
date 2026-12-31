@@ -397,6 +397,15 @@
   </fieldset>
   <label class="check-option"><span>Wide page</span><input type="checkbox" id="wide-page"></label>
   <label class="check-option"><span>Cover on this note</span><input type="checkbox" id="show-cover"></label>
+  <label class="check-option">
+    <span>Language</span>
+    <select id="ui-language" aria-describedby="language-description">
+      <option value="auto">Browser default</option>
+      <option value="en" lang="en">English</option>
+      <option value="ja" lang="ja">日本語</option>
+    </select>
+  </label>
+  <p id="language-description">Changing the language reloads this tab.</p>
   <p id="display-error" role="status" hidden></p>
 </dialog>
 <dialog id="guide-dialog" class="sheet" aria-labelledby="guide-title">
@@ -408,10 +417,10 @@
   </div>
   <div class="guide">
     <h3>Start writing</h3>
-    <p>Use <b>New note</b> for a fresh page. Type <kbd>#</kbd> and a space for a title. Use <kbd>/</kbd> on an empty line to insert a heading, list or table.</p>
+    <p id="guide-start">Use <b>New note</b> for a fresh page. Type <kbd>#</kbd> and a space for a title. Use <kbd>/</kbd> on an empty line to insert a heading, list or table.</p>
     <p id="import-help">Drop a Markdown file to open a new note. Keep the original file. Markdown formatting may change on export.</p>
     <h3>Keep a first draft</h3>
-    <p>Open <b>Version history</b> and choose <b>Save version</b>. Later, bring back a paragraph or open that draft as a separate note.</p>
+    <p id="guide-preserve">Open <b>Version history</b> and choose <b>Save version</b>. Later, bring back a paragraph or open that draft as a separate note.</p>
     <h3>Your notes</h3>
     <p id="storage-help">This browser saves your notes on this device. Export important writing before clearing site data.</p>
     <dl>

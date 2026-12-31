@@ -1,3 +1,4 @@
+import { local, ui } from "./language.js";
 import {
   type RenderExtensionBlock,
   type RenderExtensionInline,
@@ -17,7 +18,7 @@ export const renderInline: RenderExtensionInline = (node) => {
     checkbox.dataset.activateInline = "";
     // Prevent a press from starting a text selection. The click still activates the task.
     checkbox.addEventListener("mousedown", (event) => event.preventDefault());
-    checkbox.setAttribute("aria-label", "タスクの完了");
+    checkbox.setAttribute("aria-label", ui("Complete task"));
     checkbox.checked = node.data !== "[ ]";
     return checkbox;
   }
@@ -51,7 +52,7 @@ export function renderExtensions(
     }
     if (node.id === "example.page-break") {
       const pageBreak = document.createElement("hr");
-      pageBreak.setAttribute("aria-label", "Page break");
+      pageBreak.setAttribute("aria-label", ui("Page break"));
       return pageBreak;
     }
     if (node.id !== "example.callout") {
@@ -59,7 +60,14 @@ export function renderExtensions(
     }
     const aside = document.createElement("aside");
     aside.dataset.callout = node.data;
-    aside.setAttribute("aria-label", node.data);
+    let description = node.data;
+    if (node.data === "note") {
+      description = local("note", "メモ");
+    }
+    if (node.data === "warning") {
+      description = local("warning", "注意");
+    }
+    aside.setAttribute("aria-label", description);
     const title = document.createElement("div");
     title.contentEditable = "false";
     markExtension(title, node, "title");

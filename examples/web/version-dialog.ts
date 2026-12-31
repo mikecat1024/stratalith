@@ -1,3 +1,4 @@
+import { issue, local, ui } from "./language.js";
 import type { NamedVersion, NamedVersions } from "./draft.js";
 import { buttonById, elementById } from "./elements.js";
 
@@ -57,22 +58,32 @@ export function openVersionDialog(request: Action) {
   label.hidden = request.mode === "remove";
   source.hidden = true;
   if (request.mode === "add") {
-    heading.textContent = "Save a named version";
-    description.textContent =
-      "Save the current note in this browser so you can return to it later.";
-    source.replaceChildren(new Option("Current note", "current"));
+    heading.textContent = ui("Save a named version");
+    description.textContent = ui(
+      "Save the current note in this browser so you can return to it later.",
+    );
+    source.replaceChildren(new Option(ui("Current note"), "current"));
     if (request.earlier) {
-      description.textContent = "Choose which version to keep in this browser.";
+      description.textContent = ui("Choose which version to keep in this browser.");
       source.hidden = false;
       source.add(
-        new Option(`Revision ${request.earlier.index} · Viewing now`, "earlier"),
+        new Option(
+          local(
+            `Revision ${request.earlier.index} · Viewing now`,
+            `履歴 ${request.earlier.index}（表示中）`,
+          ),
+          "earlier",
+        ),
       );
     }
-    confirm.textContent = "Save";
+    confirm.textContent = ui("Save");
   } else {
-    heading.textContent = "Delete named version?";
-    description.textContent = `Delete “${request.selected.name}” from this browser? Your note and its edit history will stay intact.`;
-    confirm.textContent = "Delete";
+    heading.textContent = ui("Delete named version?");
+    description.textContent = local(
+      `Delete “${request.selected.name}” from this browser? Your note and its edit history will stay intact.`,
+      `「${request.selected.name}」をこのブラウザから削除しますか？ ノートと編集履歴は残ります。`,
+    );
+    confirm.textContent = ui("Delete");
   }
   setPending(false);
   dialog.showModal();
@@ -103,7 +114,7 @@ async function submit(request: Action) {
     }
   } catch (error) {
     if (action === request) {
-      errorLabel.textContent = String(error);
+      errorLabel.textContent = issue(error);
       errorLabel.hidden = false;
       setPending(false);
     }

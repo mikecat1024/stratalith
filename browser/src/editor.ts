@@ -181,6 +181,8 @@ function readInput(
 }
 
 export interface Presentation {
+  /** Localize control labels and slash command captions without changing their IDs. */
+  controlLabel?: (label: string) => string;
   /** Set or defer the source of an image after URL validation. */
   renderImage?: (image: HTMLImageElement, url: string) => HTMLElement;
   renderExtension?: RenderExtensionBlock;
@@ -251,6 +253,7 @@ export function bindEditor(
     renderExtension,
     renderInline,
     renderImage,
+    controlLabel = (label) => label,
     theme = markdown.theme,
   }: Presentation = {},
 ) {
@@ -321,10 +324,14 @@ export function bindEditor(
   );
   const edit = (...args: InputEdit) => commit(true, args);
 
-  const slash = slashMenu(editor, markdown, edit, restoreAt, listeners.signal);
+  const slash = slashMenu(
+    { editor, signal: listeners.signal, controlLabel },
+    markdown,
+    edit,
+    restoreAt,
+  );
   const hideControls = bindControls(
-    editor,
-    listeners.signal,
+    { editor, signal: listeners.signal, controlLabel },
     selectionNow,
     (element) =>
       read(
