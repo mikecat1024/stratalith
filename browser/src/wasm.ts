@@ -193,7 +193,7 @@ interface MarkdownExports extends WebAssembly.Exports {
   prepare_markdown_input(length: number): number;
   paragraph_exit(block: number, level: number): number;
   search_slash(...selection: DocumentSelection): number;
-  document_markdown(): number;
+  document_markdown(preview: number): number;
   selected_markdown(...arguments_: [...DocumentSelection, number]): number;
   edit_rich_text(
     command: number,
@@ -319,9 +319,54 @@ export const EditCommand = {
   CommitParagraph: 45,
   ActivateInline: 46,
   ActivateLeadingInline: 47,
+  MoveListItem: 48,
 } as const;
 
 export type EditCommand = (typeof EditCommand)[keyof typeof EditCommand];
+
+type EditDestination =
+  | DocumentSelection
+  | { item: number; list: number; gap: number }
+  | { item: number; parent: number }
+  | { item: number; rootGap: number }
+  | { gap: number }
+  | { direction: "up" | "down" };
+
+function editTarget(
+  command: EditCommand,
+  selection: DocumentSelection,
+  destination: EditDestination,
+) {
+  let target = selection;
+  let gap = 0;
+  let op: number = command;
+  if ("direction" in destination) {
+    if (command !== EditCommand.MoveBlocksTo) {
+      throw new Error("Only block moves accept a relative destination");
+    }
+    op = { up: 22, down: 23 }[destination.direction];
+  } else if ("item" in destination) {
+    if (command !== EditCommand.MoveListItem) {
+      throw new Error("Only list item moves accept a list destination");
+    }
+    if ("rootGap" in destination) {
+      op = 50;
+      target = [destination.item, 0, 0, 0, 0];
+      gap = destination.rootGap;
+    } else if ("parent" in destination) {
+      op = 49;
+      target = [destination.item, 0, destination.parent, 0, 0];
+    } else {
+      target = [destination.item, 0, destination.list, 0, 0];
+      gap = destination.gap;
+    }
+  } else if ("gap" in destination) {
+    gap = destination.gap;
+  } else {
+    target = destination;
+  }
+  return { op, target, gap };
+}
 
 function readEditorState(output: Uint8Array) {
   const view = new DataView(output.buffer, output.byteOffset, output.byteLength);
@@ -574,8 +619,12 @@ export async function loadMarkdown(
       }
       return undefined;
     },
-    toMarkdown(this: void) {
-      return decoder.decode(convert(new Uint8Array(), () => api.document_markdown()));
+    /** Preview also shows unfinished edits that cannot yet round-trip through Markdown. */
+    toMarkdown(this: void, options?: { preview?: boolean }) {
+      const preview = Number(options?.preview === true);
+      return decoder.decode(
+        convert(new Uint8Array(), () => api.document_markdown(preview)),
+      );
     },
     current() {
       return readEditorState(convert(new Uint8Array(), () => api.rich_text_state()));
@@ -585,24 +634,9 @@ export async function loadMarkdown(
       selection: DocumentSelection,
       text?: string,
       typingAt?: number,
-      destination:
-        | DocumentSelection
-        | { gap: number }
-        | { direction: "up" | "down" } = selection,
+      destination: EditDestination = selection,
     ) {
-      let target = selection;
-      let gap = 0;
-      let op: number = command;
-      if ("direction" in destination) {
-        if (command !== EditCommand.MoveBlocksTo) {
-          throw new Error("Only block moves accept a relative destination");
-        }
-        op = { up: 22, down: 23 }[destination.direction];
-      } else if ("gap" in destination) {
-        gap = destination.gap;
-      } else {
-        target = destination;
-      }
+      const { op, target, gap } = editTarget(command, selection, destination);
       let movedCaret = false;
       const output = convert(encoder.encode(text), () => {
         const status = api.edit_rich_text(

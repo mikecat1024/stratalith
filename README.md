@@ -24,7 +24,19 @@ in both windows, then type in either one. Run `docker compose down` to stop the 
 Use **New note** to start a document and the sidebar to reopen earlier notes.
 The first level-one heading becomes the note's label. The note list is stored
 on each client. In the synced demo, edits to each note are stored in the
-relay's SQLite database, and both clients start on the same shared note.
+relay's SQLite database, and new clients start on the same shared note.
+Choose **Delete note** in the sidebar to remove a note and its edit history
+from this browser. The shared copy stays on the relay. Deleting the last
+note opens a blank one.
+
+Type `>` followed by a space at the start of a paragraph to quote it.
+Drag a list item's handle up or down to reorder it, right to nest it under
+the previous item, or left to lift it one level. Drop it between other
+blocks to start a separate list. Its children move with it.
+
+Hover over a table or tap a cell to add rows along the bottom edge and
+columns along the right edge. Use **Markdown source** in the header to
+switch between the visual editor and the read-only Markdown text.
 
 Every browser session saves the selection and CRDT operations to IndexedDB.
 In the synced demo, use **Pause sync** to keep editing locally and **Resume sync**

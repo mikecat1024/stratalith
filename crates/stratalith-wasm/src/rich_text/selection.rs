@@ -2,7 +2,7 @@ use stratalith_core::{
     Affinity, BlockSpan, Document, EditorEngine, NodeId, Selection, TextBlockPosition,
 };
 
-fn blocks(document: &Document) -> impl Iterator<Item = NodeId> + '_ {
+pub(super) fn blocks(document: &Document) -> impl Iterator<Item = NodeId> + '_ {
     document
         .walk()
         .filter(|node| node.kind().is_block())

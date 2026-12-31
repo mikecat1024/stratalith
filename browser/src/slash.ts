@@ -13,6 +13,7 @@ export function slashMenu(
   signal: AbortSignal,
 ) {
   const panel = document.createElement("div");
+  panel.className = "slash-menu";
   panel.style.cssText =
     "position:fixed;z-index:10000;width:min(290px,95vw);background:Canvas;color:CanvasText;border:1px solid #8886;border-radius:10px;padding:6px;box-sizing:border-box;box-shadow:0 6px 24px #0002;font:14px system-ui;color-scheme:light dark";
   const query = document.createElement("input");
@@ -65,7 +66,7 @@ export function slashMenu(
         if (button instanceof HTMLElement) {
           button.style.background = "transparent";
           if (position === index) {
-            button.style.background = "#508cf633";
+            button.style.background = "var(--stratalith-menu-selection, #508cf633)";
           }
           button.setAttribute("aria-pressed", String(position === index));
         }
@@ -83,6 +84,13 @@ export function slashMenu(
         alias.textContent = "/" + name;
         alias.style.opacity = "0.65";
         button.append(label, alias);
+        button.addEventListener("pointermove", () => {
+          const next = items.findIndex((item) => item.name === name);
+          if (index !== next) {
+            index = next;
+            highlight();
+          }
+        });
         button.addEventListener("click", () => finish(name));
         list.append(button);
       }

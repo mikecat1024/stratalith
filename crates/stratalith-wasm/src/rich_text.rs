@@ -44,12 +44,24 @@ extern "C" fn rich_text_state() -> bool {
 }
 
 #[unsafe(no_mangle)]
-extern "C" fn document_markdown() -> bool {
+extern "C" fn document_markdown(preview: bool) -> bool {
     convert(|_| {
         with_editor(|editor| {
-            with_markdown(|markdown| markdown.serialize(editor.document()))
-                .map(String::into_bytes)
-                .map_err(|error| error.to_string())
+            with_markdown(|markdown| {
+                if preview {
+                    // A draft can contain extra empty paragraphs while editing.
+                    // Show their spacing, but keep the round-trip check on export.
+                    let mut text = markdown.serialize_fragment(editor.document())?;
+                    if !text.is_empty() {
+                        text.push('\n');
+                    }
+                    Ok(text)
+                } else {
+                    markdown.serialize(editor.document())
+                }
+            })
+            .map(String::into_bytes)
+            .map_err(|error| error.to_string())
         })
     })
 }

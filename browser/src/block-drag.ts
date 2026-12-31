@@ -17,6 +17,16 @@ function inGutter(editor: HTMLElement, event: PointerEvent) {
   );
 }
 
+export function scrollAtEdge(clientY: number) {
+  const delta = Math.min(0, clientY - 32) + Math.max(0, clientY - innerHeight + 32);
+  if (!delta) {
+    return false;
+  }
+  const before = window.scrollY;
+  window.scrollBy(0, Math.max(-20, Math.min(20, delta)));
+  return before !== window.scrollY;
+}
+
 export function bindBlockDrag(
   editor: HTMLElement,
   signal: AbortSignal,
@@ -49,13 +59,8 @@ export function bindBlockDrag(
       drag.focus = focus;
       select(anchor, focus);
     }
-    const delta = Math.min(0, y - 32) + Math.max(0, y - innerHeight + 32);
-    if (delta) {
-      const before = window.scrollY;
-      window.scrollBy(0, Math.max(-20, Math.min(20, delta)));
-      if (before !== window.scrollY) {
-        frame = requestAnimationFrame(update);
-      }
+    if (scrollAtEdge(y)) {
+      frame = requestAnimationFrame(update);
     }
   };
   const down = (event: PointerEvent) => {

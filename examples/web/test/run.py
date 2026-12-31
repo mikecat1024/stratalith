@@ -52,6 +52,131 @@ def check_autosave(page: Page, url: str) -> None:
     expect(page.locator("#editor > h1 + p")).to_have_text("再開")
 
 
+def check_source_visible_from_end_of_note(page: Page, url: str) -> None:
+    paste_document(page, url, "A long note\n\n" * 80)
+    page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
+    offset = page.evaluate("window.scrollY")
+    toggle = page.get_by_role("button", name="Markdown source")
+    button = toggle.bounding_box()
+    assert button
+
+    # Click the sticky header without Playwright scrolling the page first.
+    page.mouse.click(button["x"] + 10, button["y"] + 10)
+
+    expect(toggle).to_have_attribute("aria-pressed", "true")
+    expect(page.locator("#editor")).to_be_hidden()
+    expect(page.locator("#source")).to_be_in_viewport()
+    expect(page.locator("#source")).to_contain_text("A long note")
+    assert page.evaluate("window.scrollY") == 0
+    toggle.click()
+    expect(page.locator("#editor")).to_be_focused()
+    expect(page.locator("#source")).to_be_hidden()
+    assert page.evaluate("window.scrollY") == offset
+
+
+def check_source_returns_to_selection(page: Page, url: str) -> None:
+    page.goto(url)
+    heading = page.locator("#editor h1")
+    heading.evaluate("(node) => getSelection().collapse(node.firstChild, 5)")
+    toggle = page.get_by_role("button", name="Markdown source")
+
+    toggle.click()
+    expect(page.locator("#source")).to_contain_text("# Field notes")
+    toggle.click()
+    page.keyboard.insert_text("work")
+
+    expect(heading).to_have_text("Fieldwork notes")
+    expect(toggle).to_have_attribute("aria-pressed", "false")
+
+
+def open_blank_note(page: Page, url: str) -> None:
+    page.goto(url)
+    page.get_by_role("button", name="New note").click()
+    expect(page.locator("#title")).to_have_text("Untitled")
+    expect(page.locator("#editor")).to_be_focused()
+
+
+def check_source_with_an_unfinished_paragraph(page: Page, url: str) -> None:
+    open_blank_note(page, url)
+    page.keyboard.insert_text("First")
+    page.keyboard.press("Enter")
+    page.keyboard.press("Enter")
+    page.keyboard.insert_text("Last")
+    toggle = page.get_by_role("button", name="Markdown source")
+
+    toggle.click()
+
+    assert page.locator("#source").text_content() == "First\n\n\n\nLast\n"
+    toggle.click()
+    expect(page.locator("#editor > p")).to_have_text(["First", "", "Last"])
+
+
+def check_locate_empty_paragraph_from_source(page: Page, url: str) -> None:
+    open_blank_note(page, url)
+    page.keyboard.insert_text("First")
+    page.keyboard.press("Enter")
+    page.keyboard.press("Enter")
+    page.keyboard.insert_text("Last")
+    page.get_by_role("button", name="Markdown source").click()
+    export = page.get_by_role("button", name="Export Markdown")
+
+    export.click()
+    page.get_by_role("button", name="Go to empty paragraph").click()
+
+    expect(page.locator("#source")).to_be_hidden()
+    expect(page.locator("#status")).to_be_hidden()
+    expect(page.locator("#editor")).to_be_focused()
+    page.keyboard.insert_text("Middle")
+    expect(page.locator("#editor > p")).to_have_text(["First", "Middle", "Last"])
+    with page.expect_download() as event:
+        export.click()
+    assert event.value.path().read_text(encoding="utf-8") == "First\n\nMiddle\n\nLast\n"
+
+
+def check_switch_notes_in_source(page: Page, url: str) -> None:
+    page.goto(url)
+    create = page.get_by_role("button", name="New note")
+    create.click()
+    expect(page.locator("#title")).to_have_text("Untitled")
+    expect(page.locator("#editor")).to_be_focused()
+    page.keyboard.insert_text("Notebook")
+    page.get_by_role("button", name="Markdown source").click()
+    expect(page.locator("#source")).to_have_text("Notebook")
+
+    page.get_by_role("button", name="Field notes").click()
+
+    expect(page.locator("#source")).to_contain_text("# Field notes")
+    expect(page.locator("#editor")).to_be_hidden()
+    create.click()
+    expect(page.locator("#editor")).to_be_focused()
+    expect(page.locator("#source")).to_be_hidden()
+
+
+def check_search_filters_note_titles(page: Page, url: str) -> None:
+    page.goto(url)
+    page.get_by_role("button", name="New note").click()
+    notes = page.get_by_role("navigation", name="Notes")
+
+    notes.get_by_role("searchbox").fill("FIELD")
+
+    expect(notes.get_by_role("button", name="Field notes")).to_be_visible()
+    expect(notes.get_by_role("button", name="Untitled")).to_be_hidden()
+
+
+def check_mobile_note_selection_closes_sidebar(page: Page, url: str) -> None:
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.goto(url)
+    page.get_by_role("button", name="Toggle sidebar").click()
+    expect(page.get_by_role("searchbox")).to_be_focused()
+
+    page.keyboard.press("Tab")
+    page.keyboard.press("Enter")
+
+    expect(page.get_by_role("navigation", name="Notes")).to_be_hidden()
+    expect(page.get_by_role("textbox", name="Visual editor")).to_be_focused()
+    expect(page.locator("#title")).to_have_text("Untitled")
+
+
 def check_notes(page: Page, url: str) -> None:
     page.goto(url)
     notes = page.get_by_role("navigation", name="Notes")
@@ -83,6 +208,105 @@ def check_notes(page: Page, url: str) -> None:
     expect(notes.get_by_role("button", name="Meeting follow-up")).to_have_attribute(
         "aria-current", "page"
     )
+
+
+def check_cancel_delete(page: Page, url: str) -> None:
+    page.goto(url)
+    row = page.locator(".note-row").filter(has_text="Field notes")
+    row.hover()
+    button = row.get_by_role("button", name="Delete note")
+    button.click()
+    dialog = page.get_by_role("dialog", name="Delete “Field notes”?")
+    expect(dialog.get_by_role("button", name="Cancel")).to_be_focused()
+
+    page.keyboard.press("Escape")
+
+    expect(dialog).to_be_hidden()
+    expect(button).to_be_focused()
+    button.click()
+    dialog.get_by_role("button", name="Cancel").click()
+    expect(dialog).to_be_hidden()
+    expect(page.locator("#editor h1")).to_have_text("Field notes")
+
+
+def check_delete_selected_note(page: Page, url: str) -> None:
+    page.goto(url)
+    page.get_by_role("button", name="New note").click()
+    expect(page.locator("#title")).to_have_text("Untitled")
+    page.keyboard.type("# ")
+    page.keyboard.insert_text("Meeting")
+    expect(page.locator("#title")).to_have_text("Meeting")
+    page.get_by_role("button", name="Markdown source").click()
+    row = page.locator(".note-row").filter(has_text="Meeting")
+    row.hover()
+    row.get_by_role("button", name="Delete note").click()
+
+    page.get_by_role("dialog").get_by_role("button", name="Delete").click()
+
+    expect(page.locator("#editor h1")).to_have_text("Field notes")
+    expect(page.locator("#source")).to_be_hidden()
+    expect(row).to_have_count(0)
+    expect(page.locator(".editor-controls")).to_have_count(1)
+    page.reload()
+    expect(page.locator("#editor h1")).to_have_text("Field notes")
+    expect(page.locator(".note-row")).to_have_count(1)
+
+
+def check_delete_inactive_note(page: Page, url: str) -> None:
+    page.goto(url)
+    page.get_by_role("button", name="New note").click()
+    expect(page.locator("#title")).to_have_text("Untitled")
+    page.keyboard.insert_text("Keep this text")
+    expect(page.locator("#draft-status")).to_have_text("Saved locally")
+    row = page.locator(".note-row").filter(has_text="Field notes")
+    row.hover()
+    row.get_by_role("button", name="Delete note").click()
+
+    page.get_by_role("dialog").get_by_role("button", name="Delete").click()
+
+    expect(row).to_have_count(0)
+    expect(page.locator("#editor")).to_have_text("Keep this text")
+    page.reload()
+    expect(page.locator("#editor")).to_have_text("Keep this text")
+    expect(page.locator(".note-row")).to_have_count(1)
+
+
+def check_delete_last_note(page: Page, url: str) -> None:
+    page.goto(url)
+    expect(page.locator("#editor h1")).to_have_text("Field notes")
+    stale = page.context.new_page()
+    stale.goto(url)
+    expect(stale.locator("#editor h1")).to_have_text("Field notes")
+    page.locator(".note-row").hover()
+    page.get_by_role("button", name="Delete note").click()
+
+    page.get_by_role("dialog").get_by_role("button", name="Delete").click()
+
+    expect(page.locator("#title")).to_have_text("Untitled")
+    expect(stale.locator("#title")).to_have_text("Untitled")
+    expect(stale.locator("#editor")).to_have_text("")
+    stale.close()
+    expect(page.locator("#editor")).to_be_focused()
+    assert (
+        page.evaluate(
+            """() => new Promise((resolve, reject) => {
+            const open = indexedDB.open("stratalith-editor");
+            open.onerror = () => reject(open.error);
+            open.onsuccess = () => {
+                const db = open.result;
+                const count = db.transaction("draft").objectStore("draft").count();
+                count.onsuccess = () => resolve(count.result);
+                db.close();
+            };
+        })"""
+        )
+        == 0
+    )
+    page.keyboard.insert_text("Fresh start")
+    expect(page.locator("#draft-status")).to_have_text("Saved locally")
+    page.reload()
+    expect(page.locator("#editor")).to_have_text("Fresh start")
+    expect(page.locator(".note-row")).to_have_count(1)
 
 
 def check_stale_tab_preserves_saved_edits(page: Page, url: str) -> None:
@@ -394,6 +618,148 @@ def check_table_controls(page: Page, url: str) -> None:
     expect(table.locator("td")).to_have_text(["one", "two", ""])
 
 
+def check_table_selection(page: Page, url: str) -> None:
+    page.goto(url)
+    table = page.locator("#editor table")
+    page.locator("#editor > p").first.hover()
+    block = page.get_by_role("button", name="Move block").bounding_box()
+    table.locator("th").first.hover()
+    grip = page.get_by_role("button", name="Move table")
+    handle = grip.bounding_box()
+    row = page.get_by_role("button", name="Row options").bounding_box()
+    assert block and handle and row
+    assert handle["x"] == block["x"]
+    assert handle["x"] + handle["width"] <= row["x"]
+    assert handle["y"] + handle["height"] / 2 == row["y"] + row["height"] / 2
+    dimensions = "t => [t.clientWidth, t.clientHeight, t.scrollWidth, t.scrollHeight]"
+    before = table.evaluate(dimensions)
+
+    grip.click()
+
+    expect(table).to_have_attribute("data-block-selected", "")
+    assert before[:2] == before[2:]
+    assert table.evaluate(dimensions) == before
+    page.keyboard.press("Shift+ArrowDown")
+    expect(page.locator("#editor > [data-block-selected]")).to_have_count(2)
+    assert table.evaluate(dimensions) == before
+
+
+def check_wide_table_selection(page: Page, url: str) -> None:
+    page.set_viewport_size({"width": 320, "height": 640})
+    paste_document(
+        page, url, "Intro\n\n| A | B | C | D | E |\n| --- | --- | --- | --- | --- |"
+    )
+    table = page.locator("#editor table")
+    table.evaluate("t => t.scrollLeft = t.scrollWidth")
+    table.locator("th").last.hover()
+    grip = page.get_by_role("button", name="Move table")
+    handle = grip.bounding_box()
+    row = page.get_by_role("button", name="Row options").bounding_box()
+    assert handle and row
+    assert 0 <= handle["x"] <= row["x"] - handle["width"]
+    metrics = "t => [t.scrollLeft, t.scrollWidth, t.scrollHeight, t.clientHeight]"
+    before = table.evaluate(metrics)
+
+    grip.click()
+
+    expect(table).to_have_attribute("data-block-selected", "")
+    assert before[0] > 0
+    assert before[2] == before[3]
+    assert table.evaluate(metrics) == before
+
+
+def check_drag_table(page: Page, url: str) -> None:
+    paste_document(page, url, "Intro\n\n| Head |\n| --- |\n| Body |\n\nAfter")
+    editor = page.locator("#editor")
+    editor.locator("td").hover()
+    grip = page.get_by_role("button", name="Move table")
+
+    grip.drag_to(editor.locator("> p").last, target_position={"x": 10, "y": 24})
+
+    expect(editor.locator("> p + table td")).to_have_text("Body")
+    page.keyboard.press("Control+z")
+    expect(editor.locator("> table + p")).to_have_text("After")
+
+
+def check_table_edges(page: Page, url: str) -> None:
+    page.goto(url)
+    table = page.locator("#editor table")
+    table.locator("td").first.hover()
+    add_row = page.get_by_role("button", name="Append row")
+    add_column = page.get_by_role("button", name="Append column")
+    box = table.bounding_box()
+    row = add_row.bounding_box()
+    column = add_column.bounding_box()
+    assert box and row and column
+    bottom = box["y"] + box["height"]
+    right = box["x"] + box["width"]
+    x = column["x"] + column["width"] / 2
+    y = row["y"] + row["height"] / 2
+
+    page.mouse.move(box["x"] + 8, bottom + 1, steps=8)
+    page.mouse.move(right - 6, bottom + 1, steps=12)
+    page.mouse.move(x, y, steps=6)
+    expect(add_row).to_be_visible()
+    page.mouse.move(x, box["y"] + 6, steps=10)
+    page.mouse.click(x, box["y"] + 6)
+
+    expect(table.locator("th")).to_have_count(3)
+    expect(add_column).to_be_visible()
+    page.mouse.click(x, box["y"] + 6)
+    expect(table.locator("th")).to_have_count(4)
+    page.mouse.move(box["x"] + 6, y, steps=8)
+    page.mouse.click(box["x"] + 6, y)
+    expect(table.locator("tr")).to_have_count(4)
+    expect(add_row).to_be_visible()
+    page.mouse.move(right + column["width"] + 10, box["y"] + 4, steps=8)
+    expect(add_column).to_be_hidden()
+
+
+def check_wide_table_edges(page: Page, url: str) -> None:
+    page.set_viewport_size({"width": 320, "height": 640})
+    paste_document(
+        page, url, "Intro\n\n| A | B | C | D | E |\n| --- | --- | --- | --- | --- |"
+    )
+    table = page.locator("#editor table")
+    table.locator("th").first.hover()
+    column = page.get_by_role("button", name="Append column")
+    expect(column).to_be_in_viewport()
+
+    column.click()
+    column.click()
+
+    expect(table.locator("th")).to_have_count(7)
+    expect(table.locator("th").last).to_be_in_viewport()
+    expect(column).to_be_in_viewport()
+    assert page.evaluate("document.body.scrollWidth === innerWidth")
+    page.keyboard.insert_text("予定")
+    expect(table.locator("th").last).to_have_text("予定")
+    expect(table.locator("th").last).to_be_in_viewport()
+    page.keyboard.press("Tab")
+    expect(table.locator("td").first).to_be_in_viewport()
+
+
+def check_tall_table_edges(page: Page, url: str) -> None:
+    paste_document(
+        page, url, "Intro\n\n| a | b |\n| --- | --- |\n" + "| one | two |\n" * 48
+    )
+    page.evaluate("window.scrollTo(0, 0)")
+    table = page.locator("#editor table")
+    first = table.locator("th").first
+
+    first.hover()
+
+    row = page.get_by_role("button", name="Append row")
+    column = page.get_by_role("button", name="Append column")
+    expect(row).not_to_be_in_viewport()
+    expect(column).to_be_in_viewport()
+    table_box = table.bounding_box()
+    column_box = column.bounding_box()
+    assert table_box and column_box
+    assert column_box["y"] == table_box["y"]
+    assert column_box["x"] >= table_box["x"] + table_box["width"]
+
+
 def check_row_menu(page: Page, url: str) -> None:
     paste_document(page, url, "Intro\n\n| a | b |\n| --- | --- |\n| one | two |")
     table = page.locator("#editor table")
@@ -411,12 +777,291 @@ def check_column_drag(page: Page, url: str) -> None:
     table.locator("th").first.hover()
     grip = page.get_by_role("button", name="Column options")
     last = table.locator("th").last
+    bounds = last.bounding_box()
+    assert bounds
 
-    grip.drag_to(last, target_position={"x": 40, "y": 10})
+    grip.drag_to(last, target_position={"x": bounds["width"] * 0.75, "y": 10})
 
     expect(table.locator("th")).to_have_text(["b", "a"])
     expect(table.locator("td")).to_have_text(["two", "one"])
     expect(last).to_have_css("text-align", "left")
+
+
+def check_drag_parent_moves_sublist(page: Page, url: str) -> None:
+    page.goto(url)
+    labels = page.locator("#editor > ul > li > p")
+    labels.first.hover()
+    grip = page.get_by_role("button", name="Move list item")
+
+    grip.drag_to(labels.last, target_position={"x": 15, "y": 23})
+
+    expect(labels).to_have_text(["Pack a camera", "Explore the coast"])
+    expect(labels.last.locator("+ ul li")).to_have_text("Walk the headland")
+    page.get_by_role("button", name="Markdown source").click()
+    expect(page.locator("#source")).to_contain_text(
+        "- Pack a camera\n- Explore the coast\n  - Walk the headland"
+    )
+
+
+def check_drag_item_between_paragraphs(page: Page, url: str) -> None:
+    paste_document(
+        page, url, "Intro\n\nBefore\n\nAfter\n\n- Parent\n  - Child\n- Other"
+    )
+    editor = page.locator("#editor")
+    editor.locator("> ul > li > p").first.hover()
+    grip = page.get_by_role("button", name="Move list item")
+
+    grip.drag_to(editor.locator("> p").first, target_position={"x": 10, "y": 23})
+
+    expect(editor.locator("> ul")).to_have_count(2)
+    expect(editor.locator("> p + ul > li > p")).to_have_text(["Parent", "Other"])
+    expect(editor.locator("> ul + p")).to_have_text("After")
+    expect(editor.locator("> ul ul li")).to_have_text("Child")
+    page.keyboard.press("Control+z")
+    expect(editor.locator("> ul")).to_have_count(1)
+    page.keyboard.press("Control+Shift+z")
+    expect(editor.locator("> ul")).to_have_count(2)
+    expect(page.get_by_text("Saved locally", exact=True)).to_be_visible()
+    page.reload()
+    page.get_by_role("button", name="Markdown source").click()
+    assert (
+        "Before\n\n- Parent\n  - Child\n\nAfter\n\n- Other"
+        in page.locator("#source").inner_text()
+    )
+
+
+def check_drag_last_item_after_leaving_list(page: Page, url: str) -> None:
+    open_blank_note(page, url)
+    page.keyboard.insert_text("Before")
+    page.keyboard.press("Enter")
+    page.keyboard.insert_text("After")
+    page.keyboard.press("Enter")
+    page.keyboard.type("- ")
+    page.keyboard.insert_text("移動")
+    page.keyboard.press("Enter")
+    page.keyboard.press("Enter")
+    editor = page.locator("#editor")
+    editor.locator("li p").hover()
+    grip = page.get_by_role("button", name="Move list item")
+
+    grip.drag_to(editor.locator("> p").first, target_position={"x": 8, "y": 24})
+
+    expect(editor.locator("> ul + p")).to_have_text("After")
+    expect(editor.locator("> p:last-child")).to_have_text("")
+    with page.expect_download() as event:
+        page.get_by_role("button", name="Export Markdown").click()
+    assert (
+        event.value.path().read_text(encoding="utf-8")
+        == "Before\n\n- 移動\n\nAfter\n\n\n"
+    )
+
+
+def check_drag_item_scrolls_to_last_paragraph(page: Page, url: str) -> None:
+    page.set_viewport_size({"width": 1024, "height": 520})
+    paste_document(
+        page, url, "Intro\n\n- First\n- Second\n\n" + "Line\n\n" * 26 + "Last"
+    )
+    page.evaluate("window.scrollTo(0, 0)")
+    editor = page.locator("#editor")
+    editor.locator("li p").first.hover()
+    grip = page.get_by_role("button", name="Move list item")
+    last = editor.locator("> p").last
+    expect(last).not_to_be_in_viewport()
+
+    grip.hover()
+    page.mouse.down()
+    page.mouse.move(540, 514)
+    expect(last).to_be_in_viewport(ratio=1)
+    expect(page.locator('[data-axis="block"]')).to_be_visible()
+    page.mouse.up()
+
+    expect(editor.locator("> ul").first.locator("li")).to_have_text("Second")
+    expect(editor.locator("> p:last-of-type + ul li")).to_have_text("First")
+    expect(page.locator("[data-axis]")).to_have_count(0)
+
+
+def check_drag_nested_task_past_table(page: Page, url: str) -> None:
+    paste_document(
+        page, url, "Intro\n\n- Plan\n  - [x] Done\n\n| Head |\n| --- |\n\nEnd"
+    )
+    editor = page.locator("#editor")
+    editor.locator("li li p").hover()
+    grip = page.get_by_role("button", name="Move list item")
+
+    grip.drag_to(editor.locator("th"), target_position={"x": 10, "y": 32})
+
+    expect(editor.locator("li li")).to_have_count(0)
+    expect(editor.locator("> table + ul li")).to_have_text("Done")
+    expect(editor.locator("> table + ul").get_by_role("checkbox")).to_be_checked()
+    page.get_by_role("button", name="Markdown source").click()
+    assert "\n\n- [x] Done\n\nEnd" in page.locator("#source").inner_text()
+
+
+def check_drag_numbered_list_past_heading(page: Page, url: str) -> None:
+    paste_document(page, url, "Intro\n\n7. Seven\n\n## Next\n\nEnd")
+    editor = page.locator("#editor")
+    editor.locator("ol li p").hover()
+    grip = page.get_by_role("button", name="Move list item")
+
+    grip.drag_to(editor.locator("h2"), target_position={"x": 20, "y": 30})
+
+    expect(editor.locator("> ol")).to_have_count(1)
+    expect(editor.locator("> h2 + ol li")).to_have_text("Seven")
+    page.get_by_role("button", name="Markdown source").click()
+    assert "## Next\n\n7. Seven\n\nEnd" in page.locator("#source").inner_text()
+
+
+def drag_item_sideways(page: Page, distance: int) -> None:
+    grip = page.get_by_role("button", name="Move list item")
+    handle = grip.bounding_box()
+    assert handle
+    x = handle["x"] + handle["width"] / 2
+    y = handle["y"] + handle["height"] / 2
+    page.mouse.move(x, y)
+    page.mouse.down()
+    page.mouse.move(x + distance, y, steps=6)
+    expect(page.locator('[data-axis="item"]')).to_be_visible()
+    page.mouse.up()
+
+
+def check_drag_loose_item_and_export(page: Page, url: str) -> None:
+    paste_document(page, url, "Intro\n\n- First\n\n- Second")
+    page.locator("#editor li p").last.hover()
+
+    drag_item_sideways(page, 28)
+
+    expect(page.locator("#editor li li p")).to_have_text("Second")
+    page.get_by_role("button", name="Markdown source").click()
+    source = page.locator("#source").inner_text()
+    assert "- First\n\n  - Second" in source
+    with page.expect_download() as event:
+        page.get_by_role("button", name="Export Markdown").click()
+    assert event.value.path().read_text(encoding="utf-8") == source
+
+
+def check_drag_item_with_two_paragraphs(page: Page, url: str) -> None:
+    paste_document(page, url, "Intro\n\n- First\n\n  More\n- Second\n\nBreak\n\n- Last")
+    editor = page.locator("#editor")
+    editor.locator("li p").first.hover()
+    grip = page.get_by_role("button", name="Move list item")
+
+    grip.drag_to(editor.locator("li p").last, target_position={"x": 12, "y": 4})
+
+    expect(editor.locator("> ul").first.locator("li")).to_have_text("Second")
+    expect(editor.locator("> ul").last.locator("li p")).to_have_text(
+        ["First", "More", "Last"]
+    )
+    page.get_by_role("button", name="Markdown source").click()
+    assert (
+        "- Second\n\nBreak\n\n- First\n\n  More\n\n- Last"
+        in page.locator("#source").inner_text()
+    )
+
+
+def check_drag_last_item_out_of_callout(page: Page, url: str) -> None:
+    paste_document(page, url, "Intro\n\n:::note\n- Move\n:::\n\nAfter")
+    editor = page.locator("#editor")
+    editor.locator("aside li p").hover()
+    grip = page.get_by_role("button", name="Move list item")
+
+    grip.drag_to(editor.locator("> p").last, target_position={"x": 10, "y": 23})
+
+    expect(editor.locator("aside > p")).to_have_text("")
+    expect(editor.locator("> p + ul li")).to_have_text("Move")
+    with page.expect_download() as event:
+        page.get_by_role("button", name="Export Markdown").click()
+    assert ":::note\n\n:::\n\nAfter\n\n- Move" in event.value.path().read_text(
+        encoding="utf-8"
+    )
+    editor.locator("aside > p").click()
+    page.keyboard.insert_text("New")
+    expect(editor.locator("aside > p")).to_have_text("New")
+
+
+def check_drag_indent_subtree(page: Page, url: str) -> None:
+    paste_document(page, url, "Intro\n\n- First\n- Second\n  - Child\n- Third")
+    labels = page.locator("#editor > ul > li > p")
+    labels.nth(1).hover()
+
+    drag_item_sideways(page, 28)
+
+    expect(labels).to_have_text(["First", "Third"])
+    expect(page.locator("#editor ul ul > li > p")).to_have_text(["Second", "Child"])
+    expect(page.locator("#editor ul ul ul > li > p")).to_have_text("Child")
+    page.keyboard.press("Control+z")
+    expect(labels).to_have_text(["First", "Second", "Third"])
+    page.keyboard.press("Control+Shift+z")
+    expect(labels).to_have_text(["First", "Third"])
+    page.locator("#editor ul ul > li > p").first.hover()
+    drag_item_sideways(page, -28)
+    expect(labels).to_have_text(["First", "Second", "Third"])
+    expect(labels.nth(1).locator("+ ul li")).to_have_text("Child")
+
+
+def check_drag_indent_appends_to_nested_list(page: Page, url: str) -> None:
+    page.goto(url)
+    page.locator("#editor > ul > li > p").last.hover()
+
+    drag_item_sideways(page, 32)
+
+    expect(page.locator("#editor ul ul")).to_have_count(1)
+    expect(page.locator("#editor ul ul li")).to_have_text(
+        ["Walk the headland", "Pack a camera"]
+    )
+    page.get_by_role("button", name="Markdown source").click()
+    assert (
+        "- Explore the coast\n  - Walk the headland\n  - Pack a camera"
+        in page.locator("#source").inner_text()
+    )
+
+
+def check_drag_nested_item_to_parent_list(page: Page, url: str) -> None:
+    page.goto(url)
+    labels = page.locator("#editor > ul > li > p")
+    page.locator("#editor li li p").hover()
+    grip = page.get_by_role("button", name="Move list item")
+
+    grip.drag_to(labels.last, target_position={"x": 15, "y": 23})
+
+    expect(labels).to_have_text(
+        ["Explore the coast", "Pack a camera", "Walk the headland"]
+    )
+    expect(page.locator("#editor li ul")).to_have_count(0)
+
+
+def check_vertical_drag_keeps_nested_task_depth(page: Page, url: str) -> None:
+    paste_document(page, url, "Intro\n\n- Parent\n  - [x] First\n  - [ ] Second")
+    tasks = page.locator("#editor ul ul > li > p")
+    tasks.first.hover()
+    grip = page.get_by_role("button", name="Move list item")
+    handle = grip.bounding_box()
+    last = tasks.last.bounding_box()
+    assert handle and last
+    gutter = handle["x"] + handle["width"] / 2
+
+    grip.hover()
+    page.mouse.down()
+    page.mouse.move(gutter, last["y"] + last["height"] * 0.8, steps=6)
+    page.mouse.up()
+
+    expect(tasks).to_have_text(["Second", "First"])
+    expect(tasks.last.get_by_role("checkbox")).to_be_checked()
+    expect(page.locator("#editor > ul > li")).to_have_count(1)
+
+
+def check_ordered_item_move_history(page: Page, url: str) -> None:
+    paste_document(page, url, "Intro\n\n1. First\n2. Second\n3. Third")
+    labels = page.locator("#editor ol > li > p")
+    labels.nth(1).hover()
+    page.get_by_role("button", name="Move list item").click()
+    page.get_by_role("button", name="Move up").click()
+
+    page.keyboard.press("Control+z")
+    restored = labels.all_text_contents()
+    page.keyboard.press("Control+Shift+z")
+
+    assert restored == ["First", "Second", "Third"]
+    expect(labels).to_have_text(["Second", "First", "Third"])
 
 
 def check_move_blocks(page: Page, url: str) -> None:
@@ -524,6 +1169,63 @@ def check_select_all_table(page: Page, url: str) -> None:
 
     expect(editor.locator("table")).to_have_count(0)
     expect(editor).to_have_text("New document")
+
+
+def check_typed_quote(page: Page, url: str) -> None:
+    open_blank_note(page, url)
+    quote = page.locator("#editor > blockquote > p")
+
+    page.keyboard.type("> ")
+
+    expect(quote).to_be_visible()
+    page.keyboard.insert_text("こんにちは")
+    expect(quote).to_have_text("こんにちは")
+    page.get_by_role("button", name="Markdown source").click()
+    assert page.locator("#source").text_content() == "> こんにちは\n"
+    page.get_by_role("button", name="Markdown source").click()
+    page.keyboard.press("Enter")
+    with page.expect_download() as event:
+        page.get_by_role("button", name="Export Markdown").click()
+    assert event.value.path().read_text(encoding="utf-8").rstrip() == "> こんにちは"
+    page.locator("#editor > p").click()
+    page.keyboard.type("3 > 2")
+    expect(page.locator("#editor > p")).to_have_text("3 > 2")
+    expect(quote).to_have_text("こんにちは")
+
+
+def check_composed_quote(page: Page, url: str) -> None:
+    open_blank_note(page, url)
+    editor = page.locator("#editor")
+
+    editor.evaluate("""el => {
+        el.dispatchEvent(new CompositionEvent("compositionstart", {bubbles: true}));
+        el.dispatchEvent(new CompositionEvent("compositionend", {
+            bubbles: true, data: "> こんにちは",
+        }));
+    }""")
+
+    expect(editor.locator("> blockquote p")).to_have_text("こんにちは")
+    page.keyboard.press("Control+z")
+    expect(editor.locator("> p")).to_have_text("> こんにちは")
+    page.keyboard.press("Control+Shift+z")
+    page.keyboard.insert_text("！")
+    expect(editor.locator("> blockquote p")).to_have_text("こんにちは！")
+
+
+def check_quote_in_code_stays_literal(page: Page, url: str) -> None:
+    open_blank_note(page, url)
+    page.keyboard.type("```")
+
+    page.keyboard.insert_text("> こんにちは")
+
+    expect(page.locator("#editor > pre")).to_have_text("> こんにちは")
+    expect(page.locator("#editor blockquote")).to_have_count(0)
+    page.get_by_role("button", name="Markdown source").click()
+    expected = "```\n> こんにちは\n```\n"
+    assert page.locator("#source").text_content() == expected
+    with page.expect_download() as event:
+        page.get_by_role("button", name="Export Markdown").click()
+    assert event.value.path().read_text(encoding="utf-8") == expected
 
 
 def check_typed_callout(page: Page, url: str) -> None:
@@ -693,11 +1395,42 @@ def main() -> None:
                     check_markdown_download,
                     check_autosave,
                     check_notes,
+                    check_cancel_delete,
+                    check_delete_selected_note,
+                    check_delete_inactive_note,
+                    check_delete_last_note,
+                    check_source_visible_from_end_of_note,
+                    check_source_returns_to_selection,
+                    check_source_with_an_unfinished_paragraph,
+                    check_locate_empty_paragraph_from_source,
+                    check_switch_notes_in_source,
+                    check_search_filters_note_titles,
+                    check_mobile_note_selection_closes_sidebar,
                     check_stale_tab_preserves_saved_edits,
                     check_select_all_table,
                     check_table_controls,
+                    check_table_selection,
+                    check_wide_table_selection,
+                    check_drag_table,
+                    check_table_edges,
+                    check_wide_table_edges,
+                    check_tall_table_edges,
                     check_row_menu,
                     check_column_drag,
+                    check_drag_parent_moves_sublist,
+                    check_drag_item_between_paragraphs,
+                    check_drag_last_item_after_leaving_list,
+                    check_drag_item_scrolls_to_last_paragraph,
+                    check_drag_nested_task_past_table,
+                    check_drag_numbered_list_past_heading,
+                    check_drag_loose_item_and_export,
+                    check_drag_item_with_two_paragraphs,
+                    check_drag_last_item_out_of_callout,
+                    check_drag_indent_subtree,
+                    check_drag_indent_appends_to_nested_list,
+                    check_drag_nested_item_to_parent_list,
+                    check_vertical_drag_keeps_nested_task_depth,
+                    check_ordered_item_move_history,
                     check_move_blocks,
                     check_move_history,
                     check_code_language,
@@ -705,6 +1438,9 @@ def main() -> None:
                     check_atomic_block,
                     check_inline_atom,
                     check_inline_shortcut,
+                    check_typed_quote,
+                    check_composed_quote,
+                    check_quote_in_code_stays_literal,
                     check_diagram_preview,
                     check_typed_callout,
                     check_leave_callout,

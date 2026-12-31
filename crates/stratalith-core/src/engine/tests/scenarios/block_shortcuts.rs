@@ -134,6 +134,40 @@ use super::*;
         ),
     ],
 )]
+#[case::greater_than_then_space_starts_quote(
+    Scenario::new([paragraph([text(">")])])
+        .at(&[0], 1)
+        .with_caret_affinity(Affinity::Upstream),
+    [(
+        Command::InsertText(" ".into()),
+        Scenario::new([block(kind::BlockQuote, [paragraph([])])]).at(&[0, 0], 0),
+    )],
+)]
+#[case::quoted_text_in_one_insertion_keeps_the_body_and_caret(
+    Scenario::new([paragraph([])]),
+    [(
+        Command::InsertText("> こんにちは".into()),
+        Scenario::new([block(kind::BlockQuote, [paragraph([text("こんにちは")])])])
+            .at(&[0, 0], 5)
+            .with_caret_affinity(Affinity::Upstream),
+    )],
+)]
+#[case::inserting_a_quote_prefix_before_existing_text_keeps_the_suffix(
+    Scenario::new([paragraph([text("世界")])]).at(&[0], 0),
+    [(
+        Command::InsertText("> ".into()),
+        Scenario::new([block(kind::BlockQuote, [paragraph([text("世界")])])]).at(&[0, 0], 0),
+    )],
+)]
+#[case::an_earlier_literal_quote_prefix_is_not_reactivated(
+    Scenario::new([paragraph([text("> literal")])]).at(&[0], 9),
+    [(
+        Command::InsertText(" ".into()),
+        Scenario::new([paragraph([text("> literal ")])])
+            .at(&[0], 10)
+            .with_caret_affinity(Affinity::Upstream),
+    )],
+)]
 // Notion applies typography to the displayed prefix. Both the displayed
 // prefix and the ASCII input can trigger the structural shortcut.
 #[case::smart_quote_then_space_starts_quote(

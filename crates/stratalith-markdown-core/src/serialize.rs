@@ -287,7 +287,11 @@ impl Renderer<'_, '_> {
         alternate: bool,
         depth: usize,
     ) -> Result<(), MarkdownError> {
-        let separator = if tight { "\n" } else { "\n\n" };
+        let separator = if children::list_tightness(self.0, items, tight) {
+            "\n"
+        } else {
+            "\n\n"
+        };
         for (index, &item) in items.iter().enumerate() {
             if index > 0 {
                 out.push_str(separator);
@@ -308,7 +312,7 @@ impl Renderer<'_, '_> {
             let indent = " ".repeat(marker.len() + 1);
             out.push_str(&marker);
             out.push(' ');
-            let body = self.blocks(self.node(item).children(), separator, depth)?;
+            let body = self.blocks(children::item_blocks(self.0, item), separator, depth)?;
             let mut lines = body.split('\n');
             let first = lines.next().unwrap();
             out.push_str(first);

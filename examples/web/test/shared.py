@@ -28,6 +28,18 @@ def running(command: list[str]):
                 child.terminate()
 
 
+def check_remote_markdown(first: Page, second: Page) -> None:
+    source = second.get_by_role("button", name="Markdown source")
+    source.click()
+
+    first.locator("#editor").press_sequentially("Web")
+
+    expect(second.locator("#source")).to_have_text("Web")
+    expect(second.locator("#editor")).to_be_hidden()
+    source.click()
+    expect(second.locator("#editor")).to_have_text("Web")
+
+
 def check_offline_reload(first: Page, second: Page, move_to_end: str) -> None:
     sender = first.locator("#editor")
     receiver = second.locator("#editor")
@@ -92,6 +104,26 @@ def check_paged_backfill(first: Page, second: Page, move_to_end: str) -> None:
     with browser.new_page() as fresh:
         fresh.goto(first.url)
         expect(fresh.locator("#editor")).to_have_text(expected, timeout=15000)
+        check_delete_shared_note(fresh, second, expected)
+
+
+def check_delete_shared_note(page: Page, peer: Page, expected: str) -> None:
+    page.locator(".note-row").hover()
+    page.get_by_role("button", name="Delete note").click()
+    dialog = page.get_by_role("dialog")
+    expect(dialog).to_contain_text("The shared copy stays on the server.")
+
+    dialog.get_by_role("button", name="Delete").click()
+
+    expect(dialog).to_be_hidden()
+    expect(page.locator("#editor")).to_be_focused()
+    expect(page.locator("#editor")).to_have_text("")
+    page.reload()
+    expect(page.locator("#draft-status")).to_have_text("Shared document · Connected")
+    expect(page.locator("#editor")).to_have_text("")
+    peer.reload()
+    expect(peer.locator("#draft-status")).to_have_text("Shared document · Connected")
+    expect(peer.locator("#editor")).to_have_text(expected)
 
 
 def main() -> None:
@@ -132,10 +164,7 @@ def main() -> None:
                 }"""
                 sender = first.locator("#editor")
                 receiver = second.locator("#editor")
-
-                sender.press_sequentially("Web")
-
-                expect(receiver).to_have_text("Web")
+                check_remote_markdown(first, second)
 
                 receiver.evaluate(move_to_end)
                 second.keyboard.insert_text(" + Web")

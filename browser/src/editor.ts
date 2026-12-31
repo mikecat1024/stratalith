@@ -13,6 +13,7 @@ import {
   type RenderExtensionBlock,
   type RenderExtensionInline,
   renderEditableDocument,
+  renderedBlock,
 } from "./rich-text.js";
 import {
   type DocumentSelection,
@@ -21,6 +22,21 @@ import {
   type Markdown,
   blockSelectionTag,
 } from "./wasm.js";
+
+// Editing replaces the table element. Keep the horizontal position until the
+// caret moves beyond a visible edge, including when tabbing between cells.
+function revealTableCell(leaf: HTMLElement | undefined, scrollLeft = 0) {
+  const cell = leaf?.closest("td,th");
+  const table = cell?.closest("table");
+  if (!cell || !table || table.scrollWidth <= table.clientWidth) {
+    return;
+  }
+  table.scrollLeft = scrollLeft;
+  const frame = table.getBoundingClientRect();
+  const bounds = cell.getBoundingClientRect();
+  table.scrollLeft +=
+    Math.min(0, bounds.left - frame.left) + Math.max(0, bounds.right - frame.right);
+}
 
 // Restoring a DOM selection after a canceled paste does not scroll it into view.
 // Use the caret rectangle because a single paragraph can exceed the viewport.
@@ -202,10 +218,13 @@ export function bindEditor(
     slash.close();
     hideControls();
     renderedSelection = selection;
+    const focus = selection[2];
+    const scroll = renderedBlock(editor, focus)?.closest("table")?.scrollLeft;
     read = renderEditableDocument(editor, nodes, selection, reuse, {
       renderExtension,
       renderInline,
     });
+    revealTableCell(renderedBlock(editor, focus), scroll);
   };
   const selectionNow = () =>
     exits.source() ?? read(document.getSelection()) ?? renderedSelection;
@@ -428,14 +447,14 @@ export function bindEditor(
     editor.setAttribute("contenteditable", "true");
     editor.focus();
     restore(markdown.current());
+    listen("blur", () => {
+      // The native caret may have moved since the last command rendered it.
+      renderedSelection = selectionNow();
+    });
   } catch (error) {
     destroy();
     throw error;
   }
-  const focus = () => {
-    editor.focus();
-    restore({ ...markdown.current(), selection: renderedSelection }, true);
-  };
   const sync = markdown.sharing;
   const finishComposition = async () => {
     await settle();
@@ -520,5 +539,12 @@ export function bindEditor(
       }
     },
   };
-  return { destroy, focus, sharing };
+  return {
+    destroy,
+    focus(this: void) {
+      editor.focus({ preventScroll: true });
+      restore({ ...markdown.current(), selection: renderedSelection }, true);
+    },
+    sharing,
+  };
 }

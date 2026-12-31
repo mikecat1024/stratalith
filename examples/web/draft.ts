@@ -311,23 +311,64 @@ type Conflict = { revision: number; snapshot: Uint8Array };
 type Merge = (snapshot: Uint8Array) => Uint8Array;
 class SeedConflict extends Error {}
 
+// Keep the original keys for drafts created before the notebook.
+function draftKey(id: string, name: string) {
+  if (id === "original") {
+    return name;
+  }
+  return `${id}:${name}`;
+}
+
+async function draftDatabase() {
+  const opening = indexedDB.open("stratalith-editor", 1);
+  opening.onupgradeneeded = () => opening.result.createObjectStore("draft");
+  const database = await read(opening);
+  database.onversionchange = () => database.close();
+  return database;
+}
+
+export async function deleteDraft(id: string, removeFromCatalog: () => void) {
+  const database = await draftDatabase();
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const tx = database.transaction("draft", "readwrite");
+      const store = tx.objectStore("draft");
+      for (const name of ["header", "snapshot", "revision", "paged"]) {
+        store.delete(draftKey(id, name));
+      }
+      // The range includes the checkpoint, incremental operations and undo pages.
+      const chunks = store.delete(rangeFor(id));
+      chunks.onsuccess = () => {
+        try {
+          removeFromCatalog();
+        } catch (error) {
+          tx.abort();
+          if (error instanceof Error) {
+            reject(error);
+          } else {
+            reject(new Error(String(error)));
+          }
+        }
+      };
+      tx.oncomplete = () => resolve();
+      tx.addEventListener("abort", () =>
+        reject(tx.error ?? new Error("Could not delete draft")),
+      );
+    });
+  } finally {
+    database.close();
+  }
+}
+
 export async function openDraft(
   id: string,
   editor?: Destination,
   initialize?: () => void,
 ) {
   const range = rangeFor(id);
-  // Keep the original keys for drafts created before the notebook.
-  const key = (name: string) => {
-    if (id === "original") {
-      return name;
-    }
-    return `${id}:${name}`;
-  };
-  const opening = indexedDB.open("stratalith-editor", 1);
-  opening.onupgradeneeded = () => opening.result.createObjectStore("draft");
-  const database = await read(opening);
-  database.onversionchange = () => database.close();
+  const key = (name: string) => draftKey(id, name);
+  const database = await draftDatabase();
+  const close = () => database.close();
   const current = () => database.transaction("draft").objectStore("draft");
   let initial = await loadDraft(current(), id, key, editor);
   let { committed, checkpoint, revision, independentSeed } = initial;
@@ -480,7 +521,7 @@ export async function openDraft(
       initial = await loadDraft(current(), id, key, editor);
       ({ committed, checkpoint, revision, independentSeed } = initial);
     }
-    return { found: true, snapshot: undefined, save };
+    return { found: true, snapshot: undefined, save, close };
   }
-  return { found: initial.found, snapshot: initial.snapshot, save };
+  return { found: initial.found, snapshot: initial.snapshot, save, close };
 }

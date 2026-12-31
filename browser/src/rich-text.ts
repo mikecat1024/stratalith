@@ -55,6 +55,8 @@ function inlineBoundaryLength(text: Text): number {
 const containerTags = {
   paragraph: "p",
   quote: "blockquote",
+  bullet: "ul",
+  ordered: "ol",
   item: "li",
   strong: "strong",
   emphasis: "em",
@@ -75,11 +77,19 @@ export function safeUrl(value: string, image = false): boolean {
 
 function containerElement(
   tag: string,
-  children: MarkdownNode[],
+  node: MarkdownNode,
   inline?: RenderExtensionInline,
 ): HTMLElement {
   const result = document.createElement(tag);
-  result.append(...children.map((child) => renderNode(child, inline)));
+  if (node.kind === "ordered" || node.kind === "bullet") {
+    result.dataset.tight = String(node.tight);
+  }
+  if (node.kind === "ordered") {
+    result.setAttribute("start", String(node.start));
+    const digits = String(node.start + node.children.length - 1).length;
+    result.style.setProperty("--stratalith-marker-width", `${digits}ch`);
+  }
+  result.append(...node.children.map((child) => renderNode(child, inline)));
   return result;
 }
 
@@ -100,38 +110,21 @@ function imageDescription(nodes: MarkdownNode[]): string {
     .join("");
 }
 
-function renderList(
-  node: MarkdownNode & { kind: "ordered" | "bullet" },
-  inline?: RenderExtensionInline,
-) {
-  if (node.kind === "ordered") {
-    const list = containerElement("ol", node.children, inline);
-    list.setAttribute("start", String(node.start));
-    list.dataset.tight = String(node.tight);
-    return list;
-  }
-  const list = containerElement("ul", node.children, inline);
-  list.dataset.tight = String(node.tight);
-  return list;
-}
-
 // oxlint-disable-next-line complexity -- Each Markdown kind has a DOM representation.
 function renderNode(node: MarkdownNode, inline?: RenderExtensionInline): Node {
-  const { children } = node;
   switch (node.kind) {
     case "text":
       return document.createTextNode(node.value);
     case "heading":
-      return containerElement(`h${node.level}`, children, inline);
+      return containerElement(`h${node.level}`, node, inline);
     case "paragraph":
     case "quote":
     case "item":
     case "strong":
     case "emphasis":
-      return containerElement(containerTags[node.kind], children, inline);
     case "bullet":
     case "ordered":
-      return renderList(node, inline);
+      return containerElement(containerTags[node.kind], node, inline);
     case "rule":
       return document.createElement("hr");
     case "codeBlock": {
@@ -158,7 +151,7 @@ function renderNode(node: MarkdownNode, inline?: RenderExtensionInline): Node {
       return element;
     }
     case "extensionBlock":
-      return containerElement("div", children, inline);
+      return containerElement("div", node, inline);
     case "code": {
       const code = document.createElement("code");
       code.textContent = node.value;
@@ -182,7 +175,7 @@ function renderNode(node: MarkdownNode, inline?: RenderExtensionInline): Node {
       return line;
     }
     case "link": {
-      const link = containerElement("a", children, inline);
+      const link = containerElement("a", node, inline);
       if (safeUrl(node.url)) {
         link.setAttribute("href", node.url);
       }
@@ -193,7 +186,7 @@ function renderNode(node: MarkdownNode, inline?: RenderExtensionInline): Node {
     }
     case "image": {
       const image = document.createElement("img");
-      image.alt = imageDescription(children);
+      image.alt = imageDescription(node.children);
       if (safeUrl(node.url, true)) {
         image.setAttribute("src", node.url);
       }
@@ -412,6 +405,21 @@ export function renderedBlock(editor: HTMLElement, index: number) {
   return root?.elements[index - root.firstIndex];
 }
 
+/** Use the same preorder as renderedBlock, including non-editable list containers. */
+export function renderedIndex(editor: HTMLElement, element: HTMLElement) {
+  const root = renderedRoots
+    .get(editor)
+    ?.find((entry) => entry.element.contains(element));
+  if (!root) {
+    return undefined;
+  }
+  const local = root.elements.indexOf(element);
+  if (local >= 0) {
+    return root.firstIndex + local;
+  }
+  return undefined;
+}
+
 export function lastEditableLine(editor: HTMLElement, leaf: HTMLElement) {
   const last = renderedRoots.get(editor)?.at(-1)?.leaves.at(-1);
   return (
@@ -604,7 +612,9 @@ export function renderEditableDocument(
     anchor > focus,
   );
   const focusPoint = selectionPoint(focus, end, Boolean(affinity & 2), anchor <= focus);
-  document.getSelection()?.setBaseAndExtent(...anchorPoint, ...focusPoint);
+  if (!editor.hidden && editor.isConnected) {
+    document.getSelection()?.setBaseAndExtent(...anchorPoint, ...focusPoint);
+  }
 
   const endpoint = (
     point: Node,
