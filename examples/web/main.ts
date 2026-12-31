@@ -312,9 +312,24 @@ document.addEventListener("visibilitychange", () => {
   }
 });
 
+// Give notes without a top-level heading a navigable title outside the editable text.
+function titleHeading(enabled: boolean) {
+  if (titleLabel.hasAttribute("role") === enabled) {
+    return;
+  }
+  if (enabled) {
+    titleLabel.setAttribute("role", "heading");
+    titleLabel.setAttribute("aria-level", "1");
+  } else {
+    titleLabel.removeAttribute("role");
+    titleLabel.removeAttribute("aria-level");
+  }
+}
+
 function displayPage(page: Page, showSource: boolean) {
   page.element.toggleAttribute("hidden", showSource);
   source.hidden = !showSource;
+  titleHeading(showSource || !page.element.querySelector("h1"));
   page.appearance();
   markdownButton.setAttribute("aria-pressed", String(showSource));
   if (showSource) {
@@ -640,8 +655,12 @@ async function createPage(note: Note, copy?: NoteContent) {
       status.replaceChildren();
       status.hidden = true;
     }
-    if (page === active && !source.hidden) {
-      updateSource(page);
+    if (page === active) {
+      if (source.hidden) {
+        titleHeading(!heading(nodes));
+      } else {
+        updateSource(page);
+      }
     }
     if (draft) {
       void autosave(draft, snapshot, nodes);

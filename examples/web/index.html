@@ -266,16 +266,16 @@
     </button>
   </div>
   <nav aria-label="Notes">
-    <label class="search">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>
-      <input id="search" type="search" aria-label="Search notes" placeholder="Search notes">
-      <kbd id="search-key" aria-hidden="true">⌘ K</kbd>
-    </label>
     <button id="new-note" type="button" disabled>
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4H5a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h13a2 2 0 0 0 2-2v-7M18 3a2.1 2.1 0 0 1 3 3L12 15l-4 1 1-4Z"/></svg>
       <span>New note</span>
       <kbd id="new-key" aria-hidden="true">⌥ N</kbd>
     </button>
+    <label class="search">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>
+      <input id="search" type="search" aria-label="Search notes" placeholder="Search notes">
+      <kbd id="search-key" aria-hidden="true">⌘ K</kbd>
+    </label>
     <div class="label"><span>Notes</span><span id="note-count"></span></div>
     <p id="create-error" role="alert" hidden>Couldn’t save a new note. Check this browser’s storage and try again.</p>
     <div id="notes"></div>
@@ -356,7 +356,7 @@
     <svg class="crumb desktop" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
     <div class="document-meta">
       <span id="title"></span>
-      <span id="draft-status" role="status"></span>
+      <span id="draft-status"></span>
     </div>
     <button id="sync" type="button" hidden disabled>Resume sync</button>
     <button id="ai-open" type="button" aria-haspopup="dialog" aria-controls="ai-dialog" title="Local suggestions" aria-label="Local suggestions">
@@ -390,32 +390,33 @@
     </button>
   </div>
   <p id="status" role="status">Loading…</p>
-  <pre id="source" aria-label="Markdown source" hidden></pre>
+  <pre id="source" aria-label="Markdown source" aria-describedby="title" tabindex="0" hidden></pre>
   <div id="editor" role="textbox" aria-label="Visual editor" aria-multiline="true"
+       aria-describedby="title draft-status"
        data-placeholder="Start typing, or type / for commands."></div>
+  <div id="format-bar" role="toolbar" aria-label="Text formatting" hidden>
+    <button id="format-bold" type="button" aria-label="Bold" aria-pressed="false" aria-keyshortcuts="Meta+B Control+B">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6.5 4H13a4 4 0 0 1 0 8H6.5m0-8v16H14a4 4 0 0 0 0-8h-1" style="stroke-width:2.6"/></svg>
+    </button>
+    <button id="format-italic" type="button" aria-label="Italic" aria-pressed="false" aria-keyshortcuts="Meta+I Control+I" tabindex="-1">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 4h9M5 20h9M14.5 4l-5 16"/></svg>
+    </button>
+    <button id="format-link" type="button" aria-label="Link" aria-haspopup="dialog" aria-controls="link-dialog" aria-pressed="false" aria-keyshortcuts="Meta+K Control+K" tabindex="-1">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9.5 14.5 5-5M7 11l-2 2a4.25 4.25 0 0 0 6 6l2-2m-2-10 2-2a4.25 4.25 0 0 1 6 6l-2 2"/></svg>
+    </button>
+    <button id="format-code" type="button" aria-label="Inline code" aria-pressed="false" aria-keyshortcuts="Meta+E Control+E" tabindex="-1">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m7 7-5 5 5 5m10-10 5 5-5 5M14 4l-4 16"/></svg>
+    </button>
+  </div>
+  <div id="link-preview" popover="auto" role="group" aria-label="Link destination">
+    <a id="link-open" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">
+      <span dir="ltr"></span>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 17 17 7M8 7h9v9"/></svg>
+    </a>
+    <span id="link-local">No web address</span>
+    <button type="button" id="link-edit">Edit link</button>
+  </div>
 </main>
-<div id="format-bar" role="toolbar" aria-label="Text formatting" hidden>
-  <button id="format-bold" type="button" aria-label="Bold" aria-pressed="false" aria-keyshortcuts="Meta+B Control+B">
-    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6.5 4H13a4 4 0 0 1 0 8H6.5m0-8v16H14a4 4 0 0 0 0-8h-1" style="stroke-width:2.6"/></svg>
-  </button>
-  <button id="format-italic" type="button" aria-label="Italic" aria-pressed="false" aria-keyshortcuts="Meta+I Control+I" tabindex="-1">
-    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 4h9M5 20h9M14.5 4l-5 16"/></svg>
-  </button>
-  <button id="format-link" type="button" aria-label="Link" aria-haspopup="dialog" aria-controls="link-dialog" aria-pressed="false" aria-keyshortcuts="Meta+K Control+K" tabindex="-1">
-    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9.5 14.5 5-5M7 11l-2 2a4.25 4.25 0 0 0 6 6l2-2m-2-10 2-2a4.25 4.25 0 0 1 6 6l-2 2"/></svg>
-  </button>
-  <button id="format-code" type="button" aria-label="Inline code" aria-pressed="false" aria-keyshortcuts="Meta+E Control+E" tabindex="-1">
-    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m7 7-5 5 5 5m10-10 5 5-5 5M14 4l-4 16"/></svg>
-  </button>
-</div>
-<div id="link-preview" popover="auto" role="group" aria-label="Link destination">
-  <a id="link-open" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">
-    <span dir="ltr"></span>
-    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 17 17 7M8 7h9v9"/></svg>
-  </a>
-  <span id="link-local">No web address</span>
-  <button type="button" id="link-edit">Edit link</button>
-</div>
 <dialog id="link-dialog" class="sheet" aria-labelledby="link-heading">
   <div class="sheet-title">
     <h2 id="link-heading">Add link</h2>

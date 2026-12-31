@@ -6,6 +6,8 @@ import {
   type Markdown,
 } from "./wasm.js";
 
+let menuId = 0;
+
 export function slashMenu(
   { editor, signal, controlLabel }: ControlHost,
   markdown: Markdown,
@@ -14,6 +16,8 @@ export function slashMenu(
 ) {
   const panel = document.createElement("div");
   panel.className = "slash-menu";
+  panel.setAttribute("role", "search");
+  panel.setAttribute("aria-label", controlLabel("Search commands"));
   panel.style.cssText =
     "position:fixed;z-index:10000;width:min(290px,95vw);background:Canvas;color:CanvasText;border:1px solid #8886;border-radius:10px;padding:6px;box-sizing:border-box;box-shadow:0 6px 24px #0002;font:14px system-ui;color-scheme:light dark";
   const query = document.createElement("input");
@@ -22,6 +26,13 @@ export function slashMenu(
   query.style.cssText =
     "width:100%;box-sizing:border-box;padding:8px;background:transparent;color:inherit;font:inherit;border:none;border-bottom:1px solid #8884";
   const list = document.createElement("div");
+  list.id = "stratalith-commands-" + ++menuId;
+  list.setAttribute("role", "listbox");
+  list.setAttribute("aria-label", controlLabel("Slash command"));
+  query.setAttribute("role", "combobox");
+  query.setAttribute("aria-expanded", "true");
+  query.setAttribute("aria-controls", list.id);
+  query.setAttribute("aria-autocomplete", "list");
   list.style.cssText = "max-height:min(250px,35vh);overflow:auto";
   panel.append(query, list);
   let session = new AbortController();
@@ -62,13 +73,15 @@ export function slashMenu(
       }
     };
     const highlight = () => {
+      query.removeAttribute("aria-activedescendant");
       for (const [position, button] of Array.from(list.children).entries()) {
-        if (button instanceof HTMLElement) {
+        if (button instanceof HTMLButtonElement) {
           button.style.background = "transparent";
           if (position === index) {
             button.style.background = "var(--stratalith-menu-selection, #508cf633)";
+            query.setAttribute("aria-activedescendant", button.id);
           }
-          button.setAttribute("aria-pressed", String(position === index));
+          button.setAttribute("aria-selected", String(position === index));
         }
       }
       list.children[index]?.scrollIntoView({ block: "nearest" });
@@ -78,11 +91,14 @@ export function slashMenu(
       for (const { name, label } of items) {
         const button = document.createElement("button");
         button.type = "button";
+        button.id = list.id + "-" + list.childElementCount;
+        button.tabIndex = -1;
+        button.setAttribute("role", "option");
         button.style.cssText =
           "display:flex;justify-content:space-between;width:100%;cursor:pointer;padding:8px;border:0;color:inherit;border-radius:5px;font:inherit";
         const alias = document.createElement("span");
         alias.textContent = "/" + name;
-        alias.style.opacity = "0.65";
+        alias.style.opacity = "0.8";
         button.append(controlLabel(label), alias);
         button.addEventListener("pointermove", () => {
           const next = items.findIndex((item) => item.name === name);
@@ -95,7 +111,11 @@ export function slashMenu(
         list.append(button);
       }
       if (!items.length) {
-        list.textContent = controlLabel("No matches");
+        const empty = document.createElement("div");
+        empty.setAttribute("role", "option");
+        empty.setAttribute("aria-disabled", "true");
+        empty.textContent = controlLabel("No matches");
+        list.append(empty);
       }
       panel.style.left =
         Math.max(0, Math.min(rect.left, innerWidth - panel.offsetWidth - 6)) + "px";

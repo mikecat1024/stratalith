@@ -7,7 +7,7 @@
   --panel: light-dark(#f5f5ef, #151917);
   --surface: light-dark(#f6f6f0, #262c29);
   --ink: light-dark(#222d29, #f1f3ec);
-  --muted: light-dark(#66716c, #a6b4ac);
+  --muted: light-dark(#5e6b65, #a6b4ac);
   --line: light-dark(#e3e6dd, #343e39);
   --edge: light-dark(#d9ded4, #435048);
   --hover: light-dark(#1c3a2d0b, #edfff010);
@@ -81,12 +81,12 @@ svg {
 #search:not(:placeholder-shown) { color: var(--ink); }
 #search:not(:placeholder-shown) + kbd { display: none; }
 #new-note {
-  order: -1; margin-bottom: 10px; padding: 10px 12px; font-weight: 550; gap: 10px;
+  margin-bottom: 10px; padding: 10px 12px; font-weight: 550; gap: 10px;
   box-shadow: inset 0 0 0 1px #0001, 0 1px 2px #112d2314;
   background: var(--solid); color: var(--on-solid);
 }
 #new-note:not(:disabled):hover { background: color-mix(in srgb, var(--solid) 88%, var(--ink)); }
-#new-note kbd { opacity: .8; }
+#new-note kbd { opacity: .9; }
 #sidebar .label {
   color: var(--muted); font-size: 12px; font-weight: 550; letter-spacing: .015em;
   margin: 30px 11px 8px; display: flex; gap: 7px; align-items: baseline;
@@ -208,7 +208,7 @@ svg {
 #backup-status:not(:empty) { margin-top: 14px; font-size: 13px; }
 #backup-status[data-error] { color: var(--danger); }
 #backup-finished { padding: 14px 20px; }
-#guide-open:hover { color: var(--ink); }
+.sidebar-end button:not(:disabled):hover { color: var(--ink); }
 @media (hover: hover) and (pointer: fine) {
   .note-row:not(:hover, :focus-within) .delete-note { opacity: 0; }
   #cover:not(:hover, :focus-within) #cover-hide { opacity: 0; }
@@ -335,6 +335,7 @@ header:has(#save-warning:not([hidden])) { flex-wrap: wrap; }
 #cover:not([hidden]) ~ #editor { padding-top: 28px; }
 /* The editor and command menu ship their own system theme. Use the page preference throughout. */
 #workspace #editor, .slash-menu { color-scheme: inherit !important; }
+.slash-menu:focus-within { outline: 2px solid var(--accent); outline-offset: 1px; }
 #workspace #editor {
   font: var(--body-size)/1.75 var(--reading);
   & h1 { font-size: clamp(2em, 4.1vw, 2.45em); letter-spacing: -.035em; font-weight: 650; }
