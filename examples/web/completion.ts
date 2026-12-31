@@ -1,3 +1,4 @@
+import { buttonById, dialogById, elementById } from "./elements.js";
 import { local, ui } from "./language.js";
 import type { Update } from "./completion-worker.js";
 
@@ -415,16 +416,71 @@ function supported() {
 
 const preferenceKey = "stratalith.localSuggestions";
 
-function restoreMode(enable: (manual: boolean) => void) {
-  let mode: string | null;
+function savedMode() {
   try {
-    mode = localStorage.getItem(preferenceKey);
+    const mode = localStorage.getItem(preferenceKey);
+    if (mode === "automatic" || mode === "manual") {
+      return mode;
+    }
   } catch {
-    return;
+    // A user can still opt in for the current tab.
   }
-  if (mode === "automatic" || mode === "manual") {
-    enable(mode === "manual");
+  return undefined;
+}
+
+function limitedDevice() {
+  if (navigator.hardwareConcurrency <= 4) {
+    return true;
   }
+  return (
+    "deviceMemory" in navigator &&
+    typeof navigator.deviceMemory === "number" &&
+    navigator.deviceMemory <= 4
+  );
+}
+
+function dataSaver() {
+  const connection: unknown = Reflect.get(navigator, "connection");
+  return (
+    typeof connection === "object" &&
+    connection !== null &&
+    "saveData" in connection &&
+    connection.saveData === true
+  );
+}
+
+function initialOptions(controls: ReturnType<typeof suggestionControls>) {
+  const { manual, remember, detail } = controls;
+  const saved = savedMode();
+  const limited = limitedDevice();
+  const saver = dataSaver();
+  manual.checked = limited || saver;
+  remember.checked = !limited && !saver;
+  if (saved) {
+    manual.checked = saved === "manual";
+    remember.checked = true;
+  }
+  if (!navigator.onLine) {
+    detail.textContent = local(
+      "You’re offline. The model may need a connection to load. Editing still works.",
+      "オフラインのため、モデルを読み込めない場合があります。編集は続けられます。",
+    );
+    return false;
+  }
+  if (saver) {
+    detail.textContent = local(
+      "Data saver is on. The model won’t load automatically on this connection.",
+      "データ節約モードのため、この回線では自動で読み込みません。",
+    );
+    return false;
+  }
+  if (limited) {
+    detail.textContent = local(
+      "Try manual suggestions to reduce GPU use. The model still uses memory until you turn it off.",
+      "この端末ではGPUの負荷を抑える手動補完がおすすめです。オフにするまでメモリは使います。",
+    );
+  }
+  return Boolean(saved);
 }
 
 function rememberMode(enabled: boolean, manual: boolean) {
@@ -441,32 +497,39 @@ function rememberMode(enabled: boolean, manual: boolean) {
   }
 }
 
-export function setupCompletion() {
-  const dialog = document.querySelector<HTMLDialogElement>("#ai-dialog");
-  const open = document.querySelector<HTMLButtonElement>("#ai-open");
-  const start = document.querySelector<HTMLButtonElement>("#ai-start");
-  const manual = document.querySelector<HTMLInputElement>("#ai-manual");
-  const progress = document.querySelector<HTMLProgressElement>("#ai-progress");
-  const state = document.getElementById("ai-state");
-  const detail = document.getElementById("ai-detail");
-  const hint = document.getElementById("ai-hint");
+function suggestionControls() {
+  const manual = elementById("ai-manual");
+  const remember = elementById("ai-remember");
+  const progress = elementById("ai-progress");
   if (
-    !dialog ||
-    !open ||
-    !start ||
-    !manual ||
-    !state ||
-    !detail ||
-    !hint ||
-    !progress
+    !(manual instanceof HTMLInputElement) ||
+    !(remember instanceof HTMLInputElement) ||
+    !(progress instanceof HTMLProgressElement)
   ) {
-    return;
+    throw new Error("Missing suggestion controls");
   }
+  return {
+    dialog: dialogById("ai-dialog"),
+    open: buttonById("ai-open"),
+    start: buttonById("ai-start"),
+    state: elementById("ai-state"),
+    detail: elementById("ai-detail"),
+    hint: elementById("ai-hint"),
+    manual,
+    remember,
+    progress,
+  };
+}
 
+export function setupCompletion(resume: () => void) {
+  const controls = suggestionControls();
+  const { dialog, open, start, state, detail, hint, manual, remember, progress } =
+    controls;
   let worker: Worker | undefined;
   let listeners: AbortController | undefined;
   let timeout: number | undefined;
   const status = (title: string, message: string) => {
+    dialog.toggleAttribute("data-ready", open.dataset.mode === "ready");
     state.textContent = title;
     detail.textContent = message;
     open.title = ui("Local suggestions") + " · " + title;
@@ -482,6 +545,9 @@ export function setupCompletion() {
   };
   const stop = (title: string, message: string) => {
     clearTimeout(timeout);
+    if (worker || open.dataset.mode === "loading") {
+      rememberMode(false, manual.checked);
+    }
     listeners?.abort();
     worker?.terminate();
     worker = undefined;
@@ -498,7 +564,9 @@ export function setupCompletion() {
       ),
     );
     start.disabled = true;
-    manual.disabled = true;
+    start.hidden = true;
+    elementById("ai-options").hidden = true;
+    elementById("ai-privacy").hidden = true;
   };
   let recovering = false;
   const fail = () => {
@@ -514,10 +582,12 @@ export function setupCompletion() {
     );
   };
   open.addEventListener("click", () => dialog.showModal());
+  dialog.addEventListener("close", resume);
   const showMode = () => {
     if (open.dataset.mode !== "ready") {
       return;
     }
+    rememberMode(remember.checked, manual.checked);
     if (manual.checked) {
       status(
         ui("Manual"),
@@ -534,11 +604,13 @@ export function setupCompletion() {
       );
     }
   };
-  manual.addEventListener("change", () => {
-    if (worker) {
-      rememberMode(true, manual.checked);
+  manual.addEventListener("change", showMode);
+  remember.addEventListener("change", () => {
+    if (!remember.checked) {
+      rememberMode(false, manual.checked);
+    } else {
+      showMode();
     }
-    showMode();
   });
   if (!supported()) {
     unavailable();
@@ -546,6 +618,7 @@ export function setupCompletion() {
   }
 
   const enable = () => {
+    open.dataset.mode = "loading";
     try {
       worker = new Worker(new URL("./completion-worker.js", import.meta.url), {
         type: "module",
@@ -561,7 +634,6 @@ export function setupCompletion() {
         fail();
       }
     });
-    open.dataset.mode = "loading";
     start.textContent = ui("Cancel");
     status(ui("Checking device…"), ui("You can close this window and keep editing."));
     let pending: ((text: string) => void) | undefined;
@@ -612,7 +684,6 @@ export function setupCompletion() {
 
   start.addEventListener("click", () => {
     recovering = false;
-    rememberMode(!worker, manual.checked);
     if (worker) {
       stop(ui("Off"), ui("Model unloaded. Your browser may keep the download cached."));
       return;
@@ -620,8 +691,7 @@ export function setupCompletion() {
     enable();
   });
 
-  restoreMode((manualOnly) => {
-    manual.checked = manualOnly;
+  if (initialOptions(controls)) {
     enable();
-  });
+  }
 }

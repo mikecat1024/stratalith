@@ -31,7 +31,13 @@
   #ai-open[data-mode=ready]::before { background: #38a37d; }
   #ai-dialog section { padding: 12px; background: var(--surface); border-radius: 8px; margin-bottom: 16px; }
   #ai-dialog section p { font-size: 13px; margin: 4px 0 0; }
-  #ai-dialog label { display: block; margin-bottom: 16px; }
+  #ai-dialog .actions { flex-wrap: wrap; margin-top: 10px; }
+  #ai-dialog .check-option { cursor: pointer; }
+  #ai-dialog .check-option input { flex-shrink: 0; }
+  #ai-dialog small { display: block; line-height: 1.55; font-size: 13px; margin-top: 2px; color: var(--muted); }
+  #ai-dialog[data-ready] section { background: var(--active); }
+  #ai-dialog[data-ready] strong { color: var(--accent); }
+  #ai-dialog #ai-privacy { margin-bottom: 16px; }
   #ai-progress { width: 100%; }
   #ai-hint {
     position: fixed; z-index: 4; width: max-content;
@@ -519,15 +525,24 @@
   </form>
 </dialog>
 <span id="ai-hint" hidden aria-live="polite"></span>
-<dialog id="ai-dialog" aria-labelledby="ai-heading">
+<dialog id="ai-dialog" class="sheet" aria-labelledby="ai-heading">
   <h2 id="ai-heading">Local suggestions</h2>
-  <p>Gemma 3 1B runs in this tab. The first download is about 900 MB. Suggestions use your GPU and can increase battery use. No text is sent to an AI service.</p>
+  <p id="ai-privacy">Gemma 3 1B suggests the next few words on this device. The first download is about 900 MB. No text is sent to an AI service.</p>
   <section role="status">
     <strong id="ai-state">Off</strong>
     <progress id="ai-progress" max="100" aria-label="Loading model" hidden></progress>
-    <p id="ai-detail">This browser remembers your choice and loads the model when you reopen the editor. Turn off suggestions to free memory.</p>
+    <p id="ai-detail">Suggestions use GPU memory and battery. Turn them off to free the memory.</p>
   </section>
-  <label><input type="checkbox" id="ai-manual"> Only suggest when I press Alt / Option + /</label>
+  <div id="ai-options">
+    <label class="check-option">
+      <span>Manual suggestions<small>Only suggest when I press Alt / Option + /</small></span>
+      <input type="checkbox" id="ai-manual">
+    </label>
+    <label class="check-option">
+      <span>Load on startup<small>Keep this off to try the model in this tab only.</small></span>
+      <input type="checkbox" id="ai-remember">
+    </label>
+  </div>
   <div class="actions">
     <form method="dialog"><button id="ai-close" autofocus>Close</button></form>
     <button id="ai-start">Enable suggestions</button>
