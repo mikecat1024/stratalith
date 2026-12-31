@@ -579,6 +579,50 @@ def check_drop_markdown(page: Page, url: str) -> None:
     assert exported.value.suggested_filename == "原稿 その1.md"
 
 
+def check_format_selection(page: Page, url: str) -> None:
+    page.goto(url)
+    page.locator("#editor h1").wait_for()
+    drop_file(page, "前🌊景色")
+    expect(page.locator("#title")).to_have_text("前🌊景色")
+    paragraph = page.locator("#editor p")
+    expect(paragraph).to_have_text("前🌊景色")
+    paragraph.evaluate(
+        "(p) => getSelection().setBaseAndExtent(p.firstChild, 4, p.firstChild, 1)"
+    )
+
+    page.keyboard.press("ControlOrMeta+b")
+
+    expect(paragraph.locator("strong")).to_have_text("🌊景")
+    assert page.evaluate("getSelection().toString()") == "🌊景"
+    assert page.evaluate("getSelection().direction") == "backward"
+    page.locator("#markdown").click()
+    # The entity supplies the punctuation boundary before the emoji for CommonMark.
+    expect(page.locator("#source")).to_have_text("&#21069;**🌊景**色")
+    page.reload()
+    expect(paragraph.locator("strong")).to_have_text("🌊景")
+
+
+def check_format_undo(page: Page, url: str) -> None:
+    page.goto(url)
+    page.locator("#editor h1").wait_for()
+    drop_file(page, "A [link](https://example.com/) here")
+    expect(page.locator("#title")).to_have_text("A link here")
+    label = page.locator("#editor a")
+    expect(label).to_have_text("link")
+    label.evaluate("(node) => getSelection().selectAllChildren(node)")
+    page.keyboard.press("ControlOrMeta+i")
+    expect(label.locator("em")).to_have_text("link")
+    page.keyboard.press("ControlOrMeta+e")
+    expect(label.locator("em code")).to_have_text("link")
+
+    page.keyboard.press("ControlOrMeta+z")
+
+    expect(label.locator("em")).to_have_text("link")
+    expect(label.locator("code")).to_have_count(0)
+    expect(label).to_have_attribute("href", "https://example.com/")
+    assert page.evaluate("getSelection().toString()") == "link"
+
+
 def check_demo_blocks_import(page: Page, url: str) -> None:
     page.goto(f"{url}?relay=/demo")
     expect(page.locator("#editor[contenteditable=true]")).to_be_empty()
@@ -2831,6 +2875,8 @@ def main() -> None:
                     check_import_markdown,
                     check_invalid_markdown,
                     check_drop_markdown,
+                    check_format_selection,
+                    check_format_undo,
                     check_demo_blocks_import,
                     check_import_image_privacy,
                     check_writing_preferences,

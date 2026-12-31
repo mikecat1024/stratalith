@@ -1,6 +1,7 @@
 use super::{convert, tracked, with_editor, with_markdown};
 use std::time::Duration;
 use stratalith_core::{Command, SelectionAction};
+use stratalith_document::InlineFormat;
 
 /// Successful edits return the selection and tree. Append the first log
 /// index and the number of operations committed by this dispatch (u32 LE).
@@ -261,6 +262,9 @@ extern "C" fn edit_rich_text(
                         fragment,
                     }
                 }
+                52 => Command::ToggleFormat(InlineFormat::Strong),
+                53 => Command::ToggleFormat(InlineFormat::Emphasis),
+                54 => Command::ToggleFormat(InlineFormat::Code),
                 _ => return Err("Unknown rich-text command".into()),
             };
             moved_caret = matches!(command, Command::MoveCaret(_) | Command::Select(_));

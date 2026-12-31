@@ -125,6 +125,13 @@ pub enum Edit {
         range: std::ops::Range<usize>,
         style: crate::InlineFormat,
     },
+    /// Remove a style when every selected character has it. Otherwise apply
+    /// it to the remaining text, retaining links and the other inline styles.
+    /// The selection must contain only text or code in one heading or paragraph.
+    ToggleFormat {
+        target: BlockSpan,
+        style: crate::InlineFormat,
+    },
     Link {
         target: BlockSpan,
         url: String,
