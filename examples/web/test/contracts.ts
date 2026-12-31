@@ -2144,6 +2144,28 @@ async function linkContracts() {
   equal(local.toMarkdown(), "前🌊景後\n");
   local.edit(EditCommand.Undo, label);
   equal(local.toMarkdown(), "前[🌊景](<https://example.org/new>)後\n");
+  await staleLinkLabel();
+}
+
+async function staleLinkLabel() {
+  const markdown = await loadMarkdown("./stratalith.wasm");
+  const editor = document.createElement("div");
+  document.body.replaceChildren(editor);
+  const mounted = attachEditor(editor, markdown, reportError);
+  input(editor, "insertText", "Selected");
+  const paragraph = editor.querySelector("p");
+  if (!paragraph) {
+    throw new Error("Missing label");
+  }
+  const selection = document.createRange();
+  selection.selectNodeContents(paragraph);
+  const apply = mounted.prepareLink(new StaticRange(selection));
+
+  input(editor, "insertText", " text");
+
+  equal(await apply?.("https://example.org/"), false);
+  equal(markdown.toMarkdown(), "Selected text\n");
+  mounted.destroy();
 }
 
 async function run() {

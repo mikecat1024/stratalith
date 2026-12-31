@@ -126,6 +126,7 @@ export function writingTools(
   for (const [name, key] of [
     ["bold", "B"],
     ["italic", "I"],
+    ["link", "K"],
     ["code", "E"],
   ]) {
     const button = buttonById("format-" + name);
