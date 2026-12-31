@@ -75,10 +75,17 @@ export function safeUrl(value: string, image = false): boolean {
   }
 }
 
+interface RenderOptions {
+  renderInline?: RenderExtensionInline;
+  renderExtension?: RenderExtensionBlock;
+  /** Show destinations as text without loading remote images or enabling links. */
+  showUrls?: boolean;
+}
+
 function containerElement(
   tag: string,
   node: MarkdownNode,
-  inline?: RenderExtensionInline,
+  options: RenderOptions,
 ): HTMLElement {
   const result = document.createElement(tag);
   if (node.kind === "ordered" || node.kind === "bullet") {
@@ -89,7 +96,7 @@ function containerElement(
     const digits = String(node.start + node.children.length - 1).length;
     result.style.setProperty("--stratalith-marker-width", `${digits}ch`);
   }
-  result.append(...node.children.map((child) => renderNode(child, inline)));
+  result.append(...node.children.map((child) => renderNode(child, options)));
   return result;
 }
 
@@ -110,13 +117,51 @@ function imageDescription(nodes: MarkdownNode[]): string {
     .join("");
 }
 
+function renderDestination(
+  node: Extract<MarkdownNode, { kind: "image" | "link" }>,
+  options: RenderOptions,
+) {
+  if (options.showUrls) {
+    let prefix = "";
+    if (node.kind === "image") {
+      prefix = "!";
+    }
+    let title = "";
+    if (node.title !== null) {
+      title = ` "${node.title}"`;
+    }
+    return document.createTextNode(
+      `${prefix}[${imageDescription(node.children)}](${node.url}${title})`,
+    );
+  }
+  if (node.kind === "image") {
+    const image = document.createElement("img");
+    image.alt = imageDescription(node.children);
+    if (safeUrl(node.url, true)) {
+      image.setAttribute("src", node.url);
+    }
+    if (node.title !== null) {
+      image.title = node.title;
+    }
+    return image;
+  }
+  const link = containerElement("a", node, options);
+  if (safeUrl(node.url)) {
+    link.setAttribute("href", node.url);
+  }
+  if (node.title !== null) {
+    link.title = node.title;
+  }
+  return link;
+}
+
 // oxlint-disable-next-line complexity -- Each Markdown kind has a DOM representation.
-function renderNode(node: MarkdownNode, inline?: RenderExtensionInline): Node {
+function renderNode(node: MarkdownNode, options: RenderOptions): Node {
   switch (node.kind) {
     case "text":
       return document.createTextNode(node.value);
     case "heading":
-      return containerElement(`h${node.level}`, node, inline);
+      return containerElement(`h${node.level}`, node, options);
     case "paragraph":
     case "quote":
     case "item":
@@ -124,7 +169,7 @@ function renderNode(node: MarkdownNode, inline?: RenderExtensionInline): Node {
     case "emphasis":
     case "bullet":
     case "ordered":
-      return containerElement(containerTags[node.kind], node, inline);
+      return containerElement(containerTags[node.kind], node, options);
     case "rule":
       return document.createElement("hr");
     case "codeBlock": {
@@ -141,7 +186,7 @@ function renderNode(node: MarkdownNode, inline?: RenderExtensionInline): Node {
       return pre;
     }
     case "extensionInline": {
-      const custom = inline?.(node);
+      const custom = options.renderInline?.(node);
       const element = custom ?? document.createElement("span");
       if (!custom) {
         element.textContent = node.data;
@@ -150,8 +195,18 @@ function renderNode(node: MarkdownNode, inline?: RenderExtensionInline): Node {
       element.contentEditable = "false";
       return element;
     }
-    case "extensionBlock":
-      return containerElement("div", node, inline);
+    case "extensionBlock": {
+      const container = containerElement("div", node, options);
+      if (!options.renderExtension) {
+        return container;
+      }
+      const children = Array.from(container.children).filter(
+        (element): element is HTMLElement => element instanceof HTMLElement,
+      );
+      const block = options.renderExtension(node, children) ?? container;
+      markExtension(block, node);
+      return block;
+    }
     case "code": {
       const code = document.createElement("code");
       code.textContent = node.value;
@@ -174,34 +229,20 @@ function renderNode(node: MarkdownNode, inline?: RenderExtensionInline): Node {
       line.dataset.markdownBreak = node.kind;
       return line;
     }
-    case "link": {
-      const link = containerElement("a", node, inline);
-      if (safeUrl(node.url)) {
-        link.setAttribute("href", node.url);
-      }
-      if (node.title !== null) {
-        link.title = node.title;
-      }
-      return link;
-    }
-    case "image": {
-      const image = document.createElement("img");
-      image.alt = imageDescription(node.children);
-      if (safeUrl(node.url, true)) {
-        image.setAttribute("src", node.url);
-      }
-      if (node.title !== null) {
-        image.title = node.title;
-      }
-      return image;
-    }
+    case "link":
+    case "image":
+      return renderDestination(node, options);
     default:
       throw new Error("Received invalid document data from Wasm");
   }
 }
 
-export function renderDocument(editor: HTMLElement, nodes: MarkdownNode[]) {
-  editor.replaceChildren(...nodes.map((node) => renderNode(node)));
+export function renderDocument(
+  editor: HTMLElement,
+  nodes: MarkdownNode[],
+  options: RenderOptions = {},
+) {
+  editor.replaceChildren(...nodes.map((node) => renderNode(node, options)));
 }
 
 type Point = [Node, number];
@@ -633,7 +674,7 @@ export function renderEditableDocument(
       return;
     }
 
-    const element = renderNode(node, renderInline);
+    const element = renderNode(node, { renderInline });
     const firstIndex = nextIndex;
     const firstLeaf = leaves.length;
     if (current && old) {

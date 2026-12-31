@@ -10,6 +10,7 @@ import { renderEditableDocument } from "../../../browser/src/rich-text.js";
 import { renderExtensions, renderInline } from "../extensions.js";
 import { renderTable } from "../table.js";
 import { openDraft } from "../draft.js";
+import { blockChanges, highlightText } from "../changes.js";
 
 type Markdown = Awaited<ReturnType<typeof loadMarkdown>>;
 type State = ReturnType<Markdown["current"]>;
@@ -1865,6 +1866,37 @@ async function concurrentDraftRolloverKeepsLateWrites() {
   equal(reopened.editor.toMarkdown().trim().includes("D"), false);
 }
 
+function paragraphNodes(items: string[]): State["nodes"] {
+  return items.map((value) => ({
+    kind: "paragraph",
+    children: [{ kind: "text", value, children: [] }],
+  }));
+}
+
+function compareRevisions() {
+  const repeated = Array.from({ length: 500 }, () => "same");
+  const saved = paragraphNodes(["A", "B", ...repeated, "C", "D", "F"]);
+  const current = paragraphNodes(["A", "new", ...repeated, "C", "F", "G"]);
+
+  const changes = blockChanges(saved, current);
+  const highlighted = highlightText("うみ🌊と家族👩‍👩‍👧", "うみ🏖️と家族👨‍👨‍👧");
+
+  equal(changes, [
+    { saved: { start: 1, end: 2 }, current: { start: 1, end: 2 } },
+    { saved: { start: 503, end: 504 }, current: { start: 503, end: 503 } },
+    { saved: { start: 505, end: 505 }, current: { start: 504, end: 505 } },
+  ]);
+  equal(
+    [...highlighted.saved.querySelectorAll("mark")].map((part) => part.textContent),
+    ["🌊", "👩‍👩‍👧"],
+  );
+  equal(
+    [...highlighted.current.querySelectorAll("mark")].map((part) => part.textContent),
+    ["🏖️", "👨‍👨‍👧"],
+  );
+  equal(blockChanges(saved, saved), []);
+}
+
 async function versionPreviewPreservesTheOpenDraft() {
   const editor = await loadMarkdown("./stratalith.wasm");
   editor.edit(
@@ -1930,6 +1962,7 @@ async function restoreOnlyTheChosenBlocks() {
 }
 
 async function persistenceContracts() {
+  compareRevisions();
   await versionPreviewPreservesTheOpenDraft();
   await restoreOnlyTheChosenBlocks();
   await simultaneousFirstOpenSharesOneSeed();

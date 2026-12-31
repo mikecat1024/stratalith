@@ -13,7 +13,7 @@ export {
   versionNodes,
 } from "./wasm.js";
 export type { Presentation } from "./editor.js";
-export { markExtension } from "./rich-text.js";
+export { markExtension, renderDocument } from "./rich-text.js";
 export type { RenderExtensionBlock, RenderExtensionInline } from "./rich-text.js";
 
 interface EditorOptions extends Presentation {

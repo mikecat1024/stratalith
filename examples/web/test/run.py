@@ -647,6 +647,106 @@ def check_resume_after_another_tab_edits(page: Page, url: str) -> None:
     other.close()
 
 
+def check_history_restores_one_paragraph(page: Page, url: str) -> None:
+    open_blank_note(page, url)
+    replace_document(page, "# 散歩\n\nいつもの道。\n\n曲がり角。\n\nまた歩く。")
+    paragraphs = page.locator("#editor > p")
+    select = "node => getSelection().selectAllChildren(node)"
+    paragraphs.first.evaluate(select)
+    page.keyboard.insert_text("川沿いの道。")
+    paragraphs.last.evaluate(select)
+    page.keyboard.insert_text("明日も歩く。")
+    expect(page.locator("#draft-status")).to_have_text("Saved locally")
+    page.reload()
+    expect(paragraphs.first).to_have_text("川沿いの道。")
+
+    page.get_by_role("button", name="Version history").click()
+    slider = page.get_by_role("slider", name="Revision")
+    slider.press("ArrowLeft")
+    expect(page.locator("#history-summary")).to_have_text("2 changes")
+    expect(page.locator(".history-line.saved mark").first).to_have_text("いつも")
+    page.locator(".history-apply").first.click()
+
+    expect(page.locator("#history-dialog")).to_be_hidden()
+    expect(paragraphs).to_have_text(["いつもの道。", "曲がり角。", "明日も歩く。"])
+    expect(page.locator("#editor")).to_be_focused()
+    page.keyboard.press("Control+z")
+    expect(paragraphs).to_have_text(["川沿いの道。", "曲がり角。", "明日も歩く。"])
+    page.keyboard.press("Control+Shift+z")
+    expect(page.locator("#draft-status")).to_have_text("Saved locally")
+    page.reload()
+    expect(paragraphs).to_have_text(["いつもの道。", "曲がり角。", "明日も歩く。"])
+
+
+def check_history_brings_back_a_table(page: Page, url: str) -> None:
+    open_blank_note(page, url)
+    replace_document(page, "# Plan\n\n| Time |\n| --- |\n| Noon |\n\nEnd")
+    replace_document(page, "# Plan\n\nEnd")
+    page.locator("#markdown").click()
+    page.locator("#history-open").click()
+    expect(page.locator("#history-content td")).to_have_text("Noon")
+
+    page.get_by_role("button", name="Bring back").click()
+
+    expect(page.locator("#source")).to_be_hidden()
+    expect(page.locator("#editor td")).to_have_text("Noon")
+    expect(page.locator("#editor > p")).to_have_text("End")
+    page.keyboard.press("Control+z")
+    expect(page.locator("#editor table")).to_have_count(0)
+
+
+def check_history_requires_confirmation(page: Page, url: str) -> None:
+    page.set_viewport_size({"width": 360, "height": 640})
+    page.emulate_media(color_scheme="dark")
+    page.goto(url)
+    heading = page.locator("#editor h1")
+    heading.evaluate("node => getSelection().selectAllChildren(node)")
+    page.keyboard.insert_text("新しい表題")
+    page.locator("#history-open").click()
+    page.get_by_role("button", name="Preview").click()
+    expect(page.locator("#history-content h1")).to_have_text("Field notes")
+    expect(page.locator("#history-content td")).to_have_count(4)
+    page.get_by_role("button", name="Restore version").click()
+    confirm = page.get_by_role("button", name="Confirm restore")
+    expect(confirm).to_be_in_viewport()
+    assert page.locator("#history-dialog").evaluate(
+        "node => node.scrollWidth === node.clientWidth"
+    )
+    page.get_by_role("button", name="Cancel").click()
+    page.keyboard.press("Escape")
+    expect(heading).to_have_text("新しい表題")
+
+    page.locator("#history-open").click()
+    page.get_by_role("button", name="Restore version").click()
+    confirm.click()
+
+    expect(heading).to_have_text("Field notes")
+    expect(page.locator("#editor td")).to_have_count(4)
+    page.keyboard.press("Control+z")
+    expect(heading).to_have_text("新しい表題")
+
+
+def check_history_rejects_a_stale_comparison(page: Page, url: str) -> None:
+    open_blank_note(page, url)
+    replace_document(page, "# Draft\n\nStart")
+    page.keyboard.insert_text(" here")
+    expect(page.locator("#draft-status")).to_have_text("Saved locally")
+    page.locator("#history-open").click()
+    other = page.context.new_page()
+    other.goto(url)
+    expect(other.locator("#editor p")).to_have_text("Start here")
+    other.keyboard.insert_text(" too")
+    expect(other.locator("#draft-status")).to_have_text("Saved locally")
+
+    page.locator(".history-apply").click()
+
+    expect(page.locator("#history-message")).to_contain_text("Another tab")
+    expect(page.locator("#history-restore")).to_be_disabled()
+    page.reload()
+    expect(page.locator("#editor p")).to_have_text("Start here too")
+    other.close()
+
+
 def check_cancel_delete(page: Page, url: str) -> None:
     page.goto(url)
     row = page.locator(".note-row").filter(has_text="Field notes")
@@ -1898,6 +1998,10 @@ def main() -> None:
                     check_resume_writing,
                     check_resume_per_tab,
                     check_resume_after_another_tab_edits,
+                    check_history_restores_one_paragraph,
+                    check_history_brings_back_a_table,
+                    check_history_requires_confirmation,
+                    check_history_rejects_a_stale_comparison,
                     check_cancel_delete,
                     check_delete_selected_note,
                     check_delete_inactive_note,

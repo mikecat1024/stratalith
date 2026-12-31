@@ -4,6 +4,7 @@
 <meta http-equiv="Content-Security-Policy" content="script-src 'self' 'wasm-unsafe-eval'; object-src 'none'; base-uri 'none'">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Stratalith Editor</title>
+<link rel="stylesheet" href="./history.css">
 <style>
   :root {
     color-scheme: light dark;
@@ -351,6 +352,9 @@
     </div>
     <button id="sync" type="button" hidden disabled>Resume sync</button>
     <button id="ai-open" type="button" aria-haspopup="dialog" aria-controls="ai-dialog" title="Local suggestions" aria-label="Local suggestions">AI</button>
+    <button id="history-open" type="button" aria-haspopup="dialog" aria-controls="history-dialog" title="Version history" aria-label="Version history" disabled>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11a9 9 0 1 1 2.5 7.2M3 5v6h6M12 7v5l3 2"/></svg>
+    </button>
     <button id="markdown" title="Markdown source" aria-label="Markdown source" aria-controls="editor source" aria-pressed="false" disabled>
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m7 7-5 5 5 5m10-10 5 5-5 5M14 4l-4 16"/></svg>
     </button>
@@ -364,6 +368,40 @@
   <div id="editor" role="textbox" aria-label="Visual editor" aria-multiline="true"
        data-placeholder="Start typing, or type / for commands."></div>
 </main>
+<dialog id="history-dialog" aria-labelledby="history-heading">
+  <div class="history-title">
+    <h2 id="history-heading">Version history</h2>
+    <span id="history-note"></span>
+    <form method="dialog">
+      <button aria-label="Close history" title="Close history" class="quiet">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
+      </button>
+    </form>
+  </div>
+  <div id="history-timeline">
+    <button id="history-older" aria-label="Older version" title="Older version" type="button">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14 6-6 6 6 6"/></svg>
+    </button>
+    <input id="history-range" type="range" min="0" step="1" aria-label="Revision" autofocus>
+    <button id="history-newer" aria-label="Newer version" title="Newer version" type="button">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m10 6 6 6-6 6"/></svg>
+    </button>
+    <output id="history-number" for="history-range"></output>
+  </div>
+  <div class="history-toolbar">
+    <span id="history-summary" aria-live="polite"></span>
+    <div class="history-mode" role="group" aria-label="View">
+      <button id="history-changes" type="button" aria-pressed="true">Changes</button>
+      <button id="history-preview" type="button" aria-pressed="false">Preview</button>
+    </div>
+  </div>
+  <div id="history-content" tabindex="0" role="region" aria-label="Version details"></div>
+  <div class="history-footer">
+    <span id="history-message" role="status"></span>
+    <button type="button" id="history-cancel" hidden>Cancel</button>
+    <button type="button" id="history-restore">Restore version</button>
+  </div>
+</dialog>
 <span id="ai-hint" hidden aria-live="polite"></span>
 <dialog id="ai-dialog" aria-labelledby="ai-heading">
   <h2 id="ai-heading">Local suggestions</h2>
