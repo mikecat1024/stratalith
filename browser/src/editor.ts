@@ -39,22 +39,55 @@ function revealTableCell(leaf: HTMLElement | undefined, scrollLeft = 0) {
     Math.min(0, bounds.left - frame.left) + Math.max(0, bounds.right - frame.right);
 }
 
-// Restoring a DOM selection after a canceled paste does not scroll it into view.
-// Use the caret rectangle because a single paragraph can exceed the viewport.
-function revealPasteCaret(editor: HTMLElement) {
+// A programmatically restored selection does not scroll like native input.
+// An empty paragraph has no text range, but its placeholder break has a box.
+function caretBounds(range: Range) {
+  const caret = range.getBoundingClientRect();
+  if (caret.height) {
+    return caret;
+  }
+  const container = range.startContainer;
+  const next = container.childNodes[range.startOffset];
+  if (next instanceof HTMLBRElement) {
+    return next.getBoundingClientRect();
+  }
+  if (container instanceof HTMLElement && !container.textContent) {
+    return container.getBoundingClientRect();
+  }
+  return undefined;
+}
+
+function revealCaret(editor: HTMLElement) {
   const selection = document.getSelection();
   if (
+    document.activeElement !== editor ||
     !selection?.isCollapsed ||
     !selection.rangeCount ||
     !editor.contains(selection.focusNode)
   ) {
     return;
   }
-  const range = selection.getRangeAt(0);
-  const delta = (top: number, bottom: number) => {
-    const caret = range.getBoundingClientRect();
+  scrollToRange(editor, selection.getRangeAt(0));
+}
 
-    return Math.min(0, caret.top - top) + Math.max(0, caret.bottom - bottom);
+function scrollToRange(editor: HTMLElement, range: Range) {
+  const delta = (node: Element, top: number, bottom: number) => {
+    const caret = caretBounds(range);
+    if (!caret?.height) {
+      return 0;
+    }
+    const style = getComputedStyle(node);
+    const start = top + (Number.parseFloat(style.scrollPaddingTop) || 0);
+    const end = bottom - (Number.parseFloat(style.scrollPaddingBottom) || 0);
+    // Leave space for the next line when writing through the bottom edge.
+    const room = Math.min(caret.height, Math.max(0, (end - start - caret.height) / 2));
+    if (caret.top < start) {
+      return Math.floor(caret.top - start - room);
+    }
+    if (caret.bottom > end) {
+      return Math.ceil(caret.bottom - end + room);
+    }
+    return 0;
   };
 
   for (
@@ -67,10 +100,17 @@ function revealPasteCaret(editor: HTMLElement) {
       /auto|scroll/.test(getComputedStyle(node).overflowY)
     ) {
       const top = node.getBoundingClientRect().top + node.clientTop;
-      node.scrollTop += delta(top, top + node.clientHeight);
+      node.scrollTop += delta(node, top, top + node.clientHeight);
     }
   }
-  window.scrollBy(0, delta(0, window.innerHeight));
+  const { offsetTop: top, height } = window.visualViewport ?? {
+    offsetTop: 0,
+    height: window.innerHeight,
+  };
+  const scroll = delta(document.documentElement, top, top + height);
+  if (scroll) {
+    window.scrollBy(0, scroll);
+  }
 }
 
 let nextThemeId = 0;
@@ -248,9 +288,7 @@ export function bindEditor(
         return false;
       }
       restore(result, reuse);
-      if (args[0] === EditCommand.Paste) {
-        revealPasteCaret(editor);
-      }
+      revealCaret(editor);
     } catch (error) {
       showError(error);
       return false;

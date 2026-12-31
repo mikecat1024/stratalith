@@ -394,6 +394,32 @@ def check_autosave(page: Page, url: str) -> None:
     expect(page.locator("#editor > h1 + p")).to_have_text("再開")
 
 
+def check_writing_keeps_caret_in_view(page: Page, url: str) -> None:
+    page.set_viewport_size({"width": 960, "height": 410})
+    paragraphs = "\n\n".join(f"段落 {index}" for index in range(80))
+    paste_document(page, url, f"# 日記\n\n{paragraphs}")
+    line = page.locator("#editor > p").nth(40)
+    line.evaluate("node => getSelection().collapse(node.firstChild, 5)")
+    page.evaluate("window.scrollTo(0, 0)")
+    expect(line).not_to_be_in_viewport()
+
+    page.keyboard.insert_text("。")
+
+    expect(line).to_have_text("段落 40。")
+    expect(line).to_be_in_viewport()
+    page.keyboard.press("Enter")
+    blank = page.locator("#editor > p").nth(41)
+    expect(blank).to_have_text("")
+    expect(blank).to_be_in_viewport()
+    page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
+    page.keyboard.insert_text("戻る")
+    expect(blank).to_have_text("戻る")
+    bounds = blank.bounding_box()
+    header = page.locator("header").bounding_box()
+    assert bounds and header
+    assert header["height"] <= bounds["y"] < 410 - bounds["height"]
+
+
 def check_source_visible_from_end_of_note(page: Page, url: str) -> None:
     paste_document(page, url, "A long note\n\n" * 80)
     page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
@@ -1930,6 +1956,7 @@ def main() -> None:
                     partial(check_delete_saved_cell, key="Backspace"),
                     partial(check_delete_saved_cell, key="Delete"),
                     check_caret_navigation,
+                    check_writing_keeps_caret_in_view,
                     partial(check_delete_empty_code_block, key="Backspace"),
                     partial(check_delete_empty_code_block, key="Delete"),
                     partial(
