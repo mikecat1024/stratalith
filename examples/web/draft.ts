@@ -526,6 +526,10 @@ export async function openDraft(
   return {
     found: initial.found,
     snapshot: initial.snapshot,
+    async isCurrent() {
+      const latest = await read<unknown>(current().get(key("revision")));
+      return !branched && savedRevision(latest) === revision;
+    },
     // A merged snapshot may include edits that this tab has not rendered.
     revision() {
       if (!branched) {

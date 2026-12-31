@@ -1,5 +1,12 @@
 import { isNoteId, locateNote, original, workspaceFor } from "./workspace.js";
 import { setupCompletion } from "./completion.js";
+import { buttonById, elementById } from "./elements.js";
+import {
+  type HistoryPage,
+  closeHistory,
+  historyChanged,
+  openHistory,
+} from "./history.js";
 import { deleteDraft, openDraft } from "./draft.js";
 import {
   forgetPosition,
@@ -38,27 +45,12 @@ Check [[Tide times]] before heading out.
   - Walk the headland
 - Pack a camera`;
 
-function elementById(id: string) {
-  const element = document.getElementById(id);
-  if (!element) {
-    throw new Error(`Missing #${id}`);
-  }
-  return element;
-}
-
-function buttonById(id: string) {
-  const button = elementById(id);
-  if (!(button instanceof HTMLButtonElement)) {
-    throw new Error(`Expected a button for #${id}`);
-  }
-  return button;
-}
-
 setupCompletion();
 const template = elementById("editor");
 const source = elementById("source");
 const status = elementById("status");
 const saveButton = buttonById("save");
+const historyButton = buttonById("history-open");
 const newButton = buttonById("new-note");
 const dialog = elementById("delete-dialog");
 if (!(dialog instanceof HTMLDialogElement)) {
@@ -93,9 +85,8 @@ if (workspace.kind === "demo") {
 }
 
 type Note = { id: string; title: string };
-type Page = {
+type Page = HistoryPage & {
   element: HTMLElement;
-  markdown: Awaited<ReturnType<typeof loadMarkdown>>;
   status: string;
   error: string;
   focus: () => void;
@@ -390,6 +381,7 @@ async function createPage(note: Note) {
     }
   };
   const markdown = await loadMarkdown("./stratalith.wasm", (snapshot, nodes) => {
+    historyChanged(page);
     if (page === active && status.querySelector("button")) {
       // A local or shared edit may have moved the paragraph named by the warning.
       status.replaceChildren();
@@ -408,6 +400,16 @@ async function createPage(note: Note) {
   const page: Page = {
     element,
     markdown,
+    async isCurrent() {
+      return active === page && (!draft || (await draft.isCurrent()));
+    },
+    async restore(replacement) {
+      if (active !== page) {
+        return false;
+      }
+      displayPage(page, false);
+      return mounted.replaceBlocks(replacement);
+    },
     status: "",
     error: "",
     focus() {
@@ -423,6 +425,7 @@ async function createPage(note: Note) {
       );
     },
     dispose() {
+      closeHistory(page);
       latest++;
       page.disconnect?.();
       mounted.destroy();
@@ -508,12 +511,20 @@ syncButton.addEventListener("click", () => {
   }
 });
 
+historyButton.addEventListener("click", () => {
+  if (active && !opening) {
+    rememberActive();
+    openHistory(active, titleLabel.textContent ?? "");
+  }
+});
+
 let opening = false;
 let refreshPending = false;
 function finishOpening() {
   opening = false;
   newButton.disabled = false;
   markdownButton.disabled = !active;
+  historyButton.disabled = !active;
   if (refreshPending) {
     refreshNotes();
   }
@@ -540,6 +551,7 @@ async function openNote(note: Note, showSource = !source.hidden) {
   opening = true;
   newButton.disabled = true;
   markdownButton.disabled = true;
+  historyButton.disabled = true;
   try {
     let page = pages.get(note.id);
     if (!page) {
