@@ -3,68 +3,10 @@
 <meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="script-src 'self' 'wasm-unsafe-eval'; object-src 'none'; base-uri 'none'">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Stratalith Editor</title>
+<title>Stratalith</title>
+<link rel="icon" href="./mark.svg" type="image/svg+xml">
 <link rel="stylesheet" href="./history.css">
 <style>
-  :root {
-    color-scheme: light dark;
-    font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-    --paper: light-dark(#fff, #191919);
-    --panel: light-dark(#f8f8f8, #141414);
-    --surface: light-dark(#f6f6f6, #242424);
-    --ink: light-dark(#202020, #eee);
-    --muted: light-dark(#686868, #aaa);
-    --line: light-dark(#e7e7e7, #353535);
-    --hover: light-dark(#0000000b, #ffffff10);
-    --active: light-dark(#00000014, #ffffff1a);
-    --selection: light-dark(#d5d5d5, #505050);
-    --stratalith-menu-selection: var(--active);
-    --stratalith-drop-color: var(--ink);
-    accent-color: var(--ink);
-    background: var(--paper);
-    color: var(--ink);
-  }
-  html { scroll-padding-top: 64px; -webkit-tap-highlight-color: var(--active); }
-  body { margin: 0; display: flex; }
-  button, input { font: inherit; color: inherit; }
-  button, .github { display: flex; align-items: center; gap: 10px; border: none; padding: 7px 10px; border-radius: 6px; background: none; cursor: pointer; }
-  button:hover, .github:hover { background: var(--hover); }
-  button:disabled { opacity: .5; cursor: default; }
-  [hidden] { display: none !important; }
-  :focus-visible { outline: 2px solid var(--muted); outline-offset: 2px; }
-  ::selection, #workspace #editor::selection, #workspace #editor *::selection {
-    color: var(--ink);
-    background: var(--selection);
-  }
-  svg { width: 17px; height: 17px; flex: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; fill: none; }
-  #sidebar {
-    position: sticky; top: 0; height: 100dvh; box-sizing: border-box; flex: none;
-    width: 246px; padding: 0 12px 12px; background: var(--panel);
-    border-right: 1px solid var(--line); display: flex; flex-direction: column; z-index: 1;
-  }
-  .brand { display: flex; align-items: center; gap: 9px; padding: 16px 9px 22px; font-size: 16px; font-weight: 650; letter-spacing: -.45px; }
-  .brand svg { width: 25px; height: 25px; }
-  nav { display: flex; flex-direction: column; min-height: 0; }
-  .search { display: flex; align-items: center; gap: 9px; color: var(--muted); background: var(--paper); border: 1px solid var(--line); border-radius: 7px; padding: 7px 10px; margin: 0 3px 6px; }
-  .search:focus-within { border-color: var(--muted); color: var(--ink); }
-  #search { width: 100%; min-width: 0; padding: 0; background: none; border: none; outline: none; color: var(--ink); }
-  #search::placeholder { color: var(--muted); }
-  #new-note { font-weight: 500; }
-  .label { font-size: 12px; font-weight: 600; color: var(--muted); margin: 25px 10px 6px; }
-  #notes { overflow-y: auto; }
-  .note-row { display: flex; align-items: center; color: var(--muted); border-radius: 6px; }
-  .note-row:hover { background: var(--hover); color: var(--ink); }
-  .note-row:has([aria-current]) { background: var(--active); color: var(--ink); }
-  .note-row [aria-current] { font-weight: 600; }
-  .note-row button:first-child { flex: 1; min-width: 0; background: transparent; text-align: left; }
-  .note-row button:focus-visible { outline-offset: -2px; }
-  #notes span, #title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .delete-note { flex: none; padding: 6px; margin-right: 4px; color: var(--muted); }
-  .delete-note svg { width: 15px; height: 15px; }
-  .delete-note:hover { color: var(--ink); background: var(--active); }
-  @media (hover: hover) and (pointer: fine) {
-    .note-row:not(:hover, :focus-within) .delete-note { opacity: 0; }
-  }
   dialog {
     width: min(360px, calc(100vw - 80px)); padding: 22px;
     color: var(--ink); background: var(--paper); border: 1px solid var(--line);
@@ -98,29 +40,9 @@
     color: var(--muted); font: 14px/1.5 system-ui !important;
   }
   #ai-hint::after { content: "Tab"; color: var(--muted); font: 11px system-ui; margin-left: 6px; padding: 1px 4px; border: 1px solid var(--line); border-radius: 4px; }
-  #empty { color: var(--muted); padding: 6px 10px; }
-  .github { margin-top: auto; color: var(--muted); text-decoration: none; font-size: 13px; }
-  main { flex: 1; min-width: 0; min-height: 100dvh; display: flex; flex-direction: column; --gutter: max(52px, (100% - 720px) / 2); }
-  header { position: sticky; top: 0; z-index: 4; background: var(--paper); display: flex; align-items: center; gap: 10px; padding: 11px 20px; color: var(--muted); font-size: 13px; border-bottom: 1px solid var(--line); }
-  header button { flex: none; padding: 7px; gap: 7px; }
-  .document-meta { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; }
-  #title { color: var(--ink); font-weight: 500; }
-  #draft-status { margin-left: auto; max-width: 65%; font-size: 12px; overflow-wrap: anywhere; }
-  #save, #sync { border: 1px solid var(--line); padding: 6px 10px; color: var(--ink); font-weight: 500; }
-  #markdown[aria-pressed=true] { background: var(--active); color: var(--ink); }
   #source { margin: 0; font: 14px/1.8 ui-monospace, "SFMono-Regular", Menlo, monospace; tab-size: 4; }
   #source:empty::before { content: "This note is empty."; color: var(--muted); }
   body:has(#source:not([hidden])) .editor-controls { display: none; }
-  @media (max-width: 760px) {
-    #sidebar { position: fixed; z-index: 6; left: 0; box-shadow: 6px 0 24px #0001; }
-    #shade { position: fixed; inset: 0; background: #0004; z-index: 5; }
-    header { padding: 9px 10px; gap: 4px; flex-wrap: wrap; }
-    .document-meta { flex-direction: column; align-items: stretch; gap: 0; }
-    .desktop { display: none; }
-    #draft-status { margin-left: 0; max-width: none; font-size: 11px; line-height: 1.35; }
-    #save { padding: 7px; border: none; }
-    main { --gutter: max(32px, (100% - 640px) / 2); }
-  }
   #editor, #source {
     box-sizing: border-box;
     flex: 1;
@@ -256,7 +178,7 @@
     .editor-controls .editor-menu button { padding-block: 10px; }
     header button { min-width: 36px; min-height: 36px; justify-content: center; }
   }
-  /* Keep the demo's typography scoped to the themed editor. */
+  /* Markdown block styles are scoped to the visual editor. */
   #workspace #editor {
     background: var(--paper); color: var(--ink); font: 16px/1.7 system-ui, sans-serif;
     & > * + * { margin-top: var(--block-gap); }
@@ -312,32 +234,44 @@
     }
   }
 </style>
+<link rel="stylesheet" href="./studio.css">
 <svg width="0" height="0" style="display:none" aria-hidden="true">
   <symbol id="trash" viewBox="0 0 24 24"><path d="M4 6h16M9 6V3h6v3M6 6l1 14a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1l1-14M10 10v7m4-7v7"/></symbol>
   <symbol id="file" viewBox="0 0 24 24"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9zM14 3v6h6M8 13h8M8 17h5"/></symbol>
 </svg>
 <aside id="sidebar">
   <div class="brand">
-    <svg viewBox="0 0 26 26" aria-hidden="true" style="stroke:none"><rect width="26" height="26" rx="7" fill="currentColor"/><path fill="var(--paper)" d="m4 9 9-5 9 5-9 5z"/><path d="m5 13 8 4.5 8-4.5M5 17l8 4.5 8-4.5" stroke="var(--paper)" stroke-width="1.8"/></svg>
+    <img src="./mark.svg" width="30" height="30" alt="">
     Stratalith
+    <button id="close-sidebar" type="button" title="Close sidebar" aria-label="Close sidebar">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
+    </button>
   </div>
   <nav aria-label="Notes">
     <label class="search">
       <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>
       <input id="search" type="search" aria-label="Search notes" placeholder="Search notes">
+      <kbd id="search-key" aria-hidden="true">⌘ K</kbd>
     </label>
     <button id="new-note" type="button" disabled>
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4H5a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h13a2 2 0 0 0 2-2v-7M18 3a2.1 2.1 0 0 1 3 3L12 15l-4 1 1-4Z"/></svg>
-      New note
+      <span>New note</span>
+      <kbd id="new-key" aria-hidden="true">⌥ N</kbd>
     </button>
-    <div class="label">Notes</div>
+    <div class="label"><span>Notes</span><span id="note-count"></span></div>
     <div id="notes"></div>
     <div id="empty" hidden>No matching notes</div>
   </nav>
-  <a class="github" href="https://github.com/mikecat1024/stratalith">
-    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13 5H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8M14 3h7v7M21 3 10 14"/></svg>
-    GitHub
-  </a>
+  <div class="sidebar-end">
+    <button id="guide-open" type="button" aria-haspopup="dialog">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M9 9a3 3 0 0 1 6 .4c0 2.7-3 2.1-3 4.4M12 17h.01"/></svg>
+      <span>Writing guide</span><kbd id="guide-key" aria-hidden="true">⌘ /</kbd>
+    </button>
+    <div id="device">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="13" rx="2"/><path d="M2 20h20M10 14h4"/></svg>
+      <span>On this device</span>
+    </div>
+  </div>
 </aside>
 <div id="shade" hidden></div>
 <main id="workspace">
@@ -345,15 +279,22 @@
     <button id="toggle" aria-label="Toggle sidebar" title="Toggle sidebar" aria-controls="sidebar" aria-expanded="true">
       <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="3"/><path d="M9 4v16"/></svg>
     </button>
-    <span class="desktop">Notes</span><span class="desktop" aria-hidden="true">/</span>
+    <span class="crumb desktop">Notes</span>
+    <svg class="crumb desktop" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
     <div class="document-meta">
       <span id="title"></span>
       <span id="draft-status" role="status"></span>
     </div>
     <button id="sync" type="button" hidden disabled>Resume sync</button>
-    <button id="ai-open" type="button" aria-haspopup="dialog" aria-controls="ai-dialog" title="Local suggestions" aria-label="Local suggestions">AI</button>
+    <button id="ai-open" type="button" aria-haspopup="dialog" aria-controls="ai-dialog" title="Local suggestions" aria-label="Local suggestions">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 4c1 6 2 8 8 9-6 1-7 3-8 9-1-6-2-8-8-9 6-1 7-3 8-9ZM19 2v6M16 5h6"/></svg><span>AI</span>
+    </button>
+    <button id="display-open" type="button" aria-haspopup="dialog" aria-label="Writing preferences" title="Writing preferences">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M1 18 6.5 5l5.4 13M3 14h7m4.5-3c1-2 6.5-2.6 6.5 1v6m0-5c-3 0-7 .1-7 3 0 3 5 3 7-.4"/></svg>
+    </button>
     <button id="history-open" type="button" aria-haspopup="dialog" aria-controls="history-dialog" title="Version history" aria-label="Version history" disabled>
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11a9 9 0 1 1 2.5 7.2M3 5v6h6M12 7v5l3 2"/></svg>
+      <span class="wide">History</span>
     </button>
     <button id="markdown" title="Markdown source" aria-label="Markdown source" aria-controls="editor source" aria-pressed="false" disabled>
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m7 7-5 5 5 5m10-10 5 5-5 5M14 4l-4 16"/></svg>
@@ -363,11 +304,69 @@
       <span class="desktop">Export</span>
     </button>
   </header>
+  <div id="cover" hidden>
+    <img src="./headland.svg" width="1280" height="280" alt="">
+    <button type="button" id="cover-hide" title="Hide cover" aria-label="Hide cover">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
+    </button>
+  </div>
   <p id="status" role="status">Loading…</p>
   <pre id="source" aria-label="Markdown source" hidden></pre>
   <div id="editor" role="textbox" aria-label="Visual editor" aria-multiline="true"
        data-placeholder="Start typing, or type / for commands."></div>
 </main>
+<dialog id="display-dialog" class="sheet" aria-labelledby="display-title">
+  <div class="sheet-title">
+    <h2 id="display-title">Writing preferences</h2>
+    <form method="dialog"><button type="submit" title="Close" aria-label="Close">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
+    </button></form>
+  </div>
+  <fieldset>
+    <legend>Appearance</legend>
+    <label><input type="radio" name="scheme" value="auto"><span>System</span></label>
+    <label><input type="radio" name="scheme" value="light"><span>Light</span></label>
+    <label><input type="radio" name="scheme" value="dark"><span>Dark</span></label>
+  </fieldset>
+  <fieldset>
+    <legend>Typeface</legend>
+    <label><input type="radio" name="face" value="book"><span>Book</span></label>
+    <label><input type="radio" name="face" value="sans"><span>Sans</span></label>
+    <label><input type="radio" name="face" value="mono"><span>Mono</span></label>
+  </fieldset>
+  <fieldset>
+    <legend>Text size</legend>
+    <label><input type="radio" name="scale" value="small"><span>Small</span></label>
+    <label><input type="radio" name="scale" value="normal"><span>Medium</span></label>
+    <label><input type="radio" name="scale" value="large"><span>Large</span></label>
+  </fieldset>
+  <label class="check-option"><span>Wide page</span><input type="checkbox" id="wide-page"></label>
+  <label class="check-option"><span>Cover on this note</span><input type="checkbox" id="show-cover"></label>
+  <p id="display-error" role="status" hidden></p>
+</dialog>
+<dialog id="guide-dialog" class="sheet" aria-labelledby="guide-title">
+  <div class="sheet-title">
+    <h2 id="guide-title">Writing guide</h2>
+    <form method="dialog"><button type="submit" title="Close" aria-label="Close">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
+    </button></form>
+  </div>
+  <div class="guide">
+    <h3>Start writing</h3>
+    <p>Use <b>New note</b> for a fresh page. Type <kbd>#</kbd> and a space for a title. Use <kbd>/</kbd> on an empty line to insert a heading, list or table.</p>
+    <h3>Keep a first draft</h3>
+    <p>Open <b>Version history</b> and choose <b>Save version</b>. Later, bring back a paragraph or open that draft as a separate note.</p>
+    <h3>Your notes</h3>
+    <p id="storage-help">This browser saves your notes on this device. Export important writing before clearing site data.</p>
+    <dl>
+      <dt>Find a note</dt><dd><kbd id="guide-search">⌘ K</kbd></dd>
+      <dt>New note</dt><dd><kbd id="guide-new">⌥ N</kbd></dd>
+      <dt>Export Markdown</dt><dd><kbd id="guide-export">⌘ S</kbd></dd>
+      <dt>Undo</dt><dd><kbd id="guide-undo">⌘ Z</kbd></dd>
+    </dl>
+    <a class="github" href="https://github.com/mikecat1024/stratalith" target="_blank" rel="noopener noreferrer">Stratalith on GitHub ↗</a>
+  </div>
+</dialog>
 <dialog id="history-dialog" aria-labelledby="history-heading">
   <div class="history-title">
     <h2 id="history-heading">Version history</h2>

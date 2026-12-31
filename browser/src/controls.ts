@@ -325,6 +325,10 @@ function hoverTarget(element: HTMLElement, target: Element, clientY: number) {
   return element;
 }
 
+function aligned(offset: { left: number; top: number } | undefined) {
+  return offset?.left === window.scrollX && offset.top === window.scrollY;
+}
+
 export function bindControls(
   editor: HTMLElement,
   signal: AbortSignal,
@@ -347,6 +351,7 @@ export function bindControls(
   let dragging: AbortController | undefined;
   let pinned = false;
   let active: Element | undefined;
+  let shownAt: { left: number; top: number } | undefined;
   let tableHover:
     | { area: DOMRect; table: HTMLTableElement; alignColumn: () => void }
     | undefined;
@@ -370,6 +375,7 @@ export function bindControls(
     tableHover = undefined;
     active?.removeAttribute("data-item-active");
     active = undefined;
+    shownAt = undefined;
     layer.hidden = true;
     holder.replaceChildren();
     tools.replaceChildren();
@@ -392,6 +398,11 @@ export function bindControls(
       }
       if (tableHover && event.target === tableHover.table && !pinned) {
         tableHover.alignColumn();
+        return;
+      }
+      // The pointer can enter a newly visible block before the browser sends
+      // the scroll event for the viewport we used to position its handle.
+      if (event.target === document && !pinned && aligned(shownAt)) {
         return;
       }
       hide();
@@ -848,7 +859,7 @@ export function bindControls(
       return;
     }
     const target = hoverTarget(root.element, element, clientY);
-    if (active === target) {
+    if (active === target && aligned(shownAt)) {
       return;
     }
     if (!target) {
@@ -860,6 +871,7 @@ export function bindControls(
       tools.replaceChildren();
     }
     active = target;
+    shownAt = { left: window.scrollX, top: window.scrollY };
     layer.hidden = false;
     if (target instanceof HTMLLIElement) {
       listHandle(target);
