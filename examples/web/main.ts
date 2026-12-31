@@ -1,4 +1,4 @@
-import { isNoteId, locateNote, original, workspaceFor } from "./workspace.js";
+import { isNoteId, locateNote, newId, original, workspaceFor } from "./workspace.js";
 import { setupCompletion } from "./completion.js";
 import { buttonById, elementById } from "./elements.js";
 import {
@@ -400,6 +400,10 @@ async function createPage(note: Note) {
   const page: Page = {
     element,
     markdown,
+    shared: !!sync,
+    get versions() {
+      return draft?.versions;
+    },
     async isCurrent() {
       return active === page && (!draft || (await draft.isCurrent()));
     },
@@ -578,10 +582,7 @@ async function openNote(note: Note, showSource = !source.hidden) {
 }
 
 function blankNote(): Note {
-  const id = Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) =>
-    byte.toString(16).padStart(2, "0"),
-  ).join("");
-  return { id, title: "" };
+  return { id: newId(), title: "" };
 }
 
 newButton.addEventListener("click", () => {

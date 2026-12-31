@@ -5,11 +5,15 @@ import {
   versionNodes,
 } from "../../browser/src/index.js";
 import { type Change, blockChanges } from "./changes.js";
+import type { NamedVersion, NamedVersions } from "./draft.js";
 import { buttonById, elementById } from "./elements.js";
 import { versionChanges, versionPreview } from "./history-view.js";
+import { closeVersionDialog, openVersionDialog } from "./version-dialog.js";
 
 export interface HistoryPage {
   markdown: Markdown;
+  readonly shared: boolean;
+  readonly versions?: NamedVersions;
   isCurrent(): Promise<boolean>;
   restore(change: BlockReplacement): Promise<boolean>;
 }
@@ -25,11 +29,21 @@ interface Comparison {
 
 const modal = elementById("history-dialog");
 const slider = elementById("history-range");
-if (!(modal instanceof HTMLDialogElement) || !(slider instanceof HTMLInputElement)) {
+const picker = elementById("history-select");
+if (
+  !(modal instanceof HTMLDialogElement) ||
+  !(slider instanceof HTMLInputElement) ||
+  !(picker instanceof HTMLSelectElement)
+) {
   throw new Error("Missing version controls");
 }
 const dialog = modal;
 const range = slider;
+const select = picker;
+const timeline = elementById("history-timeline");
+const timestamp = elementById("history-time");
+const save = buttonById("history-save");
+const remove = buttonById("history-remove");
 const numberLabel = elementById("history-number");
 const content = elementById("history-content");
 const summary = elementById("history-summary");
@@ -42,6 +56,9 @@ const previewButton = buttonById("history-preview");
 const changesButton = buttonById("history-changes");
 
 let review: Comparison | undefined;
+let session: HistoryPage | undefined;
+let named: NamedVersion[] = [];
+let loading: NamedVersion | undefined;
 let pending: number | undefined;
 let preview = false;
 
@@ -49,10 +66,19 @@ function resetConfirmation() {
   cancel.hidden = true;
   restore.textContent = "Restore version";
   message.textContent = "History on this device";
+  if (session?.shared) {
+    message.textContent =
+      "Named versions stay here. Restored edits are shared when sync is on.";
+  }
 }
 
 function invalidate(reason: string) {
   review = undefined;
+  closeVersionDialog();
+  select.disabled = true;
+  remove.disabled = true;
+  save.disabled = true;
+  loading = undefined;
   window.clearTimeout(pending);
   pending = undefined;
   range.disabled = true;
@@ -68,6 +94,7 @@ function invalidate(reason: string) {
 }
 
 function showChanges(comparison: Comparison) {
+  save.disabled = !comparison.operationCount;
   const { changes, saved, current, page } = comparison;
   const total = changes.length;
   summary.textContent = `${total} changes`;
@@ -96,15 +123,18 @@ function showChanges(comparison: Comparison) {
   content.scrollTop = 0;
 }
 
+function display(comparison: Comparison, version: Uint8Array) {
+  const saved = versionNodes(version);
+  const changes = blockChanges(saved, comparison.current);
+  review = { ...comparison, saved, version, changes };
+  showChanges(review);
+}
+
 function compare(comparison: Comparison, index: number) {
   window.clearTimeout(pending);
   pending = undefined;
   try {
-    const version = comparison.page.markdown.version(index);
-    const saved = versionNodes(version);
-    const changes = blockChanges(saved, comparison.current);
-    review = { ...comparison, saved, version, changes };
-    showChanges(review);
+    display(comparison, comparison.page.markdown.version(index));
   } catch (error) {
     invalidate(String(error));
   }
@@ -125,6 +155,7 @@ function navigate(index: number, defer = false) {
   if (defer) {
     window.clearTimeout(pending);
     restore.disabled = true;
+    save.disabled = true;
     resetConfirmation();
     pending = window.setTimeout(() => compare(comparison, target), 80);
   } else {
@@ -133,7 +164,7 @@ function navigate(index: number, defer = false) {
 }
 
 function isActive(comparison: Comparison) {
-  return !pending && review === comparison && dialog.open;
+  return !loading && !pending && review === comparison && dialog.open;
 }
 
 async function apply(comparison: Comparison, change: Change) {
@@ -166,13 +197,148 @@ async function apply(comparison: Comparison, change: Change) {
 }
 
 function switchMode(showPreview: boolean) {
-  if (review && !pending) {
+  if (review && isActive(review)) {
     preview = showPreview;
     showChanges(review);
   }
 }
 
+function renderNames(selected = "") {
+  const group = document.createElement("optgroup");
+  group.label = "Named versions";
+  const occurrences = new Map<string, number>();
+  for (const item of named) {
+    const count = (occurrences.get(item.name) ?? 0) + 1;
+    occurrences.set(item.name, count);
+    let label = item.name;
+    if (count > 1) {
+      label += ` (${count})`;
+    }
+    group.append(new Option(label, item.id));
+  }
+  select.replaceChildren(new Option("Edit history", ""), group);
+  select.value = selected;
+  select.hidden = named.length === 0;
+}
+
+async function loadNames(versions: NamedVersions) {
+  const initial = named;
+  try {
+    const records = await versions.list();
+    if (initial === named && review && dialog.open) {
+      named = records;
+      renderNames();
+    }
+  } catch (error) {
+    if (initial === named && review && dialog.open) {
+      message.textContent = String(error);
+    }
+  }
+}
+
+function selectedVersion() {
+  return named.find((item) => item.id === select.value);
+}
+
+async function chooseVersion(version?: NamedVersion) {
+  const comparison = review;
+  if (!comparison) {
+    return;
+  }
+  loading = version;
+  remove.disabled = !!version;
+  timeline.hidden = !!version;
+  remove.hidden = !version;
+  timestamp.hidden = !version;
+  if (!version) {
+    navigate(range.valueAsNumber);
+    return;
+  }
+  window.clearTimeout(pending);
+  pending = undefined;
+  timestamp.textContent = new Date(version.created).toLocaleString(undefined, {
+    dateStyle: "medium",
+    timeStyle: "short",
+  });
+  resetConfirmation();
+  restore.disabled = true;
+  save.disabled = true;
+  summary.textContent = "Loading…";
+  content.replaceChildren();
+  try {
+    const tree = await version.content.arrayBuffer();
+    if (loading === version && review === comparison && dialog.open) {
+      loading = undefined;
+      remove.disabled = false;
+      display(comparison, new Uint8Array(tree));
+    }
+  } catch (error) {
+    if (loading === version || (review === comparison && select.value === version.id)) {
+      invalidate(String(error));
+    }
+  }
+}
+
+select.addEventListener("change", () => void chooseVersion(selectedVersion()));
+save.addEventListener("click", () => {
+  const comparison = review;
+  if (!comparison || !isActive(comparison) || !comparison.page.versions) {
+    return;
+  }
+  let earlier;
+  if (!select.value && range.valueAsNumber < comparison.operationCount) {
+    earlier = { index: range.valueAsNumber, content: comparison.version };
+  }
+  openVersionDialog({
+    mode: "add",
+    versions: comparison.page.versions,
+    current: () => comparison.page.markdown.version(),
+    earlier,
+    saved(version) {
+      if (!version || !isActive(comparison)) {
+        return;
+      }
+      named = [version, ...named];
+      renderNames(version.id);
+      void chooseVersion(version);
+      select.focus();
+    },
+  });
+});
+remove.addEventListener("click", () => {
+  const comparison = review;
+  const selected = selectedVersion();
+  if (!comparison || !selected || !isActive(comparison) || !comparison.page.versions) {
+    return;
+  }
+  openVersionDialog({
+    mode: "remove",
+    selected,
+    versions: comparison.page.versions,
+    saved() {
+      if (!isActive(comparison)) {
+        return;
+      }
+      named = named.filter((item) => item !== selected);
+      renderNames();
+      void chooseVersion();
+      range.focus();
+    },
+  });
+});
+
 export function openHistory(page: HistoryPage, title: string) {
+  session = page;
+  named = [];
+  select.replaceChildren();
+  select.disabled = false;
+  select.hidden = true;
+  save.hidden = !page.versions;
+  remove.hidden = true;
+  remove.disabled = false;
+  timeline.hidden = false;
+  timestamp.hidden = true;
+  loading = undefined;
   const operationCount = page.markdown.captureDraft.count();
   const current = page.markdown.current().nodes;
   review = {
@@ -195,6 +361,9 @@ export function openHistory(page: HistoryPage, title: string) {
   }
   navigate(first);
   dialog.showModal();
+  if (page.versions) {
+    void loadNames(page.versions);
+  }
 }
 
 export function historyChanged(page: HistoryPage) {
@@ -206,7 +375,8 @@ export function historyChanged(page: HistoryPage) {
 }
 
 export function closeHistory(page: HistoryPage) {
-  if (review?.page === page) {
+  if (session === page) {
+    closeVersionDialog();
     dialog.close();
   }
 }
@@ -217,7 +387,11 @@ dialog.addEventListener("close", () => {
   }
   window.clearTimeout(pending);
   pending = undefined;
+  session = undefined;
+  named = [];
+  loading = undefined;
   review = undefined;
+  select.replaceChildren();
   content.replaceChildren();
 });
 range.addEventListener("input", () => navigate(range.valueAsNumber, true));
@@ -239,6 +413,10 @@ restore.addEventListener("click", () => {
     restore.textContent = "Confirm restore";
     message.textContent =
       "Replace the entire note with this version? You can undo this edit.";
+    if (review.page.shared) {
+      message.textContent =
+        "Replace the shared note for everyone when it syncs? You can undo this edit.";
+    }
     cancel.focus();
     return;
   }

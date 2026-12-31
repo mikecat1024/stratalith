@@ -41,6 +41,39 @@ def check_remote_markdown(first: Page, second: Page) -> None:
     expect(second.locator("#editor")).to_have_text("Web")
 
 
+def check_shared_version_restore(first: Page, second: Page, move_to_end: str) -> None:
+    first.locator("#history-open").click()
+    first.locator("#history-save").click()
+    first.locator("#version-name").fill("Local milestone")
+    first.locator("#version-confirm").click()
+    expect(first.locator("#history-select option:checked")).to_have_text(
+        "Local milestone"
+    )
+    expect(first.locator("#history-summary")).to_have_text("0 changes")
+    second.locator("#history-open").click()
+    expect(second.locator("#history-select")).to_be_hidden()
+    second.keyboard.press("Escape")
+
+    second.locator("#editor").evaluate(move_to_end)
+    second.keyboard.insert_text(" newer")
+
+    expect(first.locator("#history-message")).to_contain_text("note changed")
+    expect(first.locator("#history-restore")).to_be_disabled()
+    first.keyboard.press("Escape")
+    expect(first.locator("#editor")).to_have_text("Web + Web ✓ newer")
+    first.locator("#history-open").click()
+    first.locator("#history-select").select_option(label="Local milestone")
+    expect(first.locator("#history-summary")).to_have_text("1 change")
+    first.locator("#history-restore").click()
+    expect(first.locator("#history-message")).to_contain_text("shared note")
+    first.locator("#history-restore").click()
+    expect(second.locator("#editor")).to_have_text("Web + Web ✓")
+    first.keyboard.press("Control+z")
+    expect(second.locator("#editor")).to_have_text("Web + Web ✓ newer")
+    first.keyboard.press("Control+Shift+z")
+    expect(second.locator("#editor")).to_have_text("Web + Web ✓")
+
+
 def check_offline_reload(first: Page, second: Page, move_to_end: str) -> None:
     sender = first.locator("#editor")
     receiver = second.locator("#editor")
@@ -184,6 +217,7 @@ def main() -> None:
 
                 expect(receiver).to_have_text("Web + Web ✓")
 
+                check_shared_version_restore(first, second, move_to_end)
                 check_offline_reload(first, second, move_to_end)
                 relay.terminate()
                 relay.wait(timeout=5)

@@ -9,7 +9,7 @@ import {
 import { renderEditableDocument } from "../../../browser/src/rich-text.js";
 import { renderExtensions, renderInline } from "../extensions.js";
 import { renderTable } from "../table.js";
-import { openDraft } from "../draft.js";
+import { deleteDraft, openDraft } from "../draft.js";
 import { blockChanges, highlightText } from "../changes.js";
 
 type Markdown = Awaited<ReturnType<typeof loadMarkdown>>;
@@ -1897,6 +1897,64 @@ function compareRevisions() {
   equal(blockChanges(saved, saved), []);
 }
 
+async function namedVersionsSurviveCheckpointReplacement() {
+  const id = crypto.randomUUID();
+  const editor = await loadMarkdown("./stratalith.wasm");
+  const draft = await openDraft(id, editor, () => insert(editor, "前書き"));
+  const first = editor.current().nodes;
+  const revision = draft.revision();
+  const saved = await draft.versions.add("  初稿  ", editor.version());
+  equal(draft.revision(), revision);
+  const stale = await openDraft(id);
+
+  for (let index = 0; index < 300; index++) {
+    insert(editor, "文");
+  }
+  await draft.save(editor.captureDraft, editor.mergeDraft);
+  draft.close();
+  const reopened = await openDraft(id);
+  const versions = await reopened.versions.list();
+
+  equal(versions.length, 1);
+  equal(versions[0].name, "初稿");
+  equal(versionNodes(new Uint8Array(await versions[0].content.arrayBuffer())), first);
+  const outdated = await Promise.allSettled([
+    stale.versions.add("stale", editor.version()),
+    stale.versions.remove(saved),
+  ]);
+  equal(
+    outdated.map((result) => result.status),
+    ["rejected", "rejected"],
+  );
+  equal((await reopened.versions.list()).length, 1);
+  stale.close();
+  reopened.close();
+}
+
+async function deletingADraftRemovesOnlyItsNamedVersions() {
+  const editor = await loadMarkdown("./stratalith.wasm");
+  const id = crypto.randomUUID();
+  const original = await openDraft(id, editor, () => insert(editor, "first"));
+  const other = await openDraft(id + "2", editor, () => insert(editor, "second"));
+  await original.versions.add("before", editor.version());
+  await other.versions.add("before", editor.version());
+
+  let removed = false;
+  await deleteDraft(id, () => {
+    removed = true;
+  });
+  const late = await Promise.allSettled([
+    original.versions.add("late", editor.version()),
+  ]);
+
+  equal(removed, true);
+  equal(late[0].status, "rejected");
+  equal(await original.versions.list(), []);
+  equal((await other.versions.list()).length, 1);
+  original.close();
+  other.close();
+}
+
 async function versionPreviewPreservesTheOpenDraft() {
   const editor = await loadMarkdown("./stratalith.wasm");
   editor.edit(
@@ -1964,6 +2022,8 @@ async function restoreOnlyTheChosenBlocks() {
 async function persistenceContracts() {
   compareRevisions();
   await versionPreviewPreservesTheOpenDraft();
+  await namedVersionsSurviveCheckpointReplacement();
+  await deletingADraftRemovesOnlyItsNamedVersions();
   await restoreOnlyTheChosenBlocks();
   await simultaneousFirstOpenSharesOneSeed();
   await concurrentDraftRolloverKeepsLateWrites();

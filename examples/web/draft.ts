@@ -1,4 +1,5 @@
 import type { DraftCapture, Markdown } from "../../browser/src/index.js";
+import { newId } from "./workspace.js";
 
 type Capture = ((first: number) => Uint8Array) & Partial<DraftCapture>;
 
@@ -327,6 +328,105 @@ async function draftDatabase() {
   return database;
 }
 
+export interface NamedVersion {
+  id: string;
+  name: string;
+  created: number;
+  content: Blob;
+}
+
+function isTimestamp(value: unknown) {
+  return typeof value === "number" && Number.isFinite(new Date(value).getTime());
+}
+
+function isNamedVersion(value: unknown): value is NamedVersion {
+  return (
+    !!value &&
+    typeof value === "object" &&
+    "id" in value &&
+    typeof value.id === "string" &&
+    "name" in value &&
+    typeof value.name === "string" &&
+    "created" in value &&
+    isTimestamp(value.created) &&
+    "content" in value &&
+    value.content instanceof Blob
+  );
+}
+
+// Named versions live outside the numeric ranges rewritten by checkpoint saves.
+// Numbers sort before arrays in IndexedDB. Negative timestamps put newest first.
+function versionRange(id: string) {
+  return IDBKeyRange.bound([id, "version"], [id, "version", []], false, true);
+}
+
+function versionKey(id: string, version: NamedVersion) {
+  return [id, "version", -version.created, version.id];
+}
+
+function namedVersions(
+  database: IDBDatabase,
+  id: string,
+  matches: (value: unknown) => boolean,
+) {
+  function write(update: (store: IDBObjectStore) => void) {
+    return new Promise<void>((resolve, reject) => {
+      const tx = database.transaction("draft", "readwrite");
+      const store = tx.objectStore("draft");
+      const check = store.get(draftKey(id, "revision"));
+      let failure: Error | undefined;
+      check.onsuccess = () => {
+        try {
+          if (check.result === undefined || !matches(check.result)) {
+            throw new Error(
+              "The saved note changed. Reload before editing named versions.",
+            );
+          }
+          update(store);
+        } catch (error) {
+          if (error instanceof Error) {
+            failure = error;
+          } else {
+            failure = new Error(String(error));
+          }
+          tx.abort();
+        }
+      };
+      tx.oncomplete = () => resolve();
+      tx.addEventListener("abort", () =>
+        reject(failure ?? tx.error ?? new Error("Could not update named versions")),
+      );
+    });
+  }
+  return {
+    async list() {
+      const source = database.transaction("draft").objectStore("draft");
+      const records = await read<unknown[]>(source.getAll(versionRange(id)));
+      return records.filter(isNamedVersion);
+    },
+    async add(label: string, tree: Uint8Array) {
+      const name = label.trim();
+      if (!name || name.length > 80) {
+        throw new Error("Enter a version name of up to 80 characters.");
+      }
+      // Store the exact tree, independent of later merges that can reorder operations.
+      const version = {
+        id: newId(),
+        name,
+        created: Date.now(),
+        content: new Blob([tree.slice()]),
+      };
+      await write((target) => target.add(version, versionKey(id, version)));
+      return version;
+    },
+    remove(version: NamedVersion) {
+      return write((target) => target.delete(versionKey(id, version)));
+    },
+  };
+}
+
+export type NamedVersions = ReturnType<typeof namedVersions>;
+
 export async function deleteDraft(id: string, removeFromCatalog: () => void) {
   const database = await draftDatabase();
   try {
@@ -336,6 +436,7 @@ export async function deleteDraft(id: string, removeFromCatalog: () => void) {
       for (const name of ["header", "snapshot", "revision", "paged"]) {
         store.delete(draftKey(id, name));
       }
+      store.delete(versionRange(id));
       // The range includes the checkpoint, incremental operations and undo pages.
       const chunks = store.delete(rangeFor(id));
       chunks.onsuccess = () => {
@@ -523,12 +624,14 @@ export async function openDraft(
     }
     initial = { ...initial, found: true, snapshot: undefined };
   }
+  const matches = (value: unknown) => !branched && savedRevision(value) === revision;
   return {
     found: initial.found,
     snapshot: initial.snapshot,
+    versions: namedVersions(database, id, matches),
     async isCurrent() {
       const latest = await read<unknown>(current().get(key("revision")));
-      return !branched && savedRevision(latest) === revision;
+      return matches(latest);
     },
     // A merged snapshot may include edits that this tab has not rendered.
     revision() {
