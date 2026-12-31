@@ -1,6 +1,6 @@
 export type Update =
   | { type: "unavailable" | "failed" }
-  | { type: "ready"; slow: boolean }
+  | { type: "ready" }
   | { type: "progress"; percent: number }
   | { type: "result"; text: string };
 
@@ -164,9 +164,7 @@ async function load() {
       .then((text) => send({ type: "result", text }))
       .catch(fail);
   });
-  const started = performance.now();
-  await complete("ご確認のほどよろしく", 12);
-  send({ type: "ready", slow: performance.now() - started > 900 });
+  send({ type: "ready" });
 }
 
 function fail(error: unknown) {
