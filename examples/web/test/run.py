@@ -9,10 +9,11 @@ import json
 import os
 import sys
 from functools import partial
-from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from http.server import SimpleHTTPRequestHandler
 from pathlib import Path
 from threading import Thread
 
+from assets import AssetServer
 from playwright.sync_api import Page, expect, sync_playwright
 
 
@@ -91,6 +92,8 @@ def check_restore_automatic_suggestions(page: Page, url: str) -> None:
     page.reload()
     expect(page.locator("#ai-state")).to_have_text("Ready")
     page.locator("#new-note").click()
+    # The reopened draft can already be empty while the new note is loading.
+    expect(page.locator("#editor")).to_be_focused()
     expect(page.locator("#editor")).to_be_empty()
     page.keyboard.insert_text("Hello")
 
@@ -549,6 +552,75 @@ def check_notes(page: Page, url: str) -> None:
     )
 
 
+def check_resume_writing(page: Page, url: str) -> None:
+    open_blank_note(page, url)
+    paragraphs = "\n\n".join(f"段落 {number}。春の山を歩く。" for number in range(90))
+    replace_document(page, f"# 散歩\n\n{paragraphs}")
+    expect(page.locator("#draft-status")).to_have_text("Saved locally")
+    middle = page.locator("#editor > p").nth(50)
+    middle.evaluate("""node => {
+        node.scrollIntoView({ block: "center" });
+        getSelection().collapse(node.firstChild, 6);
+    }""")
+    offset = page.evaluate("window.scrollY")
+    assert offset > 0
+
+    page.get_by_role("button", name="Field notes").click()
+    expect(page.locator("#editor h1")).to_have_text("Field notes")
+    page.get_by_role("button", name="散歩").click()
+    expect(middle).to_be_in_viewport()
+    assert page.evaluate("window.scrollY") == offset
+    page.reload()
+
+    expect(page.locator("#editor h1")).to_have_text("散歩")
+    expect(middle).to_be_in_viewport()
+    assert page.evaluate("window.scrollY") == offset
+    page.get_by_role("button", name="散歩").click()
+    expect(page.locator("#editor")).to_be_focused()
+    page.keyboard.insert_text("再開。")
+    expect(middle).to_have_text("段落 50。再開。春の山を歩く。")
+
+
+def check_resume_per_tab(page: Page, url: str) -> None:
+    open_blank_note(page, url)
+    page.keyboard.insert_text("Draft")
+    expect(page.locator("#draft-status")).to_have_text("Saved locally")
+    other = page.context.new_page()
+    other.goto(url)
+    expect(other.locator("#editor")).to_have_text("Draft")
+    other.get_by_role("button", name="Field notes").click()
+    expect(other.locator("#editor h1")).to_have_text("Field notes")
+
+    page.reload()
+    other.reload()
+
+    expect(page.locator("#editor")).to_have_text("Draft")
+    expect(other.locator("#editor h1")).to_have_text("Field notes")
+    other.close()
+
+
+def check_resume_after_another_tab_edits(page: Page, url: str) -> None:
+    open_blank_note(page, url)
+    page.keyboard.insert_text("AB")
+    expect(page.locator("#draft-status")).to_have_text("Saved locally")
+    page.keyboard.press("ArrowLeft")
+    other = page.context.new_page()
+    other.goto(url)
+    expect(other.locator("#editor")).to_have_text("AB")
+    other.locator("#editor p").evaluate(
+        "node => getSelection().collapse(node.firstChild, 2)"
+    )
+    other.keyboard.insert_text("C")
+    expect(other.locator("#draft-status")).to_have_text("Saved locally")
+
+    page.reload()
+    expect(page.locator("#editor")).to_have_text("ABC")
+    page.keyboard.insert_text("D")
+
+    expect(page.locator("#editor")).to_have_text("ABCD")
+    other.close()
+
+
 def check_cancel_delete(page: Page, url: str) -> None:
     page.goto(url)
     row = page.locator(".note-row").filter(has_text="Field notes")
@@ -714,9 +786,12 @@ def check_caret_navigation(page: Page, url: str) -> None:
 
 def paste_document(page: Page, url: str, markdown: str) -> None:
     page.goto(url)
-    editor = page.locator("#editor")
-    editor.locator("h1").wait_for()
-    editor.evaluate(
+    page.locator("#editor h1").wait_for()
+    replace_document(page, markdown)
+
+
+def replace_document(page: Page, markdown: str) -> None:
+    page.locator("#editor").evaluate(
         """(editor, markdown) => {
             const clipboardData = new DataTransfer();
             clipboardData.setData("text/plain", markdown);
@@ -1738,7 +1813,7 @@ def check_atomic_block(page: Page, url: str) -> None:
 def main() -> None:
     assets = Path(__file__).resolve().parents[3] / "target" / "example-test"
     handler = partial(SimpleHTTPRequestHandler, directory=str(assets))
-    with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
+    with AssetServer(("127.0.0.1", 0), handler) as server:
         Thread(target=server.serve_forever, daemon=True).start()
         try:
             with sync_playwright() as playwright:
@@ -1794,6 +1869,9 @@ def main() -> None:
                     ),
                     check_autosave,
                     check_notes,
+                    check_resume_writing,
+                    check_resume_per_tab,
+                    check_resume_after_another_tab_edits,
                     check_cancel_delete,
                     check_delete_selected_note,
                     check_delete_inactive_note,

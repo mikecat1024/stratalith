@@ -541,6 +541,7 @@ export function bindEditor(
   };
   return {
     destroy,
+    selection: selectionNow,
     focus(this: void) {
       editor.focus({ preventScroll: true });
       restore({ ...markdown.current(), selection: renderedSelection }, true);

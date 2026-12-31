@@ -1,6 +1,14 @@
 import { isNoteId, locateNote, original, workspaceFor } from "./workspace.js";
 import { setupCompletion } from "./completion.js";
 import { deleteDraft, openDraft } from "./draft.js";
+import {
+  forgetPosition,
+  lastNote,
+  rememberNote,
+  rememberPosition,
+  restoreScroll,
+  resumePosition,
+} from "./resume.js";
 import { connectRelay } from "./relay.js";
 import { renderExtensions, renderInline } from "./extensions.js";
 import {
@@ -91,6 +99,7 @@ type Page = {
   status: string;
   error: string;
   focus: () => void;
+  remember: () => void;
   dispose: () => void;
   disconnect?: () => void;
   toggleSync: () => void;
@@ -144,7 +153,8 @@ function showError(error: unknown) {
 }
 
 let notes = readNotes();
-const firstNote = notes.find(({ id }) => id === original) ?? notes[0];
+const last = lastNote(catalogKey);
+const firstNote = notes.find(({ id }) => id === last) ?? notes[0];
 const pages = new Map<string, Page>();
 let active: Page | undefined;
 let selected = firstNote.id;
@@ -198,7 +208,19 @@ sidebar.addEventListener("keydown", (event) => {
     toggle.focus();
   }
 });
-let editorScroll = 0;
+history.scrollRestoration = "manual";
+function rememberActive() {
+  if (source.hidden) {
+    active?.remember();
+  }
+}
+
+window.addEventListener("pagehide", rememberActive);
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) {
+    rememberActive();
+  }
+});
 
 function displayPage(page: Page, showSource: boolean) {
   page.element.toggleAttribute("hidden", showSource);
@@ -212,7 +234,6 @@ function displayPage(page: Page, showSource: boolean) {
     markdownButton.title = "Markdown source";
     source.textContent = "";
     page.focus();
-    window.scrollTo(0, editorScroll);
   }
 }
 
@@ -220,9 +241,7 @@ markdownButton.addEventListener("click", () => {
   if (!active) {
     return;
   }
-  if (source.hidden) {
-    editorScroll = window.scrollY;
-  }
+  rememberActive();
   displayPage(active, !!source.hidden);
 });
 
@@ -385,12 +404,24 @@ async function createPage(note: Note) {
       updateTitle(note.id, nodes);
     }
   });
+  let position: ReturnType<typeof rememberPosition>;
   const page: Page = {
     element,
     markdown,
     status: "",
     error: "",
-    focus: () => mounted.focus(),
+    focus() {
+      mounted.focus();
+      restoreScroll(element, position);
+    },
+    remember() {
+      position = rememberPosition(
+        draftId,
+        element,
+        draft?.revision(),
+        mounted.selection(),
+      );
+    },
     dispose() {
       latest++;
       page.disconnect?.();
@@ -435,6 +466,10 @@ async function createPage(note: Note) {
       setStatus("Saved locally");
     }
     draft = stored;
+    const revision = stored.revision();
+    if (revision !== undefined) {
+      position = resumePosition(draftId, revision, markdown);
+    }
     updateTitle(note.id, page.markdown.current().nodes);
   } catch (error) {
     setStatus(`Autosave unavailable: ${String(error)}`);
@@ -484,11 +519,22 @@ function finishOpening() {
   }
 }
 
+function returnToEditor(page: Page) {
+  if (source.hidden) {
+    page.remember();
+    page.focus();
+  }
+}
+
 async function openNote(note: Note, showSource = !source.hidden) {
   if (compact.matches) {
     setSidebar(false);
   }
-  if (opening || (active && note.id === selected)) {
+  if (opening) {
+    return;
+  }
+  if (active && note.id === selected) {
+    returnToEditor(active);
     return;
   }
   opening = true;
@@ -500,11 +546,12 @@ async function openNote(note: Note, showSource = !source.hidden) {
       page = await createPage(note);
       pages.set(note.id, page);
     }
+    rememberActive();
     (active?.element ?? template).replaceWith(page.element);
     active = page;
     renderSyncButton();
     selected = note.id;
-    editorScroll = 0;
+    rememberNote(catalogKey, note.id);
     displayPage(page, showSource);
     draftStatus.textContent = page.status;
     status.hidden = !page.error;
@@ -550,6 +597,7 @@ function refreshNotes() {
     if (!present.has(id)) {
       page.dispose();
       pages.delete(id);
+      forgetPosition(locateNote(workspace, id).draftId);
     }
   }
   renderNotes();
@@ -587,6 +635,7 @@ async function removeNote(note: Note) {
     });
     deleteDialog.close();
     refreshNotes();
+    forgetPosition(draftId);
     if (sync) {
       localStorage.removeItem(sync.pausedKey);
     }
