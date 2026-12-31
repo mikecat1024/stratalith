@@ -289,6 +289,24 @@ header:has(#save-warning:not([hidden])) { flex-wrap: wrap; }
 #save-warning button:not(:disabled):hover { color: var(--accent); border-color: var(--accent); }
 #save-warning #retry-save { background: var(--solid); color: var(--on-solid); border-color: var(--solid); }
 #save-warning #retry-save:not(:disabled):hover { filter: brightness(1.1); }
+#removed-dialog { width: min(474px, calc(100vw - 80px)); }
+#removed-dialog p { margin: 0 0 16px; line-height: 1.6; }
+#removed-name { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#removed-preview {
+  margin: 8px 0 16px; overflow: auto; max-height: 30dvh; white-space: pre-wrap; overflow-wrap: anywhere;
+  background: var(--surface); padding: 12px; border-radius: 8px; font: 14px/1.6 var(--mono);
+}
+#removed-dialog .actions { flex-wrap: wrap; }
+#removed-dialog .actions button { justify-content: center; padding: 9px 12px; font-size: 13px; }
+#removed-discard { margin-right: auto; border-color: transparent; color: var(--danger); }
+#removed-save { background: var(--solid); color: var(--on-solid); border-color: transparent; }
+#removed-forget { color: var(--paper); background: var(--danger); border-color: transparent; }
+#removed-message { color: var(--danger); }
+#removed-message:empty { display: none; }
+@media (max-width: 512px) {
+  #removed-actions { flex-direction: column; }
+  #removed-discard { margin: 0; order: 3; }
+}
 @media (max-height: 540px) {
   header:has(#save-warning:not([hidden])) { position: static; }
 }

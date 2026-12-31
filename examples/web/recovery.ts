@@ -1,11 +1,15 @@
 import { buttonById, elementById } from "./elements.js";
 import { local } from "./language.js";
+import { type KeepCopy, setupRemoved } from "./removed-drafts.js";
+import type { HistoryPage } from "./history.js";
 
 interface Actions {
   current(): string | undefined;
   open(id: string): void;
+  keep: KeepCopy;
   retry(this: void): void;
   download(this: void): void;
+  resume(): void;
 }
 
 const messages = {
@@ -40,6 +44,16 @@ export function setupRecovery(actions: Actions) {
   const dirty = new Set<string>();
   const pending = new Set<string>();
   const problems = new Map<string, Problem>();
+  const release = () => {
+    if (!dirty.size && !removed.has()) {
+      window.removeEventListener("beforeunload", warn);
+    }
+  };
+  const removed = setupRemoved(actions.keep, () => {
+    release();
+    render();
+    actions.resume();
+  });
   const describe = (text: string) => {
     if (message.textContent !== text) {
       message.textContent = text;
@@ -56,13 +70,22 @@ export function setupRecovery(actions: Actions) {
       retry.hidden = problem === "unavailable";
       retry.disabled = pending.has(id);
       open.hidden = true;
-    } else if (next()) {
-      describe(
-        local(
-          "Another note has unsaved changes.",
-          "ほかのノートに未保存の変更があります。",
-        ),
-      );
+    } else if (removed.has() || next()) {
+      if (removed.has()) {
+        describe(
+          local(
+            "A note was removed. This tab still has your unsaved changes.",
+            "ノートが削除されました。未保存の原稿をこのタブに残しています。",
+          ),
+        );
+      } else {
+        describe(
+          local(
+            "Another note has unsaved changes.",
+            "ほかのノートに未保存の変更があります。",
+          ),
+        );
+      }
       download.hidden = true;
       retry.hidden = true;
       open.hidden = false;
@@ -74,6 +97,10 @@ export function setupRecovery(actions: Actions) {
   };
 
   open.addEventListener("click", () => {
+    if (removed.has()) {
+      removed.open();
+      return;
+    }
     const id = next();
     if (id) {
       actions.open(id);
@@ -94,6 +121,17 @@ export function setupRecovery(actions: Actions) {
   return {
     render,
     saving,
+    hasRemoved: removed.has,
+    preserve(
+      id: string,
+      page: HistoryPage & { element: HTMLElement },
+      name: () => string,
+    ) {
+      if (dirty.has(id) && !page.shared) {
+        removed.add(page, name(), page.element.innerText);
+        render();
+      }
+    },
     problem(id: string, problem: Problem, modified: boolean) {
       if (modified) {
         saving(id);
@@ -104,8 +142,8 @@ export function setupRecovery(actions: Actions) {
     },
     clear(id: string) {
       pending.delete(id);
-      if (dirty.delete(id) && !dirty.size) {
-        window.removeEventListener("beforeunload", warn);
+      if (dirty.delete(id)) {
+        release();
       }
       if (problems.delete(id)) {
         render();
