@@ -134,6 +134,7 @@ impl EditorEngine {
     }
 
     /// Apply a command while protecting application-specific tree structure.
+    /// The check may normalize block kinds while preserving caret positions.
     /// A rejected step and any steps that depend on it are discarded. This
     /// allows literal typing to survive a rejected shortcut transformation.
     /// Caret moves, text splices and history commands do not use the check.
@@ -156,7 +157,7 @@ impl EditorEngine {
         command: Command,
         dispatch: Selection,
         now: Option<Duration>,
-        accepts: impl Fn(&Document, &Document) -> bool,
+        accepts: impl Fn(&Document, &mut Document) -> bool,
     ) -> Result<&[DocumentOperation], super::EditorError> {
         let start = self.replica.log.len();
         let clock = self.clock.clone();
@@ -176,7 +177,7 @@ impl EditorEngine {
         command: Command,
         dispatch: Selection,
         now: Option<Duration>,
-        accepts: &impl Fn(&Document, &Document) -> bool,
+        accepts: &impl Fn(&Document, &mut Document) -> bool,
     ) -> Result<(), super::EditorError> {
         match command {
             Command::NoOp => return Ok(()),
@@ -361,7 +362,7 @@ impl EditorEngine {
         target: BlockSpan,
         text: String,
         now: Option<Duration>,
-        accepts: &impl Fn(&Document, &Document) -> bool,
+        accepts: &impl Fn(&Document, &mut Document) -> bool,
     ) -> Result<(), super::EditorError> {
         let [at, end] = selected_endpoints(&self.document, target)?;
         let collapsed = at.offset == end.offset;
@@ -420,15 +421,16 @@ impl EditorEngine {
         &mut self,
         dispatch: Selection,
         mut steps: Vec<EditStep>,
-        accepts: &impl Fn(&Document, &Document) -> bool,
+        accepts: &impl Fn(&Document, &mut Document) -> bool,
     ) -> Result<(), super::EditorError> {
+        let mut accepted = 0;
         for step in &mut steps {
             step.document.merge_adjacent_bullet_lists();
+            if !accepts(&self.document, &mut step.document) {
+                break;
+            }
+            accepted += 1;
         }
-        let accepted = steps
-            .iter()
-            .take_while(|step| accepts(&self.document, &step.document))
-            .count();
         let ids = (0..accepted)
             .map(|_| super::issue_operation_id(self.writer, &mut self.clock))
             .collect::<Result<Vec<_>, _>>()?;

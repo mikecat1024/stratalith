@@ -35,7 +35,7 @@ def check_remote_markdown(first: Page, second: Page) -> None:
 
     first.locator("#editor").press_sequentially("Web")
 
-    expect(second.locator("#source")).to_have_text("Web")
+    expect(second.locator("#source")).to_have_text("# Web")
     expect(second.locator("#editor")).to_be_hidden()
     source.click()
     expect(second.locator("#editor")).to_have_text("Web")

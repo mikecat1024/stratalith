@@ -63,7 +63,7 @@ function translateInterface() {
     }
   }
   elementById("guide-start").innerHTML =
-    "<b>新規ノート</b>で白紙のページを開きます。行頭で <kbd>#</kbd> の後にスペースを入れると見出しになります。空の行で <kbd>/</kbd> を押すとリストや表も選べます。";
+    "<b>新規ノート</b>で白紙のページを開きます。先頭にタイトルを入力し、<kbd>Enter</kbd> で本文を書き始めます。空の行で <kbd>/</kbd> を押すとリストや表も選べます。";
   elementById("guide-preserve").innerHTML =
     "<b>変更履歴</b>から<b>版を保存</b>を選びます。あとで段落をひとつだけ戻したり、初稿を別のノートとして開いたりできます。";
   elementById("delete-heading").replaceChildren(

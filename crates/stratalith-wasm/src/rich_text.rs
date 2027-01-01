@@ -1,5 +1,6 @@
 mod command;
 mod draft;
+mod page;
 mod relay;
 mod selection;
 use crate::markdown::{convert, with_markdown};
@@ -136,7 +137,7 @@ extern "C" fn apply_document_operation(
                     if peer.connected {
                         peer.upload.extend([delta.id]);
                     }
-                    peer.session.replica.view_bytes()
+                    peer.remote_view()?
                 }
                 stratalith_core::collaboration::ApplyOutcome::Duplicate => Vec::new(),
             })

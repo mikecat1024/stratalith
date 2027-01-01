@@ -48,7 +48,7 @@ def check_offline_reopen(page: Page, url: str) -> None:
     expect(reopened.locator("#notes mark")).to_have_text("scenic route")
     with reopened.expect_download() as export:
         reopened.locator("#save").click()
-    assert export.value.path().read_text().strip() == "旅の記録 その二"
+    assert export.value.path().read_text().strip() == "# 旅の記録 その二"
 
 
 def check_storage_blocked(page: Page, url: str) -> None:

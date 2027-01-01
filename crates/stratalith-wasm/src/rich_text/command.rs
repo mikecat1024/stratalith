@@ -37,6 +37,10 @@ extern "C" fn edit_rich_text(
                 with_markdown(|md| md.command(editor, dispatch, action)).map_err(|e| e.to_string())
             };
             let command = match op {
+                57 => {
+                    peer.page = true;
+                    Command::NoOp
+                }
                 0 => action(BlockAction::Input(
                     std::str::from_utf8(input).map_err(|e| e.to_string())?,
                 ))?,
@@ -273,18 +277,38 @@ extern "C" fn edit_rich_text(
                 56 => Command::SetLink(None),
                 _ => return Err("Unknown rich-text command".into()),
             };
+            let command = if peer.page && matches!(op, 1..=3 | 6) {
+                super::page::command(editor, dispatch, command)?
+            } else {
+                command
+            };
             moved_caret = matches!(command, Command::MoveCaret(_) | Command::Select(_));
             // Zero (also supplied by older JS callers) denotes an isolated edit.
             let typing_at = typing_millis_plus_one
                 .checked_sub(1)
                 .map(|ms| Duration::from_millis(ms.into()));
             let first = editor.operation_count();
-            let operations = editor
+            editor
                 .execute_with_structure_check(command, dispatch, typing_at, |before, after| {
+                    if peer.page {
+                        if matches!(op, 22..=24 | 50)
+                            && before.blocks().first() != after.blocks().first()
+                        {
+                            return false;
+                        }
+                        if let Some(transaction) = super::page::normalize(after)
+                            && transaction.apply(after, None).is_err()
+                        {
+                            return false;
+                        }
+                    }
                     with_markdown(|markdown| markdown.accepts_structure(before, after))
                 })
                 .map_err(|error| error.to_string())?;
-            let count = operations.len();
+            if peer.page && matches!(op, 4 | 5 | 57) {
+                super::page::repair(editor)?;
+            }
+            let count = editor.operation_count() - first;
             if count == 0 {
                 return Ok(if moved_caret {
                     editor.view_bytes()
@@ -292,12 +316,7 @@ extern "C" fn edit_rich_text(
                     Vec::new()
                 });
             }
-            let committed: Vec<_> = operations.iter().map(|op| op.to_bytes()).collect();
-            let changes = peer.session.publish(committed);
-            if peer.connected {
-                peer.upload
-                    .extend(changes.outgoing.into_iter().map(|delta| delta.id));
-            }
+            peer.publish_since(first);
             let mut output = peer.session.replica.view_bytes();
             output.extend((first as u32).to_le_bytes());
             output.extend((count as u32).to_le_bytes());
@@ -320,7 +339,8 @@ extern "C" fn search_slash(
     affinity: usize,
 ) -> bool {
     convert(|input| {
-        with_editor(|editor| {
+        super::STATE.with_borrow(|peer| {
+            let editor = &peer.session.replica;
             let selection = tracked(editor, [anchor, start, focus, end, affinity])?;
             let query = std::str::from_utf8(input).map_err(|e| e.to_string())?;
             with_markdown(|md| {
@@ -329,6 +349,7 @@ extern "C" fn search_slash(
                 }
                 Ok(md
                     .search_slash(query)
+                    .filter(|item| !peer.page || item.name != "h1")
                     .map(|item| format!("{}\t{}", item.name, item.label))
                     .collect::<Vec<_>>()
                     .join("\n")

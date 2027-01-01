@@ -103,6 +103,37 @@ impl EditorEngine {
         })
     }
 
+    /// Apply a schema migration without adding an undo entry or clearing redo.
+    ///
+    /// ```
+    /// use stratalith_core::{builder, Affinity, BlockSpan, EditorEngine, HeadingLevel, TextBlockPosition};
+    /// use stratalith_document::{Edit, Transaction};
+    /// let doc = builder::document([builder::paragraph([])])?;
+    /// let block = doc.blocks()[0];
+    /// let at = TextBlockPosition { block, offset: 0, affinity: Affinity::Downstream };
+    /// let mut editor = EditorEngine::new(doc, BlockSpan::caret(at))?;
+    /// let migration = Transaction::new([Edit::SetHeading { block, level: HeadingLevel::H1 }]);
+    ///
+    /// editor.migrate(migration)?;
+    ///
+    /// assert_eq!(editor.operation_count(), 1);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn migrate(&mut self, transaction: Transaction) -> Result<(), EditorError> {
+        let (after, _) = transaction.stage(&self.document)?;
+        let before = MappedDocument::new(&self.document, &self.replica.ids);
+        let id = issue_operation_id(self.writer, &mut self.clock)?;
+        let (operation, _) = self
+            .replica
+            .prepare_local_patch(id, before, &after, None, None)?;
+        self.replica.apply(&mut self.document, &operation)?;
+        self.selection = self
+            .selection
+            .after_projection(&self.replica, &self.document);
+        self.history.close_group();
+        Ok(())
+    }
+
     pub fn document(&self) -> &Document {
         &self.document
     }

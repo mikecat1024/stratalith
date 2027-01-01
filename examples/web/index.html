@@ -74,7 +74,8 @@
     background: var(--surface); color: var(--ink); font-size: 13px;
   }
   #status button { padding: 4px 0; font-weight: 600; text-decoration: underline; text-underline-offset: 3px; }
-  #editor[contenteditable="true"]:has(> p:only-child > br:only-child)::before { position: absolute; content: attr(data-placeholder); color: var(--muted); pointer-events: none; }
+  #editor > h1:has(> br:only-child)::before { position: absolute; content: "Untitled"; color: var(--muted); pointer-events: none; }
+  :lang(ja) #editor > h1:has(> br:only-child)::before { content: "無題"; }
   #editor table { border-collapse: separate; border-spacing: 0; }
   #editor input[data-extension-inline="gfm.task"] {
     appearance: none;
@@ -406,7 +407,7 @@
   <pre id="source" aria-label="Markdown source" aria-describedby="title" tabindex="0" hidden></pre>
   <div id="editor" role="textbox" aria-label="Visual editor" aria-multiline="true"
        aria-describedby="title draft-status"
-       data-placeholder="Start typing, or type / for commands."></div>
+       data-page></div>
   <div id="format-bar" role="toolbar" aria-label="Text formatting" hidden>
     <button id="format-bold" type="button" aria-label="Bold" aria-pressed="false" aria-keyshortcuts="Meta+B Control+B">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6.5 4H13a4 4 0 0 1 0 8H6.5m0-8v16H14a4 4 0 0 0 0-8h-1" style="stroke-width:2.6"/></svg>
@@ -552,7 +553,7 @@
   </div>
   <div class="guide">
     <h3>Start writing</h3>
-    <p id="guide-start">Use <b>New note</b> for a fresh page. Type <kbd>#</kbd> and a space for a title. Use <kbd>/</kbd> on an empty line to insert a heading, list or table.</p>
+    <p id="guide-start">Use <b>New note</b> for a fresh page. Type the title first and press <kbd>Enter</kbd> to start the body. Use <kbd>/</kbd> on an empty line to insert a heading, list or table.</p>
     <p>Select text in a paragraph or heading for formatting options. Press Alt + F10 to focus the toolbar.</p>
     <p id="import-help">Drop a Markdown file to open a new note. Keep the original file. Markdown formatting may change on export.</p>
     <p id="guide-links">Type [[Note title]] to link to a note. Follow the link to open it or create it.</p>
