@@ -1,4 +1,10 @@
-import { buttonById, dialogById, elementById } from "./elements.js";
+import {
+  buttonById,
+  dialogById,
+  elementById,
+  keepEditorFocus,
+  visibleArea,
+} from "./elements.js";
 import { local, ui } from "./language.js";
 import type { Update } from "./completion-worker.js";
 
@@ -136,27 +142,30 @@ function caret() {
 }
 
 function placePreview(hint: HTMLElement, rect: DOMRect) {
+  const bounds = visibleArea();
   const { style, classList } = hint;
   classList.add("preview");
-  style.maxWidth = Math.min(420, innerWidth - 32) + "px";
-  style.left = "16px";
+  style.maxWidth = Math.min(420, bounds.right - bounds.left - 32) + "px";
+  style.left = bounds.left + 16 + "px";
   const { width, height } = hint.getBoundingClientRect();
-  style.left = Math.max(16, Math.min(rect.left, innerWidth - width - 16)) + "px";
+  style.left =
+    Math.max(bounds.left + 16, Math.min(rect.left, bounds.right - width - 16)) + "px";
   let top = rect.bottom + 6;
-  if (top + height > innerHeight - 8) {
+  if (top + height > bounds.bottom - 8) {
     top = rect.top - height - 6;
   }
   style.top = top + "px";
-  return top >= 54;
+  return top >= bounds.top;
 }
 
 function visibleCaret(rect: DOMRect) {
+  const bounds = visibleArea();
   return (
     rect.height > 0 &&
-    rect.top >= 54 &&
-    rect.bottom <= innerHeight &&
-    rect.left >= 0 &&
-    rect.left <= innerWidth
+    rect.top >= bounds.top &&
+    rect.bottom <= bounds.bottom &&
+    rect.left >= bounds.left &&
+    rect.left <= bounds.right
   );
 }
 
@@ -182,6 +191,10 @@ function positionHint(
   classList.remove("preview", "compact");
   overlay.textContent = text;
   overlay.hidden = false;
+  if (matchMedia("(pointer: coarse)").matches) {
+    overlay.hidden = !placePreview(overlay, rect);
+    return !overlay.hidden;
+  }
   style.left = rect.left + "px";
   style.top = rect.top + "px";
   style.maxWidth = "none";
@@ -248,18 +261,43 @@ function eligibleKey(event: KeyboardEvent, composing: boolean) {
   );
 }
 
+function requestFeedback(button: HTMLButtonElement) {
+  const feedback = elementById("ai-feedback");
+  const trigger = button;
+  let hide: number | undefined;
+  const clear = () => {
+    clearTimeout(hide);
+    feedback.textContent = "";
+    trigger.removeAttribute("aria-busy");
+  };
+  return {
+    clear,
+    waiting() {
+      clear();
+      trigger.setAttribute("aria-busy", "true");
+      feedback.textContent = ui("Getting a suggestion…");
+    },
+    notice(message: string) {
+      clear();
+      feedback.textContent = ui(message);
+      hide = window.setTimeout(clear, 3200);
+    },
+  };
+}
+
 function bindSuggestions(
   signal: AbortSignal,
-  manual: HTMLInputElement,
-  overlay: HTMLElement,
+  controls: ReturnType<typeof suggestionControls>,
+  resume: () => void,
   request: (prompt: string, show: (text: string) => void) => void,
 ) {
-  const hint = overlay;
+  const { manual, hint, trigger } = controls;
+  const feedback = requestFeedback(trigger);
   let timer: number | undefined;
   let version = 0;
   let composing = false;
   let busy = false;
-  let queued = false;
+  let queued: (() => void) | undefined;
   let accept:
     | {
         text: string;
@@ -271,7 +309,8 @@ function bindSuggestions(
   const dismiss = () => {
     clearTimeout(timer);
     version++;
-    queued = false;
+    queued = undefined;
+    feedback.clear();
     accept = undefined;
     hint.hidden = true;
     hint.textContent = "";
@@ -288,9 +327,10 @@ function bindSuggestions(
         return now?.node === before.node && now.prompt === before.prompt;
       },
       insert: () => {
+        // Accepting a suggestion is one undo step, separate from the user's typing.
         before.editor.dispatchEvent(
           new InputEvent("beforeinput", {
-            inputType: "insertText",
+            inputType: "insertReplacementText",
             data: text,
             bubbles: true,
             cancelable: true,
@@ -299,13 +339,16 @@ function bindSuggestions(
       },
     };
   };
-  const suggest = (): boolean => {
+  const suggest = (explicit = false): boolean => {
     const before = caret();
     if (!before || composing) {
       return false;
     }
+    if (explicit) {
+      feedback.waiting();
+    }
     if (busy) {
-      queued = true;
+      queued = () => suggest(explicit);
       return true;
     }
     busy = true;
@@ -313,21 +356,26 @@ function bindSuggestions(
     request(before.prompt, (result) => {
       busy = false;
       if (queued) {
-        queued = false;
-        suggest();
+        const next = queued;
+        queued = undefined;
+        feedback.clear();
+        next();
         return;
       }
+      if (current !== version) {
+        return;
+      }
+      feedback.clear();
       const now = caret();
-      if (
-        current !== version ||
-        now?.node !== before.node ||
-        now.prompt !== before.prompt
-      ) {
+      if (now?.node !== before.node || now.prompt !== before.prompt) {
         return;
       }
       const text = suggestionText(result, before.block.textContent, !!before.cell);
       if (text) {
         show(now, text);
+      }
+      if (explicit && hint.hidden) {
+        feedback.notice("No suggestion here.");
       }
     });
     return true;
@@ -396,7 +444,7 @@ function bindSuggestions(
         }
         if (manualShortcut(event)) {
           dismiss();
-          if (suggest()) {
+          if (suggest(true)) {
             event.preventDefault();
             event.stopPropagation();
           }
@@ -418,9 +466,51 @@ function bindSuggestions(
     },
     options,
   );
-  for (const name of ["pointerdown", "blur", "resize", "visibilitychange"]) {
+  keepEditorFocus(hint, signal);
+  keepEditorFocus(trigger, signal);
+  window.addEventListener(
+    "pointerdown",
+    (event) => {
+      if (event.target === trigger || event.target === hint) {
+        return;
+      }
+      dismiss();
+    },
+    options,
+  );
+  trigger.addEventListener(
+    "click",
+    () => {
+      if (composing) {
+        return;
+      }
+      dismiss();
+      if (document.activeElement?.id !== "editor") {
+        resume();
+      }
+      if (!suggest(true)) {
+        feedback.notice(
+          "Place the cursor at the end of a line of text or in a table cell.",
+        );
+      }
+    },
+    { signal },
+  );
+  hint.addEventListener(
+    "click",
+    () => {
+      if (accept?.valid() && !composing) {
+        accept.insert();
+      }
+      dismiss();
+    },
+    { signal },
+  );
+  for (const name of ["blur", "resize", "visibilitychange"]) {
     window.addEventListener(name, dismiss, options);
   }
+  window.visualViewport?.addEventListener("resize", dismiss, { signal });
+  window.visualViewport?.addEventListener("scroll", dismiss, { signal });
   signal.addEventListener("abort", dismiss);
   document.addEventListener(
     "selectionchange",
@@ -537,7 +627,8 @@ function suggestionControls() {
     start: buttonById("ai-start"),
     state: elementById("ai-state"),
     detail: elementById("ai-detail"),
-    hint: elementById("ai-hint"),
+    hint: buttonById("ai-hint"),
+    trigger: buttonById("ai-request"),
     manual,
     remember,
     progress,
@@ -546,7 +637,7 @@ function suggestionControls() {
 
 export function setupCompletion(resume: () => void) {
   const controls = suggestionControls();
-  const { dialog, open, start, state, detail, hint, manual, remember, progress } =
+  const { dialog, open, start, state, detail, trigger, manual, remember, progress } =
     controls;
   let worker: Worker | undefined;
   let listeners: AbortController | undefined;
@@ -557,14 +648,7 @@ export function setupCompletion(resume: () => void) {
     detail.textContent = message;
     open.title = ui("Local suggestions") + " · " + title;
     open.setAttribute("aria-label", open.title);
-    const label = open.querySelector("span");
-    if (!label) {
-      return;
-    }
-    label.textContent = "AI";
-    if (open.dataset.mode === "ready" && manual.checked) {
-      label.textContent = ui("AI · Manual");
-    }
+    trigger.hidden = open.dataset.mode !== "ready" || !manual.checked;
   };
   const stop = (title: string, message: string) => {
     clearTimeout(timeout);
@@ -615,14 +699,14 @@ export function setupCompletion(resume: () => void) {
       status(
         ui("Manual"),
         ui(
-          "Press Alt / Option + / at the end of a block or in a table cell, then Tab to accept.",
+          "Choose Suggest at the end of a block or in a table cell. Tap the suggestion or press Tab to insert it.",
         ),
       );
     } else {
       status(
         ui("Ready"),
         ui(
-          "At the end of a block or in a table cell, press Tab to accept or Esc to dismiss.",
+          "Tap a suggestion or press Tab to insert it. Keep typing or press Esc to dismiss it.",
         ),
       );
     }
@@ -689,7 +773,7 @@ export function setupCompletion(resume: () => void) {
           progress.hidden = true;
           showMode();
           listeners = new AbortController();
-          bindSuggestions(listeners.signal, manual, hint, (prompt, show) => {
+          bindSuggestions(listeners.signal, controls, resume, (prompt, show) => {
             pending = show;
             timeout = window.setTimeout(fail, 30000);
             active.postMessage(prompt, []);
