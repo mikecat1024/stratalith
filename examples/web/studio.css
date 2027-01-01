@@ -195,11 +195,40 @@ svg {
 #backup-save, #backup-add { background: var(--solid); color: var(--on-solid); border-color: var(--solid); }
 #backup-save:not(:disabled):hover, #backup-add:not(:disabled):hover { filter: brightness(1.1); }
 #backup-save + p { margin-top: 10px; font-size: 13px; }
-#backup-items {
-  max-height: 38dvh; overflow: auto; padding: 12px 14px 12px 32px; border-radius: 9px;
-  background: var(--surface); overflow-wrap: anywhere;
+#backup-selection { border: 0; margin: 0; padding: 0; min-width: 0; }
+#backup-filter {
+  width: 100%; box-sizing: border-box; font-size: 16px; padding: 9px 10px;
+  border: 1px solid var(--edge); background: var(--paper); border-radius: 8px;
 }
-#backup-items li { padding-block: 3px; }
+#backup-filter::placeholder { color: var(--muted); font-size: 14px; opacity: 1; }
+.backup-summary {
+  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; padding-right: 10px;
+}
+#backup-selected { font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; margin-left: auto; padding-block: 4px; }
+#backup-selection label {
+  display: flex; align-items: center; gap: 10px; cursor: pointer;
+  padding: 9px 10px; min-height: 44px; box-sizing: border-box;
+}
+#backup-selection input[type=checkbox] { margin: 0; width: 17px; height: 17px; flex: none; }
+#backup-items {
+  max-height: clamp(112px, 30dvh, 340px); overflow-y: auto; margin: 0 0 12px; padding: 0;
+  list-style: none; border: 1px solid var(--line); border-radius: 9px;
+  overflow-wrap: anywhere; overscroll-behavior: contain;
+}
+#backup-items li + li { border-top: 1px solid var(--line); }
+#backup-items li:only-child:not(:has(label)) { padding: 11px 12px; background: var(--surface); }
+#backup-items label:hover { background: var(--hover); }
+#backup-items label:has(:checked) { background: var(--active); color: var(--accent); }
+#backup-items label:has(:focus-visible) { outline: 2px solid var(--accent); outline-offset: -2px; }
+#backup-items small { display: block; font-size: 13px; margin-top: 2px; color: var(--muted); }
+#storage-dialog #backup-more { width: 100%; color: var(--accent); margin-bottom: 12px; }
+#storage-dialog #backup-empty { text-align: center; padding: 22px 10px; background: var(--surface); border-radius: 9px; }
+#storage-dialog #backup-preview > fieldset + p { font-size: 13px; margin: 8px 0 12px; }
+#backup-preview .actions { flex-wrap: wrap; }
+@media (max-height: 620px) {
+  #backup-items { max-height: clamp(112px, 25dvh, 144px); }
+  #storage-dialog #backup-date { margin: 4px 0 8px; }
+}
 #offline {
   display: flex; align-items: center; gap: 8px; margin-top: 8px;
   font-size: 13px; line-height: 1.5; color: var(--muted);

@@ -485,9 +485,20 @@
     <input id="backup-file" type="file" accept=".stratalith" hidden>
   </section>
   <section id="backup-preview" hidden>
-    <h3 id="backup-count"></h3>
+    <h3 id="backup-count" tabindex="-1"></h3>
     <p id="backup-date"></p>
-    <ul id="backup-items"></ul>
+    <fieldset id="backup-selection" aria-labelledby="backup-count">
+      <div id="backup-tools">
+        <input type="search" id="backup-filter" aria-label="Filter by title or excerpt" placeholder="Filter by title or excerpt" autocomplete="off">
+        <div class="backup-summary">
+          <label><input type="checkbox" id="backup-all"><span id="backup-scope">Select all</span></label>
+          <span id="backup-selected" role="status"></span>
+        </div>
+      </div>
+      <ul id="backup-items"></ul>
+      <p id="backup-empty" hidden>No matching notes</p>
+      <button type="button" id="backup-more" hidden>Show more notes</button>
+    </fieldset>
     <p>Only restore files you trust. Your existing notes will stay as they are.</p>
     <div class="actions">
       <button id="backup-back" type="button">Cancel</button>

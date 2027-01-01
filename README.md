@@ -84,9 +84,11 @@ or, if that fails, plain text. Check the file before closing the tab.
 | All active local notes | Open **Storage & backups** and choose **Download backup**. The `.stratalith` file includes pins, edit history, deleted passages and named versions. It excludes notes in Trash. |
 
 **Backups are unencrypted.** Store them somewhere private. In the destination
-browser, open **Storage & backups** and select **Choose backup**. Review the
-list and select **Add notes**. Restoring adds new copies and leaves existing
-notes intact. Each backup can contain up to 10,000 notes and 128 MiB.
+browser, open **Storage & backups** and select **Choose backup**. For a file
+with several notes, check the notes to add or choose **Select all**. Filter by
+title or excerpt to find a note. Checked notes stay selected across searches.
+Review the total before adding them. Restoring adds new copies and leaves
+existing notes intact. Each backup can contain up to 10,000 notes and 128 MiB.
 
 To work offline, first open the public editor online. Check **Storage & backups**
 for the message “You can open and edit notes offline.” Reopen the same

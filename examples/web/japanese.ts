@@ -65,9 +65,12 @@ export const japanese = new Map<string, string>([
     "ファイル（.stratalith）を選んで内容を確認し、新しいノートとして追加できます。",
   ],
   ["Choose backup", "ファイルを選ぶ"],
+  ["Filter by title or excerpt", "タイトル・抜粋で絞り込む"],
+  ["Select all", "すべて選択"],
+  ["Show more notes", "さらに表示"],
   [
     "Only restore files you trust. Your existing notes will stay as they are.",
-    "信頼できるファイルだけを復元してください。今あるノートはそのまま残ります。",
+    "信頼できるファイルだけ復元してください。元のノートは残ります。",
   ],
   ["Cancel", "キャンセル"],
   ["Add notes", "ノートを追加"],
