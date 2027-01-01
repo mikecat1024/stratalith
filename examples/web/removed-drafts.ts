@@ -1,20 +1,18 @@
 import { buttonById, dialogById, elementById } from "./elements.js";
-import { download, filename } from "./files.js";
+import { type NoteFile, downloadNote, noteFile } from "./files.js";
 import { local } from "./language.js";
 import type { HistoryPage } from "./history.js";
 
 export type Snapshot = { version: Uint8Array; blocks: number };
 export type KeepCopy = (snapshot: Snapshot) => Promise<boolean>;
-interface Copy {
+interface Copy extends NoteFile {
   name: string;
-  text: string;
   snapshot?: Snapshot;
-  exact: boolean;
 }
 
 // Copy the visible tree only. No connection or writer to the removed note survives.
 function capture(page: HistoryPage, name: string, fallback: string): Copy {
-  const copy: Copy = { name, text: fallback, exact: false };
+  const copy: Copy = { name, ...noteFile(page.markdown, () => fallback) };
   try {
     copy.snapshot = {
       version: page.markdown.version(),
@@ -23,21 +21,7 @@ function capture(page: HistoryPage, name: string, fallback: string): Copy {
   } catch {
     // A plain-text download is still available if the snapshot cannot be encoded.
   }
-  try {
-    copy.text = page.markdown.toMarkdown();
-    copy.exact = true;
-  } catch {
-    // Preserve unfinished paragraphs in the snapshot even when Markdown would lose them.
-  }
   return copy;
-}
-
-function downloadCopy(copy: Copy) {
-  let name = filename(copy.name);
-  if (!copy.exact) {
-    name = name.slice(0, -3) + ".txt";
-  }
-  download(new Blob([copy.text], { type: "text/plain;charset=utf-8" }), name);
 }
 
 export function setupRemoved(keep: KeepCopy, changed: () => void) {
@@ -57,10 +41,16 @@ export function setupRemoved(keep: KeepCopy, changed: () => void) {
     confirm.hidden = true;
     save.hidden = !copy.snapshot;
     file.textContent = local("Download Markdown", "Markdownで書き出す");
-    if (!copy.exact) {
+    if (copy.format === "text") {
       file.textContent = local("Download text", "テキストで書き出す");
     }
     message.textContent = "";
+    if (copy.format === "source") {
+      message.textContent = local(
+        "Formatting may change when you reopen the downloaded Markdown.",
+        "書き出したMarkdownを開き直すと、書式の一部が変わる場合があります。",
+      );
+    }
     elementById("removed-name").textContent = copy.name;
     elementById("removed-preview").textContent = copy.text;
   };
@@ -93,7 +83,7 @@ export function setupRemoved(keep: KeepCopy, changed: () => void) {
     );
   };
   save.addEventListener("click", () => void store());
-  file.addEventListener("click", () => downloadCopy(copies[0]));
+  file.addEventListener("click", () => downloadNote(copies[0].name, copies[0]));
   discard.addEventListener("click", () => {
     actions.hidden = true;
     confirm.hidden = false;

@@ -1,5 +1,6 @@
 import { local, ui } from "./language.js";
 import { buttonById, elementById } from "./elements.js";
+import type { Markdown } from "../../browser/src/index.js";
 
 const importButton = buttonById("import-note");
 const overlay = elementById("file-drop");
@@ -70,6 +71,31 @@ export function download(file: Blob, name: string) {
   link.href = url;
   link.click();
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+export type NoteFile = { format: "markdown" | "source" | "text"; text: string };
+
+export function noteFile(markdown: Markdown, fallback: () => string): NoteFile {
+  try {
+    return { format: "markdown", text: markdown.toMarkdown() };
+  } catch {
+    // The preview preserves unfinished paragraphs that a Markdown reader may merge.
+    try {
+      return { format: "source", text: markdown.toMarkdown({ preview: true }) };
+    } catch {
+      return { format: "text", text: fallback() };
+    }
+  }
+}
+
+export function downloadNote(title: string, file: NoteFile) {
+  let name = filename(title);
+  let type = "text/markdown;charset=utf-8";
+  if (file.format === "text") {
+    name = name.slice(0, -3) + ".txt";
+    type = "text/plain;charset=utf-8";
+  }
+  download(new Blob([file.text], { type }), name);
 }
 
 async function readMarkdown(files: File[]) {

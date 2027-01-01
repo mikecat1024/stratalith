@@ -217,10 +217,6 @@ export const japanese = new Map<string, string>([
   ["Saved locally", "端末に保存済み"],
   ["Saving…", "保存中…"],
   ["Ready to write", "新しいノート"],
-  [
-    "Markdown can’t keep this empty paragraph. Add text or remove it to export.",
-    "この空の段落はMarkdownに残せません。文字を入れるか段落を削除すると書き出せます。",
-  ],
   ["Go to empty paragraph", "空の段落へ移動"],
   [
     "This browser could not save your preferences.",

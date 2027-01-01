@@ -20,7 +20,13 @@ import {
   writingTools,
 } from "./appearance.js";
 import { buttonById, elementById } from "./elements.js";
-import { download, filename, previewImage, setupImport } from "./files.js";
+import {
+  type NoteFile,
+  downloadNote,
+  noteFile,
+  previewImage,
+  setupImport,
+} from "./files.js";
 import {
   type HistoryPage,
   closeHistory,
@@ -201,7 +207,7 @@ const recovery = setupRecovery({
     await openNote(note, false, snapshot);
     return selected === note.id;
   },
-  download: save,
+  download: () => save("recovery"),
   resume: resumeWriting,
 });
 
@@ -1109,19 +1115,7 @@ confirmDelete.addEventListener("click", () => {
   }
 });
 
-function showExportError(page: Page, error: unknown) {
-  const { nodes } = page.markdown.current();
-  const index = nodes.findIndex(
-    (node, position) =>
-      position < nodes.length - 1 && node.kind === "paragraph" && !node.children.length,
-  );
-  if (index < 0) {
-    showError(error);
-    return;
-  }
-  showError(
-    ui("Markdown can’t keep this empty paragraph. Add text or remove it to export."),
-  );
+function locateEmptyParagraph(page: Page, index: number) {
   const locate = document.createElement("button");
   locate.type = "button";
   locate.textContent = ui("Go to empty paragraph");
@@ -1138,24 +1132,83 @@ function showExportError(page: Page, error: unknown) {
     paragraph.scrollIntoView({ block: "center" });
   });
   status.append(locate);
+}
+
+function exportMessage(file: NoteFile, empty: boolean) {
+  if (file.format === "text") {
+    return local(
+      "Only a plain text copy is available. Check the file before closing this tab.",
+      "プレーンテキストでのみ書き出せます。タブを閉じる前にファイルの内容をご確認ください。",
+    );
+  }
+  if (empty) {
+    return local(
+      "The Markdown file keeps the blank lines. Readers may collapse empty paragraphs.",
+      "ファイルに空行を残します。開き直すと、空の段落が省かれることがあります。",
+    );
+  }
+  return local(
+    "Some formatting may change when you reopen this Markdown.",
+    "Markdownを開き直すと、書式の一部が変わる場合があります。",
+  );
+}
+
+function exportOptions(page: Page, file: NoteFile, title: string, recovering: boolean) {
+  const { nodes } = page.markdown.current();
+  const index = nodes.findIndex(
+    (node, position) =>
+      position < nodes.length - 1 && node.kind === "paragraph" && !node.children.length,
+  );
+  showError(exportMessage(file, index >= 0));
+  const action = document.createElement("button");
+  action.type = "button";
+  action.textContent = local("Export as shown", "そのまま書き出す");
+  if (file.format === "text") {
+    action.textContent = local("Download text", "テキストで書き出す");
+  }
+  if (recovering) {
+    action.textContent = local("Dismiss", "閉じる");
+  }
+  action.addEventListener("click", () => {
+    if (page !== active || !action.isConnected) {
+      return;
+    }
+    if (!recovering) {
+      downloadNote(title, file);
+    }
+    status.hidden = true;
+    status.replaceChildren();
+    resumeWriting();
+  });
+  status.append(action);
+  if (index >= 0) {
+    locateEmptyParagraph(page, index);
+  }
   status.scrollIntoView({ block: "nearest" });
 }
 
-function save() {
-  if (!active) {
+function save(mode: "normal" | "recovery" = "normal") {
+  const page = active;
+  if (!page) {
     return;
   }
   try {
-    const file = new Blob([active.markdown.toMarkdown()], {
-      type: "text/markdown;charset=utf-8",
-    });
-    download(file, filename(noteTitle(active.markdown.current().nodes)));
-    status.hidden = true;
+    const file = noteFile(page.markdown, () => page.element.innerText);
+    const title = noteTitle(page.markdown.current().nodes);
+    if (mode === "recovery" || file.format === "markdown") {
+      downloadNote(title, file);
+    }
+    if (file.format !== "markdown") {
+      exportOptions(page, file, title, mode === "recovery");
+    } else {
+      status.hidden = true;
+      status.replaceChildren();
+    }
   } catch (error) {
-    showExportError(active, error);
+    showError(error);
   }
 }
-saveButton.addEventListener("click", save);
+saveButton.addEventListener("click", () => save());
 document.addEventListener("keydown", (event) => {
   if (
     (event.metaKey || event.ctrlKey) &&

@@ -1316,6 +1316,36 @@ def check_save_failure(page: Page, url: str) -> None:
     expect(heading).to_have_text("Field notes")
 
 
+def check_recover_unfinished_draft(page: Page, url: str) -> None:
+    page.goto(url)
+    expect(page.locator("#editor h1")).to_have_text("Field notes")
+    fail_draft_writes(page)
+    replace_document(page, "# Walk\n\nStart")
+    page.keyboard.press("Enter")
+    page.keyboard.press("Enter")
+    page.keyboard.insert_text("Finish")
+    expect(page.locator("#editor > p")).to_have_text(["Start", "", "Finish"])
+    expect(page.locator("#save-problem")).to_contain_text("Storage is full")
+    page.locator("#markdown").click()
+
+    with page.expect_download() as event:
+        page.locator("#recover-export").click()
+
+    assert event.value.suggested_filename == "Walk.md"
+    contents = event.value.path().read_text(encoding="utf-8")
+    assert contents == "# Walk\n\nStart\n\n\n\nFinish\n"
+    expect(page.locator("#source")).to_have_text(contents)
+    expect(page.locator("#save-warning")).to_be_visible()
+    assert would_warn_on_exit(page)
+    page.get_by_role("button", name="Dismiss").click()
+    page.evaluate("delete document.body.dataset.full")
+    page.locator("#retry-save").click()
+    expect(page.locator("#save-warning")).to_be_hidden()
+    assert not would_warn_on_exit(page)
+    page.reload()
+    expect(page.locator("#editor > p")).to_have_text(["Start", "", "Finish"])
+
+
 def check_unavailable_drafts(page: Page, url: str) -> None:
     page.goto(url)
     heading = page.locator("#editor h1")
@@ -1536,6 +1566,29 @@ def check_locate_empty_paragraph_from_source(page: Page, url: str) -> None:
     with page.expect_download() as event:
         export.click()
     assert event.value.path().read_text(encoding="utf-8") == "First\n\nMiddle\n\nLast\n"
+
+
+def check_export_blank_lines(page: Page, url: str) -> None:
+    open_blank_note(page, url)
+    page.keyboard.insert_text("First")
+    page.keyboard.press("Enter")
+    page.keyboard.press("Enter")
+    page.keyboard.insert_text("Last")
+    page.locator("#save").click()
+    expect(page.locator("#status")).to_contain_text("blank lines")
+
+    with page.expect_download() as event:
+        page.get_by_role("button", name="Export as shown").click()
+
+    assert event.value.suggested_filename == "First.md"
+    assert event.value.path().read_text(encoding="utf-8") == "First\n\n\n\nLast\n"
+    expect(page.locator("#editor > p")).to_have_text(["First", "", "Last"])
+    expect(page.locator("#editor")).to_be_focused()
+    expect(page.locator("#status")).to_be_hidden()
+    page.keyboard.press("Control+s")
+    expect(page.locator("#status")).to_be_visible()
+    page.keyboard.insert_text(" updated")
+    expect(page.locator("#status")).to_be_hidden()
 
 
 def check_switch_notes_in_source(page: Page, url: str) -> None:
@@ -2458,6 +2511,36 @@ def remove_unsaved_in_another_tab(page: Page, url: str) -> None:
     expect(page.locator("#unsaved-open")).to_be_visible()
     assert would_warn_on_exit(page)
     page.locator("#unsaved-open").click()
+
+
+def check_removed_unfinished_draft(page: Page, url: str) -> None:
+    page.goto(url)
+    expect(page.locator("#editor h1")).to_have_text("Field notes")
+    with page.context.new_page() as other:
+        other.goto(url)
+        expect(other.locator("#editor h1")).to_have_text("Field notes")
+        fail_draft_writes(page)
+        replace_document(page, "# 仮の原稿\n\n書き出し")
+        page.keyboard.press("Enter")
+        page.keyboard.press("Enter")
+        page.keyboard.insert_text("続き")
+        expect(page.locator("#retry-save")).to_be_enabled()
+        trash_current(other)
+        expect(other.locator("#editor")).to_be_empty()
+    page.locator("#unsaved-open").click()
+
+    with page.expect_download() as event:
+        page.locator("#removed-download").click()
+
+    assert event.value.suggested_filename == "仮の原稿.md"
+    contents = event.value.path().read_text(encoding="utf-8")
+    assert contents == "# 仮の原稿\n\n書き出し\n\n\n\n続き\n"
+    expect(page.locator("#removed-message")).to_contain_text("Formatting may change")
+    assert would_warn_on_exit(page)
+    page.evaluate("delete document.body.dataset.full")
+    page.locator("#removed-save").click()
+    expect(page.locator("#editor > p")).to_have_text(["書き出し", "", "続き"])
+    assert not would_warn_on_exit(page)
 
 
 def check_removed_unsaved(page: Page, url: str) -> None:
@@ -4178,6 +4261,7 @@ def main() -> None:
                     ),
                     check_autosave,
                     check_save_failure,
+                    check_recover_unfinished_draft,
                     check_unavailable_drafts,
                     check_unsaved_switch,
                     check_close_unsaved,
@@ -4209,6 +4293,7 @@ def main() -> None:
                     check_delete_last_note,
                     check_trash_with_history,
                     check_removed_unsaved,
+                    check_removed_unfinished_draft,
                     check_discard_removed,
                     check_undo_trash,
                     check_other_tab_restores_note,
@@ -4223,6 +4308,7 @@ def main() -> None:
                     check_source_returns_to_selection,
                     check_source_with_an_unfinished_paragraph,
                     check_locate_empty_paragraph_from_source,
+                    check_export_blank_lines,
                     check_switch_notes_in_source,
                     check_search_filters_note_titles,
                     check_search_jump,
