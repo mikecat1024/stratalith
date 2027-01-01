@@ -238,6 +238,21 @@ header {
 header button { flex: none; padding: 8px; gap: 7px; justify-content: center; min-height: 36px; }
 header button:hover { color: var(--ink); }
 header #toggle { margin-right: 4px; }
+header #note-tools { display: contents; }
+#actions-open, #quick-note, #quick-edit, #quick-note .short { display: none; }
+#actions-dialog { width: min(320px, calc(100vw - 80px)); }
+#actions-dialog .sheet-title { margin-bottom: 10px; }
+#actions-dialog #note-tools { display: grid; gap: 3px; }
+#note-tools span { white-space: nowrap; }
+#actions-dialog #note-tools button {
+  gap: 14px; justify-content: flex-start; text-align: left; margin: 0; color: var(--ink);
+  padding: 12px; border: 0; box-shadow: none; min-height: 48px; font-size: 15px; font-weight: 500;
+}
+#actions-dialog #note-tools button::after { content: attr(aria-label); }
+#actions-dialog #note-tools svg { width: 19px; height: 19px; color: var(--accent); }
+#actions-dialog #note-tools span { display: none; }
+#actions-dialog #note-tools #save { margin-top: 6px; background: var(--active); color: var(--accent); }
+#actions-dialog #note-tools #save:hover { filter: brightness(.96); }
 #demo-dialog .demo-icon {
   width: 40px; height: 40px; border-radius: 12px; background: var(--active);
   color: var(--accent); display: grid; place-items: center; margin-bottom: 18px;
@@ -417,7 +432,17 @@ dialog:not(#history-dialog) { max-height: calc(100dvh - 80px); overscroll-behavi
   #sidebar { position: fixed; z-index: 6; left: 0; width: min(306px, 88vw); box-shadow: 6px 0 24px #0001; }
   #close-sidebar { display: flex; margin-left: auto; padding: 8px; }
   #shade { position: fixed; inset: 0; background: #0005; z-index: 5; }
-  header { padding: 8px; gap: 0; flex-wrap: wrap; }
+  header { padding: 6px 8px; gap: 0; flex-wrap: wrap; }
+  header > button { min-width: 42px; min-height: 44px; }
+  header #note-tools { display: none; }
+  #actions-open { display: flex; }
+  header :is(#quick-note, #quick-edit) {
+    padding: 8px 12px; margin-inline: 6px 2px; min-height: 40px;
+    background: var(--solid); color: var(--on-solid); font-weight: 550;
+  }
+  header :is(#quick-note, #quick-edit):not(:disabled):hover { filter: brightness(1.1); }
+  main:has(#source[hidden]) header:has(#demo-notice[hidden]) #quick-note,
+  main:has(#source:not([hidden])) header #quick-edit { display: flex; }
   .document-meta { flex-direction: column; align-items: stretch; gap: 0; }
   #ai-open { margin: 0; }
   #ai-open span, .desktop { display: none; }
@@ -438,6 +463,12 @@ dialog:not(#history-dialog) { max-height: calc(100dvh - 80px); overscroll-behavi
   header:has(#sync:not([hidden])) .document-meta { order: 1; flex: 1 1 100%; flex-direction: row; gap: 10px; align-items: center; padding: 2px 8px; }
   header:has(#sync:not([hidden])) #draft-status { margin-left: auto; max-width: 68%; }
   header #sync { margin-right: auto; font-size: 12px; padding-inline: 6px; }
+  header:has(#sync:not([hidden])) #quick-edit span { display: none; }
+  header:has(#sync:not([hidden])) #quick-edit { padding-inline: 8px; margin: 0; }
+}
+@media (max-width: 359px) {
+  #quick-note span { display: none; }
+  #quick-note .short { display: inline; }
 }
 @media (max-width: 410px) {
   #demo-dialog button { width: 100%; }

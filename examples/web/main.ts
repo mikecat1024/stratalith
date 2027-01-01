@@ -13,7 +13,12 @@ import { setupFormatting } from "./formatting.js";
 import { setupNoteLinks } from "./note-links.js";
 import { noteRow, revealNote } from "./note-rows.js";
 import { setupOffline } from "./offline.js";
-import { forgetAppearance, pageAppearance, writingTools } from "./appearance.js";
+import {
+  forgetAppearance,
+  noteActions,
+  pageAppearance,
+  writingTools,
+} from "./appearance.js";
 import { buttonById, elementById } from "./elements.js";
 import { download, filename, previewImage, setupImport } from "./files.js";
 import {
@@ -95,6 +100,7 @@ const status = elementById("status");
 const saveButton = buttonById("save");
 const historyButton = buttonById("history-open");
 const newButton = buttonById("new-note");
+const quickNote = buttonById("quick-note");
 const dialog = elementById("delete-dialog");
 if (!(dialog instanceof HTMLDialogElement)) {
   throw new Error("Expected a dialog for #delete-dialog");
@@ -272,6 +278,7 @@ function resumeWriting() {
   }
 }
 writingTools(search, () => setSidebar(true), resumeWriting);
+noteActions(compact);
 setupCompletion(resumeWriting);
 buttonById("close-sidebar").addEventListener("click", () => {
   setSidebar(false);
@@ -856,6 +863,7 @@ let refreshPending = false;
 function finishOpening() {
   opening = false;
   newButton.disabled = false;
+  quickNote.disabled = false;
   markdownButton.disabled = !active;
   historyButton.disabled = !active;
   if (refreshPending) {
@@ -934,6 +942,7 @@ async function openNote(note: Note, showSource = !source.hidden, copy?: NoteCont
   }
   opening = true;
   newButton.disabled = true;
+  quickNote.disabled = true;
   markdownButton.disabled = true;
   historyButton.disabled = true;
   try {
@@ -995,17 +1004,21 @@ setupImport(
   },
 );
 
-newButton.addEventListener("click", () => {
+function createNote() {
   const note = blankNote();
   const warning = elementById("create-error");
   warning.hidden = storeNote(note, true);
   if (!warning.hidden) {
+    setSidebar(true);
+    newButton.focus();
     return;
   }
   search.value = "";
   renderNotes();
   void openNote(note, false);
-});
+}
+newButton.addEventListener("click", createNote);
+quickNote.addEventListener("click", createNote);
 
 function refreshNotes() {
   if (opening) {
