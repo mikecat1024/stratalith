@@ -42,7 +42,7 @@
   #ai-hint {
     position: fixed; z-index: 4; width: max-content;
     color: light-dark(#8993a4, #808b9e);
-    pointer-events: none; white-space: pre;
+    display: block; white-space: pre; text-align: start; padding: 0;
   }
   #ai-hint.compact::after { display: none; }
   #ai-hint.preview {
@@ -362,6 +362,8 @@
       <span id="draft-status"></span>
     </div>
     <button id="sync" type="button" hidden disabled>Resume sync</button>
+    <span id="ai-feedback" role="status"></span>
+    <button id="ai-request" type="button" title="Suggest text" aria-keyshortcuts="Alt+/" hidden>Suggest</button>
     <button id="ai-open" type="button" aria-haspopup="dialog" aria-controls="ai-dialog" title="Local suggestions" aria-label="Local suggestions">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 4c1 6 2 8 8 9-6 1-7 3-8 9-1-6-2-8-8-9 6-1 7-3 8-9ZM19 2v6M16 5h6"/></svg><span>AI</span>
     </button>
@@ -617,7 +619,7 @@
     </div>
   </form>
 </dialog>
-<span id="ai-hint" hidden aria-live="polite"></span>
+<button type="button" id="ai-hint" hidden tabindex="-1" aria-live="polite"></button>
 <dialog id="ai-dialog" class="sheet" aria-labelledby="ai-heading">
   <h2 id="ai-heading">Local suggestions</h2>
   <p id="ai-privacy">Gemma 3 1B suggests the next few words on this device. The first download is about 900 MB. No text is sent to an AI service.</p>
@@ -628,7 +630,7 @@
   </section>
   <div id="ai-options">
     <label class="check-option">
-      <span>Manual suggestions<small>Only suggest when I press Alt / Option + /</small></span>
+      <span>Manual suggestions<small>Use Suggest or Alt / Option + /</small></span>
       <input type="checkbox" id="ai-manual">
     </label>
     <label class="check-option">

@@ -344,6 +344,26 @@ header:has(#save-warning:not([hidden])) { flex-wrap: wrap; }
 #ai-open::before { content: none; }
 #ai-open[data-mode=ready] { color: var(--accent); background: var(--active); }
 #ai-open[data-mode=loading]::before { content: ""; position: absolute; top: 3px; right: 4px; }
+#ai-request { color: var(--accent); font-weight: 550; padding-inline: 12px; background: var(--active); }
+#ai-request:not([hidden]) + #ai-open { margin-left: 0; }
+#ai-request:hover, #ai-request[aria-busy=true] { background: var(--selection); }
+main:has(#source:not([hidden])) #ai-request { display: none; }
+#ai-feedback:empty { display: none; }
+#ai-feedback:not(:empty) {
+  position: absolute; top: calc(100% + 6px); right: 10px; max-width: min(280px, calc(100vw - 52px));
+  background: var(--ink); color: var(--paper); padding: 8px 12px; border-radius: 8px;
+  font-size: 13px; line-height: 1.5; pointer-events: none;
+}
+#ai-hint { color: var(--muted); }
+#ai-hint:not(:disabled):hover { color: var(--accent); background: var(--active); }
+@media (pointer: coarse) {
+  #ai-hint.preview { min-height: 44px; padding-inline: 14px; border-color: var(--edge); color: var(--ink); }
+  #ai-hint.preview::after {
+    content: "Insert"; display: inline-block; font: 550 13px/1.5 var(--sans);
+    color: var(--accent); border: none; padding-inline: 4px 0;
+  }
+  #ai-hint.preview:lang(ja)::after { content: "挿入"; }
+}
 #display-open svg { width: 21px; height: 21px; }
 #cover {
   position: relative; margin: clamp(28px, 4.5vw, 58px) var(--gutter) 0;
@@ -445,6 +465,7 @@ dialog:not(#history-dialog) { max-height: calc(100dvh - 80px); overscroll-behavi
   main:has(#source:not([hidden])) header #quick-edit { display: flex; }
   .document-meta { flex-direction: column; align-items: stretch; gap: 0; }
   #ai-open { margin: 0; }
+  #ai-request:not([hidden]) + #ai-open { margin-left: 3px; }
   #ai-open span, .desktop { display: none; }
   #draft-status { margin-left: 0; max-width: none; font-size: 11px; line-height: 1.35; }
   #save { padding: 7px; border: none; box-shadow: none; margin: 0; }
@@ -469,6 +490,17 @@ dialog:not(#history-dialog) { max-height: calc(100dvh - 80px); overscroll-behavi
 @media (max-width: 359px) {
   #quick-note span { display: none; }
   #quick-note .short { display: inline; }
+}
+@media (max-width: 440px) {
+  #ai-request:not([hidden]) ~ #quick-note span { display: none; }
+  #ai-request:not([hidden]) ~ #quick-note .short { display: inline; }
+}
+@media (max-width: 370px) {
+  header:has(#ai-request:not([hidden])) { padding-inline: 4px; }
+  header:has(#ai-request:not([hidden])) #toggle { margin-right: 0; }
+  header:has(#ai-request:not([hidden])) #draft-status[data-state="saved"]::before { display: none; }
+  #ai-request:not([hidden]) ~ #quick-note .short { display: none; }
+  header #ai-request { padding-inline: 6px; }
 }
 @media (max-width: 410px) {
   #demo-dialog button { width: 100%; }

@@ -139,7 +139,10 @@ export const japanese = new Map<string, string>([
     "Keep this off to try the model in this tab only.",
     "オフにすると、このタブだけで試せます。",
   ],
-  ["Only suggest when I press Alt / Option + /", "Alt＋/ または Option＋/ でのみ補完"],
+  [
+    "Use Suggest or Alt / Option + /",
+    "「補完」ボタンか、Alt＋/ または Option＋/ で補完",
+  ],
   ["Enable suggestions", "補完をオンにする"],
   [
     "You can restore this note and its history from Trash on this device.",
@@ -236,7 +239,14 @@ export const japanese = new Map<string, string>([
     "This note was moved to Trash in another tab.",
     "別のタブでこのノートがゴミ箱に移動しました。",
   ],
-  ["AI · Manual", "AI・手動"],
+  ["Suggest", "補完"],
+  ["Suggest text", "補完候補を出す"],
+  ["Getting a suggestion…", "候補を作成中…"],
+  ["No suggestion here.", "この位置での候補はありません。"],
+  [
+    "Place the cursor at the end of a line of text or in a table cell.",
+    "文章や表のセルの末尾にカーソルを置いてください。",
+  ],
   ["Unavailable on this device", "この環境では補完を使えません"],
   [
     "Requires WebGPU and HTTPS or localhost. You can keep editing without suggestions.",
@@ -251,13 +261,13 @@ export const japanese = new Map<string, string>([
   ],
   ["Manual", "手動"],
   [
-    "Press Alt / Option + / at the end of a block or in a table cell, then Tab to accept.",
-    "段落の末尾か表のセルで、Alt または Option と / を押すと候補が出ます。Tabで確定します。",
+    "Choose Suggest at the end of a block or in a table cell. Tap the suggestion or press Tab to insert it.",
+    "段落や表のセルの末尾で「補完」を押します。候補をタップするか、Tabで挿入できます。",
   ],
   ["Ready", "補完できます"],
   [
-    "At the end of a block or in a table cell, press Tab to accept or Esc to dismiss.",
-    "段落の末尾や表のセルで候補が出ます。Tabで確定、Escで閉じます。",
+    "Tap a suggestion or press Tab to insert it. Keep typing or press Esc to dismiss it.",
+    "候補をタップするか、Tabで挿入できます。そのまま書き続けるか、Escで閉じられます。",
   ],
   ["Checking device…", "端末を確認中…"],
   [

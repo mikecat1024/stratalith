@@ -724,6 +724,96 @@ def check_manual_completion(page: Page, url: str) -> None:
 
     expect(page.locator("#editor")).to_have_text("よろしくお願いします。")
     expect(page.locator("#ai-hint")).to_be_hidden()
+    page.keyboard.press("Control+z")
+    expect(page.locator("#editor")).to_have_text("よろしく")
+
+
+def check_touch_suggestion(page: Page, url: str) -> None:
+    page.set_viewport_size({"width": 320, "height": 568})
+    suggestion_device(
+        page,
+        """
+        self.onmessage = () => postMessage({type:'result', text:'お願いします。'});
+        postMessage({type:'ready'});
+        """,
+        memory=4,
+    )
+    page.goto(url)
+    trigger = page.locator("#ai-request")
+    hint = page.locator("#ai-hint")
+    expect(trigger).to_be_hidden()
+    page.locator("#ai-open").tap()
+    page.locator("#ai-start").tap()
+    expect(page.locator("#ai-state")).to_have_text("Manual")
+    page.locator("#ai-close").tap()
+    page.locator("#quick-note").tap()
+    editor = page.locator("#editor")
+    expect(editor).to_be_empty()
+    page.keyboard.insert_text("よろしく")
+    expect(hint).to_be_hidden()
+
+    trigger.tap()
+    expect(hint).to_be_in_viewport(ratio=1)
+    assert hint.evaluate("node => node.offsetHeight >= 44")
+    expect(editor).to_be_focused()
+    hint.tap()
+
+    expect(editor).to_have_text("よろしくお願いします。")
+    expect(editor).to_be_focused()
+    expect(hint).to_be_hidden()
+    page.keyboard.press("Control+z")
+    expect(editor).to_have_text("よろしく")
+    page.locator("#ai-open").tap()
+    page.locator("#ai-start").tap()
+    expect(trigger).to_be_hidden()
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+
+
+def check_suggestion_feedback(page: Page, url: str) -> None:
+    enable_suggestions(
+        page,
+        url,
+        """
+        self.onmessage = () => postMessage({type:'result', text:''});
+        postMessage({type:'ready'});
+        """,
+    )
+    page.locator("#ai-manual").check()
+    page.locator("#ai-close").click()
+    page.locator("#new-note").click()
+    expect(page.locator("#editor")).to_be_empty()
+    trigger = page.get_by_role("button", name="Suggest", exact=True)
+    feedback = page.locator("#ai-feedback")
+    trigger.click()
+    expect(feedback).to_contain_text("Place the cursor")
+    page.keyboard.insert_text("Hello")
+
+    trigger.click()
+
+    expect(feedback).to_have_text("No suggestion here.")
+    expect(page.locator("#ai-hint")).to_be_hidden()
+    page.keyboard.insert_text(" world")
+    expect(feedback).to_be_empty()
+    expect(page.locator("#editor")).to_have_text("Hello world")
+
+
+def check_suggestion_click_after_move(page: Page, url: str) -> None:
+    start_inline_completion(
+        page,
+        url,
+        "self.onmessage = () => postMessage({type:'result', text:' world'});",
+    )
+    page.keyboard.insert_text("Hello")
+    hint = page.locator("#ai-hint")
+    expect(hint).to_be_visible()
+
+    hint.evaluate("""button => {
+        getSelection().collapse(document.querySelector("#editor p").firstChild, 2);
+        button.click();
+    }""")
+
+    expect(hint).to_be_hidden()
+    expect(page.locator("#editor")).to_have_text("Hello")
 
 
 def check_markdown_download(page: Page, url: str) -> None:
@@ -879,6 +969,24 @@ def check_format_toolbar(page: Page, url: str) -> None:
     assert page.evaluate("getSelection().toString()") == "Field"
     page.keyboard.press("ArrowRight")
     expect(toolbar).to_be_hidden()
+
+
+def check_touch_formatting(page: Page, url: str) -> None:
+    page.set_viewport_size({"width": 390, "height": 740})
+    page.goto(url)
+    heading = page.locator("#editor h1")
+    heading.evaluate(
+        "(h) => getSelection().setBaseAndExtent(h.firstChild, 0, h.firstChild, 5)"
+    )
+
+    page.locator("#format-bold").tap()
+
+    expect(heading.locator("strong")).to_have_text("Field")
+    expect(page.locator("#editor")).to_be_focused()
+    assert page.evaluate("getSelection().toString()") == "Field"
+    page.locator("#format-link").tap()
+    expect(page.locator("#link-dialog")).to_be_visible()
+    expect(page.locator("#link-label")).to_have_text("Field")
 
 
 def check_format_keyboard_navigation(page: Page, url: str) -> None:
@@ -3971,6 +4079,14 @@ def main() -> None:
                         "PASS", timeout=30_000
                     )
                 check_offline(browser, assets)
+                for touch in (check_touch_suggestion, check_touch_formatting):
+                    with browser.new_context(
+                        locale="en-US", has_touch=True, service_workers="block"
+                    ) as context:
+                        touch(
+                            context.new_page(),
+                            f"http://127.0.0.1:{server.server_port}/",
+                        )
                 for localized in (
                     check_japanese_editor,
                     check_japanese_mobile,
@@ -4031,6 +4147,8 @@ def main() -> None:
                     check_keep_automatic_suggestions,
                     check_suggestions_stay_off,
                     check_manual_completion,
+                    check_suggestion_feedback,
+                    check_suggestion_click_after_move,
                     check_matching_typing,
                     check_latest_completion,
                     check_scroll_during_completion,

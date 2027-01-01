@@ -21,3 +21,25 @@ export function dialogById(id: string) {
   }
   return dialog;
 }
+
+export function visibleArea() {
+  const area = window.visualViewport ?? {
+    offsetLeft: 0,
+    offsetTop: 0,
+    width: innerWidth,
+    height: innerHeight,
+  };
+  const header = document.querySelector("header");
+  const { offsetLeft: left, offsetTop: top } = area;
+  return {
+    top: Math.max(top, header?.getBoundingClientRect().bottom ?? 0),
+    bottom: top + area.height,
+    left,
+    right: left + area.width,
+  };
+}
+
+export function keepEditorFocus(control: HTMLElement, signal?: AbortSignal) {
+  // Cancel only mouse focus. Cancelling pointerdown can swallow the tap in WebKit.
+  control.addEventListener("mousedown", (event) => event.preventDefault(), { signal });
+}

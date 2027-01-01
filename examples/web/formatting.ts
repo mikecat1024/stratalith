@@ -1,4 +1,4 @@
-import { buttonById, elementById } from "./elements.js";
+import { buttonById, elementById, keepEditorFocus, visibleArea } from "./elements.js";
 import { type LinkPage, setupWebLinks } from "./web-links.js";
 
 const actions = [
@@ -83,24 +83,8 @@ function pressedState(text: Element[], selector: string) {
   return "mixed";
 }
 
-function viewport() {
-  const view = window.visualViewport ?? {
-    offsetLeft: 0,
-    offsetTop: 0,
-    width: innerWidth,
-    height: innerHeight,
-  };
-  const left = view.offsetLeft;
-  const right = left + view.width;
-  const top = Math.max(
-    view.offsetTop,
-    document.querySelector("header")?.getBoundingClientRect().bottom ?? 0,
-  );
-  const bottom = view.offsetTop + view.height;
-  return { left, right, top, bottom };
-}
 function place(bar: HTMLElement, range: Range) {
-  const { left, right, top, bottom } = viewport();
+  const { left, right, top, bottom } = visibleArea();
   const box = range.getBoundingClientRect();
   if (
     box.bottom <= top ||
@@ -204,6 +188,7 @@ export function setupFormatting(current: () => FormattingPage | undefined) {
     });
   }
   bindNavigation(bar, current);
+  keepEditorFocus(bar);
   document.addEventListener("compositionstart", () => {
     composing = true;
     hide();
@@ -216,7 +201,6 @@ export function setupFormatting(current: () => FormattingPage | undefined) {
     "pointerdown",
     (event) => {
       if (event.target instanceof Node && bar.contains(event.target)) {
-        event.preventDefault();
         return;
       }
       selecting = true;
