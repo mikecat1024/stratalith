@@ -27,8 +27,8 @@
   #confirm-delete:hover { opacity: .85; }
   #ai-open { gap: 6px; }
   #ai-open::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--line); }
-  #ai-open[data-mode=loading]::before { background: #c58b32; }
-  #ai-open[data-mode=ready]::before { background: #38a37d; }
+  #ai-open[data-mode=loading]::before { background: none; box-shadow: inset 0 0 0 1px currentColor; }
+  #ai-open[data-mode=ready]::before { background: currentColor; }
   #ai-dialog section { padding: 12px; background: var(--surface); border-radius: 8px; margin-bottom: 16px; }
   #ai-dialog section p { font-size: 13px; margin: 4px 0 0; }
   #ai-dialog .actions { flex-wrap: wrap; margin-top: 10px; }
@@ -41,7 +41,7 @@
   #ai-progress { width: 100%; }
   #ai-hint {
     position: fixed; z-index: 4; width: max-content;
-    color: light-dark(#8993a4, #808b9e);
+    color: var(--muted);
     display: block; white-space: pre; text-align: start; padding: 0;
   }
   #ai-hint.compact::after { display: none; }
@@ -192,9 +192,9 @@
   }
   /* Markdown block styles are scoped to the visual editor. */
   #workspace #editor {
-    background: var(--paper); color: var(--ink); font: 16px/1.7 system-ui, sans-serif;
+    background: var(--paper); color: var(--ink); font: var(--body-size)/1.7 var(--reading);
     & > * + * { margin-top: var(--block-gap); }
-    & h1 { font-size: clamp(32px, 4vw, 40px); line-height: 1.2; letter-spacing: -.025em; padding: 0 0 8px; }
+    & h1 { font-size: clamp(2em, 4vw, 2.5em); line-height: 1.2; letter-spacing: -.025em; padding: 0 0 8px; }
     & :is(h2,h3) { letter-spacing: -.025em; line-height: 1.35; }
     & blockquote { border-inline-start: 3px solid var(--ink); padding: 0 16px; }
     & hr { background: var(--line); }
@@ -207,7 +207,7 @@
     }
     & a:hover { text-decoration-color: currentColor; }
     & table {
-      display: block; container-type: inline-size; width: 100%; font-size: 15px;
+      display: block; container-type: inline-size; width: 100%; font-size: max(14px, .9375em);
       overflow-x: auto; scrollbar-width: thin; scrollbar-color: var(--line) transparent;
     }
     & > table:not(:first-child), & > table + * { margin-top: 32px; }
@@ -261,23 +261,23 @@
 </dialog>
 <aside id="sidebar">
   <div class="brand">
-    <img src="./mark.svg" width="30" height="30" alt="">
+    <img src="./mark.svg" width="25" height="25" alt="">
     Stratalith
     <button id="close-sidebar" type="button" title="Close sidebar" aria-label="Close sidebar">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
     </button>
   </div>
   <nav aria-label="Notes">
-    <button id="new-note" type="button" disabled>
-      <svg aria-hidden="true"><use href="#compose"/></svg>
-      <span>New note</span>
-      <kbd id="new-key" aria-hidden="true">⌥ N</kbd>
-    </button>
     <label class="search">
       <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>
       <input id="search" type="search" aria-label="Search notes" placeholder="Search notes">
       <kbd id="search-key" aria-hidden="true">⌘ K</kbd>
     </label>
+    <button id="new-note" type="button" disabled>
+      <svg aria-hidden="true"><use href="#compose"/></svg>
+      <span>New note</span>
+      <kbd id="new-key" aria-hidden="true">⌥ N</kbd>
+    </button>
     <div class="label"><span>Notes</span><span id="note-count"></span></div>
     <p id="create-error" role="alert" hidden>Couldn’t save a new note. Check this browser’s storage and try again.</p>
     <p id="pin-error" role="alert" hidden>Couldn’t save the pin. Check this browser’s storage and try again.</p>
@@ -356,7 +356,7 @@
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 5l-7 7 7 7M3 12h17"/></svg>
     </button>
     <span class="crumb desktop">Notes</span>
-    <svg class="crumb desktop" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
+    <span class="crumb desktop" aria-hidden="true">/</span>
     <div class="document-meta">
       <span id="title"></span>
       <span id="draft-status"></span>
@@ -364,11 +364,9 @@
     <button id="sync" type="button" hidden disabled>Resume sync</button>
     <span id="ai-feedback" role="status"></span>
     <button id="ai-request" type="button" title="Suggest text" aria-keyshortcuts="Alt+/" hidden>Suggest</button>
-    <button id="ai-open" type="button" aria-haspopup="dialog" aria-controls="ai-dialog" title="Local suggestions" aria-label="Local suggestions">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 4c1 6 2 8 8 9-6 1-7 3-8 9-1-6-2-8-8-9 6-1 7-3 8-9ZM19 2v6M16 5h6"/></svg><span>AI</span>
-    </button>
+    <button id="ai-open" type="button" aria-haspopup="dialog" aria-controls="ai-dialog" title="Local suggestions" aria-label="Local suggestions">AI</button>
     <button id="quick-note" type="button" aria-label="New note" title="New note" disabled>
-      <svg aria-hidden="true"><use href="#compose"/></svg><span>New note</span><span class="short">New</span>
+      <svg aria-hidden="true"><use href="#compose"/></svg>
     </button>
     <button id="quick-edit" type="button" aria-label="Edit" title="Back to visual editor">
       <svg aria-hidden="true"><use href="#compose"/></svg><span>Edit</span>
@@ -382,7 +380,6 @@
       </button>
       <button id="history-open" type="button" aria-haspopup="dialog" aria-controls="history-dialog" title="Version history" aria-label="Version history" disabled>
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11a9 9 0 1 1 2.5 7.2M3 5v6h6M12 7v5l3 2"/></svg>
-        <span class="wide">History</span>
       </button>
       <button id="markdown" title="Markdown source" aria-label="Markdown source" aria-controls="editor source" aria-pressed="false" disabled>
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m7 7-5 5 5 5m10-10 5 5-5 5M14 4l-4 16"/></svg>
@@ -400,7 +397,7 @@
     </div>
   </header>
   <div id="cover" hidden>
-    <img src="./headland.svg" width="1280" height="280" alt="">
+    <img src="./headland.svg" width="1280" height="280" alt="" loading="lazy">
     <button type="button" id="cover-hide" title="Hide cover" aria-label="Hide cover">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
     </button>
@@ -523,8 +520,8 @@
   </fieldset>
   <fieldset>
     <legend>Typeface</legend>
-    <label><input type="radio" name="face" value="book"><span>Book</span></label>
     <label><input type="radio" name="face" value="sans"><span>Sans</span></label>
+    <label><input type="radio" name="face" value="book"><span>Book</span></label>
     <label><input type="radio" name="face" value="mono"><span>Mono</span></label>
   </fieldset>
   <fieldset>

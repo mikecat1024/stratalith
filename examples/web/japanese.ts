@@ -6,7 +6,6 @@ export const japanese = new Map<string, string>([
   ["New note", "新規ノート"],
   ["Note actions", "ノートの操作"],
   ["Edit", "編集"],
-  ["New", "新規"],
   [
     "Couldn’t save a new note. Check this browser’s storage and try again.",
     "新しいノートを保存できません。ブラウザの空き容量を確認して、もう一度お試しください。",
@@ -42,7 +41,6 @@ export const japanese = new Map<string, string>([
   ["Local suggestions", "端末内のAI補完"],
   ["Writing preferences", "表示設定"],
   ["Version history", "変更履歴"],
-  ["History", "履歴"],
   ["Markdown source", "Markdownを表示"],
   ["Export Markdown", "Markdownで書き出す"],
   ["Export", "書き出す"],

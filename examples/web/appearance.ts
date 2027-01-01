@@ -45,7 +45,7 @@ function apply() {
 
 export function initializeAppearance() {
   const defaults = new Map([
-    ["face", "book"],
+    ["face", "sans"],
     ["scale", "normal"],
     ["scheme", "auto"],
   ]);
@@ -66,11 +66,9 @@ export function initializeAppearance() {
   apply();
 }
 
-export function pageAppearance(draftId: string, sample: boolean) {
-  const key = "cover:" + draftId;
-  const value = setting(key);
-  show.name = key;
-  show.checked = value === "true" || (value === null && sample);
+export function pageAppearance(draftId: string) {
+  show.name = "cover:" + draftId;
+  show.checked = setting(show.name) === "true";
   apply();
 }
 
