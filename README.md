@@ -2,7 +2,9 @@
 
 Stratalith is a Rust engine for WYSIWYG Markdown editing.
 
-[Try the browser editor](https://mikecat1024.github.io/stratalith/)
+[Try the browser editor](https://mikecat1024.github.io/stratalith/) without
+an account. The public editor saves your notes in this browser on this device.
+Before clearing site data or switching devices, [download a backup](#back-up-and-recover-notes).
 
 ## Workspace
 
@@ -27,15 +29,32 @@ Wait for **Shared document · Connected** in both windows, then type in
 either one. Choose **Open my notes** to return to the local notebook.
 Run `docker compose down` to stop the demo.
 
-Use **New note** to start a document and the sidebar to reopen earlier notes.
+## Write in the browser
+
+Choose **New note** and start typing. Type `#` and a space to start a title,
+or `/` on an empty line to insert a heading, list or table. The sidebar uses
+the first level-one heading as the title, falling back to the opening text.
 Reloading the tab reopens the last note you viewed there. If the saved
 revision still matches, the editor restores your selection and scroll position.
-The first level-one heading becomes the note's label. The note list is stored
-on each client. In the synced demo, edits to each note are stored in the
-relay's SQLite database, and new clients start on the same shared note.
-Choose **Delete note** in the sidebar to remove a note and its edit history
-from this browser. The shared copy stays on the relay. Deleting the last
-note opens a blank one.
+
+On a phone, open **Note actions** (•••) for **Writing preferences**,
+**Version history**, **Markdown source** and **Export Markdown**.
+Preferences include English and Japanese, text size, fonts and color scheme.
+
+- **Find a note.** Search titles and saved text in the sidebar. Choose a
+  matching passage to jump to it. Use **Pin note** to keep a note at the top.
+- **Link notes.** Type `[[Tide times]]` and follow the link to open or create
+  that note. Links match titles, so update the link if you rename its target.
+  Use the back arrow to return to your place.
+- **Format text.** Select text to reveal the toolbar. Use Cmd+B, Cmd+I and
+  Cmd+E for bold, italic and inline code. Cmd+K edits the link at the
+  cursor or adds a link to selected text. With the cursor outside a link and no
+  selection, it opens search. Use Ctrl in place of Cmd on Windows and Linux.
+- **Import Markdown.** Drop a UTF-8 `.md` or `.markdown` file onto the page,
+  or choose **Import Markdown** (Cmd+O or Ctrl+O). The local editor opens
+  one file up to 2 MiB as a new note. Keep the original file because
+  formatting can change on export. To load a remote image, choose the
+  button showing its host.
 
 Type `>` followed by a space at the start of a paragraph to quote it.
 Drag a list item's handle up or down to reorder it, right to nest it under
@@ -43,12 +62,54 @@ the previous item, or left to lift it one level. Drop it between other
 blocks to start a separate list. Its children move with it.
 
 Hover over a table or tap a cell to add rows along the bottom edge and
-columns along the right edge. Use **Markdown source** in the header to
+columns along the right edge. Use **Markdown source** to
 switch between the visual editor and the read-only Markdown text.
+
+### Back up and recover notes
+
+Wait for **Saved locally** before closing a note. If a save fails, keep the
+tab open and choose **Retry save** or **Download a copy**. If another tab
+removes a note with unsaved edits, choose **Open unsaved note** and save it
+as a new note or download the draft before leaving.
+
+If a note contains extra blank paragraphs, **Export as shown** keeps the
+blank lines in the file. A Markdown reader may collapse them when you reopen
+it. **Download a copy** during a save failure writes the available Markdown
+or, if that fails, plain text. Check the file before closing the tab.
+
+| What you want to keep | What to do |
+| --- | --- |
+| The current text of one note | Choose **Export Markdown** (Cmd+S or Ctrl+S) to download a separate `.md` file without edit history. |
+| A deleted note and its history | Choose **Undo** after deletion or open **Trash** and choose **Restore**. **Delete forever** removes the local note and its versions. |
+| All active local notes | Open **Storage & backups** and choose **Download backup**. The `.stratalith` file includes pins, edit history, deleted passages and named versions. It excludes notes in Trash. |
+
+**Backups are unencrypted.** Store them somewhere private. In the destination
+browser, open **Storage & backups** and select **Choose backup**. Review the
+list and select **Add notes**. Restoring adds new copies and leaves existing
+notes intact. Each backup can contain up to 10,000 notes and 128 MiB.
+
+To work offline, first open the public editor online. Check **Storage & backups**
+for the message “You can open and edit notes offline.” Reopen the same
+address in the same browser profile. If an update is waiting, save your
+work and close all editor tabs to finish updating.
+
+### Optional local suggestions
+
+Open **Local suggestions** in the header. Enabling suggestions requires
+WebGPU and HTTPS or localhost. The first download of Gemma 3 1B is about
+900 MB. Suggestions run on the device. The editor downloads the model and
+runtime separately from the offline editor.
+
+Leave **Load on startup** off to try suggestions in one tab. With
+**Manual suggestions** enabled, choose **Suggest** or press Alt+/
+(Option+/ on macOS) to request a suggestion at the end of a paragraph or in a
+table cell. Tap a suggestion or press Tab to insert it. Press Esc to
+dismiss it. Undo removes the accepted suggestion in one step.
+Choose **Turn off** to unload the model and keep editing.
 
 ### Review and restore earlier versions
 
-Open **Version history** (the clock in the header). Use the slider or arrows
+Open **Version history**. Use the slider or arrows
 to move through edits. **Changes** compares the selected revision with the
 current note. **Preview** shows the whole revision. Press Esc to close
 version history. In the visual editor you can resume typing where you left off.
@@ -62,10 +123,10 @@ version history. In the visual editor you can resume typing where you left off.
   Each restore counts as one edit. Press Cmd+Z or Ctrl+Z to undo it.
 - In a local notebook, **Open as copy** starts a new note from the selected
   version. The copy has its own history. Its label starts with “Copy” until
-  you edit the first level-one heading.
+  you change the title.
 
-Named versions stay in this browser. Clearing site data or deleting the note
-removes them. Deleting just a named version leaves the note and its edit
+Named versions stay in this browser. Moving a local note to Trash preserves
+them. Deleting just a named version leaves the note and its edit
 history intact. In the shared demo, other writers receive restored edits
 when sync is on.
 
@@ -75,7 +136,9 @@ Every browser session saves the selection and CRDT operations to IndexedDB.
 In the synced demo, use **Pause sync** to keep editing locally and **Resume sync**
 to exchange missing operations. The pause survives a reload. After a network
 interruption the editor reconnects automatically. Each relay URL has its own
-notebook, separate from notes created without a relay.
+notebook, separate from notes created without a relay. New clients start on
+the same shared note. The sidebar list stays on each client. Deleting a
+demo note removes its local history and leaves the relay copy intact.
 See [Workspaces and account sync](examples/web/workspaces.md) for storage keys
 and the proposed sign-in flow.
 
@@ -105,8 +168,7 @@ before upgrading if you need to run an older relay again.
 Operation logs can contain deleted text. Sharing an existing replica sends
 its history to peers. To share only the visible content, export Markdown.
 
-Use **Export Markdown** to save a separate Markdown file. Run `task --list`
-for build and test commands.
+Run `task --list` for build and test commands.
 
 ## Use GitHub Flavored Markdown
 
