@@ -83,6 +83,9 @@ async function restore(catalog: Notebook, backup: Backup) {
     if (item.copyLabel) {
       note.copyLabel = item.copyLabel;
     }
+    if (item.pinned) {
+      note.pinned = true;
+    }
     copies.set(note.id, item);
     return note;
   });

@@ -1,7 +1,7 @@
 import { ui } from "./language.js";
 import { isNoteId, newId, original } from "./workspace.js";
 
-export type Note = { id: string; title: string; copyLabel?: string };
+export type Note = { id: string; title: string; copyLabel?: string; pinned?: boolean };
 export type TrashedNote = { note: Note; deletedAt: number; index: number };
 type Catalog = { notes: Note[]; trash: TrashedNote[] };
 
@@ -12,6 +12,7 @@ function isNote(value: unknown): value is Note {
   return (
     typeof value.title === "string" &&
     isNoteId(value.id) &&
+    (!("pinned" in value) || typeof value.pinned === "boolean") &&
     (!("copyLabel" in value) || typeof value.copyLabel === "string")
   );
 }
@@ -127,6 +128,20 @@ export function createCatalog(
   return {
     active() {
       return read().notes;
+    },
+    pin(id: string, enabled: boolean) {
+      const catalog = read();
+      const note = catalog.notes.find((entry) => entry.id === id);
+      if (!note) {
+        throw new Error("Note no longer in the notebook");
+      }
+      if (enabled) {
+        note.pinned = true;
+      } else {
+        delete note.pinned;
+      }
+      save(catalog);
+      return catalog.notes;
     },
     list(): Catalog {
       try {

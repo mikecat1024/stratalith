@@ -248,6 +248,7 @@
 </style>
 <link rel="stylesheet" href="./studio.css">
 <svg width="0" height="0" style="display:none" aria-hidden="true">
+  <symbol id="pin" viewBox="0 0 24 24"><path d="M15 3l6 6-2 2-1-1-5 5v3l-1 1-7-7 1-1h3l5-5-1-1zM8.5 15.5 3 21"/></symbol>
   <symbol id="trash" viewBox="0 0 24 24"><path d="M4 6h16M9 6V3h6v3M6 6l1 14a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1l1-14M10 10v7m4-7v7"/></symbol>
   <symbol id="file" viewBox="0 0 24 24"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9zM14 3v6h6M8 13h8M8 17h5"/></symbol>
 </svg>
@@ -278,6 +279,7 @@
     </label>
     <div class="label"><span>Notes</span><span id="note-count"></span></div>
     <p id="create-error" role="alert" hidden>Couldn’t save a new note. Check this browser’s storage and try again.</p>
+    <p id="pin-error" role="alert" hidden>Couldn’t save the pin. Check this browser’s storage and try again.</p>
     <div id="notes"></div>
     <div id="search-status" role="status" hidden></div>
     <div id="empty" hidden>No matching notes</div>

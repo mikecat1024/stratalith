@@ -24,7 +24,7 @@ export async function createBackup(entries: Note[]): Promise<Blob> {
   }
   const records = await readDrafts(entries.map((note) => note.id));
   const chunks: BlobPart[] = [];
-  const notes = entries.map(({ title, copyLabel }, index) => {
+  const notes = entries.map(({ title, copyLabel, pinned }, index) => {
     const { snapshot, versions } = records[index];
     if (snapshot) {
       chunks.push(snapshot.slice());
@@ -33,6 +33,7 @@ export async function createBackup(entries: Note[]): Promise<Blob> {
     }
     return {
       title: Array.from(title).slice(0, 80).join(""),
+      pinned,
       copyLabel: copyLabel && Array.from(copyLabel).slice(0, 160).join(""),
       size: snapshot?.length ?? 0,
       versions: versions.map(({ name, created, content }) => {
@@ -119,6 +120,12 @@ function unpack(meta: unknown, bytes: Uint8Array<ArrayBuffer>): Backup {
     const note: BackupItem = { title, versions: item.versions.map(version) };
     if (item.copyLabel !== undefined) {
       note.copyLabel = label(item.copyLabel, 320);
+    }
+    if (item.pinned !== undefined) {
+      if (typeof item.pinned !== "boolean") {
+        invalid();
+      }
+      note.pinned = item.pinned;
     }
     if (snapshot.length) {
       note.snapshot = snapshot;

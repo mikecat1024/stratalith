@@ -159,6 +159,12 @@ export const japanese = new Map<string, string>([
   ["Changing the language reloads this tab.", "変更するとタブを再読み込みします。"],
   ["Shared demo", "共有デモ"],
   ["Open unsaved note", "未保存のノートを開く"],
+  ["Pin note", "ノートをピン留め"],
+  ["Unpin note", "ピン留めを外す"],
+  [
+    "Couldn’t save the pin. Check this browser’s storage and try again.",
+    "ピン留めの変更を保存できませんでした。ブラウザの空き容量を確認してください。",
+  ],
   ["Retry save", "再保存"],
   ["Download a copy", "このノートを書き出す"],
   ["Unsaved draft", "未保存の原稿"],

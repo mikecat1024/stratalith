@@ -93,15 +93,18 @@ svg {
 }
 #note-count { font-variant-numeric: tabular-nums; font-weight: 400; }
 #notes { overflow-y: auto; scrollbar-width: thin; }
-.note-row { display: flex; align-items: center; color: var(--ink); border-radius: 8px; margin-bottom: 3px; }
+.note-row { position: relative; display: flex; align-items: center; color: var(--ink); border-radius: 8px; margin-bottom: 3px; }
 .note-row:hover { background: var(--hover); }
 .note-row:has([aria-current]) { background: var(--active); color: var(--accent); }
 .note-row [aria-current] { font-weight: 600; }
 .note-row button:first-child { flex: 1; min-width: 0; background: transparent; text-align: left; padding: 10px; }
 .note-row button:focus-visible { outline-offset: -2px; }
 #notes span, #title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.delete-note { flex: none; padding: 7px; margin-right: 5px; color: var(--muted); }
-.delete-note svg { width: 15px; height: 15px; }
+.pin-note, .delete-note { flex: none; padding: 7px; color: var(--muted); }
+.delete-note { margin-right: 5px; }
+.pin-note svg, .delete-note svg { width: 15px; height: 15px; }
+.pin-note:hover, .pin-note[aria-pressed=true] { color: var(--accent); }
+.pin-note[aria-pressed=true] svg { fill: var(--accent); }
 .delete-note:hover { color: var(--danger); }
 #empty { padding: 16px 10px; color: var(--muted); }
 #search-status { color: var(--muted); padding: 12px 10px; font-size: 13px; }
@@ -210,12 +213,17 @@ svg {
 #backup-finished { padding: 14px 20px; }
 .sidebar-end button:not(:disabled):hover { color: var(--ink); }
 @media (hover: hover) and (pointer: fine) {
-  .note-row:not(:hover, :focus-within) .delete-note { opacity: 0; }
+  .note-row:not(:hover, :focus-within) :is(.delete-note, .pin-note[aria-pressed=false]) { opacity: 0; }
+  /* Let long titles use space reserved for tools only on hover or focus. */
+  .note-row:not(:hover, :focus-within, :has(.excerpt, [aria-pressed=true])) :is(.delete-note, .pin-note) { position: absolute; right: 0; }
+  .note-row:not(:hover, :focus-within, :has(.excerpt, [aria-pressed=true])) .pin-note { right: 34px; }
   #cover:not(:hover, :focus-within) #cover-hide { opacity: 0; }
 }
 @media (pointer: coarse) {
   #sidebar kbd { display: none; }
-  .delete-note { padding: 12px; }
+  .pin-note, .delete-note { padding: 12px; }
+  .note-row button:first-child > svg { display: none; }
+  .note-row button:first-child { min-height: 44px; }
 }
 
 main {
@@ -465,7 +473,7 @@ dialog:not(#history-dialog) { max-height: calc(100dvh - 80px); overscroll-behavi
 #trash-list button:focus-visible { outline-offset: -2px; }
 #trash-list .danger { border: 0; color: var(--danger); }
 #trash-message { color: var(--danger); }
-#create-error { color: var(--danger); margin: 6px 10px 12px; font-size: 13px; }
+#create-error, #pin-error { color: var(--danger); margin: 6px 10px 12px; font-size: 13px; }
 #purge-confirm { background: var(--danger); color: var(--paper); border-color: transparent; }
 .notice {
   display: flex; align-items: center; gap: 24px; padding: 5px 8px 5px 20px;

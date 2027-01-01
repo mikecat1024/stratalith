@@ -11,6 +11,7 @@ import { type CloudAccount, connectCloud } from "./cloud-relay.js";
 import { setupCompletion } from "./completion.js";
 import { setupFormatting } from "./formatting.js";
 import { setupNoteLinks } from "./note-links.js";
+import { noteRow, revealNote } from "./note-rows.js";
 import { setupOffline } from "./offline.js";
 import { forgetAppearance, pageAppearance, writingTools } from "./appearance.js";
 import { buttonById, elementById } from "./elements.js";
@@ -212,7 +213,13 @@ function storeNote(note: Note, create = false) {
     if (!create && !saved.has(note.id)) {
       return false;
     }
-    saved.set(note.id, note);
+    const current = saved.get(note.id);
+    if (current && !create) {
+      current.title = note.title;
+      delete current.copyLabel;
+    } else {
+      saved.set(note.id, note);
+    }
     const entries = [...saved.values()];
     writeNotes(entries);
     notes = entries;
@@ -253,6 +260,9 @@ function setSidebar(open: boolean) {
   workspaceElement.inert = compact.matches && open;
   shade.hidden = !workspaceElement.inert;
   toggle.setAttribute("aria-expanded", String(open));
+  if (open && !search.value) {
+    revealNote(selected);
+  }
 }
 
 setSidebar(!compact.matches);
@@ -395,50 +405,49 @@ async function selectNote(note: Note, block?: string) {
   }
 }
 
+function changePin(id: string, enabled: boolean) {
+  if (opening) {
+    return;
+  }
+  const warning = elementById("pin-error");
+  warning.hidden = true;
+  try {
+    notes = catalog.pin(id, enabled);
+  } catch {
+    warning.hidden = false;
+    return;
+  }
+  renderNotes();
+  if (search.value) {
+    search.focus({ preventScroll: true });
+    return;
+  }
+  revealNote(id, true);
+}
+
+function askToDelete(note: Note) {
+  if (!opening) {
+    pendingDelete = note;
+    deleteTitle.textContent = noteLabel(note);
+    deleteDialog.showModal();
+  }
+}
+
 function renderNotes() {
   refreshLinks(notes, selected);
+  const ordered = [
+    ...notes.filter((note) => note.pinned),
+    ...notes.filter((note) => !note.pinned),
+  ];
+  const actions = {
+    select: (note: Note, block?: string) => void selectNote(note, block),
+    remove: askToDelete,
+    pin: changePin,
+  };
   list.replaceChildren(
-    ...notes.map((note) => {
-      const row = document.createElement("div");
-      row.className = "note-row";
-      row.dataset.draft = locateNote(workspace, note.id).draftId;
-      const button = document.createElement("button");
-      button.type = "button";
-      const label = document.createElement("span");
-      label.className = "note-name";
-      label.id = `note-${note.id}`;
-      label.textContent = noteLabel(note);
-      button.title = label.textContent;
-      button.innerHTML = '<svg aria-hidden="true"><use href="#file"/></svg>';
-      button.setAttribute("aria-labelledby", label.id);
-      const text = document.createElement("span");
-      text.className = "note-text";
-      text.append(label);
-      button.append(text);
-      if (note.id === selected) {
-        button.setAttribute("aria-current", "page");
-        titleLabel.textContent = label.textContent;
-        document.title = label.textContent + " · Stratalith";
-      }
-      button.addEventListener("click", () => void selectNote(note, row.dataset.block));
-      const remove = document.createElement("button");
-      remove.type = "button";
-      remove.className = "delete-note";
-      remove.title = ui("Delete note");
-      remove.setAttribute("aria-label", remove.title);
-      remove.setAttribute("aria-describedby", label.id);
-      remove.setAttribute("aria-haspopup", "dialog");
-      remove.innerHTML = '<svg aria-hidden="true"><use href="#trash"/></svg>';
-      remove.addEventListener("click", () => {
-        if (!opening) {
-          pendingDelete = note;
-          deleteTitle.textContent = noteLabel(note);
-          deleteDialog.showModal();
-        }
-      });
-      row.append(button, remove);
-      return row;
-    }),
+    ...ordered.map((note) =>
+      noteRow(note, locateNote(workspace, note.id).draftId, selected, actions),
+    ),
   );
   filterNotes();
 }
@@ -919,6 +928,7 @@ async function openNote(note: Note, showSource = !source.hidden, copy?: NoteCont
     return;
   }
   if (active && note.id === selected) {
+    revealNote(note.id);
     returnToEditor(active);
     return;
   }
@@ -941,6 +951,7 @@ async function openNote(note: Note, showSource = !source.hidden, copy?: NoteCont
     status.hidden = !page.error;
     status.textContent = page.error;
     renderNotes();
+    revealNote(note.id);
     saveButton.disabled = false;
   } catch (error) {
     if (isImport(copy)) {
