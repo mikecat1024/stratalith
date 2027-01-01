@@ -175,6 +175,7 @@ svg {
 #link-apply { color: var(--on-solid); background: var(--solid); border-color: var(--solid); }
 #link-apply:not(:disabled):hover { filter: brightness(1.1); }
 @media (pointer: coarse) {
+  #status button { min-height: 44px; }
   #format-bar button { width: 44px; height: 44px; }
   #link-open, #link-edit, #link-form button { min-height: 44px; box-sizing: border-box; }
 }
