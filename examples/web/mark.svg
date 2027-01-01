@@ -1,7 +1,11 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40" fill="none">
-  <rect width="40" height="40" rx="12" fill="#215f58"/>
-  <path d="M6 16 19.5 8a1 1 0 0 1 1 0L34 16l-14 8Z" fill="#fff9ed"/>
-  <path d="m6 21 4-2.3 10 5.7 10-5.7 4 2.3-14 8Z" fill="#b1d8c7"/>
-  <path d="m6 26 4-2.3 10 5.7 10-5.7 4 2.3-14 8Z" fill="#78af9d"/>
-  <path d="M11 16.5 17 13l3 1.7 4.5-2.3 5.8 3.6L20 22Z" fill="#215f58"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 26 26">
+  <style>
+    :root { --ink: #202020; --paper: #fff; }
+    @media (prefers-color-scheme: dark) {
+      :root { --ink: #eee; --paper: #191919; }
+    }
+  </style>
+  <rect width="26" height="26" rx="7" fill="var(--ink)"/>
+  <path fill="var(--paper)" d="m4 9 9-5 9 5-9 5z"/>
+  <path d="m5 13 8 4.5 8-4.5M5 17l8 4.5 8-4.5" fill="none" stroke="var(--paper)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
 </svg>

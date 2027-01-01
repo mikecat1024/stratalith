@@ -23,6 +23,7 @@ def check_japanese_editor(page: Page, url: str) -> None:
     expect(page.locator("html")).to_have_attribute("lang", "ja")
     expect(page.locator("#editor h1")).to_have_text("海辺の散歩")
     expect(page.locator("#draft-status")).to_have_text("端末に保存済み")
+    expect(page.locator("#cover")).to_be_hidden()
 
     page.get_by_role("button", name="新規ノート").click()
     expect(page.locator("#editor")).to_be_empty()
@@ -48,6 +49,7 @@ def check_language_switch(page: Page, url: str) -> None:
     expect(page.locator("#editor h1")).to_have_text("Field notes")
     page.get_by_role("button", name="Writing preferences").click()
 
+    page.locator("#show-cover").check()
     page.locator("#ui-language").select_option("ja")
     expect(page.locator("html")).to_have_attribute("lang", "ja")
 
@@ -88,8 +90,32 @@ def check_japanese_mobile(page: Page, url: str) -> None:
     assert save.evaluate("button => button.offsetHeight < 54")
 
 
+def check_default_workspace(page: Page, url: str) -> None:
+    page.emulate_media(color_scheme="light")
+    page.goto(url)
+    editor = page.locator("#editor")
+    expect(editor.locator("h1")).to_have_text("Field notes")
+    expect(page.locator("#cover")).to_be_hidden()
+    expect(page.locator("html")).to_have_attribute("data-face", "sans")
+    expect(editor).to_have_css("font-size", "16px")
+    expect(editor).to_have_css("background-color", "rgb(255, 255, 255)")
+    expect(editor).to_have_css("color", "rgb(32, 32, 32)")
+    expect(page.locator("#sidebar")).to_have_css(
+        "background-color", "rgb(248, 248, 248)"
+    )
+
+    page.emulate_media(color_scheme="dark")
+
+    expect(editor).to_have_css("background-color", "rgb(25, 25, 25)")
+    expect(editor).to_have_css("color", "rgb(238, 238, 238)")
+    expect(page.locator("#sidebar")).to_have_css("background-color", "rgb(20, 20, 20)")
+
+
 def check_writing_preferences(page: Page, url: str) -> None:
     page.goto(url)
+    page.locator("#display-open").click()
+    page.locator("#show-cover").check()
+    page.keyboard.press("Escape")
     expect(page.locator("#cover")).to_be_visible()
     page.locator("#markdown").click()
     expect(page.locator("#cover")).to_be_hidden()
@@ -98,10 +124,9 @@ def check_writing_preferences(page: Page, url: str) -> None:
 
     page.locator("#display-open").click()
     page.get_by_text("Dark", exact=True).click()
-    page.get_by_text("Sans", exact=True).click()
+    page.get_by_text("Book", exact=True).click()
     page.get_by_text("Large", exact=True).click()
     page.locator("#wide-page").check()
-    page.locator("#show-cover").uncheck()
     page.keyboard.press("Escape")
     expect(page.locator("#editor")).to_be_focused()
     page.reload()
@@ -109,9 +134,17 @@ def check_writing_preferences(page: Page, url: str) -> None:
     expect(page.locator("#editor h1")).to_have_text("Field notes")
     expect(page.locator("html")).to_have_attribute("data-scheme", "dark")
     expect(page.locator("#editor")).to_have_css("color-scheme", "dark")
-    expect(page.locator("html")).to_have_attribute("data-face", "sans")
+    expect(page.locator("html")).to_have_attribute("data-face", "book")
     expect(page.locator("html")).to_have_attribute("data-scale", "large")
     expect(page.locator("html")).to_have_attribute("data-wide", "")
+    expect(page.locator("#cover")).to_be_visible()
+    page.locator("#new-note").click()
+    expect(page.locator("#cover")).to_be_hidden()
+    page.get_by_role("button", name="Field notes", exact=True).click()
+    expect(page.locator("#cover")).to_be_visible()
+    page.locator("#cover-hide").click()
+    page.reload()
+    expect(page.locator("#editor h1")).to_have_text("Field notes")
     expect(page.locator("#cover")).to_be_hidden()
     page.locator("#markdown").click()
     expect(page.locator("#source")).to_have_text(original)
@@ -135,10 +168,12 @@ def check_reading_order(page: Page, url: str) -> None:
     title = page.get_by_role("heading", level=1)
     expect(title).to_have_count(1)
     expect(title).to_have_text("Field notes")
-    page.locator("#new-note").focus()
+    page.locator("#search").focus()
     page.keyboard.press("Tab")
-    expect(page.locator("#search")).to_be_focused()
+    expect(page.locator("#new-note")).to_be_focused()
     page.keyboard.press("Shift+Tab")
+    expect(page.locator("#search")).to_be_focused()
+    page.keyboard.press("Tab")
     page.keyboard.press("Enter")
     expect(title).to_have_text("Untitled")
     expect(page.locator("#editor")).to_have_accessible_description(
@@ -197,7 +232,8 @@ def check_writing_shortcuts(page: Page, url: str) -> None:
     expect(page.locator("#search")).to_be_focused()
     expect(page.locator(".note-row")).to_have_count(2)
     page.get_by_role("button", name="Field notes", exact=True).click()
-    expect(page.locator("#cover")).to_be_visible()
+    expect(page.locator("#editor h1")).to_have_text("Field notes")
+    expect(page.locator("#cover")).to_be_hidden()
     expect(page.locator("#sidebar")).to_be_hidden()
 
 
@@ -1751,7 +1787,7 @@ def check_mobile_note_selection_closes_sidebar(page: Page, url: str) -> None:
     page.get_by_role("button", name="Toggle sidebar").click()
     expect(page.get_by_role("searchbox")).to_be_focused()
 
-    page.keyboard.press("Shift+Tab")
+    page.keyboard.press("Tab")
     expect(page.locator("#new-note")).to_be_focused()
     page.keyboard.press("Enter")
 
@@ -4407,6 +4443,7 @@ def main() -> None:
                     check_web_link_cancel,
                     check_demo_blocks_import,
                     check_import_image_privacy,
+                    check_default_workspace,
                     check_writing_preferences,
                     check_language_switch,
                     check_long_note_heading,

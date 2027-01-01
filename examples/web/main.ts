@@ -638,14 +638,6 @@ function showDraftStatus(message: string) {
   }
 }
 
-function showSampleCover(note: Note) {
-  return (
-    workspace.kind === "local" &&
-    note.id === original &&
-    ["Field notes", "海辺の散歩"].includes(note.title)
-  );
-}
-
 async function createPage(note: Note, copy?: NoteContent) {
   const element = template.cloneNode(false);
   if (!(element instanceof HTMLElement)) {
@@ -677,7 +669,6 @@ async function createPage(note: Note, copy?: NoteContent) {
     renderStatus();
   };
   const { draftId, sync } = locateNote(workspace, note.id);
-  const sampleCover = showSampleCover(note);
   const autosave = async (
     stored: Awaited<ReturnType<typeof openDraft>>,
     snapshot: DraftCapture,
@@ -731,7 +722,7 @@ async function createPage(note: Note, copy?: NoteContent) {
     markdown,
     shared: !!sync,
     appearance() {
-      pageAppearance(draftId, sampleCover);
+      pageAppearance(draftId);
     },
     resume() {
       mounted.focus();
