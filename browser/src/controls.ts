@@ -867,7 +867,7 @@ export function bindControls(
     if (active === target && aligned(shownAt)) {
       return;
     }
-    if (!target) {
+    if (!target || (editor.hasAttribute("data-page") && root.firstIndex === 0)) {
       hide();
       return;
     }

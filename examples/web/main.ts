@@ -369,7 +369,7 @@ document.addEventListener("visibilitychange", () => {
   }
 });
 
-// Give notes without a top-level heading a navigable title outside the editable text.
+// Keep the title navigable while the visual editor is hidden.
 function titleHeading(enabled: boolean) {
   if (titleLabel.hasAttribute("role") === enabled) {
     return;
@@ -386,7 +386,7 @@ function titleHeading(enabled: boolean) {
 function displayPage(page: Page, showSource: boolean) {
   page.element.toggleAttribute("hidden", showSource);
   source.hidden = !showSource;
-  titleHeading(showSource || !page.element.querySelector("h1"));
+  titleHeading(showSource);
   page.appearance();
   markdownButton.setAttribute("aria-pressed", String(showSource));
   if (showSource) {
@@ -499,19 +499,6 @@ function renderNotes() {
   filterNotes();
 }
 
-function heading(nodes: MarkdownNode[]): MarkdownNode | undefined {
-  for (const node of nodes) {
-    if (node.kind === "heading" && node.level === 1) {
-      return node;
-    }
-    const nested = heading(node.children);
-    if (nested) {
-      return nested;
-    }
-  }
-  return undefined;
-}
-
 function inlineText(node: MarkdownNode): string {
   if (node.kind === "text" || node.kind === "code") {
     return node.value;
@@ -525,33 +512,13 @@ function inlineText(node: MarkdownNode): string {
   return node.children.map(inlineText).join("");
 }
 
-function firstLine(nodes: MarkdownNode[]): string {
-  for (const node of nodes) {
-    let line: string;
-    if (node.kind === "paragraph" || node.kind === "heading") {
-      line = inlineText(node).trim();
-    } else if (node.kind === "codeBlock") {
-      [line] = node.value.trim().split("\n", 1);
-    } else {
-      line = firstLine(node.children);
-    }
-    if (line) {
-      return line;
-    }
-  }
-  return "";
-}
-
 function noteTitle(nodes: MarkdownNode[]) {
-  const h1 = heading(nodes);
-  let title = "";
-  if (h1) {
-    title = inlineText(h1).trim();
+  const first = nodes[0];
+  if (first?.kind !== "heading" || first.level !== 1) {
+    return "";
   }
-  if (!title) {
-    title = firstLine(nodes);
-  }
-  return Array.from(title.replace(/\s+/gu, " ")).slice(0, 80).join("");
+  const title = inlineText(first).trim().replace(/\s+/gu, " ");
+  return Array.from(title).slice(0, 80).join("");
 }
 
 function updateTitle(noteId: string, nodes: MarkdownNode[]) {
@@ -702,12 +669,8 @@ async function createPage(note: Note, copy?: NoteContent) {
       status.replaceChildren();
       status.hidden = true;
     }
-    if (page === active) {
-      if (source.hidden) {
-        titleHeading(!heading(nodes));
-      } else {
-        updateSource(page);
-      }
+    if (page === active && !source.hidden) {
+      updateSource(page);
     }
     if (draft) {
       void autosave(draft, snapshot, nodes);
@@ -822,19 +785,21 @@ async function createPage(note: Note, copy?: NoteContent) {
     },
   };
   try {
-    const initialize = pageInitializer(page, note, copy);
-    const stored = await openDraft(draftId, page.markdown, initialize);
+    const stored = await openDraft(draftId, markdown, pageInitializer(page, note, copy));
     if (stored.found) {
+      draft = stored;
       setStatus("Saved locally");
     } else if (!sync) {
       setStatus("Ready to write");
     }
+    // Persist migrations of saved notes, but defer storage of a blank page until typing.
+    markdown.edit(EditCommand.EnablePageTitle, markdown.current().selection);
     draft = stored;
     const revision = stored.revision();
     if (revision !== undefined) {
       position = resumePosition(draftId, revision, markdown);
     }
-    updateTitle(note.id, page.markdown.current().nodes);
+    updateTitle(note.id, markdown.current().nodes);
   } catch (error) {
     if (copy) {
       draft?.close();
@@ -842,6 +807,7 @@ async function createPage(note: Note, copy?: NoteContent) {
     }
     recovery.problem(note.id, "unavailable", false);
     setStatus("Autosave unavailable");
+    markdown.edit(EditCommand.EnablePageTitle, markdown.current().selection);
   }
   const mounted = attachEditor(
     element,

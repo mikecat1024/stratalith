@@ -100,12 +100,13 @@ function invalidate(reason: string) {
   message.textContent = reason;
 }
 
-// The editor keeps one empty paragraph for the caret in an empty note.
+// The editor keeps one empty title or paragraph for the caret in an empty note.
 // Empty paragraphs within a longer document are part of the author's draft.
 function writtenBlocks(nodes: MarkdownNode[]) {
   if (
     nodes.length === 1 &&
-    nodes[0].kind === "paragraph" &&
+    (nodes[0].kind === "paragraph" ||
+      (nodes[0].kind === "heading" && nodes[0].level === 1)) &&
     !nodes[0].children.length
   ) {
     return [];
@@ -114,10 +115,10 @@ function writtenBlocks(nodes: MarkdownNode[]) {
 }
 
 function showChanges(comparison: Comparison) {
-  save.disabled = !comparison.operationCount;
   const { changes, saved, current, page } = comparison;
   const before = writtenBlocks(saved);
   const after = writtenBlocks(current);
+  save.disabled = !before.length && !after.length;
   copy.disabled = !before.length;
   const total = changes.length;
   summary.textContent = local(`${total} changes`, `変更${total}件`);
@@ -139,7 +140,7 @@ function showChanges(comparison: Comparison) {
   } else {
     content.replaceChildren(
       versionChanges(page.markdown, before, after, changes, (change) => {
-        // Replace the caret paragraph instead of inserting an extra blank line.
+        // Replace the empty block instead of inserting an extra blank line.
         let target = change.current;
         if (!after.length) {
           target = { start: 0, end: current.length };

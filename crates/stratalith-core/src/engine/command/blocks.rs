@@ -49,7 +49,7 @@ impl EditorEngine {
         &mut self,
         gap: usize,
         selection: Selection,
-        accepts: &impl Fn(&Document, &Document) -> bool,
+        accepts: &impl Fn(&Document, &mut Document) -> bool,
     ) -> Result<(), EditorError> {
         let doc = &self.document;
         let std::ops::Range { start, end } = self.selected_block_range(selection)?;
@@ -63,7 +63,7 @@ impl EditorEngine {
         }])
         .stage(doc)?;
         let merged = after.merge_adjacent_bullet_lists();
-        if !accepts(doc, &after) {
+        if !accepts(doc, &mut after) {
             return Ok(());
         }
         let next_selection = if let Selection::Block(range) = selection {

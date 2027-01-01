@@ -7,6 +7,7 @@ use stratalith_core::{
 
 pub(super) struct Peer {
     pub(super) session: DocumentSession,
+    pub(super) page: bool,
     pub(super) connected: bool,
     target: Option<TargetId>,
     backfill: Option<DeltaRequest>,
@@ -14,9 +15,33 @@ pub(super) struct Peer {
 }
 
 impl Peer {
+    pub(super) fn publish_since(&mut self, first: usize) {
+        let editor = &self.session.replica;
+        let committed: Vec<_> = (first..editor.operation_count())
+            .map(|index| editor.operation_at(index).unwrap().to_bytes())
+            .collect();
+        let changes = self.session.publish(committed);
+        if self.connected {
+            self.upload
+                .extend(changes.outgoing.into_iter().map(|delta| delta.id));
+        }
+    }
+
+    pub(super) fn remote_view(&mut self) -> Result<Vec<u8>, String> {
+        if self.page {
+            let first = self.session.replica.operation_count();
+            super::page::repair(&mut self.session.replica)?;
+            if first != self.session.replica.operation_count() {
+                self.publish_since(first);
+            }
+        }
+        Ok(self.session.replica.view_bytes())
+    }
+
     pub(super) fn new(editor: EditorEngine) -> Self {
         Self {
             session: open_session(editor, TargetId([0; 16])),
+            page: false,
             connected: false,
             target: None,
             upload: UploadQueue::default(),
@@ -108,7 +133,7 @@ extern "C" fn relay_receive(
         let changed =
             receive_batch(&mut peer.session, deltas, cursor).map_err(|e| e.to_string())?;
         Ok(if changed > 0 {
-            peer.session.replica.view_bytes()
+            peer.remote_view()?
         } else {
             Vec::new()
         })

@@ -27,9 +27,7 @@ def check_japanese_editor(page: Page, url: str) -> None:
 
     page.get_by_role("button", name="新規ノート").click()
     expect(page.locator("#editor")).to_be_empty()
-    page.keyboard.type("/")
-    page.get_by_role("combobox", name="スラッシュコマンド").fill("h1")
-    page.keyboard.press("Enter")
+    expect(page.locator("#editor > h1")).to_be_empty()
     page.keyboard.insert_text("Notes")
     page.keyboard.press("Enter")
     page.keyboard.insert_text("Save version")
@@ -175,12 +173,13 @@ def check_reading_order(page: Page, url: str) -> None:
     expect(page.locator("#search")).to_be_focused()
     page.keyboard.press("Tab")
     page.keyboard.press("Enter")
-    expect(title).to_have_text("Untitled")
+    expect(page.locator("#title")).to_have_text("Untitled")
+    expect(title).to_be_empty()
     expect(page.locator("#editor")).to_have_accessible_description(
         "Untitled Ready to write"
     )
 
-    page.keyboard.type("# Coast")
+    page.keyboard.type("Coast")
 
     expect(page.locator("#editor h1")).to_have_text("Coast")
     expect(title).to_have_count(1)
@@ -193,20 +192,77 @@ def check_reading_order(page: Page, url: str) -> None:
     expect(page.locator("#editor")).to_be_focused()
 
 
+def check_fixed_title(page: Page, url: str) -> None:
+    open_blank_note(page, url)
+    page.keyboard.insert_text("Notebook")
+    page.keyboard.press("Enter")
+    page.keyboard.insert_text("First paragraph")
+    title = page.locator("#editor > h1")
+    title.click()
+
+    page.keyboard.press("Alt+Shift+ArrowDown")
+
+    expect(page.locator("#editor > *")).to_have_text(["Notebook", "First paragraph"])
+    expect(page.locator("#editor > h1:first-child")).to_have_text("Notebook")
+    expect(page.get_by_role("button", name="Move block")).to_be_hidden()
+
+
+def check_delete_title_block(page: Page, url: str) -> None:
+    paste_document(page, url, "# Notebook\n\nFirst paragraph")
+    page.locator("#editor h1").click()
+    page.keyboard.press("Escape")
+
+    page.keyboard.press("Delete")
+
+    expect(page.locator("#editor > h1:first-child")).to_be_empty()
+    expect(page.locator("#editor > p")).to_have_text("First paragraph")
+    expect(page.locator("#title")).to_have_text("Untitled")
+
+
+def check_blank_title(page: Page, url: str) -> None:
+    open_blank_note(page, url)
+    page.keyboard.press("Enter")
+
+    page.keyboard.type("# Section")
+
+    expect(page.locator("#editor > h1:first-child")).to_be_empty()
+    expect(page.locator("#editor > h2")).to_have_text("Section")
+    expect(page.locator("#title")).to_have_text("Untitled")
+    expect(page.locator("#draft-status")).to_have_text("Saved locally")
+    page.reload()
+    expect(page.locator("#editor h1")).to_have_count(1)
+    expect(page.locator("#title")).to_have_text("Untitled")
+
+
+def check_pasted_titles(page: Page, url: str) -> None:
+    markdown = "# Title\n\n# Section\n\n> # Quoted\n\n```\n# Literal\n```"
+
+    paste_document(page, url, markdown)
+
+    expect(page.locator("#editor h1")).to_have_text("Title")
+    expect(page.locator("#editor h2")).to_have_text(["Section", "Quoted"])
+    expect(page.locator("#editor pre")).to_have_text("# Literal")
+    expect(page.locator("#title")).to_have_text("Title")
+    page.locator("#markdown").click()
+    expect(page.locator("#source")).to_contain_text("## Section\n\n> ## Quoted")
+
+
 def check_command_selection(page: Page, url: str) -> None:
     open_blank_note(page, url)
+    page.keyboard.press("Enter")
     page.keyboard.type("/")
     query = page.get_by_role("combobox", name="Slash command")
     choices = page.get_by_role("listbox", name="Slash command")
     expect(query).to_be_focused()
     assert query.get_attribute("aria-controls") == choices.get_attribute("id")
     active = choices.get_by_role("option", selected=True)
-    expect(active).to_contain_text("/h1")
+    expect(choices.get_by_text("/h1")).to_have_count(0)
+    expect(active).to_contain_text("/h2")
     assert query.get_attribute("aria-activedescendant") == active.get_attribute("id")
 
     page.keyboard.press("ArrowDown")
 
-    expect(active).to_contain_text("/h2")
+    expect(active).to_contain_text("/h3")
     assert query.get_attribute("aria-activedescendant") == active.get_attribute("id")
     query.fill("unknown-command")
     expect(choices.get_by_role("option")).to_be_disabled()
@@ -653,12 +709,12 @@ def check_latest_completion(page: Page, url: str) -> None:
         """
         self.onmessage = ({data}) => {
             console.log("generating " + data);
-            const text = data === "first" ? " stale" : " latest";
+            const text = data === "# first" ? " stale" : " latest";
             setTimeout(() => postMessage({type:'result', text}), 650);
         };
         """,
     )
-    with page.expect_console_message(lambda msg: msg.text == "generating first"):
+    with page.expect_console_message(lambda msg: msg.text == "generating # first"):
         page.keyboard.insert_text("first")
 
     page.keyboard.insert_text(" second")
@@ -844,7 +900,7 @@ def check_suggestion_click_after_move(page: Page, url: str) -> None:
     expect(hint).to_be_visible()
 
     hint.evaluate("""button => {
-        getSelection().collapse(document.querySelector("#editor p").firstChild, 2);
+        getSelection().collapse(document.querySelector("#editor h1").firstChild, 2);
         button.click();
     }""")
 
@@ -936,7 +992,9 @@ def check_drop_markdown(page: Page, url: str) -> None:
     drop_file(page, "原稿 / その1\n\n第二段落")
 
     expect(page.locator("#title")).to_have_text("原稿 / その1")
-    expect(page.locator("#editor p")).to_have_text(["原稿 / その1", "第二段落"])
+    expect(page.locator("#editor > :is(h1, p)")).to_have_text(
+        ["原稿 / その1", "第二段落"]
+    )
     expect(page.locator("#file-drop")).to_be_hidden()
     with page.expect_download() as exported:
         page.locator("#save").click()
@@ -948,7 +1006,7 @@ def check_format_selection(page: Page, url: str) -> None:
     page.locator("#editor h1").wait_for()
     drop_file(page, "前🌊景色")
     expect(page.locator("#title")).to_have_text("前🌊景色")
-    paragraph = page.locator("#editor p")
+    paragraph = page.locator("#editor h1")
     expect(paragraph).to_have_text("前🌊景色")
     paragraph.evaluate(
         "(p) => getSelection().setBaseAndExtent(p.firstChild, 4, p.firstChild, 1)"
@@ -961,7 +1019,7 @@ def check_format_selection(page: Page, url: str) -> None:
     assert page.evaluate("getSelection().direction") == "backward"
     page.locator("#markdown").click()
     # The entity supplies the punctuation boundary before the emoji for CommonMark.
-    expect(page.locator("#source")).to_have_text("&#21069;**🌊景**色")
+    expect(page.locator("#source")).to_have_text("# &#21069;**🌊景**色")
     page.reload()
     expect(paragraph.locator("strong")).to_have_text("🌊景")
 
@@ -1173,7 +1231,7 @@ def check_mixed_links(page: Page, url: str) -> None:
     drop_file(page, "[First](https://example.org/) and [Second](https://example.net/)")
     expect(page.locator("#editor a")).to_have_count(2)
 
-    page.locator("#editor p").evaluate(
+    page.locator("#editor h1").evaluate(
         "(node) => getSelection().selectAllChildren(node)"
     )
 
@@ -1577,9 +1635,9 @@ def check_source_with_an_unfinished_paragraph(page: Page, url: str) -> None:
 
     toggle.click()
 
-    assert page.locator("#source").text_content() == "First\n\n\n\nLast\n"
+    assert page.locator("#source").text_content() == "# First\n\n\n\nLast\n"
     toggle.click()
-    expect(page.locator("#editor > p")).to_have_text(["First", "", "Last"])
+    expect(page.locator("#editor > :is(h1, p)")).to_have_text(["First", "", "Last"])
 
 
 def check_locate_empty_paragraph_from_source(page: Page, url: str) -> None:
@@ -1598,10 +1656,14 @@ def check_locate_empty_paragraph_from_source(page: Page, url: str) -> None:
     expect(page.locator("#status")).to_be_hidden()
     expect(page.locator("#editor")).to_be_focused()
     page.keyboard.insert_text("Middle")
-    expect(page.locator("#editor > p")).to_have_text(["First", "Middle", "Last"])
+    expect(page.locator("#editor > :is(h1, p)")).to_have_text(
+        ["First", "Middle", "Last"]
+    )
     with page.expect_download() as event:
         export.click()
-    assert event.value.path().read_text(encoding="utf-8") == "First\n\nMiddle\n\nLast\n"
+    assert (
+        event.value.path().read_text(encoding="utf-8") == "# First\n\nMiddle\n\nLast\n"
+    )
 
 
 def check_export_blank_lines(page: Page, url: str) -> None:
@@ -1617,8 +1679,8 @@ def check_export_blank_lines(page: Page, url: str) -> None:
         page.get_by_role("button", name="Export as shown").click()
 
     assert event.value.suggested_filename == "First.md"
-    assert event.value.path().read_text(encoding="utf-8") == "First\n\n\n\nLast\n"
-    expect(page.locator("#editor > p")).to_have_text(["First", "", "Last"])
+    assert event.value.path().read_text(encoding="utf-8") == "# First\n\n\n\nLast\n"
+    expect(page.locator("#editor > :is(h1, p)")).to_have_text(["First", "", "Last"])
     expect(page.locator("#editor")).to_be_focused()
     expect(page.locator("#status")).to_be_hidden()
     page.keyboard.press("Control+s")
@@ -1635,7 +1697,7 @@ def check_switch_notes_in_source(page: Page, url: str) -> None:
     expect(page.locator("#editor")).to_be_focused()
     page.keyboard.insert_text("Notebook")
     page.get_by_role("button", name="Markdown source").click()
-    expect(page.locator("#source")).to_have_text("Notebook")
+    expect(page.locator("#source")).to_have_text("# Notebook")
 
     page.get_by_role("button", name="Field notes").click()
 
@@ -1809,7 +1871,7 @@ def check_quick_note(page: Page, url: str) -> None:
     expect(page.locator("#draft-status")).to_have_text("Saved locally")
     page.reload()
 
-    expect(page.locator("#editor > p")).to_have_text("今日の発見")
+    expect(page.locator("#editor > h1")).to_have_text("今日の発見")
     expect(page.locator("#title")).to_have_text("今日の発見")
     expect(page.locator(".note-row")).to_have_count(2)
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
@@ -1916,7 +1978,7 @@ def check_pin_in_two_tabs(page: Page, url: str) -> None:
         other.locator(".pin-note").last.click()
         expect(page.locator(".note-name").first).to_have_text("Draft")
 
-        page.locator("#editor p").evaluate(
+        page.locator("#editor h1").evaluate(
             "(node) => getSelection().collapse(node.firstChild, 5)"
         )
         page.keyboard.insert_text(" revised")
@@ -2001,7 +2063,6 @@ def check_notes(page: Page, url: str) -> None:
     expect(notes.get_by_role("button", name="Untitled")).to_have_attribute(
         "aria-current", "page"
     )
-    page.keyboard.type("# ")
     page.keyboard.insert_text("Meeting notes")
     page.keyboard.press("Enter")
     page.keyboard.insert_text("Follow up tomorrow.")
@@ -2080,7 +2141,7 @@ def check_resume_after_another_tab_edits(page: Page, url: str) -> None:
     other = page.context.new_page()
     other.goto(url)
     expect(other.locator("#editor")).to_have_text("AB")
-    other.locator("#editor p").evaluate(
+    other.locator("#editor h1").evaluate(
         "node => getSelection().collapse(node.firstChild, 2)"
     )
     other.keyboard.insert_text("C")
@@ -2312,9 +2373,9 @@ def check_copy_preserves_unfinished_paragraphs(page: Page, url: str) -> None:
     page.locator("#history-copy").click()
 
     expect(page.locator("#title")).to_have_text("Copy of First")
-    expect(page.locator("#editor > p")).to_have_text(["First", "", "Last"])
+    expect(page.locator("#editor > :is(h1, p)")).to_have_text(["First", "", "Last"])
     page.reload()
-    expect(page.locator("#editor > p")).to_have_text(["First", "", "Last"])
+    expect(page.locator("#editor > :is(h1, p)")).to_have_text(["First", "", "Last"])
     page.locator("#actions-open").click()
     page.locator("#history-open").click()
     page.locator("#history-copy").click()
@@ -2365,11 +2426,11 @@ def check_restore_one_paragraph_after_clear(page: Page, url: str) -> None:
         "button", name="Bring back"
     ).click()
 
-    expect(page.locator("#editor > p")).to_have_text([paragraphs[-1]])
+    expect(page.locator("#editor > :is(h1, p)")).to_have_text([paragraphs[-1]])
     page.keyboard.press("Control+z")
     expect(page.locator("#editor")).to_be_empty()
     page.keyboard.press("Control+z")
-    expect(page.locator("#editor > p")).to_have_text(paragraphs)
+    expect(page.locator("#editor > :is(h1, p)")).to_have_text(paragraphs)
 
 
 def check_remove_an_addition_from_the_first_edit(page: Page, url: str) -> None:
@@ -2381,15 +2442,17 @@ def check_remove_an_addition_from_the_first_edit(page: Page, url: str) -> None:
 
     page.get_by_role("button", name="Remove addition").nth(1).click()
 
-    expect(page.locator("#editor > p")).to_have_text(["First", "Last"])
+    expect(page.locator("#editor > :is(h1, p)")).to_have_text(["First", "Last"])
     page.keyboard.press("Control+z")
-    expect(page.locator("#editor > p")).to_have_text(["First", "Second", "Last"])
+    expect(page.locator("#editor > :is(h1, p)")).to_have_text(
+        ["First", "Second", "Last"]
+    )
 
 
 def check_resume_after_review(page: Page, url: str) -> None:
     open_blank_note(page, url)
     replace_document(page, "\n\n".join(f"散歩道 {index}" for index in range(120)))
-    paragraph = page.locator("#editor > p").nth(65)
+    paragraph = page.locator("#editor > p").nth(64)
     paragraph.evaluate("""node => {
         node.scrollIntoView({block: "center"});
         getSelection().collapse(node.firstChild, 2);
@@ -2401,6 +2464,7 @@ def check_resume_after_review(page: Page, url: str) -> None:
     page.mouse.click(
         button["x"] + button["width"] / 2, button["y"] + button["height"] / 2
     )
+    page.locator("#history-newer").click()
     page.locator("#history-preview").click()
     page.locator("#history-content p").last.scroll_into_view_if_needed()
 
@@ -2484,7 +2548,6 @@ def check_delete_selected_note(page: Page, url: str) -> None:
     page.goto(url)
     page.get_by_role("button", name="New note").click()
     expect(page.locator("#title")).to_have_text("Untitled")
-    page.keyboard.type("# ")
     page.keyboard.insert_text("Meeting")
     expect(page.locator("#title")).to_have_text("Meeting")
     page.get_by_role("button", name="Markdown source").click()
@@ -3028,7 +3091,9 @@ def check_backup_with_unfinished_notes(page: Page, url: str) -> None:
     expect(page.locator(".note-row")).to_have_count(6)
     page.locator("#notes").get_by_text("はじめに (restored 1)").click()
 
-    expect(page.locator("#editor > p")).to_have_text(["はじめに", "", "おわりに"])
+    expect(page.locator("#editor > :is(h1, p)")).to_have_text(
+        ["はじめに", "", "おわりに"]
+    )
     choose_backup(page, download_backup(page))
     expect(page.locator("#backup-items li")).to_have_count(6)
 
@@ -3322,6 +3387,7 @@ def check_task_typing(page: Page, url: str) -> None:
     editor = page.locator("#editor")
     tasks = editor.get_by_role("checkbox")
 
+    page.keyboard.press("Enter")
     page.keyboard.type("[] ")
     page.keyboard.insert_text("親")
     page.keyboard.press("ControlOrMeta+Enter")
@@ -3357,6 +3423,7 @@ def check_task_selection(page: Page, url: str) -> None:
         "aria-current", "page"
     )
     editor = page.locator("#editor")
+    page.keyboard.press("Enter")
     page.keyboard.type("[] task")
     label = editor.locator("li > p")
     checkbox = editor.get_by_role("checkbox")
@@ -3686,7 +3753,7 @@ def check_drag_last_item_after_leaving_list(page: Page, url: str) -> None:
     editor.locator("li p").hover()
     grip = page.get_by_role("button", name="Move list item")
 
-    grip.drag_to(editor.locator("> p").first, target_position={"x": 8, "y": 24})
+    grip.drag_to(editor.locator("> p").first, target_position={"x": 8, "y": 4})
 
     expect(editor.locator("> ul + p")).to_have_text("After")
     expect(editor.locator("> p:last-child")).to_have_text("")
@@ -3694,7 +3761,7 @@ def check_drag_last_item_after_leaving_list(page: Page, url: str) -> None:
         page.get_by_role("button", name="Export Markdown").click()
     assert (
         event.value.path().read_text(encoding="utf-8")
-        == "Before\n\n- 移動\n\nAfter\n\n\n"
+        == "# Before\n\n- 移動\n\nAfter\n\n\n"
     )
 
 
@@ -3907,33 +3974,33 @@ def check_ordered_item_move_history(page: Page, url: str) -> None:
 
 
 def check_move_blocks(page: Page, url: str) -> None:
-    paste_document(page, url, "First\n\nSecond\n\nThird")
+    paste_document(page, url, "# Title\n\nFirst\n\nSecond\n\nThird")
     editor = page.locator("#editor")
-    editor.locator("h1").click()
+    editor.locator("> p").first.click()
     page.keyboard.press("Escape")
     page.keyboard.press("Shift+ArrowDown")
-    editor.locator("h1").hover()
+    editor.locator("> p").first.hover()
 
     page.get_by_role("button", name="Move block").drag_to(
         editor.locator("> p").last, target_position={"x": 10, "y": 24}
     )
 
-    expect(editor.locator("> *")).to_have_text(["Third", "First", "Second"])
+    expect(editor.locator("> p")).to_have_text(["Third", "First", "Second"])
     expect(editor.locator("[data-block-selected]")).to_have_text(["First", "Second"])
 
 
 def check_move_history(page: Page, url: str) -> None:
-    paste_document(page, url, "First\n\nSecond\n\nThird")
+    paste_document(page, url, "# Title\n\nFirst\n\nSecond\n\nThird")
     editor = page.locator("#editor")
-    editor.locator("h1").click()
+    editor.locator("> p").first.click()
     page.keyboard.press("Alt+Shift+ArrowDown")
 
     page.keyboard.press("Control+z")
-    restored = editor.locator("> *").all_text_contents()
+    restored = editor.locator("> p").all_text_contents()
     page.keyboard.press("Control+Shift+z")
 
     assert restored == ["First", "Second", "Third"]
-    expect(editor.locator("> *")).to_have_text(["Second", "First", "Third"])
+    expect(editor.locator("> p")).to_have_text(["Second", "First", "Third"])
 
 
 def check_code_language(page: Page, url: str) -> None:
@@ -4032,6 +4099,7 @@ def check_select_all_table(page: Page, url: str) -> None:
 
 def check_typed_quote(page: Page, url: str) -> None:
     open_blank_note(page, url)
+    page.keyboard.press("Enter")
     quote = page.locator("#editor > blockquote > p")
 
     page.keyboard.type("> ")
@@ -4040,12 +4108,14 @@ def check_typed_quote(page: Page, url: str) -> None:
     page.keyboard.insert_text("こんにちは")
     expect(quote).to_have_text("こんにちは")
     page.get_by_role("button", name="Markdown source").click()
-    assert page.locator("#source").text_content() == "> こんにちは\n"
+    assert page.locator("#source").text_content() == "# \n\n> こんにちは\n"
     page.get_by_role("button", name="Markdown source").click()
     page.keyboard.press("Enter")
     with page.expect_download() as event:
         page.get_by_role("button", name="Export Markdown").click()
-    assert event.value.path().read_text(encoding="utf-8").rstrip() == "> こんにちは"
+    assert (
+        event.value.path().read_text(encoding="utf-8").rstrip() == "# \n\n> こんにちは"
+    )
     page.locator("#editor > p").click()
     page.keyboard.type("3 > 2")
     expect(page.locator("#editor > p")).to_have_text("3 > 2")
@@ -4054,6 +4124,7 @@ def check_typed_quote(page: Page, url: str) -> None:
 
 def check_composed_quote(page: Page, url: str) -> None:
     open_blank_note(page, url)
+    page.keyboard.press("Enter")
     editor = page.locator("#editor")
 
     editor.evaluate("""el => {
@@ -4073,6 +4144,7 @@ def check_composed_quote(page: Page, url: str) -> None:
 
 def check_quote_in_code_stays_literal(page: Page, url: str) -> None:
     open_blank_note(page, url)
+    page.keyboard.press("Enter")
     page.keyboard.type("```")
 
     page.keyboard.insert_text("> こんにちは")
@@ -4080,7 +4152,7 @@ def check_quote_in_code_stays_literal(page: Page, url: str) -> None:
     expect(page.locator("#editor > pre")).to_have_text("> こんにちは")
     expect(page.locator("#editor blockquote")).to_have_count(0)
     page.get_by_role("button", name="Markdown source").click()
-    expected = "```\n> こんにちは\n```\n"
+    expected = "# \n\n```\n> こんにちは\n```\n"
     assert page.locator("#source").text_content() == expected
     with page.expect_download() as event:
         page.get_by_role("button", name="Export Markdown").click()
@@ -4093,6 +4165,7 @@ def check_typed_callout(page: Page, url: str) -> None:
     editor.locator("h1").click()
     page.keyboard.press("Control+a")
     page.keyboard.press("Backspace")
+    page.keyboard.press("Enter")
 
     page.keyboard.insert_text(":::warning")
     page.keyboard.press("Enter")
@@ -4449,6 +4522,10 @@ def main() -> None:
                     check_long_note_heading,
                     check_writing_shortcuts,
                     check_reading_order,
+                    check_fixed_title,
+                    check_delete_title_block,
+                    check_blank_title,
+                    check_pasted_titles,
                     check_command_selection,
                     check_workspace_isolation,
                     check_demo_consent,
