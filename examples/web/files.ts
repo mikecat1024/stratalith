@@ -181,6 +181,9 @@ export function setupImport(
   }
   importButton.hidden = !personal;
   let reading = false;
+  const refresh = () => {
+    importButton.disabled = reading || !available();
+  };
   const allowed = () =>
     personal && !reading && available() && !document.querySelector("dialog[open]");
   const accept = async (files: File[]) => {
@@ -188,7 +191,7 @@ export function setupImport(
       return;
     }
     reading = true;
-    importButton.disabled = true;
+    refresh();
     try {
       const contents = await readMarkdown(files);
       if (!available() || document.querySelector("dialog[open]")) {
@@ -203,14 +206,14 @@ export function setupImport(
       }
     } finally {
       reading = false;
-      importButton.disabled = false;
+      refresh();
     }
   };
   dropFiles(allowed, (files) => {
     void accept(files);
   });
   if (!personal) {
-    return;
+    return undefined;
   }
   importButton.addEventListener("click", () => {
     if (allowed()) {
@@ -239,4 +242,5 @@ export function setupImport(
       }
     }
   });
+  return refresh;
 }

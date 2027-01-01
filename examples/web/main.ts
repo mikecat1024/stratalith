@@ -177,6 +177,40 @@ function showError(error: unknown) {
   status.hidden = false;
 }
 
+function showOpenError(error: unknown) {
+  if (active || workspace.kind !== "local") {
+    showError(error);
+    return;
+  }
+
+  const title = document.createElement("span");
+  title.className = "startup-title";
+  title.setAttribute("role", "heading");
+  title.setAttribute("aria-level", "1");
+  title.textContent = local("The editor couldn’t open", "エディタを開けませんでした");
+  const detail = document.createElement("span");
+  detail.textContent = local(
+    "Check your connection and reload the editor. Before clearing site data, back up the notes saved in this browser.",
+    "接続を確認して再読み込みしてください。サイトデータを消すと、このブラウザに保存したノートも消えます。",
+  );
+
+  const reload = document.createElement("button");
+  reload.type = "button";
+  reload.textContent = local("Reload editor", "再読み込み");
+  reload.addEventListener("click", () => {
+    if (!active && !opening) {
+      location.reload();
+    }
+  });
+
+  const backup = document.createElement("button");
+  backup.type = "button";
+  backup.textContent = ui("Storage & backups");
+  backup.addEventListener("click", () => buttonById("device").click());
+  status.replaceChildren(title, detail, reload, backup);
+  status.hidden = false;
+}
+
 let notes = readNotes();
 const last = lastNote(catalogKey);
 const firstNote = notes.find(({ id }) => id === last) ?? notes[0];
@@ -866,12 +900,22 @@ historyButton.addEventListener("click", () => {
 });
 
 let refreshPending = false;
+function setOpening(waiting: boolean) {
+  opening = waiting;
+  newButton.disabled = waiting || !active;
+  quickNote.disabled = waiting || !active;
+  markdownButton.disabled = waiting || !active;
+  historyButton.disabled = waiting || !active;
+  list.inert = waiting;
+  if (workspace.kind === "local") {
+    buttonById("device").disabled = waiting;
+    buttonById("trash-open").disabled = waiting;
+  }
+  refreshImport?.();
+}
+
 function finishOpening() {
-  opening = false;
-  newButton.disabled = false;
-  quickNote.disabled = false;
-  markdownButton.disabled = !active;
-  historyButton.disabled = !active;
+  setOpening(false);
   if (refreshPending) {
     refreshNotes();
   }
@@ -946,11 +990,7 @@ async function openNote(note: Note, showSource = !source.hidden, copy?: NoteCont
     returnToEditor(active);
     return;
   }
-  opening = true;
-  newButton.disabled = true;
-  quickNote.disabled = true;
-  markdownButton.disabled = true;
-  historyButton.disabled = true;
+  setOpening(true);
   try {
     const page = await preparePage(note, copy);
     rememberActive();
@@ -972,7 +1012,7 @@ async function openNote(note: Note, showSource = !source.hidden, copy?: NoteCont
     if (isImport(copy)) {
       throw error;
     }
-    showError(error);
+    showOpenError(error);
   } finally {
     finishOpening();
   }
@@ -997,7 +1037,7 @@ function setupLocalNotebook() {
 }
 const trash = setupLocalNotebook();
 
-setupImport(
+const refreshImport = setupImport(
   workspace.kind === "local",
   () => !opening && !!active,
   (markdown) => openNote(blankNote(), false, { markdown }),
