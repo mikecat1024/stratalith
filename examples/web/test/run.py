@@ -1900,6 +1900,7 @@ def check_pin_after_import(page: Page, url: str) -> None:
     page.locator(".pin-note").last.click()
     file = download_backup(page)
     choose_backup(page, file)
+    page.get_by_role("checkbox", name="Select all").check()
 
     page.locator("#backup-add").click()
 
@@ -2733,6 +2734,136 @@ def reject_stored_blobs(page: Page) -> None:
     )
 
 
+def backup_with_matching_titles(page: Page, url: str) -> Path:
+    page.goto(url)
+    expect(page.locator("#editor[contenteditable=true] h1")).to_be_visible()
+    replace_document(page, "# 港の記録\n\n朝の景色")
+    expect(page.locator("#title")).to_have_text("港の記録")
+    page.locator("#new-note").click()
+    expect(page.locator("#editor[contenteditable=true]")).to_be_empty()
+    replace_document(page, "# 港の記録\n\n夕方の景色")
+    page.locator("#history-open").click()
+    page.locator("#history-save").click()
+    page.locator("#version-name").fill("日没前")
+    page.locator("#version-confirm").click()
+    expect(page.locator("#history-select option:checked")).to_have_text("日没前")
+    page.keyboard.press("Escape")
+    replace_document(page, "# 港の記録\n\n夜の景色")
+    page.locator("#new-note").click()
+    expect(page.locator("#editor[contenteditable=true]")).to_be_empty()
+    replace_document(page, "# ＭＡＰ\n\n岬の灯台")
+    expect(page.locator("#title")).to_have_text("ＭＡＰ")
+    expect(page.locator("#draft-status[data-state=saved]")).to_be_visible()
+    return download_backup(page)
+
+
+def check_restore_selected_note(page: Page, url: str) -> None:
+    file = backup_with_matching_titles(page, url)
+    choose_backup(page, file)
+    expect(page.locator("#backup-add")).to_be_disabled()
+    expect(page.locator("#backup-items input")).to_have_count(3)
+    expect(page.locator("#backup-items")).not_to_contain_text("夕方の景色")
+    choice = page.get_by_role("checkbox", name="港の記録 夜の景色")
+    choice.focus()
+    page.keyboard.press("Space")
+    expect(page.locator("#backup-all")).to_have_js_property("indeterminate", True)
+    expect(page.locator("#backup-selected")).to_have_text("1 selected")
+
+    page.locator("#backup-add").click()
+    expect(page.locator("#title")).to_have_text("港の記録 (restored 1)")
+    page.reload()
+
+    expect(page.locator(".note-row")).to_have_count(4)
+    expect(page.locator("#editor > p")).to_have_text("夜の景色")
+    page.locator("#history-open").click()
+    page.locator("#history-select").select_option(label="日没前")
+    expect(page.locator("#history-content")).to_contain_text("夕方の景色")
+
+
+def check_filter_backup_notes(page: Page, url: str) -> None:
+    file = backup_with_matching_titles(page, url)
+    choose_backup(page, file)
+    field = page.get_by_role("searchbox", name="Filter by title or excerpt")
+    field.fill("map")
+    page.get_by_role("checkbox", name="Select matches (1)").check()
+    field.fill("北極")
+    expect(page.locator("#backup-empty")).to_be_visible()
+    expect(page.locator("#backup-all")).to_be_disabled()
+    field.fill("朝の")
+    page.locator("#backup-all").check()
+    expect(page.locator("#backup-selected")).to_have_text(
+        "2 selected (1 outside search)"
+    )
+    field.press("Escape")
+
+    expect(field).to_have_value("")
+    expect(page.locator("#backup-selected")).to_have_text("2 selected")
+    expect(page.locator("#backup-items input:checked")).to_have_count(2)
+    page.locator("#backup-add").click()
+
+    expect(page.locator(".note-row")).to_have_count(5)
+    expect(page.locator("#notes")).to_contain_text("ＭＡＰ (restored 1)")
+    page.locator("#notes").get_by_text("港の記録 (restored 1)").click()
+    expect(page.locator("#editor > p")).to_have_text("朝の景色")
+
+
+def check_backup_beyond_first_page(page: Page, url: str) -> None:
+    page.goto(url)
+    expect(page.locator("#editor h1")).to_have_text("Field notes")
+    entries = [
+        {"id": f"{index:032x}", "title": "", "copyLabel": f"Trip {index}"}
+        for index in range(1, 43)
+    ]
+    page.evaluate(
+        'catalog => localStorage.setItem("stratalith-notes:local", catalog)',
+        json.dumps({"notes": entries, "trash": []}),
+    )
+    page.reload()
+    expect(page.locator(".note-row")).to_have_count(42)
+    file = download_backup(page)
+    choose_backup(page, file)
+    page.get_by_role("checkbox", name="Select all").check()
+    expect(page.locator("#backup-selected")).to_have_text("42 selected")
+
+    page.get_by_role("button", name="Show more notes").click()
+
+    more = page.get_by_role("checkbox", name="Trip 41")
+    expect(more).to_be_focused()
+    expect(more).to_be_checked()
+    expect(page.locator("#backup-items input:checked")).to_have_count(42)
+    expect(page.locator("#backup-more")).to_be_hidden()
+    page.locator("#backup-filter").fill("Trip 42")
+    page.locator("#backup-all").uncheck()
+    page.locator("#backup-filter").fill("")
+    expect(page.locator("#backup-add")).to_have_text("Add 41 notes")
+    page.locator("#backup-add").click()
+    expect(page.locator(".note-row")).to_have_count(83)
+    expect(page.locator("#notes")).not_to_contain_text("Trip 42 (restored 1)")
+
+
+def check_japanese_restore_choice(page: Page, url: str) -> None:
+    file = backup_with_matching_titles(page, url)
+    choose_backup(page, file)
+    page.get_by_role("checkbox", name="すべて選択").check()
+    expect(page.locator("#backup-selected")).to_have_text("計3件を選択")
+    page.locator("#backup-filter").fill("港の記録")
+    page.get_by_role("checkbox", name="検索結果2件を選択").uncheck()
+    expect(page.locator("#backup-selected")).to_have_text("計1件を選択（検索外1件）")
+    page.get_by_role("button", name="キャンセル").click()
+
+    page.locator("#backup-file").set_input_files(file)
+    expect(page.locator("#backup-preview")).to_be_visible()
+
+    expect(page.locator("#backup-filter")).to_have_value("")
+    expect(page.locator("#backup-add")).to_be_disabled()
+    expect(page.locator("#backup-selected")).to_have_text("計0件を選択")
+    page.set_viewport_size({"width": 320, "height": 568})
+    page.get_by_text("朝の景色", exact=True).click()
+    page.get_by_role("button", name="1件を追加").click()
+    expect(page.locator("#title")).to_have_text("港の記録（復元 1）")
+    expect(page.locator(".note-row")).to_have_count(4)
+
+
 def check_backup_without_blob_storage(page: Page, url: str) -> None:
     reject_stored_blobs(page)
     page.goto(url)
@@ -2789,6 +2920,7 @@ def check_backup_with_unfinished_notes(page: Page, url: str) -> None:
     expect(page.locator("#editor")).to_be_empty()
 
     choose_backup(page, download_backup(page))
+    page.get_by_role("checkbox", name="Select all").check()
     page.locator("#backup-add").click()
     expect(page.locator(".note-row")).to_have_count(6)
     page.locator("#notes").get_by_text("はじめに (restored 1)").click()
@@ -4179,6 +4311,7 @@ def main() -> None:
                     check_japanese_demo,
                     check_japanese_unsaved,
                     check_japanese_removed,
+                    check_japanese_restore_choice,
                 ):
                     with browser.new_context(
                         locale="ja-JP", service_workers="block"
@@ -4299,6 +4432,9 @@ def main() -> None:
                     check_other_tab_restores_note,
                     check_create_failure_preserves_original,
                     check_restore_in_fresh_browser,
+                    check_restore_selected_note,
+                    check_filter_backup_notes,
+                    check_backup_beyond_first_page,
                     check_backup_without_blob_storage,
                     check_backup_keeps_existing_notes,
                     check_corrupt_backup,

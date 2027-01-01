@@ -1,3 +1,4 @@
+import { searchTerm } from "./note-text.js";
 import { ui } from "./language.js";
 import { elementById } from "./elements.js";
 import type { Hit, Query, Results } from "./search-worker.js";
@@ -16,10 +17,6 @@ function excerpt({ before, word, after }: Hit) {
   return summary;
 }
 
-function term(value: string) {
-  return value.normalize("NFKC").trim().replace(/\s+/gu, " ").toLowerCase();
-}
-
 function titleMatches(value: string) {
   const remaining = new Map<string, HTMLElement>();
   const rows = list.querySelectorAll<HTMLElement>(".note-row");
@@ -27,7 +24,7 @@ function titleMatches(value: string) {
     row.querySelector(".excerpt")?.remove();
     delete row.dataset.block;
     const label = row.querySelector<HTMLElement>(".note-name");
-    row.hidden = !term(label?.textContent ?? "").includes(value);
+    row.hidden = !searchTerm(label?.textContent ?? "").includes(value);
     if (row.hidden && row.dataset.draft) {
       remaining.set(row.dataset.draft, row);
     }
@@ -137,7 +134,7 @@ export function bindSearch(input: HTMLInputElement) {
     window.clearTimeout(timer);
     window.clearTimeout(release);
     waiting = false;
-    const value = term(input.value);
+    const value = searchTerm(input.value);
     remaining = titleMatches(value);
     pending = remaining.size > 0 && !!value;
     updateMessage(pending);

@@ -1,4 +1,5 @@
-import { type MarkdownNode, loadMarkdown } from "../../browser/src/wasm.js";
+import { blockText } from "./note-text.js";
+import { loadMarkdown } from "../../browser/src/wasm.js";
 import { draftReader } from "./draft.js";
 
 export interface Query {
@@ -17,25 +18,6 @@ export interface Results {
   generation: number;
   hits: Hit[];
   incomplete: boolean;
-}
-
-function text(node: MarkdownNode): string {
-  if ("value" in node) {
-    return node.value;
-  }
-  if (node.kind === "extensionInline") {
-    return node.data;
-  }
-  if (node.kind === "softBreak" || node.kind === "hardBreak") {
-    return " ";
-  }
-  let separator = " ";
-  if (
-    ["paragraph", "heading", "emphasis", "strong", "link", "image"].includes(node.kind)
-  ) {
-    separator = "";
-  }
-  return node.children.map(text).join(separator);
 }
 
 type Body = { revision: number; lines: string[]; size: number };
@@ -89,7 +71,7 @@ async function lookup(
   const result = await reader.readNote(id, await ready, body?.revision);
   if (result) {
     const lines = result.nodes.map((node) =>
-      text(node).normalize("NFKC").replace(/\s+/gu, " ").trim(),
+      blockText(node).normalize("NFKC").replace(/\s+/gu, " ").trim(),
     );
     body = {
       revision: result.revision,
