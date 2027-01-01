@@ -205,7 +205,6 @@ export function setupBackup(
       busy(false);
     }
   };
-  open.disabled = false;
   open.addEventListener("click", () => {
     const count = noteCount(catalog.list().notes.length);
     elementById("storage-count").textContent = local(

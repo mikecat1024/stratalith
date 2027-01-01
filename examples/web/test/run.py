@@ -15,7 +15,7 @@ from threading import Thread
 
 from assets import AssetServer
 from offline import check_offline
-from playwright.sync_api import Page, expect, sync_playwright
+from playwright.sync_api import Page, Route, expect, sync_playwright
 
 
 def check_japanese_editor(page: Page, url: str) -> None:
@@ -2680,6 +2680,73 @@ def choose_backup(page: Page, file: Path) -> None:
     expect(page.locator("#backup-preview")).to_be_visible()
 
 
+def check_backup_while_opening(page: Page, url: str) -> None:
+    pending: list[Route] = []
+    page.route("**/stratalith.wasm", lambda route: pending.append(route))
+    with page.expect_request("**/stratalith.wasm"):
+        page.goto(url, wait_until="commit")
+    expect(page.locator(".note-row")).to_have_count(1)
+    expect(page.locator("#status")).to_have_text("Loading…")
+    expect(page.locator("#device")).to_be_disabled()
+    expect(page.locator("#trash-open")).to_be_disabled()
+    expect(page.locator("#import-note")).to_be_disabled()
+    expect(page.locator("#notes")).to_have_js_property("inert", True)
+    expect(page.locator("#guide-open")).to_be_enabled()
+
+    pending[0].continue_()
+    expect(page.locator("#editor h1")).to_have_text("Field notes")
+
+    expect(page.locator("#notes")).to_have_js_property("inert", False)
+    expect(page.locator("#trash-open")).to_be_enabled()
+    expect(page.locator("#import-note")).to_be_enabled()
+    expect(page.locator("#device")).to_be_enabled()
+    assert download_backup(page).stat().st_size > 0
+
+
+def check_backup_after_open_failure(page: Page, url: str) -> None:
+    page.goto(url)
+    expect(page.locator("#editor h1")).to_have_text("Field notes")
+    replace_document(page, "# Late train\n\nThe last one leaves at eight.")
+    expect(page.locator("#title")).to_have_text("Late train")
+    expect(page.locator("#draft-status")).to_have_text("Saved locally")
+    page.route("**/stratalith.wasm", lambda route: route.abort())
+
+    page.reload()
+
+    expect(page.locator("#status")).to_contain_text("The editor couldn’t open")
+    expect(page.locator("#device")).to_be_enabled()
+    expect(page.locator("#import-note")).to_be_disabled()
+    expect(page.locator("#editor")).not_to_have_attribute("contenteditable", "true")
+    file = download_backup(page)
+    page.unroute("**/stratalith.wasm")
+    choose_backup(page, file)
+    expect(page.locator("#backup-items li")).to_have_text(["Late train"])
+    page.locator("#backup-add").click()
+    expect(page.locator("#title")).to_have_text("Late train (restored 1)")
+    expect(page.locator("#editor > p")).to_have_text("The last one leaves at eight.")
+
+
+def check_japanese_retry_loading(page: Page, url: str) -> None:
+    page.set_viewport_size({"width": 320, "height": 568})
+    page.route("**/stratalith.wasm", lambda route: route.abort(), times=1)
+    page.goto(url)
+    status = page.locator("#status")
+    expect(status.get_by_role("heading", level=1)).to_have_text(
+        "エディタを開けませんでした"
+    )
+    expect(page.locator("#quick-note")).to_be_disabled()
+    expect(page.locator("#sidebar")).to_be_hidden()
+    status.get_by_role("button", name="保存とバックアップ").click()
+    expect(page.locator("#storage-dialog")).to_be_visible()
+    page.locator("#storage-close").click()
+
+    status.get_by_role("button", name="再読み込み").click()
+
+    expect(page.locator("#editor h1")).to_have_text("海辺の散歩")
+    expect(status).to_be_hidden()
+    expect(page.locator("#quick-note")).to_be_enabled()
+
+
 def check_restore_in_fresh_browser(page: Page, url: str) -> None:
     page.goto(url)
     expect(page.locator("#editor h1")).to_have_text("Field notes")
@@ -4312,6 +4379,7 @@ def main() -> None:
                     check_japanese_unsaved,
                     check_japanese_removed,
                     check_japanese_restore_choice,
+                    check_japanese_retry_loading,
                 ):
                     with browser.new_context(
                         locale="ja-JP", service_workers="block"
@@ -4431,6 +4499,8 @@ def main() -> None:
                     check_undo_trash,
                     check_other_tab_restores_note,
                     check_create_failure_preserves_original,
+                    check_backup_while_opening,
+                    check_backup_after_open_failure,
                     check_restore_in_fresh_browser,
                     check_restore_selected_note,
                     check_filter_backup_notes,

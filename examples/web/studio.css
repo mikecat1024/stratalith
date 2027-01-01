@@ -93,6 +93,7 @@ svg {
 }
 #note-count { font-variant-numeric: tabular-nums; font-weight: 400; }
 #notes { overflow-y: auto; scrollbar-width: thin; }
+#notes[inert] { opacity: .55; }
 .note-row { position: relative; display: flex; align-items: center; color: var(--ink); border-radius: 8px; margin-bottom: 3px; }
 .note-row:hover { background: var(--hover); }
 .note-row:has([aria-current]) { background: var(--active); color: var(--accent); }
@@ -184,8 +185,8 @@ svg {
   box-shadow: 0 -1px var(--edge);
 }
 #device svg:last-child { margin-left: auto; width: 15px; height: 15px; }
-#device:disabled { opacity: 1; }
-#device:disabled svg:last-child { display: none; }
+#device:disabled:not([aria-haspopup]) { opacity: 1; }
+#device:disabled:not([aria-haspopup]) svg:last-child { display: none; }
 #storage-dialog { width: min(408px, calc(100vw - 86px)); }
 #storage-dialog h3 { font-size: 15px; margin: 0; }
 #storage-dialog p { line-height: 1.65; margin: 6px 0 14px; }
@@ -429,6 +430,24 @@ main:has(#source:not([hidden])) #ai-request { display: none; }
 #workspace #editor:has(> p:only-child > br:only-child)::before { max-width: calc(100% - 2 * var(--gutter)); }
 #status { color: var(--muted); }
 #status[data-error] { color: var(--danger); }
+#status:has(.startup-title) {
+  max-width: 480px; margin: clamp(32px, 12dvh, 144px) auto; padding: 0 24px;
+  background: none; gap: 12px; font-size: 15px; line-height: 1.75;
+}
+#status .startup-title { font-size: clamp(19px, 4vw, 25px); font-weight: 650; letter-spacing: -.035em; }
+#status .startup-title + span { flex-basis: 100%; color: var(--muted); margin-bottom: 10px; }
+#status .startup-title ~ button {
+  padding: 9px 14px; min-height: 44px; border: 1px solid var(--line);
+  text-decoration: none; font-size: 14px; justify-content: center;
+}
+#status .startup-title ~ button:first-of-type {
+  color: var(--on-solid); background: var(--solid); border-color: var(--solid);
+}
+#status .startup-title ~ button:first-of-type:hover { filter: brightness(1.1); }
+#status:has(.startup-title) ~ #editor:not([contenteditable]) { display: none; }
+@media (max-width: 420px) {
+  #status .startup-title ~ button { width: 100%; }
+}
 
 body:has(.sheet[open]) { overflow: hidden; }
 dialog:not(#history-dialog) { max-height: calc(100dvh - 80px); overscroll-behavior: contain; }
