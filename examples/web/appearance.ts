@@ -1,5 +1,5 @@
 import { ui } from "./language.js";
-import { buttonById, elementById } from "./elements.js";
+import { buttonById, dialogById, elementById } from "./elements.js";
 
 const root = document.documentElement;
 const notice = elementById("display-error");
@@ -80,6 +80,40 @@ export function forgetAppearance(draftId: string) {
   } catch {
     // Removing view preferences is independent of deleting the draft.
   }
+}
+
+// Keep one set of controls, including their disabled and pressed states, at every width.
+export function noteActions(compact: MediaQueryList) {
+  const actions = dialogById("actions-dialog");
+  const open = buttonById("actions-open");
+  const tools = elementById("note-tools");
+  const place = () => {
+    if (compact.matches) {
+      actions.append(tools);
+    } else {
+      actions.close();
+      open.after(tools);
+    }
+  };
+  open.addEventListener("click", () => actions.showModal());
+  tools.addEventListener(
+    "click",
+    (event) => {
+      if (
+        actions.open &&
+        event.target instanceof Element &&
+        event.target.closest("button")
+      ) {
+        actions.close();
+      }
+    },
+    { capture: true },
+  );
+  buttonById("quick-edit").addEventListener("click", () =>
+    buttonById("markdown").click(),
+  );
+  compact.addEventListener("change", place);
+  place();
 }
 
 controls.addEventListener("change", (event) => {

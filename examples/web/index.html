@@ -248,6 +248,7 @@
 </style>
 <link rel="stylesheet" href="./studio.css">
 <svg width="0" height="0" style="display:none" aria-hidden="true">
+  <symbol id="compose" viewBox="0 0 24 24"><path d="M12 4H5a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h13a2 2 0 0 0 2-2v-7M18 3a2.1 2.1 0 0 1 3 3L12 15l-4 1 1-4Z"/></symbol>
   <symbol id="pin" viewBox="0 0 24 24"><path d="M15 3l6 6-2 2-1-1-5 5v3l-1 1-7-7 1-1h3l5-5-1-1zM8.5 15.5 3 21"/></symbol>
   <symbol id="trash" viewBox="0 0 24 24"><path d="M4 6h16M9 6V3h6v3M6 6l1 14a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1l1-14M10 10v7m4-7v7"/></symbol>
   <symbol id="file" viewBox="0 0 24 24"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9zM14 3v6h6M8 13h8M8 17h5"/></symbol>
@@ -268,7 +269,7 @@
   </div>
   <nav aria-label="Notes">
     <button id="new-note" type="button" disabled>
-      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4H5a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h13a2 2 0 0 0 2-2v-7M18 3a2.1 2.1 0 0 1 3 3L12 15l-4 1 1-4Z"/></svg>
+      <svg aria-hidden="true"><use href="#compose"/></svg>
       <span>New note</span>
       <kbd id="new-key" aria-hidden="true">⌥ N</kbd>
     </button>
@@ -364,20 +365,31 @@
     <button id="ai-open" type="button" aria-haspopup="dialog" aria-controls="ai-dialog" title="Local suggestions" aria-label="Local suggestions">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 4c1 6 2 8 8 9-6 1-7 3-8 9-1-6-2-8-8-9 6-1 7-3 8-9ZM19 2v6M16 5h6"/></svg><span>AI</span>
     </button>
-    <button id="display-open" type="button" aria-haspopup="dialog" aria-label="Writing preferences" title="Writing preferences">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M1 18 6.5 5l5.4 13M3 14h7m4.5-3c1-2 6.5-2.6 6.5 1v6m0-5c-3 0-7 .1-7 3 0 3 5 3 7-.4"/></svg>
+    <button id="quick-note" type="button" aria-label="New note" title="New note" disabled>
+      <svg aria-hidden="true"><use href="#compose"/></svg><span>New note</span><span class="short">New</span>
     </button>
-    <button id="history-open" type="button" aria-haspopup="dialog" aria-controls="history-dialog" title="Version history" aria-label="Version history" disabled>
-      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11a9 9 0 1 1 2.5 7.2M3 5v6h6M12 7v5l3 2"/></svg>
-      <span class="wide">History</span>
+    <button id="quick-edit" type="button" aria-label="Edit" title="Back to visual editor">
+      <svg aria-hidden="true"><use href="#compose"/></svg><span>Edit</span>
     </button>
-    <button id="markdown" title="Markdown source" aria-label="Markdown source" aria-controls="editor source" aria-pressed="false" disabled>
-      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m7 7-5 5 5 5m10-10 5 5-5 5M14 4l-4 16"/></svg>
+    <button id="actions-open" type="button" aria-haspopup="dialog" aria-controls="actions-dialog" title="Note actions" aria-label="Note actions">
+      <svg viewBox="0 0 24 24" aria-hidden="true" style="fill:currentColor"><circle cx="4" cy="12" r="1.2"/><circle cx="12" cy="12" r="1.2"/><circle cx="20" cy="12" r="1.2"/></svg>
     </button>
-    <button id="save" type="button" aria-label="Export Markdown" title="Export Markdown" disabled>
-      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 15v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4"/></svg>
-      <span class="desktop">Export</span>
-    </button>
+    <div id="note-tools">
+      <button id="display-open" type="button" aria-haspopup="dialog" aria-label="Writing preferences" title="Writing preferences">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M1 18 6.5 5l5.4 13M3 14h7m4.5-3c1-2 6.5-2.6 6.5 1v6m0-5c-3 0-7 .1-7 3 0 3 5 3 7-.4"/></svg>
+      </button>
+      <button id="history-open" type="button" aria-haspopup="dialog" aria-controls="history-dialog" title="Version history" aria-label="Version history" disabled>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11a9 9 0 1 1 2.5 7.2M3 5v6h6M12 7v5l3 2"/></svg>
+        <span class="wide">History</span>
+      </button>
+      <button id="markdown" title="Markdown source" aria-label="Markdown source" aria-controls="editor source" aria-pressed="false" disabled>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m7 7-5 5 5 5m10-10 5 5-5 5M14 4l-4 16"/></svg>
+      </button>
+      <button id="save" type="button" aria-label="Export Markdown" title="Export Markdown" disabled>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 15v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4"/></svg>
+        <span class="desktop">Export</span>
+      </button>
+    </div>
     <div id="save-warning" hidden>
       <span id="save-problem" role="alert"></span>
       <button id="unsaved-open" type="button">Open unsaved note</button>
@@ -436,6 +448,14 @@
       <button type="submit" id="link-apply">Apply</button>
     </div>
   </form>
+</dialog>
+<dialog id="actions-dialog" class="sheet" aria-labelledby="actions-heading" closedby="any">
+  <div class="sheet-title">
+    <h2 id="actions-heading">Note actions</h2>
+    <form method="dialog"><button type="submit" title="Close" aria-label="Close">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
+    </button></form>
+  </div>
 </dialog>
 <dialog id="storage-dialog" class="sheet" aria-labelledby="storage-heading">
   <div class="sheet-title">

@@ -71,6 +71,7 @@ def check_japanese_mobile(page: Page, url: str) -> None:
     expect(page.locator("#ai-state")).to_have_text("この環境では補完を使えません")
     expect(page.locator("#ai-start")).to_be_disabled()
     page.keyboard.press("Escape")
+    page.locator("#actions-open").click()
     page.locator("#history-open").click()
 
     expect(page.locator("#history-heading")).to_have_text("変更履歴")
@@ -1598,6 +1599,85 @@ def check_mobile_note_selection_closes_sidebar(page: Page, url: str) -> None:
     expect(page.locator("#title")).to_have_text("Untitled")
 
 
+def check_quick_note(page: Page, url: str) -> None:
+    page.set_viewport_size({"width": 320, "height": 568})
+    page.goto(url)
+    expect(page.locator("#editor h1")).to_have_text("Field notes")
+    expect(page.locator("#sidebar")).to_be_hidden()
+    assert page.locator("header").evaluate("node => node.offsetHeight <= 64")
+
+    page.get_by_role("button", name="New note").click()
+    expect(page.locator("#editor")).to_be_focused()
+    page.keyboard.insert_text("今日の発見")
+    expect(page.locator("#draft-status")).to_have_text("Saved locally")
+    page.reload()
+
+    expect(page.locator("#editor > p")).to_have_text("今日の発見")
+    expect(page.locator("#title")).to_have_text("今日の発見")
+    expect(page.locator(".note-row")).to_have_count(2)
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+
+
+def check_mobile_export(page: Page, url: str) -> None:
+    page.set_viewport_size({"width": 375, "height": 650})
+    page.goto(url)
+    expect(page.locator("#editor h1")).to_have_text("Field notes")
+    actions = page.get_by_role("button", name="Note actions")
+    actions.click()
+    page.get_by_role("button", name="Writing preferences").click()
+    expect(page.locator("#actions-dialog")).to_be_hidden()
+    expect(page.locator("#display-dialog")).to_be_visible()
+    page.keyboard.press("Escape")
+
+    actions.click()
+    with page.expect_download() as event:
+        page.get_by_role("button", name="Export Markdown").click()
+
+    expect(page.locator("#actions-dialog")).to_be_hidden()
+    assert event.value.suggested_filename == "Field notes.md"
+    assert event.value.path().read_text(encoding="utf-8").startswith("# Field notes")
+
+
+def check_resizing_note_actions(page: Page, url: str) -> None:
+    page.set_viewport_size({"width": 320, "height": 480})
+    page.goto(url)
+    expect(page.locator("#editor h1")).to_have_text("Field notes")
+    page.locator("#actions-open").click()
+    page.locator("#markdown").click()
+    expect(page.locator("#source")).to_be_visible()
+    expect(page.locator("#quick-edit")).to_be_visible()
+    expect(page.locator("#quick-note")).to_be_hidden()
+    page.locator("#actions-open").click()
+    expect(page.locator("#actions-dialog")).to_be_visible()
+
+    page.set_viewport_size({"width": 980, "height": 650})
+
+    expect(page.locator("#actions-dialog")).to_be_hidden()
+    expect(page.locator("#actions-open")).to_be_hidden()
+    expect(page.locator("header #markdown")).to_have_attribute("aria-pressed", "true")
+    page.locator("#markdown").click()
+    expect(page.locator("#editor")).to_be_focused()
+
+
+def check_mobile_creation_failure(page: Page, url: str) -> None:
+    page.set_viewport_size({"width": 390, "height": 720})
+    page.goto(url)
+    expect(page.locator("#editor h1")).to_have_text("Field notes")
+    page.evaluate("""() => {
+        Storage.prototype.setItem = () => {
+            throw new DOMException("Full", "QuotaExceededError");
+        };
+    }""")
+
+    page.locator("#quick-note").click()
+
+    expect(page.locator("#create-error")).to_be_in_viewport()
+    expect(page.locator("#new-note")).to_be_focused()
+    expect(page.locator(".note-row")).to_have_count(1)
+    page.keyboard.press("Escape")
+    expect(page.locator("#editor h1")).to_have_text("Field notes")
+
+
 def check_pinned_note(page: Page, url: str) -> None:
     open_blank_note(page, url)
     page.keyboard.insert_text("Daily journal")
@@ -1871,6 +1951,7 @@ def check_history_requires_confirmation(page: Page, url: str) -> None:
     heading = page.locator("#editor h1")
     heading.evaluate("node => getSelection().selectAllChildren(node)")
     page.keyboard.insert_text("新しい表題")
+    page.locator("#actions-open").click()
     page.locator("#history-open").click()
     page.get_by_role("button", name="Preview").click()
     expect(page.locator("#history-content h1")).to_have_text("Field notes")
@@ -1885,6 +1966,7 @@ def check_history_requires_confirmation(page: Page, url: str) -> None:
     page.keyboard.press("Escape")
     expect(heading).to_have_text("新しい表題")
 
+    page.locator("#actions-open").click()
     page.locator("#history-open").click()
     page.get_by_role("button", name="Restore version").click()
     confirm.click()
@@ -1936,6 +2018,7 @@ def check_naming_and_removing_an_earlier_edit(page: Page, url: str) -> None:
         "node => getSelection().selectAllChildren(node)"
     )
     page.keyboard.insert_text("新しい表題")
+    page.locator("#actions-open").click()
     page.locator("#history-open").click()
     page.locator("#history-save").click()
     page.locator("#version-source").select_option(value="earlier")
@@ -1961,6 +2044,7 @@ def check_naming_and_removing_an_earlier_edit(page: Page, url: str) -> None:
     expect(page.locator("#history-content h1")).to_have_text("Field notes")
     page.reload()
     expect(page.locator("#editor h1")).to_have_text("新しい表題")
+    page.locator("#actions-open").click()
     page.locator("#history-open").click()
     expect(page.locator("#history-select")).to_be_hidden()
     expect(page.locator(".history-line.saved")).to_contain_text("Field notes")
@@ -2019,6 +2103,7 @@ def check_copy_preserves_unfinished_paragraphs(page: Page, url: str) -> None:
     page.keyboard.press("Enter")
     page.keyboard.insert_text("Last")
     page.set_viewport_size({"width": 320, "height": 568})
+    page.locator("#actions-open").click()
     page.locator("#history-open").click()
     page.locator("#history-newer").click()
     expect(page.locator("#history-copy")).to_be_in_viewport()
@@ -2032,6 +2117,7 @@ def check_copy_preserves_unfinished_paragraphs(page: Page, url: str) -> None:
     expect(page.locator("#editor > p")).to_have_text(["First", "", "Last"])
     page.reload()
     expect(page.locator("#editor > p")).to_have_text(["First", "", "Last"])
+    page.locator("#actions-open").click()
     page.locator("#history-open").click()
     page.locator("#history-copy").click()
     expect(page.locator("#title")).to_have_text("Copy 2 of First")
@@ -2139,7 +2225,9 @@ def check_history_landscape_and_source(page: Page, url: str) -> None:
     page.locator("#editor h1").evaluate(
         "node => getSelection().collapse(node.firstChild, 5)"
     )
+    page.locator("#actions-open").click()
     page.locator("#markdown").click()
+    page.locator("#actions-open").click()
     page.locator("#history-open").click()
     page.locator("#history-preview").click()
 
@@ -2149,7 +2237,7 @@ def check_history_landscape_and_source(page: Page, url: str) -> None:
     assert height >= 150
     expect(page.locator("#source")).to_be_visible()
     expect(page.locator("#editor")).to_be_hidden()
-    page.locator("#markdown").click()
+    page.locator("#quick-edit").click()
     page.keyboard.insert_text("work")
     expect(page.locator("#editor h1")).to_have_text("Fieldwork notes")
 
@@ -4027,6 +4115,10 @@ def main() -> None:
                     check_reopen_recent_note_after_another_tab,
                     check_reopen_evicted_note,
                     check_mobile_note_selection_closes_sidebar,
+                    check_quick_note,
+                    check_mobile_export,
+                    check_resizing_note_actions,
+                    check_mobile_creation_failure,
                     check_stale_tab_preserves_saved_edits,
                     check_select_all_table,
                     check_table_controls,
